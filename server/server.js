@@ -16,6 +16,7 @@ const {createActivity}=require('./device-activity');
 const {createSystem}=require('./system-center');
 const {createOps}=require('./system-ops');
 const {createCompanionBackup}=require('./companion-backup');
+const {profiles,profileOf,profileAllows}=require('./device-profiles');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
@@ -268,7 +269,7 @@ function deviceFromKey(key) {
   return a.length === b.length && crypto.timingSafeEqual(a, b) ? d : null;
 }
 const deviceList = (token) => [...devices.values()].filter((d) => d.token === token)
-  .map((d) => ({ id:d.id,name:d.name||'Phone',created:d.created,ago:Date.now()-(d.lastSeen||d.created),paused:d.paused===true,calendar:d.calendar===true,online:[...(rooms.get(token)?.phones||[])].some(p=>p.dev===d&&p.readyState===1) }));
+  .map((d) => ({ id:d.id,name:d.name||'Phone',created:d.created,ago:Date.now()-(d.lastSeen||d.created),paused:d.paused===true,calendar:d.calendar===true,profile:profileOf(d),online:[...(rooms.get(token)?.phones||[])].some(p=>p.dev===d&&p.readyState===1) }));
 // Sharing calendar data is explicitly granted by an owner, and never works while paused.
 function deviceActive(d){return !d||(devices.get(d.id)===d&&d.paused!==true);}
 // Explicit pause notification, independent of delivery of a WebSocket close code.
@@ -519,7 +520,7 @@ wss.on('connection', async (ws, info) => {
     if (deviceList(entry.token).length+(pendingPairs.get(entry.token)||0) >= MAX_DEVICES_PER_ROOM) return ws.close(4007, 'too many paired phones');
     const id = crypto.randomBytes(8).toString('hex');
     const secret = crypto.randomBytes(24).toString('base64url');
-    const record={id,name:'',hash:sha(secret),token:entry.token,created:Date.now(),lastSeen:Date.now(),paused:false,calendar:false};
+    const record={id,name:'',hash:sha(secret),token:entry.token,created:Date.now(),lastSeen:Date.now(),paused:false,calendar:false,profile:'full'};
     if(cloudDevices){
       pendingPairs.set(entry.token,(pendingPairs.get(entry.token)||0)+1);
       try{await cloudDevices.insert(record);}catch{console.warn('Paired phone could not be saved to Neon.');return ws.close(1013,'database unavailable');}
@@ -605,7 +606,7 @@ wss.on('connection', async (ws, info) => {
       if (room.lastYtQueue) send(ws, room.lastYtQueue);
       if (room.pc) send(room.pc, { type: 'cmd', cmd: 'get_state' });
     }
-    send(ws, { type: 'authed', guarded: !!codeFor(role), calendar: calendarReader(), ...(calendarOwner() ? { pushKey: push.publicKey } : {}) });
+    send(ws, { type: 'authed', guarded: !!codeFor(role), calendar: calendarReader(), ...(viaDevice?{profile:profileOf(viaDevice)}:{}), ...(calendarOwner() ? { pushKey: push.publicKey } : {}) });
     if(calendarReader())send(ws,calendarFor(room,token));
   };
 
@@ -725,6 +726,7 @@ wss.on('connection', async (ws, info) => {
     if (role === 'phone') {
       if (raw.length > MAX_PHONE_MSG_BYTES || msg.type !== 'cmd') return;
       if (overLimit(MAX_CMDS_PER_SEC)) return;
+      if(viaDevice&&!profileAllows(viaDevice,msg.cmd))return send(ws,{type:'status',message:'Your phone permission profile does not allow this action.'});
       if(msg.cmd==='chrome_tabs'){
         if(!calendarOwner())return;
         const request=msg.value?.request,action=msg.value?.action,tabId=msg.value?.tabId,url=msg.value?.url,sessionId=msg.value?.sessionId;
@@ -850,7 +852,7 @@ wss.on('connection', async (ws, info) => {
         push.sendPush(u.href).then(status => send(ws,{type:'calendar_push',ok:status>=200&&status<300,message:status>=200&&status<300?'Test notification sent.':'Push delivery rejected.'})).catch(()=>send(ws,{type:'calendar_push',ok:false,message:'Push delivery failed.'}));
         return;
       }
-      if (['pair_start','device_list','device_revoke','device_leave','device_access'].includes(msg.cmd)) {
+      if (['pair_start','device_list','device_revoke','device_leave','device_access','device_profile'].includes(msg.cmd)) {
         if (msg.cmd === 'device_leave') {
           if(viaDevice){
             if(cloudDevices){try{await cloudDevices.remove(viaDevice.id);}catch{console.warn('Paired phone sign-out could not be saved to Neon.');return send(ws,{type:'status',message:'Could not sign out. Database unavailable; try again.'});}}
@@ -860,6 +862,23 @@ wss.on('connection', async (ws, info) => {
         }
         if (viaDevice) return;                     // paired phones cannot manage other phones
         if (msg.cmd === 'device_list') return send(ws, { type: 'devices', list: deviceList(token) });
+        if(msg.cmd==='device_profile'){
+          if(!calendarOwner())return send(ws,{type:'status',message:'Strong owner and PC codes are required to manage permission profiles.'});
+          const m=/^([0-9a-f]{16}):(full|dj|viewer)$/.exec(String(msg.value||''));
+          if(!m)return;const [,id,profile]=m,d=devices.get(id);
+          if(!d||d.token!==token||!profiles.includes(profile))return;
+          if(deviceAccessPending.has(id))return send(ws,{type:'status',message:'A device update is already in progress.'});
+          deviceAccessPending.add(id);
+          try{
+            if(cloudDevices)await cloudDevices.setProfile(id,profile);
+            if(devices.get(id)!==d)return;
+            d.profile=profile;saveDevices();
+            for(const p of room.phones)if(p.dev===d)send(p,{type:'device_profile',profile});
+            notifyDeviceOwners(room,token);
+          }catch{send(ws,{type:'status',message:'Could not save permission profile. Try again.'});}
+          finally{deviceAccessPending.delete(id);}
+          return;
+        }
         if(msg.cmd==='device_access'){
           const m=/^([0-9a-f]{16}):(paused|calendar):(0|1)$/.exec(String(msg.value||''));
           if(!m)return;const [,id,field,flag]=m,d=devices.get(id),enabled=flag==='1';

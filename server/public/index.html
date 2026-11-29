@@ -1446,7 +1446,7 @@
         <p class="small" style="margin-top:10px">Paired phones use their own key. Pause a device to temporarily stop its access, or grant it read-only calendar access. Calendar sharing is off by default. Remove permanently revokes its key.</p>
       </div>
       <div id="pairedInfo" hidden>
-        <p class="small">This phone was paired with a code.</p>
+        <p class="small">This phone was paired with a code.</p><p class="small" id="pairedProfile">Music permissions: not reported</p>
         <div class="row"><button id="devLeave" class="secondary danger">Sign out of this phone</button></div>
       </div>
     </details>
@@ -1765,7 +1765,8 @@ function connect() {
     else if (m.type === 'calendar') renderCalendar(m);
     else if(m.type==='calendar_access'){calendarAuth(m);}
     else if (m.type === 'calendar_push') $('calendarPushStatus').textContent = m.message;
-    else if (m.type === 'authed') { sock.phoneAuthed=true;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);checkAppUpdate(false);$('pcNav').hidden=!getToken()||!getCode();if(view==='pc')pcRequest(); }
+    else if(m.type==='device_profile'){showPairedProfile(m.profile);toast('Your music permission profile changed.');}
+    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);checkAppUpdate(false);$('pcNav').hidden=!getToken()||!getCode();if(view==='pc')pcRequest(); }
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
@@ -2871,6 +2872,7 @@ function ago(ms) {
   const m = Math.round(ms / 60000);
   return m < 2 ? 'just now' : m < 90 ? m + ' min ago' : m < 2880 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago';
 }
+function showPairedProfile(profile){$('pairedProfile').textContent='Music permissions: '+({full:'Full music control',dj:'DJ controls',viewer:'Read only'}[profile]||'Restricted');}
 function renderDevices(list){
   const ul=$('devList');ul.textContent='';
   for(const d of list||[]){
@@ -2882,6 +2884,12 @@ function renderDevices(list){
       const change=()=>{if(rawCmd('device_access',d.id+':calendar:'+(d.calendar?'0':'1')))toast('Updating calendar access…');};
       if(d.calendar)change();else phoneConfirm('Share your calendar?','Allow '+d.name+' to view your calendar events, including event titles and times.','Allow access',change);
     };access.append(copy,toggle);li.append(access);
+    const profileRow=sysEl('div','device-access-row'),profileCopy=sysEl('div','device-access-copy','Permission profile'),profileNote=sysEl('small','','Music permissions only · Windows and updates remain owner-only');
+    profileCopy.append(profileNote);const profileSelect=sysEl('select');profileSelect.setAttribute('aria-label','Permission profile for '+d.name);
+    const choices=[['full','Full music control'],['dj','DJ controls'],['viewer','Read only']];
+    for(const [value,label] of choices){const option=sysEl('option','',label);option.value=value;profileSelect.append(option);}
+    profileSelect.value=d.profile||'full';profileSelect.onchange=()=>{const selected=profileSelect.value;profileSelect.value=d.profile||'full';phoneConfirm('Change phone permissions?',d.name+' will receive '+choices.find(x=>x[0]===selected)[1]+'. Calendar access remains separate.','Save profile',()=>rawCmd('device_profile',d.id+':'+selected));};
+    profileRow.append(profileCopy,profileSelect);li.append(profileRow);
     const actions=document.createElement('div'),pause=document.createElement('button'),remove=document.createElement('button');actions.className='device-actions';pause.type=remove.type='button';pause.className='device-pause';pause.textContent=d.paused?'Resume access':'Pause access';pause.onclick=()=>{if(rawCmd('device_access',d.id+':paused:'+(d.paused?'0':'1')))toast(d.paused?'Resuming device…':'Pausing device…');};
     remove.className='secondary danger';remove.textContent='Remove';remove.onclick=()=>phoneConfirm('Remove device?','Remove '+d.name+' permanently. It will need a new pairing code.','Remove',()=>rawCmd('device_revoke',d.id));
     const history=document.createElement('button');history.type='button';history.className='device-history';history.textContent='Activity history';history.onclick=()=>activityOpen(d.id,d.name);actions.append(pause,remove,history);li.append(actions);ul.append(li);

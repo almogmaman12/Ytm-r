@@ -70,6 +70,10 @@ function createDeviceStore(query) {
     await query('UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object($2::text,$3::boolean) WHERE id=$1',
       [id, field, String(enabled)]);
   }
-  return { init, insert, remove, rename, setAccess };
+  async function setProfile(id,profile){
+    if(!['full','dj','viewer'].includes(profile))throw new Error('Invalid device profile');
+    await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('profile',$2::text) WHERE id=$1",[id,profile]);
+  }
+  return { init, insert, remove, rename, setAccess,setProfile };
 }
 module.exports = { neonQuery, createDeviceStore, validDevice, cleanDevices };
