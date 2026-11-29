@@ -550,7 +550,7 @@ internal sealed class CompanionContext : ApplicationContext
     private object CompanionSnapshot()
     {
         bool supported=CompanionUpdater.Supported();
-        return new { diagnostics=new { settingsMirror=File.Exists(Path.Combine(Store.Folder,"settings.json.bak")),preUpdateBackup=File.Exists(Path.Combine(Store.Folder,"settings.json.pre-update.bak")),schema=settings.SchemaVersion,recovered=Store.RecoveredOnLoad,cloudBackupAt=cloudBackupAt, cloudStatus=cloudBackupStatus, restart=ReadRestartStatus(), history=DiagnosticLog.Recent(),crashRecovery=crashRecovery.Snapshot(),crashRecoveryEnabled=settings.AutomaticCrashRecovery }, supported, enabled=supported && !settingsUnreadable && settings.NativeControls && settings.NativeCompanionUpdates,
+        return new { diagnostics=new { settingsMirror=File.Exists(Path.Combine(Store.Folder,"settings.json.bak")),preUpdateBackup=File.Exists(Path.Combine(Store.Folder,"settings.json.pre-update.bak")),schema=settings.SchemaVersion,recovered=Store.RecoveredOnLoad,cloudBackupAt=cloudBackupAt, cloudStatus=cloudBackupStatus, restart=ReadRestartStatus(), history=DiagnosticLog.Recent(),crashRecovery=crashRecovery.Snapshot(),crashRecoveryEnabled=settings.AutomaticCrashRecovery,crashRecoveryLast=CrashRecovery.LastEvent() }, supported, enabled=supported && !settingsUnreadable && settings.NativeControls && settings.NativeCompanionUpdates,
             current=CompanionUpdater.CurrentVersion().ToString(), latest=companionLatest, status=companionMessage };
     }
 

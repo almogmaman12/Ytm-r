@@ -25,7 +25,7 @@ internal static class SettingsUpgradeProbe
             {
                 if(version!=new Version(0,1,0,1)||Store.Exists)throw new InvalidOperationException("Unexpected seed environment.");
                 var s=new Settings { ExtensionFolder=@"C:\CI\Extension",PublicKey=PublisherTrust.PublicKey ?? "",
-                    AutomaticUpdates=true,StartWithWindows=true,NativeConfig=Credentials.Protect(),
+                    AutomaticUpdates=true,StartWithWindows=true,AutomaticCrashRecovery=true,NativeConfig=Credentials.Protect(),
                     NativeControls=true,NativeRemoteUpdates=true,NativeCompanionUpdates=true };
                 s.CloudAutoConfig=new CloudAutoState(Credentials.RelayUrl,Credentials.Token,"test-only-cloud-recovery",CloudBackup.Fingerprint(CloudBackup.Preferences(s)),12345).Protect();
                 Store.SetPassword(s,Password);
@@ -43,7 +43,7 @@ internal static class SettingsUpgradeProbe
                 if(version!=new Version(0,1,0,2))throw new InvalidOperationException("Upgrade did not activate v2.");
                 var s=Store.Load();
                 if(s.SchemaVersion!=Store.CurrentSchema||s.ExtensionFolder!=@"C:\CI\Extension"||
-                    !s.AutomaticUpdates||!s.StartWithWindows||!s.NativeControls||!s.NativeRemoteUpdates||
+                    !s.AutomaticUpdates||!s.StartWithWindows||!s.AutomaticCrashRecovery||!s.NativeControls||!s.NativeRemoteUpdates||
                     !s.NativeCompanionUpdates||!Store.Verify(s,Password)||NativeCredentials.Unprotect(s.NativeConfig)!=Credentials||
                     CloudAutoState.Open(s.CloudAutoConfig).RecoveryPassword!="test-only-cloud-recovery")
                     throw new InvalidDataException("Settings did not survive the actual package upgrade.");
