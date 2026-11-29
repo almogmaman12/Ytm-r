@@ -30,6 +30,7 @@ internal sealed class Settings
     public string EffectivePublicKey => PublisherTrust.PublicKey ?? PublicKey;
     public bool AutomaticUpdates { get; set; }
     public bool StartWithWindows { get; set; }
+    public bool AutomaticCrashRecovery { get; set; }
     public string Salt { get; set; } = "";
     public string PasswordHash { get; set; } = "";
     public string CloudAutoConfig { get; set; } = ""; // DPAPI-protected recovery password and room binding
@@ -218,6 +219,7 @@ internal sealed class CompanionContext : ApplicationContext
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 60000 };
     private readonly ExtensionUpdater updater = new();
     private readonly NativeMonitor native;
+    private readonly CrashRecovery crashRecovery=new();
     private readonly Control dispatcher = new();
     private volatile PermissionReview? remotePreview;
     private string integrityStatus="Not checked";
@@ -300,9 +302,11 @@ internal sealed class CompanionContext : ApplicationContext
             await CheckAsync(false);
         };
         timer.Start();
-        if (!settingsUnreadable) { native.Start(settings.NativeConfig, settings.NativeControls); ReadCloudState(); }
+        if (!settingsUnreadable) { native.Start(settings.NativeConfig, settings.NativeControls); ReadCloudState(); crashRecovery.Start(settings.AutomaticCrashRecovery); }
+        SystemEvents.SessionEnding += OnSessionEnding;
     }
 
+    private void OnSessionEnding(object? sender,SessionEndingEventArgs e)=>crashRecovery.Stop();
     private void Status(string message)
     {
         status = message;
@@ -344,6 +348,7 @@ internal sealed class CompanionContext : ApplicationContext
                 var next = form.Result!;
                 Store.Save(next);
                 settings = next;
+                crashRecovery.Start(next.AutomaticCrashRecovery);
                 remotePreview = null; latestVersion = null; remoteMessage = "Check for a signed extension release.";
                 nextCheck = DateTime.MinValue;
                 try
@@ -545,7 +550,7 @@ internal sealed class CompanionContext : ApplicationContext
     private object CompanionSnapshot()
     {
         bool supported=CompanionUpdater.Supported();
-        return new { diagnostics=new { settingsMirror=File.Exists(Path.Combine(Store.Folder,"settings.json.bak")),preUpdateBackup=File.Exists(Path.Combine(Store.Folder,"settings.json.pre-update.bak")),schema=settings.SchemaVersion,recovered=Store.RecoveredOnLoad,cloudBackupAt=cloudBackupAt, cloudStatus=cloudBackupStatus, restart=ReadRestartStatus(), history=DiagnosticLog.Recent() }, supported, enabled=supported && !settingsUnreadable && settings.NativeControls && settings.NativeCompanionUpdates,
+        return new { diagnostics=new { settingsMirror=File.Exists(Path.Combine(Store.Folder,"settings.json.bak")),preUpdateBackup=File.Exists(Path.Combine(Store.Folder,"settings.json.pre-update.bak")),schema=settings.SchemaVersion,recovered=Store.RecoveredOnLoad,cloudBackupAt=cloudBackupAt, cloudStatus=cloudBackupStatus, restart=ReadRestartStatus(), history=DiagnosticLog.Recent(),crashRecovery=crashRecovery.Snapshot(),crashRecoveryEnabled=settings.AutomaticCrashRecovery }, supported, enabled=supported && !settingsUnreadable && settings.NativeControls && settings.NativeCompanionUpdates,
             current=CompanionUpdater.CurrentVersion().ToString(), latest=companionLatest, status=companionMessage };
     }
 
@@ -608,11 +613,12 @@ internal sealed class CompanionContext : ApplicationContext
         {
             await Task.Delay(3000,ct);
             if(ct.IsCancellationRequested)return;
+            crashRecovery.Stop(); // The independent update restart task owns this intentional shutdown.
             await CompanionUpdater.InstallAsync();
             companionMessage="Windows finished processing the update. Refresh the PC status.";
         }
         catch { DiagnosticLog.Add("Companion update failed");companionMessage="Windows could not complete the companion update. Check App Installer on the PC."; }
-        finally { busy=false; Status(companionMessage); }
+        finally { busy=false; if(!settingsUnreadable)crashRecovery.Start(settings.AutomaticCrashRecovery); Status(companionMessage); }
     }
 
     private object RemoteSnapshot()
@@ -785,6 +791,8 @@ internal sealed class CompanionContext : ApplicationContext
     }
     protected override void ExitThreadCore()
     {
+        SystemEvents.SessionEnding -= OnSessionEnding;
+        crashRecovery.Dispose();
         native.Dispose();
         dispatcher.Dispose();
         timer.Stop();
@@ -826,6 +834,8 @@ internal sealed class SettingsForm : Form
         };
         var startup = new CheckBox { Text = "Start YTM Remote Companion with Windows", AutoSize = true, Checked = current.StartWithWindows };
         panel.Controls.Add(auto); panel.Controls.Add(startup);
+        var recovery=new CheckBox{Text="Automatically restart after an unexpected companion crash",AutoSize=true,Checked=current.AutomaticCrashRecovery,Enabled=Store.Packaged};
+        panel.Controls.Add(recovery);Label("Optional silent watcher. Respects Exit and stops retrying after repeated crashes. Does not enable Windows startup.");
         if (Store.Packaged) { startup.Enabled = false; Label("For the MSIX edition, enable startup in Windows Settings > Apps > Startup."); }
         Label(string.IsNullOrEmpty(current.PasswordHash) ? "Create a settings password (6+ characters)" : "New password (leave blank to keep current password)");
         var password = new TextBox { UseSystemPasswordChar = true, Width = 525 };
@@ -840,7 +850,7 @@ internal sealed class SettingsForm : Form
         {
             try
             {
-                var next = new Settings { ExtensionFolder = folder.Text.Trim(), PublicKey = pinned ?? key.Text.Trim(), AutomaticUpdates = auto.Checked, StartWithWindows = startup.Checked, Salt = current.Salt, PasswordHash = current.PasswordHash, NativeConfig = current.NativeConfig, CloudAutoConfig = current.CloudAutoConfig, NativeControls = current.NativeControls, NativeRemoteUpdates = current.NativeRemoteUpdates, NativeCompanionUpdates = current.NativeCompanionUpdates };
+                var next = new Settings { ExtensionFolder = folder.Text.Trim(), PublicKey = pinned ?? key.Text.Trim(), AutomaticUpdates = auto.Checked, StartWithWindows = startup.Checked, AutomaticCrashRecovery = recovery.Checked, Salt = current.Salt, PasswordHash = current.PasswordHash, NativeConfig = current.NativeConfig, CloudAutoConfig = current.CloudAutoConfig, NativeControls = current.NativeControls, NativeRemoteUpdates = current.NativeRemoteUpdates, NativeCompanionUpdates = current.NativeCompanionUpdates };
                 if (next.ExtensionFolder.Length > 0 || next.AutomaticUpdates)
                     ExtensionUpdater.ValidateFolder(next.ExtensionFolder);
                 if (next.PublicKey.Length > 0)

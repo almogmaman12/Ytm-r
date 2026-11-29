@@ -11,6 +11,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if(args.Length==5&&args[0]=="--watch")return Watch(args);
         if(args.Length!=5 || !Regex.IsMatch(args[0],@"\AYtmRemote\.Companion_[a-z0-9]+\z") ||
             !Version.TryParse(args[1],out var target)||target.Revision<0 ||
             !Regex.IsMatch(args[2],@"\AYtmRemoteCompanion-Restart-[0-9a-f]{32}\z") ||
@@ -68,6 +69,49 @@ internal static class Program
                 service.Connect();dynamic folder=service.GetFolder("\\");folder.DeleteTask(task,0);
             }catch{}
         }
+    }
+    private static int Watch(string[] args)
+    {
+        if(!Regex.IsMatch(args[1],@"\AYtmRemote\.Companion_[a-z0-9]+\z")||!Version.TryParse(args[2],out var version)||
+            !int.TryParse(args[3],out int pid)||pid<=0||!long.TryParse(args[4],out long started))return 1;
+        string dir=AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+        string? root=Path.GetDirectoryName(dir);
+        if(root==null||Path.GetFileName(root)!="CrashRecovery"||!Regex.IsMatch(Path.GetFileName(dir),@"\A[0-9a-f]{32}\z"))return 1;
+        string stop=Path.Combine(dir,"stop");
+        void Log(string message){try{File.WriteAllText(Path.Combine(root,"crash-recovery.log"),DateTimeOffset.Now.ToString("O")+" "+message);}catch{}}
+        try
+        {
+            var manager=new PackageManager();
+            Windows.ApplicationModel.Package? Find()=>manager.FindPackagesForUser("",args[1]).FirstOrDefault(p=>p.Id.Name=="YtmRemote.Companion"&&p.Id.FamilyName==args[1]&&p.Id.Publisher=="CN=YTM Remote Companion"&&VersionOf(p.Id.Version)==version);
+            var pkg=Find();if(pkg==null)return 1;
+            string exe=Path.Combine(pkg.InstalledLocation.Path,"YtmCompanion.exe");
+            using var parent=Process.GetProcessById(pid);
+            if(parent.StartTime.ToUniversalTime().Ticks!=started||!string.Equals(parent.MainModule?.FileName,exe,StringComparison.OrdinalIgnoreCase))return 1;
+            parent.WaitForExit();
+            // Normal shutdown, explicit Exit and phone-requested update are marked or stop the watcher.
+            if(File.Exists(stop)||parent.ExitCode==0)return 0;
+            Thread.Sleep(5000);
+            if(File.Exists(stop)||Find()==null||RunningAt(exe))return 0;
+            // Bound the whole crash loop across re-launched instances: at most three attempts / ten minutes.
+            var path=Path.Combine(root,"attempts.txt");
+            using var mutex=new Mutex(false,@"Local\YtmRemoteCompanionCrashBudget");
+            bool locked=false;
+            try
+            {
+                try{locked=mutex.WaitOne(3000);}catch(AbandonedMutexException){locked=true;}
+                if(!locked)return 2;
+                long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var recent=(File.Exists(path)&&new FileInfo(path).Length<2048?File.ReadAllLines(path):Array.Empty<string>())
+                    .Select(x=>long.TryParse(x,out var value)?value:0).Where(x=>x>now-600&&x<=now).TakeLast(3).ToList();
+                if(recent.Count>=3){Log("Crash recovery paused: retry limit reached.");return 2;}
+                recent.Add(now);File.WriteAllLines(path,recent.Select(x=>x.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                if(File.Exists(stop)||Find()==null||RunningAt(exe))return 0;
+                Activate(args[1]+"!Companion","--background");
+                Log("Unexpected exit detected; companion activation requested.");return 0;
+            }
+            finally{if(locked)mutex.ReleaseMutex();}
+        }
+        catch(Exception e){Log("Crash recovery failed: "+e.GetType().Name);return 2;}
     }
     private static Version VersionOf(Windows.ApplicationModel.PackageVersion v)=>new(v.Major,v.Minor,v.Build,v.Revision);
     private static bool OldRunning(int pid)
