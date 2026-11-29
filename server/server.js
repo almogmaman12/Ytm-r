@@ -20,7 +20,7 @@ const {createCompanionBackup}=require('./companion-backup');
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
 const APP_VERSION=crypto.createHash('sha256').update(fs.readFileSync(path.join(PUBLIC_DIR,'index.html'))).update(fs.readFileSync(path.join(PUBLIC_DIR,'sw.js'))).digest('hex').slice(0,16);
-const APP_RELEASE={version:APP_VERSION,notes:['System Center 2.0: alerts, database optimization, connection analytics, sanitized logs, security and reports.']};
+const APP_RELEASE={version:APP_VERSION,notes:['Redesigned PC dashboard, unified updates, compatibility checks, integrity verification and connection recovery.']};
 const MIN_TOKEN_LEN = 20;
 const ALLOWED_CMDS = new Set([
   'play', 'pause', 'toggle', 'next', 'previous', 'volume', 'seek', 'get_state',
@@ -112,6 +112,16 @@ function buildOtaManifest() {
   return { version, requiresShell: Number(cfg.requiresShell) || 1, files };
 }
 
+function otaUpdateInfo(){
+  try{
+    if(!otaMemo.body||Date.now()-otaMemo.at>2000)otaMemo={at:Date.now(),body:JSON.stringify(buildOtaManifest())};
+    const m=JSON.parse(otaMemo.body);return {version:m.version,requiresShell:m.requiresShell};
+  }catch{return null;}
+}
+function nativeView(room){
+  const state=room.native&&room.nativeState&&Date.now()-room.nativeState.at<150000?room.nativeState:null;
+  return {online:!!room.native,state,browserOnline:!!room.agent,browserUpdate:room.agent?room.browserUpdate||null:null,payload:room.pc?text(room.version,20):null,phoneBuild:APP_VERSION,ota:otaUpdateInfo()};
+}
 function serveOtaManifest(req, res) {
   try {
     if (!otaMemo.body || Date.now() - otaMemo.at > 2000) {
@@ -651,7 +661,7 @@ wss.on('connection', async (ws, info) => {
         const pending=room.nativePending;
         if(!pending||msg.id!==pending.id)return;
         room.nativePending=null;clearTimeout(pending.timer);
-        if(pending.phone.readyState===1&&pending.phone.joined&&!pending.phone.dev)send(pending.phone,{type:'native_status',request:pending.request,data:{online:true,state:room.nativeState,browserOnline:!!room.agent,browserUpdate:room.agent?room.browserUpdate||null:null,payload:room.pc?text(room.version,20):null,phoneBuild:APP_VERSION},actionMessage:pending.update?text(msg.message,240):msg.ok===true?text(msg.message,160):'Windows could not complete the requested action.',actionOk:msg.ok===true});
+        if(pending.phone.readyState===1&&pending.phone.joined&&!pending.phone.dev)send(pending.phone,{type:'native_status',request:pending.request,data:nativeView(room),actionMessage:pending.update?text(msg.message,240):msg.ok===true?text(msg.message,160):'Windows could not complete the requested action.',actionOk:msg.ok===true});
         return;
       }
       if(msg.type!=='native_snapshot')return;
@@ -769,8 +779,7 @@ wss.on('connection', async (ws, info) => {
         const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
         if(Date.now()-lastSystemRead<2000)return send(ws,{type:'native_status',request,error:'Please wait before refreshing.'});
         lastSystemRead=Date.now();
-        const state=room.native&&room.nativeState&&Date.now()-room.nativeState.at<150000?room.nativeState:null;
-        return send(ws,{type:'native_status',request,data:{online:!!room.native,state,browserOnline:!!room.agent,browserUpdate:room.agent?room.browserUpdate||null:null,payload:room.pc?text(room.version,20):null,phoneBuild:APP_VERSION}});
+        return send(ws,{type:'native_status',request,data:nativeView(room)});
       }
       if(['ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push'].includes(msg.cmd)){
         if(viaDevice||!accessCode())return;

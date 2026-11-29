@@ -910,6 +910,37 @@
   .pc-hero-top>div:nth-child(2){flex:1;min-width:0;}.pc-state{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11px;font-weight:700;}.pc-state:before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;}.pc-state[data-online="true"]{color:#58b98a;}
   .pc-switch{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;background:var(--surface);border:1px solid var(--phone-edge);padding:4px;border-radius:17px;margin-bottom:13px;}.pc-switch button{min-height:43px;font-size:11px;padding:4px;border-radius:12px;color:var(--muted);}.pc-switch button[aria-selected="true"]{background:var(--phone-soft);color:var(--accent);font-weight:750;}
   .pc-panel{display:grid;gap:10px;}.pc-panel[hidden]{display:none;}.pc-card{padding:15px;background:var(--surface);border:1px solid var(--phone-edge);border-radius:19px;min-width:0;}.pc-card .system-section-title{font-size:15px;margin:0 0 8px;letter-spacing:-.02em;text-transform:none;}.pc-card .system-metrics{margin:8px 0;gap:7px;}.pc-card .system-metric{padding:11px;border-radius:13px;}.pc-card .system-metric strong{font-size:17px;}.pc-card .ops-actions{margin:9px 0 0;}.pc-card .ops-actions button{min-height:45px;}.pc-card .relay-health-caption{font-size:12px;line-height:1.5;}.pc-card input[type=range]{accent-color:var(--accent);}.pc-card .pc-version-input{width:100%;box-sizing:border-box;min-height:44px;border:1px solid var(--line);border-radius:12px;background:var(--phone-soft);color:var(--ink);padding:10px;font:inherit;}.pc-card .pc-bar{height:6px;background:var(--phone-edge);border-radius:9px;overflow:hidden;margin:9px 0 0;}.pc-card .pc-bar span{display:block;height:100%;background:var(--accent);border-radius:9px;}.pc-card #pcTabsList{display:grid;gap:8px;margin-top:10px;}.pc-card #pcTabsList strong{font-size:14px;}.pc-card .pc-links{font-size:12px;color:var(--muted);}
+  /* PC control center: an independent, theme-aware dashboard, not System Center cards. */
+  #v-pc .pc-hero{padding:18px 17px;border-radius:26px;background:linear-gradient(140deg,var(--phone-soft),var(--surface));}
+  #v-pc .pc-hero h2{font-size:26px;letter-spacing:-.05em;}
+  #v-pc .pc-switch{position:sticky;top:0;z-index:2;grid-template-columns:repeat(4,minmax(0,1fr));margin:12px 0;padding:5px;backdrop-filter:blur(16px);}
+  #v-pc .pc-switch button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:55px;font-size:10px;letter-spacing:.01em;}
+  #v-pc .pc-switch svg{width:19px;height:19px;}
+  .pc-connection-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px;}
+  .pc-connection-pill{display:flex;align-items:center;gap:6px;border-radius:12px;padding:9px;background:var(--surface);font-size:11px;min-width:0;}
+  .pc-connection-pill i{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none;}
+  .pc-connection-pill[data-ready="true"] i{background:#58b98a;}
+  #v-pc .pc-panel{gap:12px;}
+  #v-pc .pc-card{border-radius:22px;padding:16px;box-shadow:none;}
+  .pc-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;}
+  .pc-card-head h3{font-size:16px;margin:0;letter-spacing:-.03em;}.pc-card-head small{font-size:11px;color:var(--muted);}
+  .pc-kicker{font-size:10px;letter-spacing:.12em;text-transform:uppercase;font-weight:750;color:var(--muted);margin:0 0 6px;}
+  .pc-big-value{font-size:32px;font-weight:800;letter-spacing:-.06em;margin:4px 0;}
+  .pc-metric-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;}
+  .pc-metric-tile{min-width:0;padding:12px;background:var(--phone-soft);border-radius:15px;}
+  .pc-metric-tile small{display:block;color:var(--muted);font-size:11px;}.pc-metric-tile strong{display:block;font-size:20px;letter-spacing:-.04em;overflow-wrap:anywhere;margin-top:5px;}
+  .pc-detail-row{display:flex;gap:12px;justify-content:space-between;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px;}
+  .pc-detail-row:last-child{border-bottom:0;}.pc-detail-row span{color:var(--muted);}.pc-detail-row strong{text-align:right;overflow-wrap:anywhere;min-width:0;}
+  .pc-notice{padding:11px 12px;background:var(--phone-soft);border-radius:12px;color:var(--muted);font-size:12px;line-height:1.5;margin:8px 0;}
+  .pc-control-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px;}
+  .pc-control-grid button{min-height:46px;border-radius:13px;font-size:12px;}
+  .pc-media-buttons{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin-top:13px;}.pc-media-buttons button{min-height:45px;border-radius:14px;font-size:13px;}
+  .pc-media-buttons button:nth-child(2){background:var(--accent);color:var(--bg);}
+  .pc-version-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0;}
+  .pc-version-pair .pc-metric-tile strong{font-size:15px;}
+  .pc-card pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;max-height:260px;overflow:auto;}
+  .pc-ready{color:#58b98a;}.pc-warning{color:var(--accent);}
+  #pcBrowserTabs{margin-top:12px;}#pcBrowserTabs .ops-actions input{flex:2;min-width:0;}#pcBrowserTabs .ops-actions button{min-width:0;}
   .system-metrics { display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0; }
   .system-metric { padding:13px;border-radius:16px;border:1px solid var(--phone-edge);background:var(--phone-soft);min-width:0; }
   .system-metric small { display:block;color:var(--muted);font-size:11px; }
@@ -1230,8 +1261,8 @@
 
   <section id="v-pc" class="view" aria-label="PC controls" hidden>
     <div class="head phone-page-head"><div><span class="page-eyebrow">Your computer</span><h2 class="section">PC control</h2></div></div>
-    <div class="pc-hero"><div class="pc-hero-top"><span class="pc-hero-icon"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></span><div><span class="pc-state" id="pcOnline">Not connected</span><h2>Windows PC</h2></div><button id="pcRefresh" class="pill" type="button">Refresh</button></div><p id="pcStatusText" class="hint" role="status">Connect to your PC.</p></div>
-    <div class="pc-switch" role="tablist" aria-label="PC control sections"><button role="tab" aria-selected="true" data-pc-section="overview">Overview</button><button role="tab" aria-selected="false" data-pc-section="browser">Browser</button><button role="tab" aria-selected="false" data-pc-section="updates">Updates</button><button role="tab" aria-selected="false" data-pc-section="health">Health</button></div>
+    <div class="pc-hero"><div class="pc-hero-top"><span class="pc-hero-icon"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></span><div><span class="pc-state" id="pcOnline">Not connected</span><h2>Windows PC</h2></div><button id="pcRefresh" class="pill" type="button">Refresh</button></div><div class="pc-connection-grid"><div class="pc-connection-pill" id="pcWindowsState"><i></i><span>Windows unavailable</span></div><div class="pc-connection-pill" id="pcChromeState"><i></i><span>Chrome unavailable</span></div></div><p id="pcStatusText" class="hint" role="status">Connect to your PC.</p></div>
+    <div class="pc-switch" role="tablist" aria-label="PC control sections"><button role="tab" aria-selected="true" data-pc-section="overview"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Home</button><button role="tab" aria-selected="false" data-pc-section="browser"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>Browser</button><button role="tab" aria-selected="false" data-pc-section="updates"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Updates</button><button role="tab" aria-selected="false" data-pc-section="health"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Health</button></div>
     <div id="pcResults"></div>
     <section id="pcBrowserTabs" class="pc-card" hidden><h3 class="system-section-title">Chrome browser tools</h3><div class="ops-actions"><button id="pcTabRefresh" type="button" class="secondary">Open tabs</button><button id="pcRecent" type="button" class="secondary">Recently closed</button><button id="pcExtensions" type="button" class="secondary">Extensions</button></div><div class="ops-actions"><input id="pcNavigateUrl" class="pc-version-input" type="url" placeholder="https://example.com" aria-label="Open web address on PC" maxlength="512"><button id="pcNavigate" type="button" class="secondary">Open on PC</button></div><p id="pcTabsStatus" class="hint" role="status">Enable Advanced browser tools in Chrome for the new controls.</p><div id="pcTabsList"></div></section>
   </section>
@@ -3710,7 +3741,7 @@ function nativeAction(action,value=null){
   clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent='No confirmation. Refresh before trying again.';},/^(extension|companion)_/.test(action)?340000:12000);
 }
 function nativeReceive(m){
-  if(pcId&&m.request===pcId){clearTimeout(pcTimer);pcId='';$('pcRefresh').disabled=false;pcNextPollAt=Date.now()+(m.data?.online&&m.data?.state?60000:5000);if(view==='pc'&&getToken()&&getCode())drawPcDashboard(m);return;}
+  if(pcId&&m.request===pcId){clearTimeout(pcTimer);pcId='';$('pcRefresh').disabled=false;pcNextPollAt=Date.now()+(m.data?.online&&m.data?.state?60000:5000);if(view==='pc'&&getToken()&&getCode()){drawPcDashboard(m);if(pcCheckQueue.length&&!m.error)pcRequest(pcCheckQueue.shift());else pcCheckQueue=[];}return;}
   if(systemTab!=='native'||!systemId||m.request!==systemId||!getToken()||!getCode())return;
   clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
   drawNative(m,$('systemResults'),$('systemStatus'),nativeAction);
@@ -3786,48 +3817,112 @@ function selectPcSection(section){
   pcSection=section;
   document.querySelectorAll('[data-pc-section]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.pcSection===section)));
   document.querySelectorAll('#pcResults .pc-panel').forEach(p=>p.hidden=p.dataset.section!==section);
-  $('pcBrowserTabs').hidden=section!=='browser';
+  $('pcBrowserTabs').hidden=section!=='browser'||pcLastData?.browserOnline!==true;
 }
 document.querySelectorAll('[data-pc-section]').forEach(b=>b.onclick=()=>selectPcSection(b.dataset.pcSection));
+let pcLastData=null,pcCheckQueue=[];
+function pcConnection(id,ready,label){const e=$(id);e.dataset.ready=String(ready);e.querySelector('span').textContent=label;}
+function pcVersionCompare(a,b){if(!a||!b)return null;const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<4;i++){const q=(x[i]||0)-(y[i]||0);if(q)return Math.sign(q);}return 0;}
 function drawPcDashboard(m){
-  const root=$('pcResults'),status=$('pcStatusText'),s=m.data?.state;
+  const root=$('pcResults'),status=$('pcStatusText');
   if(m.error){status.textContent=m.error;return;}
-  const online=m.data?.online===true;
-  $('pcOnline').dataset.online=String(online);$('pcOnline').textContent=online?(s?'Connected':'Connecting'):'Offline';
-  const scratch=sysEl('div');
-  drawNative(m,scratch,status,pcAction);
+  const data=m.data||{},s=data.state,u=s?.extensionUpdate,cu=s?.companionUpdate,bu=data.browserUpdate,ota=data.ota;
+  pcLastData=data;
+  const online=data.online===true,ready=online&&!!s,browser=data.browserOnline===true,controls=ready&&s.controls===true;
+  $('pcOnline').dataset.online=String(ready||browser);$('pcOnline').textContent=ready?'Connected':online?'Connecting':browser?'Browser only':'Offline';
+  pcConnection('pcWindowsState',ready,ready?'Windows connected':online?'Windows connecting':'Windows offline');
+  pcConnection('pcChromeState',browser,browser?'Chrome connected':'Chrome offline');
+  status.textContent=(ready?'Updated '+dateTime(s.at):online?'Waiting for Windows status…':browser?'Chrome tools remain available.':'Waiting for PC connection…')+(m.actionMessage?' · '+m.actionMessage:'');
   root.textContent='';
-  if(!s){root.append(...scratch.childNodes);selectPcSection(pcSection);return;}
   const panels={};
   for(const key of ['overview','browser','updates','health']){const p=sysEl('div','pc-panel');p.dataset.section=key;root.append(p);panels[key]=p;}
-  function card(panel,title){const c=sysEl('section','pc-card');if(title)c.append(sysEl('h3','system-section-title',title));panels[panel].append(c);return c;}
-  let current=card('health','PC status'),heading='';
-  const groups={'Windows companion updates':'updates','Chrome':'browser','Chrome extension updates':'updates','Windows audio':'overview','Windows Now Playing':'overview','Windows media controls':'overview'};
-  for(const child of [...scratch.children]){
-    if(child.classList.contains('system-section-title')){heading=child.textContent;current=card(groups[heading]||'health',heading);continue;}
-    if(heading==='Chrome extension updates'&&child.classList.contains('ops-actions')&&child.textContent.includes('Launch Chrome')){current=card('browser','Chrome controls');current.append(child);continue;}
-    current.append(child);
+  function card(panel,title,meta=''){const c=sysEl('section','pc-card'),h=sysEl('div','pc-card-head');h.append(sysEl('h3','',title));if(meta)h.append(sysEl('small','',meta));c.append(h);panels[panel].append(c);return c;}
+  function note(c,value){c.append(sysEl('p','pc-notice',value));}
+  function tiles(c,items,cls='pc-metric-grid'){const g=sysEl('div',cls);for(const [label,value] of items){const tile=sysEl('div','pc-metric-tile');tile.append(sysEl('small','',label),sysEl('strong','',String(value)));g.append(tile);}c.append(g);}
+  function rows(c,items){for(const [label,value] of items){const r=sysEl('div','pc-detail-row');r.append(sysEl('span','',label),sysEl('strong','',String(value)));c.append(r);}}
+  function actions(c,items,cls='pc-control-grid'){const a=sysEl('div',cls);for(const [label,fn] of items)opsButton(a,label,fn);c.append(a);}
+  const jump=k=>()=>selectPcSection(k);
+  const overview=card('overview','Quick access',controls?'Ready':ready?'Read only':'Limited');
+  const shortcuts=[['Browser tools',jump('browser')],['Update center',jump('updates')],['Diagnostics',jump('health')]];
+  if(controls&&s.chromeOpen===false)shortcuts.unshift(['Launch Chrome',()=>pcAction('chrome_open')]);
+  actions(overview,shortcuts);
+  if(!ready)note(overview,browser?'Windows controls are unavailable, but Chrome browser tools still work.':'The dashboard will refresh automatically when the companion reconnects.');
+  const a=s?.audio;
+  if(controls&&a&&Number.isFinite(a.volume)){
+    const audio=card('overview','Audio output',a.muted?'Muted':'Windows');
+    const label=sysEl('div','pc-big-value',a.volume+'%'),range=sysEl('input');range.type='range';range.min='0';range.max='100';range.value=String(a.volume);range.style.width='100%';range.setAttribute('aria-label','Windows master volume');
+    range.oninput=()=>label.textContent=range.value+'%';range.onchange=()=>pcAction('volume',Number(range.value));audio.append(label,range);
+    if(typeof a.muted==='boolean')actions(audio,[[a.muted?'Unmute':'Mute',()=>pcAction('mute',!a.muted)]]);
+    if(a.devices?.length){const output=sysEl('select','pc-version-input');output.setAttribute('aria-label','Audio output');const placeholder=sysEl('option','','Select output');placeholder.value='';placeholder.disabled=true;output.append(placeholder);for(const dev of a.devices){const op=sysEl('option','',dev.name||'Audio device');op.value=dev.id;output.append(op);}output.value=a.devices.some(d=>d.id===a.device)?a.device:'';output.onchange=()=>pcAction('output',output.value);audio.append(output);}
   }
-  const summary=card('overview','At a glance');
-  opsMetric(summary,[['Chrome',s.chromeOpen?'Open':s.chromeRunning?'Background':'Closed'],['Companion',s.version||'Unknown']]);
-  if(Number.isFinite(s.ramTotal)&&Number.isFinite(s.ramAvailable)&&s.ramTotal>0){
-    const used=Math.round(100*(s.ramTotal-s.ramAvailable)/s.ramTotal);
-    summary.append(sysEl('small','relay-health-caption','Memory used · '+used+'%'));const bar=sysEl('div','pc-bar'),fill=sysEl('span');fill.style.width=used+'%';bar.append(fill);summary.append(bar);
+  if(controls){
+    const np=s.nowPlaying,media=card('overview','Windows media',np?.status||'Media keys');
+    media.append(sysEl('div','pc-kicker','NOW PLAYING'),sysEl('strong','',np?.title||'No active media session'));
+    if(np?.artist||np?.app)media.append(sysEl('p','relay-health-caption',np.artist||np.app));
+    actions(media,[['◀◀',()=>pcAction('media_previous')],['Play / pause',()=>pcAction('media_toggle')],['▶▶',()=>pcAction('media_next')],['Stop',()=>pcAction('media_stop')]],'pc-media-buttons');
   }
-  panels.overview.prepend(summary);
-  const u=s.extensionUpdate,rollback=card('updates','Restore an older signed extension');
-  rollback.append(sysEl('p','relay-health-caption','Enter a published extension version. The original signed archive and permission changes will be verified before approval. Automatic updates pause after rollback.'));
-  if(u?.enabled){const input=sysEl('input','pc-version-input');input.placeholder='e.g. 2.4.5';input.setAttribute('aria-label','Older extension version');input.inputMode='decimal';rollback.append(input);const actions=sysEl('div','ops-actions');opsButton(actions,'Review rollback',()=>{const v=input.value.trim();if(!/^\d{1,5}(\.\d{1,5}){1,3}$/.test(v)){status.textContent='Enter a valid signed version.';return;}pcAction('extension_rollback_check',v);});rollback.append(actions);}
-  else rollback.append(sysEl('p','relay-health-caption','Enable remote extension updates locally first.'));
-  if(u)rollback.append(sysEl('p','relay-health-caption','Automatic updates: '+(u.automatic?'On':'Paused or off')));
-  const health=card('health','Companion diagnostics'),d=s.companionUpdate?.diagnostics;
-  if(d){opsMetric(health,[['Settings mirror',d.settingsMirror?'Present':'Missing'],['Pre-update backup',d.preUpdateBackup?'Present':'Not yet created'],['Settings schema',d.schema??'Unknown'],['Recovered this session',d.recovered?'Yes':'No'],['Last cloud backup',d.cloudBackupAt?dateTime(d.cloudBackupAt):'Not checked']]);if(d.cloudStatus)health.append(sysEl('p','relay-health-caption','Cloud backup: '+d.cloudStatus));if(d.restart)health.append(sysEl('p','relay-health-caption','Last restart: '+d.restart));if(Array.isArray(d.history)&&d.history.length){const events=card('health','Recent diagnostic activity');for(const e of d.history)sysEvent(events,e.eventName,dateTime(e.at));}}
-  else health.append(sysEl('p','relay-health-caption','Update the companion to view diagnostics.'));
-  const cloud=card('health','Encrypted Neon backup');cloud.append(sysEl('p','relay-health-caption','Open Encrypted cloud backup in the Windows tray menu to save, restore, delete or enable automatic backups. Passwords, credentials and remote permissions stay local.'));
+  if(s){
+    const metrics=card('overview','System at a glance');
+    const values=[['Uptime',Number.isFinite(s.uptime)?sysDuration(s.uptime*1000):'Unknown'],['Companion',s.version||'Unknown']];
+    if(Number.isFinite(s.ramTotal)&&Number.isFinite(s.ramAvailable)&&s.ramTotal>0)values.unshift(['RAM used',Math.round(100*(s.ramTotal-s.ramAvailable)/s.ramTotal)+'%']);
+    if(Number.isFinite(s.battery))values.push(['Battery',s.battery+'%']);
+    tiles(metrics,values);
+    if(Number.isFinite(s.ramTotal)&&Number.isFinite(s.ramAvailable)&&s.ramTotal>0){const used=Math.round(100*(s.ramTotal-s.ramAvailable)/s.ramTotal),bar=sysEl('div','pc-bar'),fill=sysEl('span');fill.style.width=used+'%';bar.append(fill);metrics.append(bar);}
+  }
+  const chrome=card('browser','Chrome',browser?'Helper online':'Helper offline');
+  rows(chrome,[['Browser windows',s?.chromeOpen===true?'Open':s?.chromeRunning===true?'Background':s?.chromeOpen===false?'Closed':'Unknown'],['Running shell',bu?.shellBuild||'Not reported']]);
+  if(controls)actions(chrome,[[s.chromeOpen?'Close Chrome':'Launch Chrome',()=>pcAction(s.chromeOpen?'chrome_close':'chrome_open')]]);
+  if(!browser)note(chrome,'Browser tools appear when the Chrome helper connects. Launch Chrome on the PC or use the available Windows control.');
+  const update=card('updates','Update center','Four components');
+  note(update,'Check versions and review signed updates here. Nothing is installed by Check all.');
+  actions(update,[['Check all',()=>{if(pcId)return;pcCheckQueue=[];if(cu?.enabled)pcCheckQueue.push('companion_check');if(u?.enabled)pcCheckQueue.push('extension_check');void checkAppUpdate(true);if(pcCheckQueue.length)pcRequest(pcCheckQueue.shift());else pcRequest();}]]);
+  const compatible=card('updates','Compatibility');
+  const api=bu?.shellApi,required=ota?.requiresShell;
+  const check=Number.isInteger(api)&&Number.isInteger(required)?api>=required?['Compatible','Live shell API meets payload requirement.']:['Update required','The running shell cannot install the current payload.']:['Unknown','Live shell API or relay manifest not reported. Update to shell 2.4.8+ and connect Chrome.'];
+  rows(compatible,[['Shell ↔ OTA',check[0]],['Shell API',api??'Unknown'],['Required API',required??'Unknown'],['Phone ↔ relay',data.phoneBuild?data.phoneBuild===APP_BUILD?'Same build':'Phone update available':'Unknown'],['Installed vs running shell',u?.current&&bu?.shellBuild?u.current===bu.shellBuild?'Match':'Reload / different profile':'Unknown']]);note(compatible,check[1]);
+  if(bu&&bu.userScriptsReady===false)note(compatible,'Chrome userScripts access is disabled. Review the local extension settings.');
+  if(bu?.reloadNeeded)note(compatible,'Some tabs need reloading to apply the cached payload.');
+  const native=card('updates','Windows companion','Signed MSIX');
+  tiles(native,[['Installed',cu?.current||s?.version||'Unknown'],['Latest',cu?.latest||'Not checked']],'pc-version-pair');
+  if(cu?.status)note(native,cu.status);
+  if(cu?.enabled){const buttons=[['Check update',()=>pcAction('companion_check')]];if(pcVersionCompare(cu.latest,cu.current)>0)buttons.push(['Review & install',()=>pcAction('companion_update',cu.latest)]);actions(native,buttons);}else note(native,'Connect the companion and enable owner-phone updates locally.');
+  const shell=card('updates','Extension shell','Signed archive');
+  tiles(shell,[['Installed',u?.current||'Unknown'],['Latest',u?.latest||'Not checked']],'pc-version-pair');
+  if(u?.status)note(shell,u.status);
+  if(u?.enabled){
+    actions(shell,[['Check / review',()=>pcAction('extension_check')]]);
+    if(u.review){const r=u.review;rows(shell,[['Review',r.installed+' → '+r.version]]);const details=sysEl('pre','',r.details||'No permission changes.');shell.append(details);actions(shell,[[r.rollback?'Approve rollback':'Approve update',()=>pcAction(r.rollback?'extension_rollback':'extension_update',r.hash)]]);}
+  }else note(shell,'Remote extension updates must be enabled on the PC.');
+  const payload=card('updates','OTA payload','Automatic');
+  tiles(payload,[['Cached',bu?.otaVersion||'Not reported'],['Relay',ota?.version||'Unknown']],'pc-version-pair');
+  rows(payload,[['Status',bu?.otaState||'Unknown'],['Running music payload',data.payload||'No live music tab']]);note(payload,'The shell checks and verifies OTA files automatically; a failed registration attempts to restore the previous verified cache.');
+  const phone=card('updates','Phone app','Web build');
+  tiles(phone,[['Installed',APP_BUILD],['Relay',data.phoneBuild||'Unknown']],'pc-version-pair');
+  actions(phone,[['Check phone update',async()=>{await checkAppUpdate(true);if(pcLastData)drawPcDashboard({data:pcLastData});}],...(nextRelease?[['Install phone update',()=>applyAppUpdate()]]:[])]);
+  if(u?.enabled){
+    const rollback=card('updates','Rollback & recovery');note(rollback,'Failed post-install validation restores the previous extension and pauses automatic updates. Manual rollback uses an older signed release.');
+    const input=sysEl('input','pc-version-input');input.placeholder='e.g. 2.4.7';input.setAttribute('aria-label','Older extension version');input.inputMode='decimal';rollback.append(input);
+    actions(rollback,[['Review signed rollback',()=>{const v=input.value.trim();if(!/^\d{1,5}(\.\d{1,5}){1,3}$/.test(v)){status.textContent='Enter a valid signed version.';return;}pcAction('extension_rollback_check',v);}]]);
+    rows(rollback,[['Automatic updates',u.automatic?'On':'Paused or off']]);
+  }
+  const connectivity=card('health','Connection');
+  rows(connectivity,[['Windows',ready?'Online':'Offline'],['Chrome helper',browser?'Online':'Offline'],['Last snapshot',s?.at?dateTime(s.at):'None']]);
+  if(controls&&u?.maintenance)actions(connectivity,[['Restart connection',()=>{if(confirm('Reconnect the companion to the relay? The PC and Chrome stay running.'))pcAction('connection_restart');}]]);
+  const integrity=card('health','Extension integrity','Read only');
+  note(integrity,u?.integrity||'No integrity result yet.');
+  if(u?.integrityAt)rows(integrity,[['Checked',dateTime(u.integrityAt)],['Version checked',u.integrityVersion||'Unknown']]);
+  if(u?.enabled&&u.maintenance)actions(integrity,[['Verify signed files',()=>pcAction('extension_integrity')]]);
+  note(integrity,'The check compares every installed extension file against its signed release. It does not repair or delete modified files.');
+  const backup=card('health','Recovery & backup'),d=cu?.diagnostics;
+  if(d){rows(backup,[['Settings mirror',d.settingsMirror?'Present':'Missing'],['Pre-update backup',d.preUpdateBackup?'Present':'Not yet created'],['Schema',d.schema??'Unknown'],['Last cloud backup',d.cloudBackupAt?dateTime(d.cloudBackupAt):'Not checked'],['Cloud status',d.cloudStatus||'Unknown']]);if(d.restart)note(backup,d.restart);}
+  else note(backup,'Connect the companion to see backup diagnostics.');
+  note(backup,'Extension cleanup keeps the newest three managed copies and all backups under seven days old. Older unmarked backups and recovery settings are never removed.');
+  if(d?.history?.length){const events=card('health','Recent activity');for(const e of d.history)sysEvent(events,e.eventName,dateTime(e.at));}
   selectPcSection(pcSection);
+  $('pcBrowserTabs').hidden=pcSection!=='browser'||!browser;
 }
 function pcClear(){
-  clearTimeout(pcTimer);clearTimeout(pcTabsTimer);pcId='';pcTabsId='';pcNextPollAt=0;
+  clearTimeout(pcTimer);clearTimeout(pcTabsTimer);pcId='';pcTabsId='';pcNextPollAt=0;pcLastData=null;pcCheckQueue=[];pcConnection('pcWindowsState',false,'Windows unavailable');pcConnection('pcChromeState',false,'Chrome unavailable');$('pcBrowserTabs').hidden=true;
   $('pcRefresh').disabled=false;pcBrowserBusy(false);$('pcResults').textContent='';$('pcTabsList').textContent='';
   $('pcOnline').dataset.online='false';$('pcOnline').textContent='Not connected';$('pcStatusText').textContent='Refresh to connect.';$('pcTabsStatus').textContent='Load tabs to view ordinary web tabs.';
 }
@@ -3835,7 +3930,7 @@ function pcRequest(action=null,value=null){
   if(view!=='pc'||pcId||!getToken()||!getCode()||ws?.readyState!==1)return;
   pcNextPollAt=Date.now()+5000;pcId=reqId();$('pcRefresh').disabled=true;$('pcStatusText').textContent=action?'Sending Windows action…':'Loading PC status…';
   if(!rawCmd(action?'native_action':'native_status',{request:pcId,...(action?{action,value}:{})})){pcClear();return;}
-  pcTimer=setTimeout(()=>{pcId='';pcNextPollAt=Date.now()+5000;$('pcRefresh').disabled=false;$('pcStatusText').textContent='No response. Checking connection again…';},/^(extension|companion)_/.test(action||'')?340000:15000);
+  pcTimer=setTimeout(()=>{pcId='';pcCheckQueue=[];pcNextPollAt=Date.now()+5000;$('pcRefresh').disabled=false;$('pcStatusText').textContent='No response. Checking connection again…';},/^(extension|companion)_/.test(action||'')?340000:15000);
 }
 function pcAction(action,value=null){if(action==='extension_rollback'&&!confirm('Restore this older signed extension? Automatic extension updates will be paused. Chrome will close and reopen if possible.'))return;if(action==='companion_update'&&!confirm('Update the Windows companion? It will temporarily disconnect. Chrome will stay open.'))return;if(action==='chrome_close'&&!confirm('Close all visible Chrome windows?'))return;if(action==='extension_update'&&!confirm('Install this exact signed update? Chrome will close gracefully and reopen if it was open. Review the permissions above first.'))return;pcRequest(action,value);}
 function pcBrowserBusy(busy){for(const id of ['pcTabRefresh','pcRecent','pcExtensions','pcNavigate'])$(id).disabled=busy;}
