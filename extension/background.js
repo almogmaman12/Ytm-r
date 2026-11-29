@@ -16,7 +16,7 @@
 //   - a bad or unreachable download never replaces the copy that already works.
 
 const SHELL_API = 2;            // payloads that need a newer shell are not installed
-const SHELL_BUILD = '2.4.7';    // Must match manifest.version in every new shell release.
+const SHELL_BUILD = '2.4.8';    // Must match manifest.version in every new shell release.
 const SCRIPT_PREFIX = 'ytmr-';
 const YTM = 'https://music.youtube.com/*';
 const YT = 'https://www.youtube.com/*';          // optional: regular YouTube, off unless enabled in the settings
@@ -170,6 +170,7 @@ function checkForUpdate(opts) {
     .catch((e) => saveStatus({ state: 'rejected', error: String((e && e.message) || e) }).then(summary))
     .finally(async () => {
       running = null;
+      void sendCaps();
       if (rerun) { rerun = false; checkForUpdate({ force: true }); }
     });
   return running;
@@ -234,7 +235,18 @@ getConfig().then(ensureAgent).catch(() => {});
   try {
     await registerFiles(origin, cfg.token, manifest.version, files);
   } catch (e) {
-    await saveStatus({ state: 'rejected', error: `Chrome would not register the update: ${e.message}` });
+    // Registration can remove old scripts before failing. Restore only the prior cached
+    // payload for this exact configuration, verified against its saved fingerprints.
+    let restored=false;
+    if(ota.version&&ota.files&&ota.cfgKey===key){
+      try{
+        for(const f of Object.values(ota.files)){
+          if(typeof f.code!=='string'||!f.code.startsWith(MARKER)||hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(f.code)))!==f.sha256)throw Error('Invalid cached file');
+        }
+        await registerFiles(origin,cfg.token,ota.version,ota.files);restored=true;
+      }catch{}
+    }
+    await saveStatus({ state: restored?'restored':'rejected', latest:manifest.version,error:restored?'Registration failed; previous payload restored.':'Registration failed; previous payload could not be restored.' });
     return summary();
   }
   const applied = await applyToOpenTabs(origin, cfg.token, manifest.version, files);
@@ -387,8 +399,16 @@ async function openSite(site, swap) {
   }
   if (swap) for (const t of others) chrome.tabs.remove(t.id).catch(() => {});
 }
-function sendCaps() {
-  if (agentWs && agentWs.readyState === 1) { try { agentWs.send(JSON.stringify({ type: 'caps', yt: ytOn })); } catch {} }
+async function sendCaps() {
+  const ws=agentWs,scope=agentScope;
+  if(!ws||!agentAuthed||ws.readyState!==1)return;
+  try{
+    const cfg=await getConfig(),origin=relayOrigin(cfg.relayUrl,cfg.allowHttp);
+    const {ota={}}=await chrome.storage.local.get('ota');
+    if(ws!==agentWs||scope!==origin+'|'+cfg.token||!agentAuthed||ws.readyState!==1)return;
+    const valid=ota.cfgKey===cfgKey(origin,cfg.token);
+    ws.send(JSON.stringify({type:'caps',yt:ytOn,shellBuild:SHELL_BUILD,shellApi:SHELL_API,otaVersion:valid?ota.version:null,otaState:valid?ota.state:'not-configured',reloadNeeded:valid&&ota.reloadNeeded===true,userScriptsReady:userScriptsReady()}));
+  }catch{}
 }
 
 // Browser tab management is explicitly opted in for the configured trusted HTTPS relay.

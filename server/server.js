@@ -570,7 +570,7 @@ wss.on('connection', async (ws, info) => {
       log(rid, 'Windows companion connected');
     } else if (role === 'agent') {
       if (room.agent && room.agent !== ws) { const p=room.tabsPending;room.tabsPending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'chrome_tabs',request:p.request,error:'Chrome helper reconnected.'});}room.agent.close(4000, 'replaced'); }
-      room.agent = ws;
+      room.agent = ws; room.browserUpdate=null;
       system.transition(token,'helper',true);ops.conn(token,'helper',true);
       ws.who = who;
       log(rid, `PC helper connected: ${who}`);
@@ -651,7 +651,7 @@ wss.on('connection', async (ws, info) => {
         const pending=room.nativePending;
         if(!pending||msg.id!==pending.id)return;
         room.nativePending=null;clearTimeout(pending.timer);
-        if(pending.phone.readyState===1&&pending.phone.joined&&!pending.phone.dev)send(pending.phone,{type:'native_status',request:pending.request,data:{online:true,state:room.nativeState},actionMessage:pending.update?text(msg.message,240):msg.ok===true?text(msg.message,160):'Windows could not complete the requested action.',actionOk:msg.ok===true});
+        if(pending.phone.readyState===1&&pending.phone.joined&&!pending.phone.dev)send(pending.phone,{type:'native_status',request:pending.request,data:{online:true,state:room.nativeState,browserOnline:!!room.agent,browserUpdate:room.agent?room.browserUpdate||null:null,payload:room.pc?text(room.version,20):null,phoneBuild:APP_VERSION},actionMessage:pending.update?text(msg.message,240):msg.ok===true?text(msg.message,160):'Windows could not complete the requested action.',actionOk:msg.ok===true});
         return;
       }
       if(msg.type!=='native_snapshot')return;
@@ -703,7 +703,10 @@ wss.on('connection', async (ws, info) => {
         sendCalendar(room,token);
         return;
       }
-      if (msg.type === 'caps') { const yt = !!msg.yt; if (yt !== room.agentYt) { room.agentYt = yt; tellPhones(room); } }
+      if (msg.type === 'caps' && room.agent===ws && !overLimit(12)) {
+        const yt=!!msg.yt;if(yt!==room.agentYt){room.agentYt=yt;tellPhones(room);}
+        if(calendarSecure())room.browserUpdate={shellBuild:typeof msg.shellBuild==='string'&&/^\d{1,5}(\.\d{1,5}){1,3}$/.test(msg.shellBuild)?msg.shellBuild:null,shellApi:Number.isSafeInteger(msg.shellApi)&&msg.shellApi>=1&&msg.shellApi<=100?msg.shellApi:null,otaVersion:typeof msg.otaVersion==='string'&&/^[a-f0-9]{6,64}$/.test(msg.otaVersion)?msg.otaVersion:null,otaState:['ok','offline','rejected','restored','needs-shell','not-configured','userscripts-disabled','bad-relay','fetch-failed'].includes(msg.otaState)?msg.otaState:'unknown',reloadNeeded:msg.reloadNeeded===true,userScriptsReady:msg.userScriptsReady===true};
+      }
       return;
     }
 
@@ -767,7 +770,7 @@ wss.on('connection', async (ws, info) => {
         if(Date.now()-lastSystemRead<2000)return send(ws,{type:'native_status',request,error:'Please wait before refreshing.'});
         lastSystemRead=Date.now();
         const state=room.native&&room.nativeState&&Date.now()-room.nativeState.at<150000?room.nativeState:null;
-        return send(ws,{type:'native_status',request,data:{online:!!room.native,state,browserOnline:!!room.agent,payload:room.pc?text(room.version,20):null,phoneBuild:APP_VERSION}});
+        return send(ws,{type:'native_status',request,data:{online:!!room.native,state,browserOnline:!!room.agent,browserUpdate:room.agent?room.browserUpdate||null:null,payload:room.pc?text(room.version,20):null,phoneBuild:APP_VERSION}});
       }
       if(['ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push'].includes(msg.cmd)){
         if(viaDevice||!accessCode())return;
@@ -1085,7 +1088,7 @@ wss.on('connection', async (ws, info) => {
     if (role === 'native') {
       if (room.native === ws) { room.native=null; room.nativeState=null; const p=room.nativePending;room.nativePending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'native_status',request:p.request,error:'Windows companion disconnected. Refresh before retrying.'});} }
     } else if (role === 'agent') {
-      if (room.agent === ws) { const p=room.tabsPending;room.tabsPending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'chrome_tabs',request:p.request,error:'Chrome helper disconnected.'});}room.calendar=calendarCache.get(token);room.agent=null;room.agentYt=false;room.lastAgent=Date.now();if(!shuttingDown){system.transition(token,'helper',false);ops.conn(token,'helper',false);}tellPhones(room);sendCalendar(room,token); }
+      if (room.agent === ws) { const p=room.tabsPending;room.tabsPending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'chrome_tabs',request:p.request,error:'Chrome helper disconnected.'});}room.calendar=calendarCache.get(token);room.agent=null;room.browserUpdate=null;room.agentYt=false;room.lastAgent=Date.now();if(!shuttingDown){system.transition(token,'helper',false);ops.conn(token,'helper',false);}tellPhones(room);sendCalendar(room,token); }
     } else if (role === 'pc') {
       if (room.pc === ws) {
         room.pc = null;

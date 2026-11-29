@@ -53,3 +53,6 @@ For remote tabs on a custom relay, save its HTTPS address and room token first, 
 ## Advanced browser tools (2.4.7+)
 
 Enable remote tabs, then opt into Advanced browser tools locally in extension settings. Chrome requests optional sessions and management permissions. The owner phone can mute/unmute ordinary tabs, open an HTTP(S) URL in a regular window, list and restore recently closed individual non-private web tabs, and view installed extension names, versions and enabled status. No remote extension enable/disable/install/uninstall, private tabs, browser-internal URLs or URL credentials are supported. The opt-in is bound to the saved HTTPS relay and room; changing either revokes it. Recent session information depends on what Chrome exposes; no browser history database is uploaded.
+
+### Update center (2.4.8)
+The authenticated helper reports only shell version/API, current cached payload version and bounded update state. If Chrome rejects registration of a newly verified OTA payload, the shell attempts to restore the previously cached payload for the same configuration after rechecking its file fingerprints. This is registration recovery, not a general runtime health guarantee.

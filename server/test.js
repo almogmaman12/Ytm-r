@@ -600,7 +600,7 @@ let port;
     isolated.close();
     native.w.close();await wait(2200);
     ask(phoneOk.w,'native2');await wait(100);
-    assert.deepStrictEqual(find(phoneOk.w,'native2').data,{online:false,state:null},'snapshot removed on disconnect');
+    assert.equal(find(phoneOk.w,'native2').data.online,false);assert.equal(find(phoneOk.w,'native2').data.state,null,'snapshot removed on disconnect');
   }
 
   // Verify the relay cache after tab closure, agent disconnect, new phone and disk reload.
