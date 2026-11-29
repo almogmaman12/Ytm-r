@@ -153,6 +153,17 @@ let port;
   const trav = await fetch(`http://localhost:${port}/..%2f..%2fserver.js`);
   assert.notStrictEqual(trav.status, 200, 'path traversal blocked');
   assert.strictEqual((await fetch(`http://localhost:${port}/`)).status, 200, 'index served');
+  const noteResponse=await fetch(`http://localhost:${port}/release-notes.json`);
+  assert.equal(noteResponse.status,200);
+  assert.equal(noteResponse.headers.get('cache-control'),'no-store');
+  const notes=await noteResponse.json();
+  const phoneRelease=await (await fetch(`http://localhost:${port}/app-version.json`)).json();
+  assert.equal(notes.phone.version,phoneRelease.version,'phone notes tied to served build');
+  assert.deepStrictEqual(notes.phone.changes.map(x=>x[1]),phoneRelease.notes);
+  assert(notes.companion['0.1.0.15'].changes.some(x=>x[1].includes('signed release')));
+  assert(notes.extension['2.4.8'].changes.some(x=>x[1].includes('OTA')));
+  assert(!notes.companion['99.99.99.99'],'unknown versions are not synthesized');
+
 
   // ---- Robustness ----
   const http = require('http');
