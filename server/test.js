@@ -594,7 +594,13 @@ let port;
       w.msgs=[];w.on('message',raw=>{const m=JSON.parse(raw);w.msgs.push(m);if(m.type==='challenge')w.send(JSON.stringify({type:'auth',proof:crypto2.createHmac('sha256','open-sesame-123').update(`${otherToken}|phone|${m.nonce}`).digest('hex')}));if(m.type==='authed')resolve(w);});w.on('error',reject);
     });
     ask(isolated,'other');action(isolated,'cross','chrome_close',null);await wait(100);
-    assert.deepStrictEqual(find(isolated,'other').data,{online:false,state:null});
+    const isolatedData=find(isolated,'other').data;
+    // Unified update center includes public relay build metadata even when this room is offline.
+    // Explicitly assert that no other room's live PC, browser or payload information leaks.
+    assert.deepStrictEqual(isolatedData,{online:false,state:null,browserOnline:false,browserUpdate:null,payload:null,phoneBuild:isolatedData.phoneBuild,ota:isolatedData.ota});
+    assert.match(isolatedData.phoneBuild,/^[a-f0-9]{16}$/);
+    assert.match(isolatedData.ota.version,/^[a-f0-9]{6,64}$/);
+    assert(Number.isInteger(isolatedData.ota.requiresShell)&&isolatedData.ota.requiresShell>=1);
     assert(find(isolated,'cross').error,'other room cannot control Windows');
     assert.strictEqual(native.w.msgs.filter(m=>m.type==='native_action').length,5);
     isolated.close();
