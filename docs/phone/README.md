@@ -74,3 +74,6 @@ The owner PC page has Overview (Windows audio, media and at-a-glance status), Br
 ### Browser tools and connection recovery
 
 Extension shell 2.4.7 adds tab mute/unmute, opening a normal web address, recently closed regular tabs, and a read-only extension inventory under PC > Browser. Enable Advanced browser tools in the local Chrome extension options and approve optional permissions first. The companion reconnects with short retries, bounded exponential backoff and a long authentication cooldown. The visible PC page checks offline status every five seconds, returning to minute updates when connected. No actions are automatically repeated.
+
+## Adaptive PC control center
+Home shows only available audio/media controls and system metrics; Browser is independent of the native companion and stays usable while its authenticated helper is online. Updates combines all four version channels, compatibility, check-all and signed approval. Health includes connection restart, read-only integrity check, backup summaries and recent activity. Unsupported features and unavailable versions are shown as unavailable or unknown, never invented. No additional Neon table is required.

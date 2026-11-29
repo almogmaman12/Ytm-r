@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.14",
-  "reason": "Adaptive native reconnection, heartbeat watchdog and faster phone offline recovery"
+  "version": "0.1.0.15",
+  "reason": "Unified update center, automatic recovery, signed file integrity, managed backup cleanup, connection restart and adaptive PC dashboard"
 }

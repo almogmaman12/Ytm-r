@@ -610,9 +610,9 @@ let port;
     phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'chrome_tabs',value:{request:'tabs1',action:'list'}}));await wait(100);
     const tabReq=agent.w.msgs.find(m=>m.type==='chrome_tabs_request');
     agent.w.send(JSON.stringify({type:'caps',yt:true,shellBuild:'2.4.8',shellApi:2,otaVersion:'abcdef123456',otaState:'ok',userScriptsReady:true,private:'secret'}));await wait(100);
-    phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'native_status',value:{request:'compat_status'}}));await wait(100);
+    await wait(2100);phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'native_status',value:{request:'compat_status'}}));await wait(100);
     const compat=phoneOk.w.msgs.find(m=>m.type==='native_status'&&m.request==='compat_status');
-    if(compat?.data){assert.equal(compat.data.browserUpdate.shellApi,2);assert(!('private' in compat.data.browserUpdate));}
+    assert(compat?.data?.browserUpdate,'live shell metadata reaches owner');assert.equal(compat.data.browserUpdate.shellApi,2);assert(!('private' in compat.data.browserUpdate));assert(Number.isInteger(compat.data.ota.requiresShell));
     assert(tabReq&&tabReq.action==='list'&&/^[0-9a-f]{32}$/.test(tabReq.id));
     agent.w.send(JSON.stringify({type:'chrome_tabs_result',id:'0'.repeat(32),ok:true,tabs:[]}));await wait(100);
     assert(!phoneOk.w.msgs.some(m=>m.type==='chrome_tabs'&&m.request==='tabs1'),'wrong tab response id rejected');

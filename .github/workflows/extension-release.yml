@@ -73,6 +73,16 @@ jobs:
             git show "$SOURCE:extension/background.js" | node --check
             git show "$SOURCE:extension/options.js" | node --check
             node server/browser-tools.test.js
+          elif [ "$SOURCE" = "f8d6828eb971cef5a18bf4edd369be7d89b493f4" ] && [ "$VERSION" = "2.4.8" ]; then
+            git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/windows-companion
+            git diff --name-only ee08ad6839c570237b238e89d50defc6e387610c "$SOURCE" -- extension/ | LC_ALL=C sort > actual-extension-files
+            printf '%s\n' extension/README.md extension/background.js extension/manifest.json | LC_ALL=C sort > expected-extension-files
+            diff -u expected-extension-files actual-extension-files
+            git show "ee08ad6839c570237b238e89d50defc6e387610c:extension/manifest.json" > baseline-manifest.json
+            git show "$SOURCE:extension/manifest.json" > candidate-manifest.json
+            node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const a=JSON.parse(fs.readFileSync("baseline-manifest.json")),b=JSON.parse(fs.readFileSync("candidate-manifest.json"));a.version=b.version;assert.deepEqual(a,b)'
+            git show "$SOURCE:extension/background.js" | node --check
+            node server/browser-tools.test.js
           else
             git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/ota-remote-loader
           fi
