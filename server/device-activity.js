@@ -2,7 +2,7 @@
 const crypto=require('node:crypto');
 const {roomKey}=require('./calendar-neon');
 const TTL=30*86400000, LIMIT=200;
-const TYPES=new Set(['paired','connected','disconnected','renamed','paused','resumed','calendar_allowed','calendar_denied','removed','signed_out','playback','queue','volume','playlist']);
+const TYPES=new Set(['paired','connected','disconnected','renamed','paused','resumed','calendar_allowed','calendar_denied','profile_changed','removed','signed_out','playback','queue','volume','playlist']);
 function createActivity(query,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('Device activity could not be saved; will retry.')}={}){
   let pending=[],memory=[],flight=null,lastPrune=0,failed=false;
   async function init(){

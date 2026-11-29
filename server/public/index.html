@@ -3633,7 +3633,7 @@ function relayHealthReceive(m){
   $('relayHealthStatus').textContent='Checked '+dateTime(m.checkedAt)+'. A live database check does not guarantee notification delivery.';
 }
 $('relayHealthRefresh').onclick=relayHealthRequest;
-const activityLabels={paired:['+','Paired'],connected:['↗','Connected'],disconnected:['↙','Disconnected'],renamed:['✎','Renamed'],paused:['Ⅱ','Access paused'],resumed:['▶','Access resumed'],calendar_allowed:['✓','Calendar allowed'],calendar_denied:['×','Calendar disabled'],removed:['×','Removed'],signed_out:['↩','Signed out'],playback:['♪','Playback request'],queue:['≡','Queue change requested'],volume:['◉','Volume change requested'],playlist:['+','Playlist change requested']};
+const activityLabels={paired:['+','Paired'],connected:['↗','Connected'],disconnected:['↙','Disconnected'],renamed:['✎','Renamed'],paused:['Ⅱ','Access paused'],resumed:['▶','Access resumed'],calendar_allowed:['✓','Calendar allowed'],calendar_denied:['×','Calendar disabled'],profile_changed:['✓','Permission profile changed'],removed:['×','Removed'],signed_out:['↩','Signed out'],playback:['♪','Playback request'],queue:['≡','Queue change requested'],volume:['◉','Volume change requested'],playlist:['+','Playlist change requested']};
 const musicActivity=new Set(['playback','queue','volume','playlist']);
 function activityOpen(id='',name=''){
   if(!getToken())return;

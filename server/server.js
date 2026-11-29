@@ -873,7 +873,7 @@ wss.on('connection', async (ws, info) => {
           try{
             if(cloudDevices)await cloudDevices.setProfile(id,profile);
             if(devices.get(id)!==d)return;
-            d.profile=profile;saveDevices();
+            d.profile=profile;saveDevices();activity.record(token,d,'profile_changed');
             for(const p of room.phones)if(p.dev===d)send(p,{type:'device_profile',profile});
             notifyDeviceOwners(room,token);
           }catch{send(ws,{type:'status',message:'Could not save permission profile. Try again.'});}

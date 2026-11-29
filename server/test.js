@@ -741,7 +741,7 @@ let port;
   {
     const PT = 'pairpairpairpairpairpair_1';
     const pcP = await open('pc', PT);
-    const owner = await open('phone', PT);
+    let owner = await open('phone', PT);
     await wait(100);
     owner.send(JSON.stringify({ type: 'cmd', cmd: 'pair_start' }));
     await wait(150);
@@ -783,6 +783,23 @@ let port;
     assert(!dev.msgs.some(m=>m.type==='native_status'),'guest cannot request native actions or state');
     dev.send(JSON.stringify({type:'cmd',cmd:'chrome_tabs',value:{request:'guest_tabs',action:'list'}}));await wait(100);
     assert(!dev.msgs.some(m=>m.type==='chrome_tabs'),'guest cannot request browser tabs');
+    // Reauthenticate the owner with strong codes before granting restricted profiles.
+    owner.close();await wait(100);
+    process.env.ACCESS_CODE='profile-owner-code';process.env.PC_CODE='profile-pc-code';
+    owner=await new Promise((resolve,reject)=>{
+      const w=new WebSocket('ws://localhost:'+port+'/ws?role=phone&token='+PT);
+      w.msgs=[];w.on('message',raw=>{const m=JSON.parse(raw);w.msgs.push(m);if(m.type==='challenge')w.send(JSON.stringify({type:'auth',proof:require('crypto').createHmac('sha256','profile-owner-code').update(PT+'|phone|'+m.nonce).digest('hex')}));if(m.type==='authed')resolve(w);});w.on('error',reject);
+    });
+    const profileId=key.split('.')[0];
+    const change=async profile=>{owner.send(JSON.stringify({type:'cmd',cmd:'device_profile',value:profileId+':'+profile}));await wait(500);assert.equal(dev.msgs.filter(m=>m.type==='device_profile').at(-1)?.profile,profile);};
+    await change('viewer');
+    const before=pcP.msgs.filter(m=>m.cmd==='next').length;
+    dev.send(JSON.stringify({type:'cmd',cmd:'next'}));dev.send(JSON.stringify({type:'cmd',cmd:'device_profile',value:profileId+':full'}));await wait(150);
+    assert.equal(pcP.msgs.filter(m=>m.cmd==='next').length,before,'viewer cannot mutate playback or grant own privileges');
+    await change('dj');dev.send(JSON.stringify({type:'cmd',cmd:'next'}));dev.send(JSON.stringify({type:'cmd',cmd:'save_playlist',value:'blocked'}));await wait(150);
+    assert.equal(pcP.msgs.filter(m=>m.cmd==='next').length,before+1,'DJ can control playback');
+    assert(!pcP.msgs.some(m=>m.cmd==='save_playlist'),'DJ cannot save playlists');
+    await change('full');delete process.env.ACCESS_CODE;delete process.env.PC_CODE;
     // Wrong key
     const wrongKey = await new Promise((resolve) => {
       const w = new WebSocket(`ws://localhost:${port}/ws?role=phone&device=${key.slice(0, 17)}${'A'.repeat(32)}`);
