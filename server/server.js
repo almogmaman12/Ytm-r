@@ -20,7 +20,8 @@ const {createCompanionBackup}=require('./companion-backup');
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
 const APP_VERSION=crypto.createHash('sha256').update(fs.readFileSync(path.join(PUBLIC_DIR,'index.html'))).update(fs.readFileSync(path.join(PUBLIC_DIR,'sw.js'))).digest('hex').slice(0,16);
-const APP_RELEASE={version:APP_VERSION,notes:['Redesigned PC dashboard, unified updates, compatibility checks, integrity verification and connection recovery.']};
+const RELEASE_NOTES=require('./release-notes.json');
+const APP_RELEASE={version:APP_VERSION,notes:RELEASE_NOTES.phone.changes.map(([,summary])=>summary)};
 const MIN_TOKEN_LEN = 20;
 const ALLOWED_CMDS = new Set([
   'play', 'pause', 'toggle', 'next', 'previous', 'volume', 'seek', 'get_state',
@@ -424,6 +425,7 @@ function handleHttp(req, res) {
 
   const pathname = String(req.url || '/').split('?')[0];
   if (pathname === '/healthz') return plain(res, 200, 'ok');
+  if(pathname==='/release-notes.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify({companion:RELEASE_NOTES.companion,extension:RELEASE_NOTES.extension,phone:{version:APP_VERSION,...RELEASE_NOTES.phone}}));}
   if(pathname==='/app-version.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify(APP_RELEASE));}
   if (pathname === '/ota/manifest.json') return serveOtaManifest(req, res);
 

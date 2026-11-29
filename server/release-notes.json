@@ -1,0 +1,213 @@
+{
+  "companion": {
+    "0.1.0.9": {
+      "title": "Configurable relay and remote updates",
+      "changes": [
+        [
+          "Security",
+          "Use the locally configured HTTPS relay instead of a hardcoded address."
+        ],
+        [
+          "Improvement",
+          "Review and approve signed Chrome extension and companion updates from the phone."
+        ]
+      ]
+    },
+    "0.1.0.10": {
+      "title": "Settings recovery",
+      "changes": [
+        [
+          "New",
+          "Maintain a local settings mirror and a separate pre-update backup."
+        ],
+        [
+          "New",
+          "Recover damaged settings and migrate the settings schema without resetting permissions."
+        ],
+        [
+          "Testing",
+          "Test settings and credential persistence across an in-place MSIX upgrade."
+        ]
+      ]
+    },
+    "0.1.0.11": {
+      "title": "Automatic restart after updates",
+      "changes": [
+        [
+          "Fix",
+          "An independent Windows restart task relaunches the companion after installation."
+        ],
+        [
+          "Testing",
+          "Verify automatic relaunch in the signed MSIX upgrade test."
+        ]
+      ]
+    },
+    "0.1.0.12": {
+      "title": "Encrypted backup and rollback",
+      "changes": [
+        [
+          "New",
+          "Optional encrypted Neon backup and restore of local preferences."
+        ],
+        [
+          "New",
+          "Review and restore older signed extension releases."
+        ],
+        [
+          "New",
+          "Local diagnostic history and phone Health summaries."
+        ]
+      ]
+    },
+    "0.1.0.13": {
+      "title": "Silent restart",
+      "changes": [
+        [
+          "Fix",
+          "Replace the PowerShell restart launcher with a windowless native helper."
+        ],
+        [
+          "Testing",
+          "Check that the helper has a Windows GUI subsystem and relaunches the upgraded package."
+        ]
+      ]
+    },
+    "0.1.0.14": {
+      "title": "Faster connection recovery",
+      "changes": [
+        [
+          "Improvement",
+          "Retry a failed connection after three seconds, then back off to two minutes."
+        ],
+        [
+          "Fix",
+          "Detect stalled relay connections with a heartbeat watchdog."
+        ],
+        [
+          "Security",
+          "Wait longer after explicit authentication rejection."
+        ]
+      ]
+    },
+    "0.1.0.15": {
+      "title": "Update protection and maintenance",
+      "changes": [
+        [
+          "New",
+          "Compare installed extension files against their exact signed release."
+        ],
+        [
+          "Fix",
+          "Verify the new file tree after installation and restore the previous copy if validation fails."
+        ],
+        [
+          "Safety",
+          "Pause automatic extension updates after a recovered installation failure."
+        ],
+        [
+          "New",
+          "Clean up managed extension backups while retaining the newest three and all copies less than seven days old."
+        ],
+        [
+          "New",
+          "Restart the relay connection from the owner phone without closing Chrome or the companion."
+        ],
+        [
+          "Improvement",
+          "Expose integrity and maintenance status in the unified update center."
+        ]
+      ],
+      "important": "Automatic recovery covers installation-time file validation, not every runtime failure. No new Chrome permissions or Neon changes are required."
+    }
+  },
+  "extension": {
+    "2.4.5": {
+      "title": "Remote tab controls",
+      "changes": [
+        [
+          "New",
+          "Optional Chrome tab access for remote tab management."
+        ]
+      ]
+    },
+    "2.4.6": {
+      "title": "Trusted relay controls",
+      "changes": [
+        [
+          "Security",
+          "Bind remote tab access to the configured trusted HTTPS relay and authenticated room."
+        ],
+        [
+          "Fix",
+          "Request Chrome tab access from a local user gesture."
+        ]
+      ]
+    },
+    "2.4.7": {
+      "title": "Advanced browser tools",
+      "changes": [
+        [
+          "New",
+          "Mute and unmute ordinary tabs from the phone."
+        ],
+        [
+          "New",
+          "Open normal web URLs and restore recently closed regular tabs."
+        ],
+        [
+          "New",
+          "Read-only extension inventory with versions and enabled status."
+        ],
+        [
+          "Permissions",
+          "Optional sessions and management permissions require local approval."
+        ]
+      ],
+      "important": "Private tabs are excluded. Remote extension install, disable and uninstall are not supported."
+    },
+    "2.4.8": {
+      "title": "OTA recovery and compatibility",
+      "changes": [
+        [
+          "Fix",
+          "Restore the prior verified cached OTA payload if Chrome rejects new script registration, when possible."
+        ],
+        [
+          "New",
+          "Report the live shell version, shell API, cached OTA version and update state to the relay."
+        ],
+        [
+          "Improvement",
+          "Report whether userScripts access is enabled or a tab reload is needed."
+        ],
+        [
+          "Permissions",
+          "No manifest permission changes from 2.4.7."
+        ]
+      ],
+      "important": "OTA recovery is for script registration failures, not a guarantee against all runtime issues."
+    }
+  },
+  "phone": {
+    "title": "PC update release details",
+    "changes": [
+      [
+        "New",
+        "Show version-specific release notes for companion and extension updates."
+      ],
+      [
+        "New",
+        "Show cumulative documented changes when updating across multiple versions."
+      ],
+      [
+        "Improvement",
+        "Show release details before installation approval, including important caveats."
+      ],
+      [
+        "New",
+        "Redesigned adaptive PC dashboard with unified update and Health views."
+      ]
+    ]
+  }
+}

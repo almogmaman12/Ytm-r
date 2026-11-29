@@ -938,6 +938,11 @@
   .pc-media-buttons button:nth-child(2){background:var(--accent);color:var(--bg);}
   .pc-version-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0;}
   .pc-version-pair .pc-metric-tile strong{font-size:15px;}
+  .pc-release-notes{margin:12px 0;padding:11px 12px;background:var(--phone-soft);border:1px solid var(--line);border-radius:14px;font-size:12px;}
+  .pc-release-notes summary{cursor:pointer;font-weight:750;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:25px;}
+  .pc-release-notes summary::-webkit-details-marker{display:none;}.pc-release-notes summary::after{content:'+';color:var(--accent);font-size:19px;}.pc-release-notes[open] summary::after{content:'−';}
+  .pc-release-version{font-size:13px;font-weight:750;margin:12px 0 7px;}.pc-release-change{display:flex;align-items:baseline;gap:8px;margin:8px 0;line-height:1.5;}
+  .pc-release-type{font-size:10px;font-weight:750;color:var(--accent);flex:none;min-width:61px;}.pc-release-warning{font-size:11px;line-height:1.5;color:var(--muted);padding-top:8px;border-top:1px solid var(--line);}
   .pc-card pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;max-height:260px;overflow:auto;}
   .pc-ready{color:#58b98a;}.pc-warning{color:var(--accent);}
   #pcBrowserTabs{margin-top:12px;}#pcBrowserTabs .ops-actions input{flex:2;min-width:0;}#pcBrowserTabs .ops-actions button{min-width:0;}
@@ -3821,6 +3826,48 @@ function selectPcSection(section){
 }
 document.querySelectorAll('[data-pc-section]').forEach(b=>b.onclick=()=>selectPcSection(b.dataset.pcSection));
 let pcLastData=null,pcCheckQueue=[];
+let pcReleaseCatalog=null,pcReleaseCatalogPending=null;
+const pcExpandedNotes=new Map();
+function loadPcReleaseNotes(){
+  if(pcReleaseCatalog)return Promise.resolve(pcReleaseCatalog);
+  if(pcReleaseCatalogPending)return pcReleaseCatalogPending;
+  pcReleaseCatalogPending=fetch('/release-notes.json',{cache:'no-store',signal:AbortSignal.timeout(10000)})
+    .then(r=>{if(!r.ok)throw Error('Unavailable');return r.json();})
+    .then(data=>{pcReleaseCatalog=data;return data;}).finally(()=>{pcReleaseCatalogPending=null;});
+  return pcReleaseCatalogPending;
+}
+function pcRenderReleaseNotes(card,channel,current,target){
+  const details=sysEl('details','pc-release-notes'),body=sysEl('div'),heading=sysEl('summary','','What’s new');
+  const key=channel+'|'+(current||'')+'|'+(target||'');
+  const newer=channel==='phone'?!!target&&target!==current:channel==='ota'?!!target&&target!==current:pcVersionCompare(target,current)>0;
+  details.open=pcExpandedNotes.has(key)?pcExpandedNotes.get(key):newer;
+  details.ontoggle=()=>pcExpandedNotes.set(key,details.open);
+  details.append(heading,body);card.append(details);
+  function message(t){body.append(sysEl('p','relay-health-caption',t));}
+  if(!target){message('Check for an update to see its release details.');return;}
+  body.textContent='Loading release notes…';
+  loadPcReleaseNotes().then(catalog=>{
+    body.textContent='';
+    let versions=[];
+    if(channel==='phone'){if(catalog.phone?.version===target)versions=[[target,catalog.phone]];}
+    else if(channel==='ota'){if(catalog.ota?.[target])versions=[[target,catalog.ota[target]]];}
+    else{
+      const known=catalog[channel]||{};
+      if(newer&&current)versions=Object.entries(known).filter(([v])=>pcVersionCompare(v,current)>0&&pcVersionCompare(v,target)<=0).sort(([a],[b])=>pcVersionCompare(b,a));
+      else if(known[target])versions=[[target,known[target]]];
+      if(newer&&!known[target])message('Release notes for the exact target version are not available yet. Earlier documented changes may appear below.');
+    }
+    if(!versions.length){message('No version-specific release notes have been published for this build.');return;}
+    for(const [version,entry] of versions){
+      body.append(sysEl('div','pc-release-version',version+' · '+entry.title));
+      for(const [kind,description] of entry.changes||[]){const r=sysEl('div','pc-release-change');r.append(sysEl('span','pc-release-type',kind),sysEl('span','',description));body.append(r);}
+      if(entry.important)body.append(sysEl('p','pc-release-warning',entry.important));
+    }
+    if(versions.length>1)message('Documented changes across skipped versions. Earlier undocumented changes may not be listed.');
+    if(channel==='companion'||channel==='extension')message('Release notes are informational; signed package verification and approval are separate.');
+  }).catch(()=>{body.textContent='';message('Release notes unavailable. Refresh to retry.');});
+}
+
 function pcConnection(id,ready,label){const e=$(id);e.dataset.ready=String(ready);e.querySelector('span').textContent=label;}
 function pcVersionCompare(a,b){if(!a||!b)return null;const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<4;i++){const q=(x[i]||0)-(y[i]||0);if(q)return Math.sign(q);}return 0;}
 function drawPcDashboard(m){
@@ -3885,10 +3932,12 @@ function drawPcDashboard(m){
   const native=card('updates','Windows companion','Signed MSIX');
   tiles(native,[['Installed',cu?.current||s?.version||'Unknown'],['Latest',cu?.latest||'Not checked']],'pc-version-pair');
   if(cu?.status)note(native,cu.status);
+  pcRenderReleaseNotes(native,'companion',cu?.current||s?.version,cu?.latest||cu?.current||s?.version);
   if(cu?.enabled){const buttons=[['Check update',()=>pcAction('companion_check')]];if(pcVersionCompare(cu.latest,cu.current)>0)buttons.push(['Review & install',()=>pcAction('companion_update',cu.latest)]);actions(native,buttons);}else note(native,'Connect the companion and enable owner-phone updates locally.');
   const shell=card('updates','Extension shell','Signed archive');
   tiles(shell,[['Installed',u?.current||'Unknown'],['Latest',u?.latest||'Not checked']],'pc-version-pair');
   if(u?.status)note(shell,u.status);
+  pcRenderReleaseNotes(shell,'extension',u?.current,u?.review?.version||u?.latest||u?.current);
   if(u?.enabled){
     actions(shell,[['Check / review',()=>pcAction('extension_check')]]);
     if(u.review){const r=u.review;rows(shell,[['Review',r.installed+' → '+r.version]]);const details=sysEl('pre','',r.details||'No permission changes.');shell.append(details);actions(shell,[[r.rollback?'Approve rollback':'Approve update',()=>pcAction(r.rollback?'extension_rollback':'extension_update',r.hash)]]);}
@@ -3896,8 +3945,10 @@ function drawPcDashboard(m){
   const payload=card('updates','OTA payload','Automatic');
   tiles(payload,[['Cached',bu?.otaVersion||'Not reported'],['Relay',ota?.version||'Unknown']],'pc-version-pair');
   rows(payload,[['Status',bu?.otaState||'Unknown'],['Running music payload',data.payload||'No live music tab']]);note(payload,'The shell checks and verifies OTA files automatically; a failed registration attempts to restore the previous verified cache.');
+  pcRenderReleaseNotes(payload,'ota',bu?.otaVersion,ota?.version);
   const phone=card('updates','Phone app','Web build');
   tiles(phone,[['Installed',APP_BUILD],['Relay',data.phoneBuild||'Unknown']],'pc-version-pair');
+  pcRenderReleaseNotes(phone,'phone',APP_BUILD,data.phoneBuild);
   actions(phone,[['Check phone update',async()=>{await checkAppUpdate(true);if(pcLastData)drawPcDashboard({data:pcLastData});}],...(nextRelease?[['Install phone update',()=>applyAppUpdate()]]:[])]);
   if(u?.enabled){
     const rollback=card('updates','Rollback & recovery');note(rollback,'Failed post-install validation restores the previous extension and pauses automatic updates. Manual rollback uses an older signed release.');
