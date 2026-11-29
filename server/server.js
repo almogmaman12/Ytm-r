@@ -666,7 +666,7 @@ wss.on('connection', async (ws, info) => {
       const u=msg.extensionUpdate, version=v=>typeof v==='string'&&/^\d{1,5}(\.\d{1,5}){1,3}$/.test(v)?v:null;
       const r=u?.review;
       const extensionUpdate=u&&typeof u==='object'?{enabled:controls&&u.enabled===true,current:version(u.current),latest:version(u.latest),status:text(u.status,240),
-        automatic:u.automatic===true,review:controls&&u.enabled===true&&r&&version(r.installed)&&version(r.version)&&typeof r.hash==='string'&&/^[0-9a-f]{64}$/.test(r.hash)&&typeof r.details==='string'&&r.details.length<=3000?{installed:r.installed,version:r.version,hash:r.hash,details:r.details,rollback:r.rollback===true}:null}:null;
+        automatic:u.automatic===true,maintenance:u.maintenance===true,integrity:text(u.integrity,180),integrityAt:integer(u.integrityAt,0,Date.now()+60000),integrityVersion:version(u.integrityVersion),review:controls&&u.enabled===true&&r&&version(r.installed)&&version(r.version)&&typeof r.hash==='string'&&/^[0-9a-f]{64}$/.test(r.hash)&&typeof r.details==='string'&&r.details.length<=3000?{installed:r.installed,version:r.version,hash:r.hash,details:r.details,rollback:r.rollback===true}:null}:null;
       const cu=msg.companionUpdate, msixVersion=v=>typeof v==='string'&&/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){3}$/.test(v)&&v.split('.').every(n=>Number(n)<=65535)?v:null;
       const companionUpdate=cu&&typeof cu==='object'?{supported:cu.supported===true,enabled:controls&&cu.supported===true&&cu.enabled===true,current:msixVersion(cu.current),latest:msixVersion(cu.latest),status:text(cu.status,240),diagnostics:cu.diagnostics&&typeof cu.diagnostics==="object"?{settingsMirror:cu.diagnostics.settingsMirror===true,preUpdateBackup:cu.diagnostics.preUpdateBackup===true,schema:integer(cu.diagnostics.schema,0,100),recovered:cu.diagnostics.recovered===true,cloudBackupAt:integer(cu.diagnostics.cloudBackupAt,0,Date.now()),cloudStatus:text(cu.diagnostics.cloudStatus,120),restart:text(cu.diagnostics.restart,200),history:Array.isArray(cu.diagnostics.history)?cu.diagnostics.history.slice(0,6).filter(x=>x&&integer(x.at,0,Date.now()+60000)!==null&&typeof x.eventName==="string").map(x=>({at:x.at,eventName:text(x.eventName,80)})):[]}:null}:null;
       room.nativeState={controls,extensionUpdate,companionUpdate,nowPlaying:media,chromeRunning:typeof msg.chromeRunning==='boolean'?msg.chromeRunning:null,chromeOpen:typeof msg.chromeOpen==='boolean'?msg.chromeOpen:null,audio:nativeAudio,at:Date.now(),version:/^\d{1,5}(\.\d{1,5}){3}$/.test(String(msg.version))?String(msg.version):'',uptime:integer(msg.uptime,0,3155760000),ramTotal,ramAvailable,battery:integer(msg.battery,0,100),power:['ac','battery','unknown'].includes(msg.power)?msg.power:'unknown'};
@@ -738,11 +738,13 @@ wss.on('connection', async (ws, info) => {
         const state=room.nativeState;
         if(!room.native||!state||Date.now()-state.at>=150000||state.controls!==true)return reply('Windows controls are offline or disabled in the companion.');
         const companion=action==='companion_check'||action==='companion_update';
-        const update=companion||['extension_check','extension_update','extension_rollback_check','extension_rollback'].includes(action);
+        const update=companion||['extension_check','extension_update','extension_rollback_check','extension_rollback','extension_integrity'].includes(action);
         if(companion&&state.companionUpdate?.enabled!==true)return reply('Remote companion updates are disabled.');
         if(update&&!companion&&state.extensionUpdate?.enabled!==true)return reply('Remote extension updates are disabled in the companion.');
         const valid=action==='companion_check'?value===null:
           action==='companion_update'?typeof value==='string'&&value===state.companionUpdate?.latest:
+          action==='extension_integrity'?value===null&&state.extensionUpdate?.maintenance===true:
+          action==='connection_restart'?value===null&&state.extensionUpdate?.maintenance===true:
           action==='extension_check'?value===null:
           action==='extension_rollback_check'?typeof value==='string'&&/^\d{1,5}(\.\d{1,5}){1,3}$/.test(value):
           ['extension_update','extension_rollback'].includes(action)?typeof value==='string'&&/^[0-9a-f]{64}$/.test(value)&&state.extensionUpdate?.review?.hash===value&&(action==='extension_rollback')===(state.extensionUpdate?.review?.rollback===true):
@@ -765,7 +767,7 @@ wss.on('connection', async (ws, info) => {
         if(Date.now()-lastSystemRead<2000)return send(ws,{type:'native_status',request,error:'Please wait before refreshing.'});
         lastSystemRead=Date.now();
         const state=room.native&&room.nativeState&&Date.now()-room.nativeState.at<150000?room.nativeState:null;
-        return send(ws,{type:'native_status',request,data:{online:!!room.native, state}});
+        return send(ws,{type:'native_status',request,data:{online:!!room.native,state,browserOnline:!!room.agent,payload:room.pc?text(room.version,20):null,phoneBuild:APP_VERSION}});
       }
       if(['ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push'].includes(msg.cmd)){
         if(viaDevice||!accessCode())return;

@@ -153,7 +153,8 @@ internal sealed class NativeMonitor : IDisposable
             if (enabled)
             {
                 ct.ThrowIfCancellationRequested();
-                if (action == "companion_check" && value.ValueKind == JsonValueKind.Null ||
+                if ((action == "connection_restart" || action=="extension_integrity") && value.ValueKind == JsonValueKind.Null ||
+                    action == "companion_check" && value.ValueKind == JsonValueKind.Null ||
                     action == "companion_update" && value.ValueKind == JsonValueKind.String && CompanionUpdater.ParseVersion(value.GetString(),out _) ||
                     action == "extension_check" && value.ValueKind == JsonValueKind.Null ||
                     action == "extension_rollback_check" && value.ValueKind == JsonValueKind.String && Regex.IsMatch(value.GetString() ?? "", @"\A\d{1,5}(\.\d{1,5}){1,3}\z") ||
@@ -174,6 +175,7 @@ internal sealed class NativeMonitor : IDisposable
                 await Send(ws,new { type="native_result", id, ok, message },ct);
             }
             finally { gate.Release(); }
+            if(ok&&action=="connection_restart"){DiagnosticLog.Add("Owner requested relay reconnect");return;}
         }
     }
     private async Task Snapshots(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, CancellationToken ct)

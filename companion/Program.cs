@@ -220,6 +220,10 @@ internal sealed class CompanionContext : ApplicationContext
     private readonly NativeMonitor native;
     private readonly Control dispatcher = new();
     private volatile PermissionReview? remotePreview;
+    private string integrityStatus="Not checked";
+    private long integrityAt;
+    private string? integrityVersion;
+
     private string? rollbackVersion;
     private volatile string? companionLatest;
     private volatile string companionMessage = "Check the signed MSIX channel.";
@@ -269,6 +273,7 @@ internal sealed class CompanionContext : ApplicationContext
         menu.Items.Add("Encrypted cloud backup…", null, async (_, _) => await CloudBackupDialog());
         menu.Items.Add("Companion diagnostics…",null,(_,_)=>ShowDiagnostics());
         menu.Items.Add("Check for extension update", null, async (_, _) => await CheckAsync(true));
+        menu.Items.Add("Verify installed extension…",null,async (_,_)=>{if(busy||settingsOpen||settingsUnreadable||!Unlock())return;busy=true;try{integrityVersion=ExtensionUpdater.InstalledVersion(settings.ExtensionFolder);integrityStatus=await updater.VerifyInstalledAsync(settings);integrityAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();Status(integrityStatus);}catch{integrityStatus="Verification unavailable";integrityAt=0;Status(integrityStatus);}finally{busy=false;}});
         menu.Items.Add("Review signed update…", null, async (_, _) => await CheckAsync(true, true));
         menu.Items.Add("Open companion data folder", null, (_, _) =>
         {
@@ -620,6 +625,10 @@ internal sealed class CompanionContext : ApplicationContext
             enabled,
             current = ExtensionUpdater.InstalledVersion(s.ExtensionFolder),
             automatic = s.AutomaticUpdates,
+            maintenance = true,
+            integrity = integrityStatus,
+            integrityAt = integrityAt,
+            integrityVersion = integrityVersion,
             latest = latestVersion,
             status = remoteMessage,
             review = enabled && r != null ? new { installed = r.InstalledVersion, version = r.ReleaseVersion,
@@ -634,7 +643,7 @@ internal sealed class CompanionContext : ApplicationContext
         {
             dispatcher.BeginInvoke(new Action(async () =>
             {
-                try { completion.TrySetResult(action.StartsWith("companion_",StringComparison.Ordinal) ? await RemoteCompanionUpdate(action,value,ct) : await RemoteUpdate(action, value, ct)); }
+                try { completion.TrySetResult(action=="connection_restart"? (ct.IsCancellationRequested||busy||settingsOpen||settingsUnreadable||!settings.NativeControls?(false,"Connection restart unavailable while busy or disabled."):(true,"Connection restarting; the companion stays running.")) : action.StartsWith("companion_",StringComparison.Ordinal) ? await RemoteCompanionUpdate(action,value,ct) : await RemoteUpdate(action, value, ct)); }
                 catch (Exception) { completion.TrySetResult((false, "Remote extension update failed.")); }
             }));
         }
@@ -656,6 +665,14 @@ internal sealed class CompanionContext : ApplicationContext
         bool reopen = false;
         try
         {
+            if(action=="extension_integrity")
+            {
+                integrityVersion=ExtensionUpdater.InstalledVersion(settings.ExtensionFolder);integrityAt=0;
+                try{integrityStatus=await updater.VerifyInstalledAsync(settings);integrityAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();}
+                catch{integrityStatus="Verification unavailable: signed release, network or local files could not be read.";}
+                DiagnosticLog.Add(integrityStatus.StartsWith("Verified:")?"Extension integrity verified":"Extension integrity not verified");
+                return (integrityStatus.StartsWith("Verified:"),integrityStatus);
+            }
             if (action == "extension_check" || action=="extension_rollback_check")
             {
                 remotePreview = null; latestVersion = null; rollbackVersion=null;
@@ -687,6 +704,8 @@ internal sealed class CompanionContext : ApplicationContext
                 if (remoteMessage == ExtensionUpdater.Waiting)
                     remoteMessage = "Chrome is still running. Close it fully, then check and retry. No forced close.";
             }
+            if(remoteMessage==ExtensionUpdater.RestoredAfterFailure){var next=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;next.AutomaticUpdates=false;Store.Save(next);settings=next;DiagnosticLog.Add("Failed extension update automatically restored");}
+            if(remoteMessage.EndsWith("installed; backup retained.")){integrityStatus="Verified immediately after installation";integrityAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();integrityVersion=ExtensionUpdater.InstalledVersion(settings.ExtensionFolder);}
             if(action=="extension_rollback"||action=="extension_update")DiagnosticLog.Add(remoteMessage.EndsWith("installed; backup retained.")?(action=="extension_rollback"?"Signed rollback installed":"Signed extension installed"):"Extension installation not completed");
             Status(remoteMessage);
             return ((action == "extension_check" || action=="extension_rollback_check") ? remotePreview!=null||remoteMessage.StartsWith("Extension up to date") : remoteMessage.StartsWith("Extension ")&&remoteMessage.EndsWith("installed; backup retained."), remoteMessage);
@@ -747,6 +766,8 @@ internal sealed class CompanionContext : ApplicationContext
             remotePreview = null;
             var result = await updater.CheckAsync(settings, manual && reviewPermissions ? ReviewPermissions : null, latest:v=>latestVersion=v);
             remoteMessage = result;
+            if(result==ExtensionUpdater.RestoredAfterFailure){var next=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;next.AutomaticUpdates=false;Store.Save(next);settings=next;DiagnosticLog.Add("Failed extension update automatically restored");}
+            if(result.EndsWith("installed; backup retained.")){integrityStatus="Verified immediately after installation";integrityAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();integrityVersion=ExtensionUpdater.InstalledVersion(settings.ExtensionFolder);}
             Status(result);
             if (result == ExtensionUpdater.Waiting) nextCheck = DateTime.UtcNow.AddMinutes(2);
             else if (result == ExtensionUpdater.NoRelease) nextCheck = DateTime.UtcNow.AddMinutes(30);
