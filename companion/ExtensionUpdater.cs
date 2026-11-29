@@ -200,6 +200,120 @@ internal sealed class ExtensionUpdater
         }
     }
 
+    // Hash the entire bounded tree, including unexpected files. Never follow links.
+    internal static Dictionary<string,string> FingerprintTree(string root)
+    {
+        RejectLinks(root);
+        var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        long total=0;int count=0;
+        void Walk(string dir,int depth)
+        {
+            if(depth>24)throw new InvalidDataException("Directory nesting too deep.");
+            foreach(var path in Directory.EnumerateFileSystemEntries(dir))
+            {
+                if(++count>1000)throw new InvalidDataException("Too many extension entries.");
+                var attrs=File.GetAttributes(path);
+                if((attrs&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Linked extension entry.");
+                if((attrs&FileAttributes.Directory)!=0){Walk(path,depth+1);continue;}
+                using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+                total+=input.Length;if(total>32*1024*1024||input.Length>8*1024*1024)throw new InvalidDataException("Extension tree too large.");
+                result.Add(Path.GetRelativePath(root,path),Convert.ToHexString(SHA256.HashData(input)));
+            }
+        }
+        Walk(root,0);return result;
+    }
+    internal static bool SameTree(Dictionary<string,string> expected,Dictionary<string,string> actual)
+        =>expected.Count==actual.Count&&expected.All(x=>actual.TryGetValue(x.Key,out var hash)&&hash==x.Value);
+
+    internal async Task<string> VerifyInstalledAsync(Settings settings)
+    {
+        var folder=ValidateFolder(settings.ExtensionFolder);
+        var version=InstalledVersion(folder)??throw new InvalidDataException("Installed version unavailable.");
+        if(!System.Text.RegularExpressions.Regex.IsMatch(version,@"\A\d{1,5}(\.\d{1,5}){1,3}\z"))throw new InvalidDataException("Invalid version.");
+        var url="https://github.com/almogmaman12/Ytm-r/releases/download/extension-v"+version+"/";
+        return await VerifyInstalledCoreAsync(folder,settings.EffectivePublicKey,version,(file,limit)=>DownloadAt(url,file,limit));
+    }
+    internal static async Task<string> VerifyInstalledCoreAsync(string folder,string publicKey,string version,Func<string,int,Task<byte[]>> download)
+    {
+        folder=ValidateFolder(folder);
+        using var key=ECDsa.Create();key.ImportFromPem(publicKey);
+        if(key.ExportParameters(false).Curve.Oid.Value!="1.2.840.10045.3.1.7")throw new InvalidDataException("Invalid publisher key.");
+        byte[] meta,sig;
+        try{meta=await download("extension-release.json",8192);sig=await download("extension-release.sig",128);}
+        catch(HttpRequestException e) when(e.StatusCode==System.Net.HttpStatusCode.NotFound){return "No signed reference for installed version.";}
+        if(!key.VerifyData(meta,sig,HashAlgorithmName.SHA256,DSASignatureFormat.IeeeP1363FixedFieldConcatenation))throw new InvalidDataException("Invalid signature.");
+        using var doc=JsonDocument.Parse(meta);var m=doc.RootElement;
+        if(m.GetProperty("format").GetInt32()!=1||m.GetProperty("product").GetString()!="YTM Remote extension"||m.GetProperty("version").GetString()!=version)throw new InvalidDataException("Wrong signed reference.");
+        var zip=await download("extension.zip",8*1024*1024);
+        if(!CryptographicOperations.FixedTimeEquals(SHA256.HashData(zip),Convert.FromHexString(m.GetProperty("sha256").GetString()!)))throw new InvalidDataException("Invalid archive hash.");
+        var stage=Path.Combine(Path.GetDirectoryName(folder)!,".ytmr-verify-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
+        try
+        {
+            Extract(zip,stage);
+            return SameTree(FingerprintTree(stage),FingerprintTree(folder))?"Verified: all installed files match signed "+version+".":"Mismatch: installed files differ from signed "+version+". No files changed.";
+        }
+        finally{if(Directory.Exists(stage))Directory.Delete(stage,true);}
+    }
+
+    // Only backups explicitly marked by this updater are eligible. Preserve three newest
+    // managed copies and every copy newer than seven days; legacy/unmarked copies stay untouched.
+    internal static int CleanupBackups(string extensionFolder,DateTime utcNow)
+    {
+        var folder=ValidateFolder(extensionFolder);var parent=Path.GetDirectoryName(folder)!;
+        var prefix=Path.GetFileName(folder)+".ytmr-backup-";
+        var managed=new List<(string dir,string marker,DateTime created)>();
+        foreach(var dir in Directory.EnumerateDirectories(parent))
+        {
+            string name=Path.GetFileName(dir);
+            if(!name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))continue;
+            var suffix=name[prefix.Length..];
+            if(!System.Text.RegularExpressions.Regex.IsMatch(suffix,@"\A\d{14}-[0-9a-f]{8}\z"))continue;
+            if(!DateTime.TryParseExact(suffix[..14],"yyyyMMddHHmmss",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.AssumeUniversal|System.Globalization.DateTimeStyles.AdjustToUniversal,out var created))continue;
+            string marker=dir+".ytmr-managed";
+            try
+            {
+                if(!File.Exists(marker)||(File.GetAttributes(marker)&FileAttributes.ReparsePoint)!=0||new FileInfo(marker).Length>100||File.ReadAllText(marker)!="YTM Remote managed extension backup v1")continue;
+                _=FingerprintTree(ValidateFolder(dir));
+                managed.Add((dir,marker,created));
+            }catch{}
+        }
+        int removed=0;
+        foreach(var item in managed.OrderByDescending(x=>x.created).Skip(3))
+        {
+            if(utcNow-item.created<TimeSpan.FromDays(7))continue;
+            try{_=FingerprintTree(ValidateFolder(item.dir));Directory.Delete(item.dir,true);File.Delete(item.marker);removed++;}catch{}
+        }
+        return removed;
+    }
+
+    internal const string RestoredAfterFailure="Installation failed validation; previous extension restored.";
+    internal static void ReplaceVerified(string folder,string stage,string backup,Dictionary<string,string> expected,Action<string>? afterMove=null)
+    {
+        var previous=FingerprintTree(folder);
+        Directory.Move(folder,backup);
+        try
+        {
+            Directory.Move(stage,folder);
+            afterMove?.Invoke(folder); // isolated fault-injection test seam
+            if(!SameTree(expected,FingerprintTree(folder)))throw new InvalidDataException("Post-install integrity check failed.");
+        }
+        catch
+        {
+            // Retain the failed candidate for inspection, and recover the exact previous tree.
+            // Never overwrite an unexpected directory or remove the last recovery copy.
+            if(!SameTree(previous,FingerprintTree(backup)))throw new InvalidDataException("Previous backup changed; manual recovery required.");
+            if(Directory.Exists(folder))
+            {
+                RejectLinks(folder);
+                Directory.Move(folder,folder+".ytmr-failed-"+Guid.NewGuid().ToString("N"));
+            }
+            Directory.Move(backup,folder);
+            if(!SameTree(previous,FingerprintTree(folder)))throw new InvalidDataException("Recovery validation failed.");
+            throw new InvalidDataException(RestoredAfterFailure);
+        }
+        try{File.WriteAllText(backup+".ytmr-managed","YTM Remote managed extension backup v1");}catch{}
+    }
+
     public static string? InstalledVersion(string folder)
     {
         try { return Version.Parse(Manifest(ValidateFolder(folder)).GetProperty("version").GetString()!).ToString(); }
@@ -307,14 +421,13 @@ internal sealed class ExtensionUpdater
             if (chromeOpen()) return Waiting;
             if (ValidateFolder(folder) != folder || Manifest(folder).GetRawText() != old.GetRawText())
                 return "Extension changed during check; retry later.";
-            // Keep the existing unpacked extension path; do not modify Chrome profile/storage.
-            Directory.Move(folder, backup);
-            try { Directory.Move(stage, folder); }
-            catch
-            {
-                if (!Directory.Exists(folder)) Directory.Move(backup, folder);
-                throw;
-            }
+            // Hash a freshly extracted signed archive, then verify the installed tree after the swap.
+            Directory.Delete(stage,true);Directory.CreateDirectory(stage);Extract(zip,stage);
+            var expectedTree=FingerprintTree(stage);
+            if(chromeOpen())return Waiting;
+            try{ReplaceVerified(folder,stage,backup,expectedTree);}
+            catch(InvalidDataException e) when(e.Message==RestoredAfterFailure){return RestoredAfterFailure;}
+            try{CleanupBackups(folder,DateTime.UtcNow);}catch{}
             return "Extension " + next + " installed; backup retained.";
         }
         finally

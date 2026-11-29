@@ -166,6 +166,22 @@ internal static class UpdaterTests
             Check(await Run(reviewRace,reviewedRelease,()=>reopened,r=>{reopened=true;return true;})==ExtensionUpdater.Waiting&&File.ReadAllText(Path.Combine(reviewRace,"background.js"))=="old fixture","Chrome reopening during review prevents replacement");
             var raceFolder=MakeFolder("race");int checks=0;
             Check(await Run(raceFolder,valid,()=>++checks>1)==ExtensionUpdater.Waiting&&File.ReadAllText(Path.Combine(raceFolder,"background.js"))=="old fixture","Chrome opening during check defers replacement");
+            var integrityFolder=MakeFolder("integrity");
+            Check((await Run(integrityFolder,valid)).StartsWith("Extension 2.4.4 installed"),"Install integrity fixture");
+            Check((await ExtensionUpdater.VerifyInstalledCoreAsync(integrityFolder,pub,"2.4.4",(name,_)=>Task.FromResult(valid[name]))).StartsWith("Verified:"),"Signed file integrity matches");
+            File.AppendAllText(Path.Combine(integrityFolder,"background.js"),"modified");
+            Check((await ExtensionUpdater.VerifyInstalledCoreAsync(integrityFolder,pub,"2.4.4",(name,_)=>Task.FromResult(valid[name]))).StartsWith("Mismatch:"),"Modified file detected without changing it");
+            var restoreFolder=MakeFolder("auto-restore");
+            var stage=MakeFolder("auto-restore-stage");File.WriteAllText(Path.Combine(stage,"background.js"),"new fixture");
+            bool restored=false;
+            try{ExtensionUpdater.ReplaceVerified(restoreFolder,stage,Path.Combine(root,"recovery-backup"),ExtensionUpdater.FingerprintTree(stage),f=>File.WriteAllText(Path.Combine(f,"background.js"),"broken"));}
+            catch(InvalidDataException e){restored=e.Message==ExtensionUpdater.RestoredAfterFailure;}
+            Check(restored&&File.ReadAllText(Path.Combine(restoreFolder,"background.js"))=="old fixture","Failed post-install integrity automatically restores previous files");
+            var clean=MakeFolder("cleanup");
+            var now=new DateTime(2026,11,29,0,0,0,DateTimeKind.Utc);
+            for(int i=0;i<5;i++){var backupName="cleanup.ytmr-backup-"+now.AddDays(-10-i).ToString("yyyyMMddHHmmss")+"-aaaaaaaa";var dir=MakeFolder(backupName);File.WriteAllText(dir+".ytmr-managed","YTM Remote managed extension backup v1");}
+            var legacy=MakeFolder("cleanup.ytmr-backup-20200101000000-bbbbbbbb");
+            Check(ExtensionUpdater.CleanupBackups(clean,now)==2&&Directory.Exists(legacy)&&Directory.GetDirectories(root,"cleanup.ytmr-backup-*").Length==4,"Cleanup retains newest three managed backups and unmarked legacy copies");
             Console.WriteLine($"Passed {passed} isolated updater checks.");
         }
         finally{Directory.Delete(root,true);}
