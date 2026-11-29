@@ -119,6 +119,24 @@
         ]
       ],
       "important": "Automatic recovery covers installation-time file validation, not every runtime failure. No new Chrome permissions or Neon changes are required."
+    },
+    "0.1.0.16": {
+      "title": "Optional automatic crash recovery",
+      "changes": [
+        [
+          "New",
+          "Silent windowless watcher restarts the companion after an unexpected nonzero exit."
+        ],
+        [
+          "Safety",
+          "Intentional Exit and phone-requested updates stop the watcher; restart attempts are limited to three in ten minutes."
+        ],
+        [
+          "New",
+          "View watcher status and last recovery event in the phone Health dashboard."
+        ]
+      ],
+      "important": "Enable the watcher in local password-protected Settings. It is off by default and does not enable Windows startup. Actual recovery depends on Windows process activation."
     }
   },
   "extension": {
@@ -190,23 +208,19 @@
     }
   },
   "phone": {
-    "title": "PC update release details",
+    "title": "Service health and paired-phone profiles",
     "changes": [
       [
         "New",
-        "Show version-specific release notes for companion and extension updates."
+        "Service Health checks Render, Neon, GitHub, Windows and Chrome."
       ],
       [
         "New",
-        "Show cumulative documented changes when updating across multiple versions."
-      ],
-      [
-        "Improvement",
-        "Show release details before installation approval, including important caveats."
+        "Set full music, DJ or read-only permission profiles on individual paired phones."
       ],
       [
         "New",
-        "Redesigned adaptive PC dashboard with unified update and Health views."
+        "Display companion crash recovery status."
       ]
     ]
   }

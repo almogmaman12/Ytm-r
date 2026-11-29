@@ -77,3 +77,6 @@ Extension shell 2.4.7 adds tab mute/unmute, opening a normal web address, recent
 
 ## Adaptive PC control center
 Home shows only available audio/media controls and system metrics; Browser is independent of the native companion and stays usable while its authenticated helper is online. Updates combines all four version channels, compatibility, check-all and signed approval. Health includes connection restart, read-only integrity check, backup summaries and recent activity. Unsupported features and unavailable versions are shown as unavailable or unknown, never invented. No additional Neon table is required.
+
+### Service health and phone permissions
+PC > Health > Check services reports live relay, companion, helper and music-tab status plus on-demand Neon SQL and GitHub release endpoint reachability checks, cached for one minute. GitHub reachability is not a signed package verification. Settings > paired phones lets an owner with strong codes set Full music, DJ or Read only. DJ allows playback and queue changes, not saved-library changes; Read only allows status and lookup requests. Calendar access is separate. Existing paired phones keep their full music access until changed. Windows, browser management, and updates remain owner-only.
