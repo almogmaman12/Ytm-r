@@ -17,6 +17,7 @@ const {createSystem}=require('./system-center');
 const {createOps}=require('./system-ops');
 const {createCompanionBackup}=require('./companion-backup');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
+const {createServiceHealth}=require('./service-health');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
@@ -228,6 +229,7 @@ const rawQuery=process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null
 const ops=createOps(rawQuery,{onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if(scope!=='*'&&roomKey(token)!==scope)continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
 const system=createSystem(rawQuery);
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
+const serviceHealth=createServiceHealth(cloudQuery);
 const cloudDevices=cloudQuery?createDeviceStore(cloudQuery):null;
 const cloudCalendar=cloudQuery?createCalendarCloud(cloudQuery):null;
 const activity=createActivity(cloudQuery);
@@ -825,11 +827,10 @@ wss.on('connection', async (ws, info) => {
         if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
         if(msg.cmd==='relay_health'){
           if(Date.now()-lastDiag<3000)return send(ws,{type:'relay_health',request,error:'Please wait a few seconds before checking again.'});
-          lastDiag=Date.now();const start=Date.now();let db=cloudQuery?'unavailable':'not_configured',latency=null;
-          if(cloudQuery){try{await cloudQuery('SELECT 1 AS ok');db='connected';latency=Date.now()-start;}catch{}}
+          lastDiag=Date.now();const services=await serviceHealth.probe();const db=services.neon.status,latency=services.neon.latency;
           if(ws.readyState!==1)return;
           const cal=calendarCache.diagnostics(token),snapshot=calendarFor(room,token);
-          return send(ws,{type:'relay_health',request,checkedAt:Date.now(),uptime:Date.now()-relayStarted,db,latency,pc:!!room.pc,helper:!!room.agent,version:room.pc?room.version||'':'',calendar:{...cal,status:!calendarSecure()?'locked':snapshot.status},subscriptions:subscriptionsFor(token).length,pushStable:!!cloudCalendar||!!process.env.VAPID_PRIVATE_JWK,devices:deviceList(token).length,activityStorage:activity.mode});
+          return send(ws,{type:'relay_health',request,checkedAt:Date.now(),servicesCheckedAt:services.checkedAt,github:services.release,companion:!!room.native,companionFresh:!!room.native&&!!room.nativeState&&Date.now()-room.nativeState.at<150000,companionVersion:room.nativeState?.version||'',appBuild:APP_VERSION,uptime:Date.now()-relayStarted,db,latency,pc:!!room.pc,helper:!!room.agent,version:room.pc?room.version||'':'',calendar:{...cal,status:!calendarSecure()?'locked':snapshot.status},subscriptions:subscriptionsFor(token).length,pushStable:!!cloudCalendar||!!process.env.VAPID_PRIVATE_JWK,devices:deviceList(token).length,activityStorage:activity.mode});
         }
         if(Date.now()-lastActivityRead<2000)return send(ws,{type:'device_activity',request,error:'Please wait a moment before refreshing.'});
         lastActivityRead=Date.now();const filter=String(msg.value?.deviceId||'');if(filter&&!/^[0-9a-f]{16}$/.test(filter))return;
