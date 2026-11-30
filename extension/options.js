@@ -72,9 +72,10 @@ async function refresh() {
 
 let savedTabRelay = '', savedTabCode = '', savedTabToken = '';
 async function load() {
-  const c = await chrome.storage.local.get(['relayUrl', 'token', 'allowHttp', 'pcCode', 'agent', 'youtube', 'sound', 'calendar', 'reloadShellAtStartup', 'remoteTabs', 'remoteTabsOrigin','remoteBrowserTools','remoteBrowserScope']);
+  const c = await chrome.storage.local.get(['relayUrl', 'token', 'allowHttp', 'pcCode', 'agent', 'youtube', 'sound', 'calendar', 'reloadShellAtStartup', 'remoteTabs', 'remoteTabsOrigin','remoteBrowserTools','remoteBrowserScope','remoteSettings','remoteSettingsScope']);
   savedTabRelay=c.relayUrl||'';savedTabCode=c.pcCode||'';savedTabToken=c.token||'';
   $('agent').checked = c.agent !== false;
+  $('remoteSettings').checked=c.remoteSettings===true&&c.remoteSettingsScope===savedTabRelay+'|'+savedTabToken;
   $('shellAutoReload').checked = c.reloadShellAtStartup === true;
   $('remoteTabs').checked = c.remoteTabs === true && c.remoteTabsOrigin === c.relayUrl && await chrome.permissions.contains({permissions:['tabs']}).catch(()=>false);
   $('remoteBrowserTools').checked = $('remoteTabs').checked && c.remoteBrowserTools===true && c.remoteBrowserScope===savedTabRelay+'|'+savedTabToken && await chrome.permissions.contains({permissions:['sessions','management']}).catch(()=>false);
@@ -92,6 +93,13 @@ async function load() {
   refresh();
 }
 
+$('remoteSettings').onchange=async()=>{
+  if(!unlocked)return;
+  const enabled=$('remoteSettings').checked;
+  if(enabled&&(!savedTabRelay.startsWith('https://')||!savedTabToken||savedTabCode.length<8||!$('agent').checked||!confirm('Allow your authenticated owner phone and Windows companion to change approved extension preferences? Credentials, agent and browser security permissions stay local.'))){$('remoteSettings').checked=false;return;}
+  await chrome.storage.local.set({remoteSettings:enabled,remoteSettingsScope:enabled?savedTabRelay+'|'+savedTabToken:'',...(!enabled?{remoteSettingsBackup:null}:{})});
+  say(enabled?'Remote settings enabled.':'Remote settings disabled.','ok');
+};
 $('remoteTabs').onchange = async () => {
   if(!unlocked)return;
   if($('remoteTabs').checked){
@@ -197,9 +205,10 @@ $('save').onclick = async () => {
   say('Saving…');
   const pcCode = $('pccode').value.trim();
   if (pcCode && !/^\S{6,100}$/.test(pcCode)) { $('save').disabled = false; return say('The PC code needs 6 or more characters and no spaces (or leave it empty).', 'bad'); }
-  const previous=await chrome.storage.local.get(['relayUrl','token']);
+  const previous=await chrome.storage.local.get(['relayUrl','token','pcCode']);
   const changed=previous.relayUrl!==relayUrl||previous.token!==token;
-  await chrome.storage.local.set({ relayUrl, token, allowHttp, pcCode, agent: $('agent').checked, ...(changed?{remoteTabs:false,remoteTabsOrigin:'',remoteBrowserTools:false,remoteBrowserScope:''}:{}) });
+  await chrome.storage.local.set({ relayUrl, token, allowHttp, pcCode, agent: $('agent').checked, ...(changed?{remoteTabs:false,remoteTabsOrigin:'',remoteBrowserTools:false,remoteBrowserScope:''}:{}),...(changed||previous.pcCode!==pcCode||!$('agent').checked?{remoteSettings:false,remoteSettingsScope:'',remoteSettingsBackup:null}:{}) });
+  if(changed||previous.pcCode!==pcCode||!$('agent').checked)$('remoteSettings').checked=false;
   savedTabRelay=relayUrl;savedTabCode=pcCode;savedTabToken=token;
   if(changed){$('remoteTabs').checked=false;$('remoteBrowserTools').checked=false;await chrome.permissions.remove({permissions:['tabs','sessions','management']}).catch(()=>{});}
   const r = await chrome.runtime.sendMessage({ type: 'ota-check', force: true }).catch(() => null);
@@ -221,7 +230,7 @@ $('check').onclick = async () => {
 
 $('open-ext').onclick = () => chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
 
-chrome.storage.onChanged.addListener((changes, area) => { if (unlocked && area === 'local' && (changes.ota || changes.pcStatus)) refresh(); });
+chrome.storage.onChanged.addListener((changes, area) => { if (unlocked && area === 'local') {if(changes.ota||changes.pcStatus)refresh();for(const [key,id] of [['reloadShellAtStartup','shellAutoReload'],['calendar','calendar'],['youtube','youtube'],['sound','sound']])if(changes[key])$(id).checked=changes[key].newValue===true;} });
 setInterval(() => { if (unlocked) refresh(); }, 3000);
 
 /* ---------- settings password ----------

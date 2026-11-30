@@ -16,7 +16,7 @@
 //   - a bad or unreachable download never replaces the copy that already works.
 
 const SHELL_API = 2;            // payloads that need a newer shell are not installed
-const SHELL_BUILD = '2.4.8';    // Must match manifest.version in every new shell release.
+const SHELL_BUILD = '2.4.9';    // Must match manifest.version in every new shell release.
 const SCRIPT_PREFIX = 'ytmr-';
 const YTM = 'https://music.youtube.com/*';
 const YT = 'https://www.youtube.com/*';          // optional: regular YouTube, off unless enabled in the settings
@@ -474,6 +474,44 @@ async function remoteTabsRequest(ws,m,origin,guarded) {
     respond({ok:true,advanced:tools,total:tabs.length,tabs:tabs.slice(0,60).map(t=>({id:t.id,title:String(t.title||'Web tab').slice(0,120),active:!!t.active,audible:!!t.audible,muted:t.mutedInfo?.muted===true,windowId:t.windowId}))});
   }catch{respond({ok:false,error:'Chrome could not complete the browser request. Refresh the list.'});}
 }
+// Remote preferences are a narrow allowlist, separate from browser privileges and credentials.
+const preferenceKeys=['reloadShellAtStartup','calendar','youtube','sound'];
+const preferencePermissions={calendar:{origins:[CAL]},youtube:{origins:[YT]},sound:{permissions:['debugger']}};
+let preferenceWork=Promise.resolve();
+async function remotePreferenceRequest(ws,m,origin,guarded){
+  if(!guarded||!origin.startsWith('https://')||ws!==agentWs||!agentAuthed||!/^[0-9a-f]{32}$/.test(m.id||''))return;
+  const respond=data=>{if(ws===agentWs&&agentAuthed&&ws.readyState===1)ws.send(JSON.stringify({type:'extension_settings_result',id:m.id,...data}));};
+  const get=()=>chrome.storage.local.get([...preferenceKeys,'agent','remoteTabs','remoteTabsOrigin','remoteBrowserTools','remoteBrowserScope','remoteSettings','remoteSettingsScope','remoteSettingsBackup','relayUrl','token','pcCode','allowHttp']);
+  const allowed=c=>ws===agentWs&&agentAuthed&&ws.readyState===1&&c.remoteSettings===true&&c.remoteSettingsScope===agentScope&&agentScope===origin+'|'+c.token&&c.relayUrl===origin&&typeof c.pcCode==='string'&&c.pcCode.length>=8;
+  async function snapshot(c){
+    const permissions={};
+    for(const k of preferenceKeys)permissions[k]=!preferencePermissions[k]||await chrome.permissions.contains(preferencePermissions[k]).catch(()=>false);
+    return {values:Object.fromEntries(preferenceKeys.map(k=>[k,c[k]===true])),permissions,agent:c.agent!==false,remoteTabs:c.remoteTabs===true&&c.remoteTabsOrigin===origin&&await chrome.permissions.contains({permissions:['tabs']}).catch(()=>false),remoteBrowserTools:c.remoteBrowserTools===true&&c.remoteBrowserScope===agentScope&&await chrome.permissions.contains({permissions:['sessions','management']}).catch(()=>false),backup:c.remoteSettingsBackup?.scope===agentScope};
+  }
+  try{
+    let c=await get();
+    if(!allowed(c))return respond({ok:false,error:'Enable Remote settings locally in the extension first.'});
+    const before=await snapshot(c);
+    if(m.action==='get')return respond({ok:true,settings:before});
+    if(m.action==='check'){await checkForUpdate({force:false});c=await get();if(!allowed(c))return;return respond({ok:true,settings:await snapshot(c)});}
+    if(m.action==='reload'){respond({ok:true,settings:before});setTimeout(async()=>{if(allowed(await get()))chrome.runtime.reload();},500);return;}
+    let patch;
+    if(m.action==='set'&&preferenceKeys.includes(m.key)&&typeof m.value==='boolean')patch={[m.key]:m.value};
+    else if(m.action==='restore'&&c.remoteSettingsBackup?.scope===agentScope){
+      const v=c.remoteSettingsBackup.values;
+      if(!v||!preferenceKeys.every(k=>typeof v[k]==='boolean'))return respond({ok:false,error:'No valid preferences backup.'});
+      patch=Object.fromEntries(preferenceKeys.map(k=>[k,v[k]]));
+    }else return respond({ok:false,error:'Unsupported preference action.'});
+    for(const [key,value] of Object.entries(patch))if(value&&!before.permissions[key])return respond({ok:false,error:'Chrome permission is missing. Approve it locally first.'});
+    c=await get();if(!allowed(c))return;
+    // Save only harmless preference booleans, never credentials or permission grants.
+    const previous=Object.fromEntries(preferenceKeys.map(k=>[k,c[k]===true]));
+    await chrome.storage.local.set({...patch,remoteSettingsBackup:{scope:agentScope,values:previous}});
+    c=await get();if(!allowed(c))return;
+    if(Object.entries(patch).some(([k,v])=>(c[k]===true)!==v))return respond({ok:false,error:'Read-back failed. Refresh settings.'});
+    respond({ok:true,settings:await snapshot(c)});
+  }catch{return respond({ok:false,error:'Chrome could not complete the settings request.'});}
+}
 async function ensureAgent() {
   const { agent } = await chrome.storage.local.get('agent');
   const cfg = await getConfig();
@@ -502,6 +540,8 @@ async function ensureAgent() {
       // A message every 20 s also keeps Chrome from stopping this worker.
       agentPing = setInterval(() => { try { ws.send('{"type":"ping"}'); } catch {} }, 20000);
       sendCaps(); publishCalendar();
+    } else if (m.type === 'extension_settings_request') {
+      preferenceWork=preferenceWork.then(()=>remotePreferenceRequest(ws,m,origin,guarded)).catch(()=>{});
     } else if (m.type === 'chrome_tabs_request') {
       await remoteTabsRequest(ws,m,origin,guarded);
     } else if (m.type === 'wake') {
