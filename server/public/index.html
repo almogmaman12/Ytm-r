@@ -1329,6 +1329,10 @@
   </header>
   <div class="cal-scroll">
     <p id="calendarStatus" role="status" aria-live="polite"></p>
+    <div id="calendarSyncPanel" hidden style="margin:0 0 16px">
+      <button id="calendarSyncPC" type="button" class="secondary" style="width:100%;min-height:44px">Sync Calendar on PC</button>
+      <p id="calendarSyncStatus" class="hint" role="status" aria-live="polite" style="margin:7px 0 0">Open Calendar on your PC and fetch fresh events.</p>
+    </div>
     <div id="calendarOverview" class="cal-overview" aria-label="Selected view summary" hidden>
       <div class="cal-stat"><strong id="calendarStatEvents">0</strong><span>Saved events</span></div>
       <div class="cal-stat"><strong id="calendarStatDays">0</strong><span id="calendarStatDaysLabel">Days with events</span></div>
@@ -1756,8 +1760,8 @@ function connect() {
     else if (m.type === 'pair_code') showPairCode(m);
     else if (m.type === 'devices') renderDevices(m.list);
     else if(m.type==='relay_health')relayHealthReceive(m);
-    else if(m.type==='native_status')nativeReceive(m);
-    else if(m.type==='chrome_tabs')pcTabsReceive(m);
+    else if(m.type==='native_status'){if(!calendarSyncReceive(m))nativeReceive(m);}
+    else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
     else if(m.type==='extension_settings')pcPreferenceReceive(m);
     else if(m.type==='system_history'||m.type==='system_usage')systemReceive(m);
     else if(m.type==='ops_alert'){if(getToken()&&getCode()&&m.event?.alert===true){toast('System alert: '+m.event.message);if(systemTab==='overview'&&opsData&&$('systemSec').open&&$('settings').open&&!systemId){opsData.events=[m.event,...(opsData.events||[]).filter(e=>e.id!==m.event.id)].slice(0,400);opsDraw();}}}
@@ -2545,6 +2549,57 @@ let calendarKey = '', calendarSub = null, calendarAllowed = false, calendarEpoch
 let calendarData = null, calendarSelected = '', calendarWeek = '', calendarFreshTimer = null;
 let calendarConnected=false, calendarOwnerToken='', calendarMode='week', calendarRemaining=false, calendarExpanded='';
 const CAL_DISPLAY_TTL=14*86400000;
+let calendarSyncJob=null,calendarSyncTimer=null,calendarSyncWait=null;
+function calendarSyncUI(){
+  const owner=calendarAllowed&&!!getToken()&&!!getCode();
+  $('calendarSyncPanel').hidden=!owner;
+  $('calendarSyncPC').disabled=!owner||!calendarConnected||!!calendarSyncJob;
+}
+function calendarSyncFinish(message){
+  clearTimeout(calendarSyncTimer);clearInterval(calendarSyncWait);
+  calendarSyncJob=null;calendarSyncTimer=null;calendarSyncWait=null;
+  $('calendarSyncStatus').textContent=message;
+  calendarSyncUI();
+}
+function calendarSyncSend(){
+  if(!calendarSyncJob||!calendarConnected||calendarSyncJob.identity!==calendarIdentity())return calendarSyncFinish('Connection changed. Try again.');
+  clearTimeout(calendarSyncTimer);clearInterval(calendarSyncWait);
+  calendarSyncJob.stage='sync';calendarSyncJob.request=reqId();
+  $('calendarSyncStatus').textContent='Opening Calendar and waiting for fresh events…';
+  if(!rawCmd('chrome_tabs',{request:calendarSyncJob.request,action:'calendar_sync'}))return calendarSyncFinish('Relay offline. Saved events are still available.');
+  calendarSyncTimer=setTimeout(()=>calendarSyncFinish('No sync confirmation from Chrome. Saved events are unchanged.'),70000);
+}
+function calendarSyncStart(){
+  if(calendarSyncJob||!calendarAllowed||!calendarConnected||!getToken()||!getCode())return;
+  calendarSyncJob={identity:calendarIdentity(),request:reqId(),stage:'launch'};
+  calendarSyncUI();
+  if(helperOn)return calendarSyncSend();
+  $('calendarSyncStatus').textContent='Launching Chrome on the PC…';
+  if(!rawCmd('native_action',{request:calendarSyncJob.request,action:'chrome_open',value:null}))return calendarSyncFinish('Relay offline. Saved events are still available.');
+  calendarSyncTimer=setTimeout(()=>calendarSyncFinish('Windows did not confirm launch. Check the PC connection.'),15000);
+}
+function calendarSyncReceive(m){
+  const job=calendarSyncJob;
+  if(!job||job.request!==m.request)return false;
+  if(job.identity!==calendarIdentity()){calendarSyncFinish('Connection changed. Try again.');return true;}
+  if(job.stage==='launch'&&m.type==='native_status'){
+    clearTimeout(calendarSyncTimer);
+    if(m.error||m.actionOk!==true){calendarSyncFinish(m.error||m.actionMessage||'Windows could not launch Chrome.');return true;}
+    job.stage='wait';
+    $('calendarSyncStatus').textContent='Waiting for the Chrome helper…';
+    if(helperOn||m.data?.browserOnline===true){calendarSyncSend();return true;}
+    calendarSyncWait=setInterval(()=>{if(helperOn)calendarSyncSend();},500);
+    calendarSyncTimer=setTimeout(()=>calendarSyncFinish('Chrome started, but the helper did not connect. Check extension setup.'),45000);
+    return true;
+  }
+  if(job.stage==='sync'&&m.type==='chrome_tabs'){
+    if(m.error||m.synced!==true)calendarSyncFinish(m.error||'No fresh Calendar scan confirmed. Saved events are unchanged.');
+    else {calendarSyncFinish('Calendar synced successfully.');rawCmd('calendar_get');}
+    return true;
+  }
+  return false;
+}
+$('calendarSyncPC').onclick=calendarSyncStart;
 try{localStorage.removeItem('ytmrCalendarSaved');}catch{}
 // The relay owns the cache; only keep the current in-memory view during a transient disconnect.
 function forgetSavedCalendar(){calendarData=null;drawUpcomingEvent();}
@@ -2611,6 +2666,7 @@ function calDrawDayMap(date,events,now,today,saved) {
 function calEventKey(e){return JSON.stringify([e.date,e.title,e.start??null,e.end??null,!!e.allDay,e.time||'']);}
 function drawCalendar() {
   applyCalendarPrefs();
+  calendarSyncUI();
   if (!calendarAllowed || !$('calendarDlg').open) return;
   const now=Date.now(), today=calToday(), items=calItems(), week=calendarWeek||calPeriod(today), end=calPeriodEnd(week);
   const monthMode=calendarMode==='month', current=calPeriod(today);
@@ -2804,6 +2860,8 @@ async function syncPush(create, epoch=calendarEpoch) {
 }
 function calendarDisconnect(revoked) {
   calendarEpoch++;calendarConnected=false;calendarKey='';calendarSub=null;pushUI();
+  if(calendarSyncJob)calendarSyncFinish('Disconnected. Saved events are still available.');
+  calendarSyncUI();
   if(revoked||!getToken()||calendarOwnerToken!==calendarIdentity()){
     calendarAllowed=false;calendarOwnerToken='';forgetSavedCalendar();clearCalendarView();$('calendarBtn').hidden=true;
     if($('calendarDlg').open)$('calendarDlg').close();
@@ -2814,7 +2872,7 @@ function calendarAuth(m) {
   calendarEpoch++;calendarConnected=true;calendarAllowed=m.calendar===true&&!!calendarIdentity();calendarKey=getToken()?(m.pushKey||''):'';pushUI();
   $('calendarBtn').hidden=!calendarAllowed;
   if(!calendarAllowed){calendarDisconnect(true);return;}
-  if(calendarOwnerToken!==calendarIdentity())forgetSavedCalendar();
+  if(calendarOwnerToken!==calendarIdentity()){if(calendarSyncJob)calendarSyncFinish('Connection changed. Try again.');forgetSavedCalendar();}
   calendarOwnerToken=calendarIdentity();calendarData=cachedPhoneData()||calendarData;
   drawCalendar();drawUpcomingEvent();rawCmd('calendar_get');syncPush(false).catch(()=>{});
 }
