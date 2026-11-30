@@ -225,6 +225,28 @@
         ]
       ],
       "important": "Requires locally enabled crash recovery and an interactive Windows session. The external package replacement test is not a test of the App Installer background service itself. Sleep and hibernation still need destination-PC testing."
+    },
+    "0.1.0.21": {
+      "title": "Unified companion settings",
+      "changes": [
+        [
+          "New",
+          "One password-protected Settings window with General, Connection, Updates, Backup and Diagnostics tabs."
+        ],
+        [
+          "Improvement",
+          "Reduce the tray menu to Settings and password-protected Exit, with read-only version and status."
+        ],
+        [
+          "Improvement",
+          "Show actual packaged Windows startup state and open Startup Apps directly from General."
+        ],
+        [
+          "Testing",
+          "Verify the installed settings window structure, first-run password gating and saved permissions in the MSIX upgrade probe."
+        ]
+      ],
+      "important": "General and Connection have separate save buttons; backup and maintenance actions operate on saved settings. Existing credentials, permission defaults and recovery behavior are unchanged."
     }
   },
   "extension": {

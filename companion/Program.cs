@@ -974,6 +974,7 @@ internal sealed class CompanionContext : ApplicationContext
     {
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(16) };
         void Label(string text) => panel.Controls.Add(new Label { Text = text, AutoSize = true, MaximumSize = new Size(540, 0) });
+        Label("First-time setup: choose the extension folder, configure startup and recovery, create a password, then save. Continue to Connection and Backup.");
         Label("Extension updates • " + status);
         Label("Select the exact folder currently loaded in chrome://extensions. Chrome profile files are never changed.");
         var folder = new TextBox { Text = current.ExtensionFolder, Width = 525 };
@@ -998,7 +999,27 @@ internal sealed class CompanionContext : ApplicationContext
         panel.Controls.Add(auto); panel.Controls.Add(startup);
         var recovery=new CheckBox{Text="Automatically restart after an unexpected companion crash",AutoSize=true,Checked=current.AutomaticCrashRecovery,Enabled=Store.Packaged};
         panel.Controls.Add(recovery);Label("Optional silent watcher. Respects password-authorized Exit and stops retrying after repeated crashes. Does not enable Windows startup.");
-        if (Store.Packaged) { startup.Enabled = false; Label("For the MSIX edition, enable startup in Windows Settings > Apps > Startup."); var startupLink=new Button{Text="Open Windows Startup Apps",AutoSize=true};startupLink.Click+=(_,_)=>{try{Process.Start(new ProcessStartInfo("ms-settings:startupapps"){UseShellExecute=true});}catch{MessageBox.Show("Open Windows Settings > Apps > Startup manually.");}};panel.Controls.Add(startupLink); }
+        if (Store.Packaged)
+        {
+            startup.Enabled=false;startup.Visible=false;
+            var startupStatus=new Label{Text="Windows startup: checking…",AutoSize=true};panel.Controls.Add(startupStatus);
+            async Task RefreshStartup()
+            {
+                try
+                {
+                    var task=await Windows.ApplicationModel.StartupTask.GetAsync("YtmCompanionStartup");
+                    if(!startupStatus.IsDisposed)startupStatus.Text="Windows startup: "+task.State+" (controlled by Windows)";
+                }
+                catch{if(!startupStatus.IsDisposed)startupStatus.Text="Windows startup: unavailable. Check Startup Apps.";}
+            }
+            panel.VisibleChanged+=async (_,_)=>{if(panel.Visible)await RefreshStartup();};
+            panel.HandleCreated+=async (_,_)=>await RefreshStartup();
+            var startupButtons=new FlowLayoutPanel{AutoSize=true,WrapContents=false};
+            var startupLink=new Button{Text="Open Windows Startup Apps",AutoSize=true};
+            startupLink.Click+=(_,_)=>{try{Process.Start(new ProcessStartInfo("ms-settings:startupapps"){UseShellExecute=true});}catch{MessageBox.Show("Open Windows Settings > Apps > Startup manually.");}};
+            var startupRefresh=new Button{Text="Refresh startup status",AutoSize=true};startupRefresh.Click+=async (_,_)=>await RefreshStartup();
+            startupButtons.Controls.AddRange(new Control[]{startupLink,startupRefresh});panel.Controls.Add(startupButtons);
+        }
         var passwordLabel=new Label{Text=string.IsNullOrEmpty(current.PasswordHash)?"Create a settings password (6+ characters)":"New password (leave blank to keep current password)",AutoSize=true};panel.Controls.Add(passwordLabel);
         var password = new TextBox { UseSystemPasswordChar = true, Width = 525 };
         panel.Controls.Add(password);
