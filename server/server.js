@@ -728,6 +728,9 @@ wss.on('connection', async (ws, info) => {
         room.tabsPending=null;clearTimeout(pending.timer);
         if(pending.phone.readyState!==1||!pending.phone.joined||pending.phone.dev)return;
         if(msg.ok!==true)return send(pending.phone,{type:'chrome_tabs',request:pending.request,error:text(msg.error,160)||'Chrome tab request failed.'});
+        if(pending.action==='calendar_sync'){
+          return send(pending.phone,{type:'chrome_tabs',request:pending.request,synced:msg.synced===true,reused:msg.reused===true});
+        }
         if(pending.action==='extensions'){
           const extensions=(Array.isArray(msg.extensions)?msg.extensions:[]).slice(0,80).filter(x=>x&&typeof x.name==='string').map(x=>({name:text(x.name,100),version:text(x.version,32),enabled:x.enabled===true}));
           return send(pending.phone,{type:'chrome_tabs',request:pending.request,extensions,total:Number.isSafeInteger(msg.total)?Math.max(extensions.length,Math.min(msg.total,10000)):extensions.length});
@@ -768,16 +771,21 @@ wss.on('connection', async (ws, info) => {
         if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
         const reply=error=>send(ws,{type:'chrome_tabs',request,error});
         const tabActions=['activate','close','mute','unmute'];
-        let valid=['list','recent','extensions'].includes(action)||tabActions.includes(action)&&Number.isSafeInteger(tabId)&&tabId>=0;
+        let valid=['list','recent','extensions','calendar_sync'].includes(action)||tabActions.includes(action)&&Number.isSafeInteger(tabId)&&tabId>=0;
         if(action==='navigate'&&typeof url==='string'&&url.length<=512&&/^[\x21-\x7e]+$/.test(url)){
           try{const u=new URL(url);valid=['http:','https:'].includes(u.protocol)&&!!u.hostname&&!u.username&&!u.password;}catch{}
         }
         if(action==='restore')valid=typeof sessionId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(sessionId);
         if(!valid)return reply('Invalid browser request.');
         if(!room.agent)return reply('Chrome helper is offline.');
+        if(action==='calendar_sync'){
+          const build=room.browserUpdate?.shellBuild;
+          const parts=String(build||'').split('.').map(Number);
+          if(!(parts[0]>2||parts[0]===2&&(parts[1]>4||parts[1]===4&&parts[2]>=10)))return reply('Update Chrome extension to 2.4.10 or newer to sync Calendar.');
+        }
         if(room.tabsPending)return reply('A tab request is already in progress.');
         const id=crypto.randomBytes(16).toString('hex');
-        const timer=setTimeout(()=>{if(room.tabsPending?.id!==id)return;room.tabsPending=null;reply('Chrome did not respond. Check extension version and permissions.');},10000);timer.unref();
+        const timer=setTimeout(()=>{if(room.tabsPending?.id!==id)return;room.tabsPending=null;reply('Chrome did not respond. Check extension version and permissions.');},action==='calendar_sync'?65000:10000);timer.unref();
         room.tabsPending={id,request,phone:ws,timer,action};
         send(room.agent,{type:'chrome_tabs_request',id,action,...(tabActions.includes(action)?{tabId}:action==='navigate'?{url}:action==='restore'?{sessionId}:{})});
         return;
