@@ -419,10 +419,11 @@ internal sealed class CompanionContext : ApplicationContext
             var tabs=new TabControl{Dock=DockStyle.Fill};
             var general=new TabPage("General");
             var connection=new TabPage("Connection");
+            var extension=new TabPage("Extension settings");
             var updates=new TabPage("Updates");
             var backup=new TabPage("Backup");
             var diagnostics=new TabPage("Diagnostics");
-            tabs.TabPages.AddRange(new[]{general,connection,updates,backup,diagnostics});
+            tabs.TabPages.AddRange(new[]{general,connection,extension,updates,backup,diagnostics});
             layout.Controls.Add(tabs,0,1);
             var footer=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
             var close=new Button{Text="Close settings",AutoSize=true};
@@ -451,6 +452,7 @@ internal sealed class CompanionContext : ApplicationContext
                 if(!wasConfigured){RefreshConnection();RefreshBackup();}
             }
             RefreshGeneral();RefreshConnection();RefreshBackup();
+            Mount(extension,BuildExtensionPreferencesPanel());
             Mount(updates,BuildMaintenancePanel(RefreshGeneral));
             Mount(diagnostics,BuildDiagnosticsPanel());
             tabs.SelectedIndexChanged+=(_,_)=>{if(tabs.SelectedTab==diagnostics)Mount(diagnostics,BuildDiagnosticsPanel());};
@@ -471,7 +473,7 @@ internal sealed class CompanionContext : ApplicationContext
             using(var configured=context.BuildSettingsWindow())
             {
                 var tabs=Tabs(configured);
-                if(!tabs.TabPages.Cast<TabPage>().Select(x=>x.Text).SequenceEqual(new[]{"General","Connection","Updates","Backup","Diagnostics"}))
+                if(!tabs.TabPages.Cast<TabPage>().Select(x=>x.Text).SequenceEqual(new[]{"General","Connection","Extension settings","Updates","Backup","Diagnostics"}))
                     throw new InvalidOperationException("Settings tabs are incomplete.");
                 if(tabs.TabPages.Cast<TabPage>().Any(p=>p.Controls.Count!=1))
                     throw new InvalidOperationException("Settings page missing its content.");
@@ -483,14 +485,14 @@ internal sealed class CompanionContext : ApplicationContext
                 if(!general.OfType<CheckBox>().Any(x=>x.Text.StartsWith("Automatically restart")&&x.Checked)||
                     general.OfType<TextBox>().Count(x=>x.UseSystemPasswordChar)!=2)
                     throw new InvalidOperationException("Saved recovery or password controls missing.");
-                if(!Descendants(tabs.TabPages[3]).OfType<TextBox>().Any(x=>x.UseSystemPasswordChar))
+                if(!Descendants(tabs.TabPages[4]).OfType<TextBox>().Any(x=>x.UseSystemPasswordChar))
                     throw new InvalidOperationException("Backup password field missing.");
             }
             context.settings=new Settings();
             using(var fresh=context.BuildSettingsWindow())
             {
                 var tabs=Tabs(fresh);
-                if(tabs.TabPages[1].Controls[0] is not Label||tabs.TabPages[3].Controls[0] is not Label||
+                if(tabs.TabPages[1].Controls[0] is not Label||tabs.TabPages[4].Controls[0] is not Label||
                     !Descendants(tabs.TabPages[0]).OfType<Button>().Any(x=>x.Text=="Save general settings"))
                     throw new InvalidOperationException("First-run password setup gating failed.");
             }
@@ -502,6 +504,53 @@ internal sealed class CompanionContext : ApplicationContext
         }
     }
 #endif
+
+    private Control BuildExtensionPreferencesPanel()
+    {
+        var panel=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(16)};
+        panel.Controls.Add(new Label{Text="Manage Chrome preferences through its authenticated helper. Enable Remote settings in the password-protected extension options once. Chrome must be running.",AutoSize=true,MaximumSize=new Size(570,0)});
+        var info=new Label{Text="Refresh to read current settings.",AutoSize=true,MaximumSize=new Size(570,0)};
+        var values=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false};
+        var actions=new FlowLayoutPanel{AutoSize=true,MaximumSize=new Size(600,0)};
+        panel.Controls.Add(info);panel.Controls.Add(actions);panel.Controls.Add(values);
+        bool loading=false;
+        var restore=new Button{Text="Restore previous preferences",AutoSize=true,Enabled=false};
+        async Task Request(string action,string? key=null,bool? value=null)
+        {
+            if(loading||busy||settingsUnreadable||string.IsNullOrEmpty(settings.PasswordHash))return;
+            loading=true;busy=true;panel.Enabled=false;info.Text="Waiting for Chrome confirmation…";
+            try
+            {
+                var result=await native.RequestExtensionSettings(action,key,value);
+                if(panel.IsDisposed)return;
+                if(result.TryGetProperty("error",out var error)){info.Text=error.GetString()??"Chrome refused the request.";return;}
+                var data=result.GetProperty("settings");var current=data.GetProperty("values");var permissions=data.GetProperty("permissions");
+                foreach(Control c in values.Controls.Cast<Control>().ToArray()){values.Controls.Remove(c);c.Dispose();}
+                foreach(var pair in new[]{("reloadShellAtStartup","Reload stale extension at Chrome startup"),("calendar","Google Calendar integration"),("youtube","Regular YouTube support"),("sound","Automatic sound activation")})
+                {
+                    bool enabled=current.GetProperty(pair.Item1).GetBoolean(),granted=permissions.GetProperty(pair.Item1).GetBoolean();
+                    var toggle=new CheckBox{Text=pair.Item2+(granted?"":" (local Chrome approval required)"),AutoSize=true,Checked=enabled,Enabled=enabled||granted};
+                    toggle.Click+=async (_,_)=>{bool wanted=toggle.Checked;toggle.Checked=enabled;await Request("set",pair.Item1,wanted);};
+                    values.Controls.Add(toggle);
+                }
+                foreach(var pair in new[]{("agent","Background agent"),("remoteTabs","Remote tabs"),("remoteBrowserTools","Advanced browser tools")})
+                    values.Controls.Add(new Label{Text=pair.Item2+": "+(data.GetProperty(pair.Item1).GetBoolean()?"Enabled":"Disabled")+" (local only)",AutoSize=true});
+                restore.Enabled=data.GetProperty("backup").GetBoolean();
+                info.Text=action=="reload"?"Reload requested. Refresh after Chrome reconnects.":action=="check"?"OTA check requested; see extension update status.":"Chrome confirmed saved settings.";
+            }
+            catch{if(!panel.IsDisposed)info.Text="No confirmation. Check Chrome and relay, then refresh.";}
+            finally{loading=false;busy=false;if(!panel.IsDisposed)panel.Enabled=true;}
+        }
+        var refresh=new Button{Text="Refresh",AutoSize=true};
+        var check=new Button{Text="Check OTA",AutoSize=true};
+        var reload=new Button{Text="Reload extension",AutoSize=true};
+        refresh.Click+=async (_,_)=>await Request("get");
+        check.Click+=async (_,_)=>await Request("check");
+        reload.Click+=async (_,_)=>{if(MessageBox.Show("Reload Chrome extension? The connection may briefly drop.","Reload",MessageBoxButtons.YesNo)==DialogResult.Yes)await Request("reload");};
+        restore.Click+=async (_,_)=>{if(MessageBox.Show("Restore the previous saved preference values?","Restore preferences",MessageBoxButtons.YesNo)==DialogResult.Yes)await Request("restore");};
+        actions.Controls.AddRange(new Control[]{refresh,check,reload,restore});
+        return panel;
+    }
 
     private Control BuildMaintenancePanel(Action settingsChanged)
     {

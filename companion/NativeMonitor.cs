@@ -59,6 +59,22 @@ internal sealed class NativeMonitor : IDisposable
     { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; }
     private volatile string connectionStatus="Off";
     private int resumeRequested;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,TaskCompletionSource<JsonElement>> preferencePending=new();
+    private volatile Func<object,CancellationToken,Task>? preferenceSend;
+    internal async Task<JsonElement> RequestExtensionSettings(string action,string? key=null,bool? value=null)
+    {
+        var send=preferenceSend??throw new InvalidOperationException("Connect the companion to its trusted relay first.");
+        string request=Guid.NewGuid().ToString("N");
+        var completion=new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if(!preferencePending.TryAdd(request,completion))throw new InvalidOperationException("Duplicate settings request.");
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(action=="check"?40:15));
+        try
+        {
+            await send(new{type="extension_settings",request,action,key,value},timeout.Token);
+            return await completion.Task.WaitAsync(timeout.Token);
+        }
+        finally{preferencePending.TryRemove(request,out _);}
+    }
     internal string ConnectionStatus=>connectionStatus;
     internal void SignalResume()=>Interlocked.Exchange(ref resumeRequested,1);
     internal static bool CanAccelerateRetry(int code)=>code!=4003&&code!=4008;
@@ -142,11 +158,18 @@ internal sealed class NativeMonitor : IDisposable
         authenticated();DiagnosticLog.Add("Relay authenticated");
         using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var gate = new SemaphoreSlim(1);
+        Func<object,CancellationToken,Task> sendPreferences=async (message,callerCt)=>{
+            using var linked=CancellationTokenSource.CreateLinkedTokenSource(callerCt,session.Token);
+            await gate.WaitAsync(linked.Token);
+            try{await Send(ws,message,linked.Token);}finally{gate.Release();}
+        };
+        preferenceSend=sendPreferences;
         var sender = Snapshots(ws, gate, controlsEnabled, session.Token);
         var receiver = ReceiveControls(ws, gate, controlsEnabled, session.Token);
         try { await await Task.WhenAny(sender, receiver); }
         finally
         {
+            if(ReferenceEquals(preferenceSend,sendPreferences))preferenceSend=null;
             session.Cancel();
             try { await Task.WhenAll(sender, receiver); } catch { }
         }
@@ -159,7 +182,14 @@ internal sealed class NativeMonitor : IDisposable
             readTimeout.CancelAfter(TimeSpan.FromSeconds(55));
             using var frame = await Read(ws, readTimeout.Token);
             var m = frame.RootElement;
-            if (m.ValueKind != JsonValueKind.Object || !m.TryGetProperty("type",out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "native_action") continue;
+            if (m.ValueKind != JsonValueKind.Object || !m.TryGetProperty("type",out var type) || type.ValueKind != JsonValueKind.String) continue;
+            if(type.GetString()=="extension_settings")
+            {
+                if(m.TryGetProperty("request",out var request)&&request.ValueKind==JsonValueKind.String&&preferencePending.TryGetValue(request.GetString()!,out var completion))
+                    completion.TrySetResult(m.Clone());
+                continue;
+            }
+            if(type.GetString()!="native_action")continue;
             if (!m.TryGetProperty("id",out var r) || r.ValueKind != JsonValueKind.String ||
                 !Regex.IsMatch(r.GetString() ?? "", @"\A[0-9a-f]{32}\z")) continue;
             var id = r.GetString();
