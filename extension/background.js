@@ -16,7 +16,7 @@
 //   - a bad or unreachable download never replaces the copy that already works.
 
 const SHELL_API = 2;            // payloads that need a newer shell are not installed
-const SHELL_BUILD = '2.4.9';    // Must match manifest.version in every new shell release.
+const SHELL_BUILD = '2.4.10';    // Must match manifest.version in every new shell release.
 const SCRIPT_PREFIX = 'ytmr-';
 const YTM = 'https://music.youtube.com/*';
 const YT = 'https://www.youtube.com/*';          // optional: regular YouTube, off unless enabled in the settings
@@ -437,6 +437,35 @@ async function remoteTabsRequest(ws,m,origin,guarded) {
   const advanced=['mute','unmute','navigate','recent','restore','extensions'].includes(m.action);
   try {
     if(!await allowed(advanced))return respond({ok:false,error:advanced?'Enable Advanced browser tools locally in extension settings.':'Enable remote tabs in the extension settings and approve Chrome tab access.'});
+    if(m.action==='calendar_sync'){
+      // The fixed Calendar destination is not a general navigation privilege.
+      const calendarAllowed=async()=>await allowed()&&
+        (await chrome.storage.local.get('calendar')).calendar===true&&
+        await chrome.permissions.contains({origins:[CAL]});
+      if(!await calendarAllowed())return respond({ok:false,error:'Enable Calendar and its site permission in Chrome settings.'});
+      const windows=(await chrome.windows.getAll({windowTypes:['normal']})).filter(w=>w.incognito===false&&Number.isInteger(w.id));
+      const ids=new Set(windows.map(w=>w.id));
+      const tabs=(await chrome.tabs.query({url:CAL})).filter(t=>t.incognito===false&&ids.has(t.windowId)&&Number.isInteger(t.id)&&/^https:\/\/calendar\.google\.com\/calendar\//.test(t.url||''));
+      const existing=tabs.find(t=>/\/(week|day|month|customday|schedule|agenda)(\/|$)/.test(new URL(t.url).pathname));
+      if(!await calendarAllowed())return respond({ok:false,error:'Calendar access is disabled.'});
+      const started=Date.now();
+      let tab=existing;
+      if(!tab){
+        const target=windows.find(w=>w.focused)||windows[0];
+        const url='https://calendar.google.com/calendar/u/0/r/schedule';
+        if(target)tab=await chrome.tabs.create({windowId:target.id,url,active:false});
+        else {const w=await chrome.windows.create({url,incognito:false,type:'normal',focused:false});tab=w.tabs?.[0];}
+      }
+      if(!Number.isInteger(tab?.id))return respond({ok:false,error:'Calendar tab could not be opened.'});
+      // A tab opening is not a sync. Wait for a fresh accepted scrape from that tab.
+      for(let attempt=0;attempt<50;attempt++){
+        if(!await calendarAllowed())return respond({ok:false,error:'Calendar access or connection changed.'});
+        const scan=calendarTabs.get(tab.id);
+        if(scan?.status==='ok'&&scan.at>=started)return respond({ok:true,synced:true,reused:!!existing});
+        await new Promise(resolve=>setTimeout(resolve,1000));
+      }
+      return respond({ok:false,error:'Calendar opened, but no fresh events were confirmed. Check sign-in, Calendar view or user scripts.'});
+    }
     if(!['list','activate','close','mute','unmute','navigate','recent','restore','extensions'].includes(m.action))return respond({ok:false,error:'Unsupported tab action.'});
     if(m.action==='extensions'){
       const items=(await chrome.management.getAll()).filter(x=>x.type==='extension');
