@@ -92,6 +92,7 @@ internal sealed class NativeMonitor : IDisposable
     }
     public void Dispose()
     {
+        preferenceSend=null;
         var old = stop;
         var task = worker;
         stop = null;

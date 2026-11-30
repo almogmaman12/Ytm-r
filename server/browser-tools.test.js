@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const src=fs.readFileSync(path.join(__dirname,'../extension/background.js'),'utf8');
-const start=src.indexOf('function ordinaryRemoteTab('),end=src.indexOf('async function ensureAgent(',start);
+const start=src.indexOf('function ordinaryRemoteTab('),end=src.indexOf('const preferenceKeys=',start);
 assert(start>=0&&end>start);
 const origin='https://relay.example.com',token='abcdefghijklmnopqrstuvwx_1234';
 const state={relayUrl:origin,token,remoteTabs:true,remoteTabsOrigin:origin,remoteBrowserTools:true,remoteBrowserScope:origin+'|'+token};
