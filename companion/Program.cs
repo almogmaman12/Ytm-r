@@ -223,6 +223,9 @@ internal sealed class CompanionContext : ApplicationContext
 {
     private readonly NotifyIcon tray;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 60000 };
+    private readonly System.Windows.Forms.Timer heartbeatTimer = new() { Interval = 10000 };
+    private long lastResumeAt;
+    private bool sessionEnding;
     private readonly ExtensionUpdater updater = new();
     private readonly NativeMonitor native;
     private readonly CrashRecovery crashRecovery=new();
@@ -309,10 +312,28 @@ internal sealed class CompanionContext : ApplicationContext
         };
         timer.Start();
         if (!settingsUnreadable) { native.Start(settings.NativeConfig, settings.NativeControls); ReadCloudState(); crashRecovery.Start(settings.AutomaticCrashRecovery); }
+        heartbeatTimer.Tick += (_,_)=>{if(!sessionEnding&&!settingsUnreadable)crashRecovery.Tick(settings.AutomaticCrashRecovery,!busy&&!settingsOpen);};
+        heartbeatTimer.Start();
         SystemEvents.SessionEnding += OnSessionEnding;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
     }
 
-    private void OnSessionEnding(object? sender,SessionEndingEventArgs e)=>crashRecovery.Stop();
+    private void OnSessionEnding(object? sender,SessionEndingEventArgs e)
+    {
+        sessionEnding=true;crashRecovery.Stop();
+    }
+    private void OnPowerModeChanged(object? sender,PowerModeChangedEventArgs e)
+    {
+        if(e.Mode!=PowerModes.Resume)return;
+        try{dispatcher.BeginInvoke((Action)(()=>{
+            if(sessionEnding||settingsUnreadable)return;
+            lastResumeAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            DiagnosticLog.Add("Windows resumed");
+            crashRecovery.Tick(settings.AutomaticCrashRecovery,!busy&&!settingsOpen);
+            // Do not interrupt an approved update or reset an authentication cooldown.
+            native.SignalResume();
+        }));}catch{}
+    }
     private void Status(string message)
     {
         status = message;
@@ -583,7 +604,7 @@ internal sealed class CompanionContext : ApplicationContext
     private object CompanionSnapshot()
     {
         bool supported=CompanionUpdater.Supported();
-        return new { diagnostics=new { settingsMirror=File.Exists(Path.Combine(Store.Folder,"settings.json.bak")),preUpdateBackup=File.Exists(Path.Combine(Store.Folder,"settings.json.pre-update.bak")),schema=settings.SchemaVersion,recovered=Store.RecoveredOnLoad,cloudBackupAt=cloudBackupAt, cloudStatus=cloudBackupStatus, restart=ReadRestartStatus(), history=DiagnosticLog.Recent(),crashRecovery=crashRecovery.Snapshot(),crashRecoveryEnabled=settings.AutomaticCrashRecovery,crashRecoveryLast=CrashRecovery.LastEvent() }, supported, enabled=supported && !settingsUnreadable && settings.NativeControls && settings.NativeCompanionUpdates,
+        return new { diagnostics=new { settingsMirror=File.Exists(Path.Combine(Store.Folder,"settings.json.bak")),preUpdateBackup=File.Exists(Path.Combine(Store.Folder,"settings.json.pre-update.bak")),schema=settings.SchemaVersion,recovered=Store.RecoveredOnLoad,cloudBackupAt=cloudBackupAt, cloudStatus=cloudBackupStatus, restart=ReadRestartStatus(), history=DiagnosticLog.Recent(),crashRecovery=crashRecovery.Snapshot(),crashRecoveryEnabled=settings.AutomaticCrashRecovery,crashRecoveryLast=CrashRecovery.LastEvent(),heartbeatAge=crashRecovery.HeartbeatAge,recoveryRepairs=crashRecovery.Repairs,lastResumeAt=lastResumeAt,relayStatus=native.ConnectionStatus }, supported, enabled=supported && !settingsUnreadable && settings.NativeControls && settings.NativeCompanionUpdates,
             current=CompanionUpdater.CurrentVersion().ToString(), latest=companionLatest, status=companionMessage };
     }
 
@@ -651,7 +672,7 @@ internal sealed class CompanionContext : ApplicationContext
             companionMessage="Windows finished processing the update. Refresh the PC status.";
         }
         catch { DiagnosticLog.Add("Companion update failed");companionMessage="Windows could not complete the companion update. Check App Installer on the PC."; }
-        finally { busy=false; if(!settingsUnreadable)crashRecovery.Start(settings.AutomaticCrashRecovery); Status(companionMessage); }
+        finally { busy=false; if(!settingsUnreadable&&!sessionEnding)crashRecovery.Start(settings.AutomaticCrashRecovery); Status(companionMessage); }
     }
 
     private object RemoteSnapshot()
@@ -824,7 +845,10 @@ internal sealed class CompanionContext : ApplicationContext
     }
     protected override void ExitThreadCore()
     {
+        sessionEnding=true;
         SystemEvents.SessionEnding -= OnSessionEnding;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        heartbeatTimer.Stop();heartbeatTimer.Dispose();
         crashRecovery.Dispose();
         native.Dispose();
         dispatcher.Dispose();

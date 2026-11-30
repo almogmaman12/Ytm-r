@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Windows.ApplicationModel;
 using ApplicationData = Windows.Storage.ApplicationData;
@@ -12,6 +13,56 @@ internal sealed class CrashRecovery : IDisposable
     private readonly object gate=new();
     private string? taskName,directory;
     private string status="Off";
+    private long lastRepairAt, lastHeartbeatAt;
+    private int repairs;
+    [DllImport("kernel32.dll")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryUnbiasedInterruptTime(out ulong ticks);
+    private static long AwakeSeconds()=>QueryUnbiasedInterruptTime(out ulong ticks)?(long)(ticks/10000000):0;
+    private void PulseCore()
+    {
+        if(directory==null)return;
+        long now=AwakeSeconds();if(now<=0)return;
+        try
+        {
+            string target=Path.Combine(directory,"heartbeat"),temp=target+".tmp";
+            File.WriteAllText(temp,now.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            File.Move(temp,target,true);
+            lastHeartbeatAt=now;
+        }catch{}
+    }
+    // Called from the WinForms thread, including during modal message loops.
+    internal void Tick(bool enabled,bool mayRepair)
+    {
+        lock(gate)
+        {
+            if(!enabled)return;
+            PulseCore();
+            long now=AwakeSeconds();
+            if(!mayRepair||now<=0||now-lastRepairAt<60)return;
+            lastRepairAt=now;
+            if(TaskHealthy())return;
+            StartCore(true);
+            if(directory!=null){repairs++;DiagnosticLog.Add("Recovery task recreated");}
+        }
+    }
+    private bool TaskHealthy()
+    {
+        if(directory==null||taskName==null||!File.Exists(Path.Combine(directory,"YtmRestartHelper.exe"))||File.Exists(Path.Combine(directory,"finished")))return false;
+        try
+        {
+            dynamic folder=TaskFolder();dynamic task=folder.GetTask(taskName);
+            if(!(bool)task.Enabled)return false;
+            dynamic definition=task.Definition;
+            if((int)definition.Actions.Count!=1||(int)definition.Triggers.Count!=1)return false;
+            dynamic action=definition.Actions.Item(1),trigger=definition.Triggers.Item(1);
+            return string.Equals((string)action.Path,Path.Combine(directory,"YtmRestartHelper.exe"),StringComparison.OrdinalIgnoreCase)&&
+                (bool)trigger.Enabled&&string.Equals((string)trigger.Repetition.Interval,"PT1M",StringComparison.Ordinal);
+        }catch{return false;}
+    }
+    internal int Repairs {get{lock(gate)return repairs;}}
+    internal long HeartbeatAge {get{lock(gate){long now=AwakeSeconds();return lastHeartbeatAt>0&&now>=lastHeartbeatAt?now-lastHeartbeatAt:-1;}}}
+
     private static dynamic TaskFolder()
     {
         var type=Type.GetTypeFromProgID("Schedule.Service")??throw new InvalidOperationException("Task Scheduler unavailable.");
@@ -43,6 +94,7 @@ internal sealed class CrashRecovery : IDisposable
             string idNew=Guid.NewGuid().ToString("N");
             directory=Path.Combine(root,idNew);taskName="YtmRemoteCompanion-Watch-"+idNew;
             Directory.CreateDirectory(directory);
+            PulseCore();lastRepairAt=AwakeSeconds();
             string helper=Path.Combine(directory,"YtmRestartHelper.exe");
             File.Copy(Path.Combine(package.InstalledLocation.Path,"YtmRestartHelper.exe"),helper,false);
             using var current=Process.GetCurrentProcess();
@@ -92,6 +144,18 @@ internal sealed class CrashRecovery : IDisposable
             throw new InvalidOperationException("Crash watcher did not arm: "+LastEvent());
         }
     }
+    internal void TestRepair(string result)
+    {
+        lock(gate)
+        {
+            if(taskName==null)throw new InvalidOperationException("No recovery task.");
+            dynamic folder=TaskFolder();dynamic task=folder.GetTask(taskName);task.Stop(0);folder.DeleteTask(taskName,0);
+            if(TaskHealthy())throw new InvalidOperationException("Deleted task still reported healthy.");
+            // Use the production detection and recreation path with a disposable probe target.
+            StartCore(true,result);
+            if(!TaskHealthy())throw new InvalidOperationException("Recovery task was not recreated.");
+        }
+    }
 #endif
     internal void Stop(){lock(gate)StopCore();}
     private void StopCore()
@@ -103,7 +167,7 @@ internal sealed class CrashRecovery : IDisposable
             try{dynamic folder=TaskFolder();dynamic t=folder.GetTask(taskName);t.Stop(0);folder.DeleteTask(taskName,0);stopped=true;}catch{}
         }
         if(directory!=null&&stopped)try{Directory.Delete(directory,true);}catch{}
-        taskName=null;directory=null;status="Off";
+        taskName=null;directory=null;lastHeartbeatAt=0;status="Off";
     }
     internal string Snapshot()
     {

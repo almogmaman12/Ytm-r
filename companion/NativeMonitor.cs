@@ -57,15 +57,20 @@ internal sealed class NativeMonitor : IDisposable
     private readonly Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> updateAction;
     public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action)
     { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; }
+    private volatile string connectionStatus="Off";
+    private int resumeRequested;
+    internal string ConnectionStatus=>connectionStatus;
+    internal void SignalResume()=>Interlocked.Exchange(ref resumeRequested,1);
     public void Start(string protectedConfig, bool controlsEnabled)
     {
         Dispose();
+        connectionStatus="Off";Interlocked.Exchange(ref resumeRequested,0);
         if (string.IsNullOrEmpty(protectedConfig)) return;
         NativeCredentials config;
         try { config = NativeCredentials.Unprotect(protectedConfig); }
-        catch { return; } // damaged or other-user credentials fail closed
+        catch { connectionStatus="Invalid saved credentials";return; } // damaged or other-user credentials fail closed
         var cts = new CancellationTokenSource();
-        stop = cts;
+        stop = cts;connectionStatus="Connecting";
         worker = Task.Run(() => Run(config, controlsEnabled, cts.Token));
     }
     public void Dispose()
@@ -91,12 +96,23 @@ internal sealed class NativeMonitor : IDisposable
         while (!ct.IsCancellationRequested)
         {
             int code=0;
-            try { await Session(config,controlsEnabled,ct,()=>failures=0); if(!ct.IsCancellationRequested)DiagnosticLog.Add("Relay session ended"); }
+            try { connectionStatus="Connecting";await Session(config,controlsEnabled,ct,()=>{failures=0;connectionStatus="Connected";Interlocked.Exchange(ref resumeRequested,0);}); if(!ct.IsCancellationRequested)DiagnosticLog.Add("Relay session ended"); }
             catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
             catch(RelayClosedException e){code=e.Code;DiagnosticLog.Add(code==4003?"Relay authentication rejected":code==4000?"Waiting for previous connection":"Relay disconnected");}
             catch { DiagnosticLog.Add("Relay connection failed"); }
             failures=Math.Min(6,failures+1);
-            try{await Task.Delay(TimeSpan.FromSeconds(RetrySeconds(failures,code))+TimeSpan.FromMilliseconds(Random.Shared.Next(0,750)),ct);}
+            connectionStatus=code==4003||code==4008?"Authentication cooldown":"Reconnecting";
+            try
+            {
+                int seconds=RetrySeconds(failures,code);
+                // Resume can accelerate a transient reconnect, never bypass a rejected-auth cooldown.
+                while(seconds-->0)
+                {
+                    if(code!=4003&&code!=4008&&Interlocked.Exchange(ref resumeRequested,0)==1)break;
+                    await Task.Delay(1000,ct);
+                }
+                await Task.Delay(Random.Shared.Next(0,750),ct);
+            }
             catch(OperationCanceledException){break;}
         }
     }
