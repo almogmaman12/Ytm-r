@@ -219,6 +219,18 @@ internal sealed class NativeMonitor : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalMemoryStatusEx(ref MemoryStatus buffer);
+    private static async Task<string> ReadStartupCore()
+    {
+        var task=await Windows.ApplicationModel.StartupTask.GetAsync("YtmCompanionStartup");
+        return task.State.ToString();
+    }
+    private static async Task<string> StartupState(CancellationToken ct)
+    {
+        if(!Store.Packaged)return "Unpackaged";
+        try{return await ReadStartupCore().WaitAsync(TimeSpan.FromSeconds(3),ct);}
+        catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+        catch{return "Unknown";}
+    }
     private async Task<object> SnapshotAsync(bool controlsEnabled,CancellationToken ct)
     {
         var memory = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
@@ -230,6 +242,7 @@ internal sealed class NativeMonitor : IDisposable
         return new
         {
             type = "native_snapshot",
+            startupState = await StartupState(ct),
             controls = controlsEnabled,
             extensionUpdate = updateSnapshot(),
             companionUpdate = companionSnapshot(),

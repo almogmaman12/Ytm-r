@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.16",
-  "reason": "Optional silent companion crash recovery and phone diagnostics"
+  "version": "0.1.0.17",
+  "reason": "Unattended deployment preflight and installed MSIX crash recovery regression test"
 }

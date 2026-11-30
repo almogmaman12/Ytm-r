@@ -3987,6 +3987,12 @@ function drawPcDashboard(m){
   if(d){rows(backup,[['Settings mirror',d.settingsMirror?'Present':'Missing'],['Pre-update backup',d.preUpdateBackup?'Present':'Not yet created'],['Schema',d.schema??'Unknown'],['Last cloud backup',d.cloudBackupAt?dateTime(d.cloudBackupAt):'Not checked'],['Cloud status',d.cloudStatus||'Unknown']]);if(d.restart)note(backup,d.restart);}
   else note(backup,'Connect the companion to see backup diagnostics.');
   note(backup,'Extension cleanup keeps the newest three managed copies and all backups under seven days old. Older unmarked backups and recovery settings are never removed.');
+  const readiness=card('health','Unattended readiness','Preflight');
+  const startState=s?.startupState;
+  const startupReady=['Enabled','EnabledByPolicy'].includes(startState);
+  rows(readiness,[['Windows sign-in startup',startupReady?'Enabled':startState||'Unknown'],['App Installer update channel',cu?.supported?'Associated':cu?'Not associated':'Unknown'],['Remote Windows controls',controls?'Enabled':s?'Off':'Unknown'],['Remote companion updates',cu?.enabled?'Enabled':cu?'Off':'Unknown'],['Remote extension updates',u?.enabled?'Enabled':u?'Off':'Unknown'],['Automatic crash recovery',d?.crashRecovery==='Armed'?'Armed':d?.crashRecovery||'Unknown'],['Chrome helper',browser?'Online':'Offline']]);
+  if(!startupReady)note(readiness,'Enable YTM Remote Companion in Windows Settings > Apps > Startup before leaving the PC. Startup runs after Windows sign-in, not before.');
+  note(readiness,'Verify a real reboot, reconnect after a network outage, remote updates and normal Windows/Chrome controls on the destination PC. This preflight does not prove those tests passed.');
   const recovery=card('health','Crash recovery');rows(recovery,[['Enabled',d?.crashRecoveryEnabled?'Yes':'No'],['Watcher',d?.crashRecovery||'Not reported']]);if(d?.crashRecoveryLast)note(recovery,d.crashRecoveryLast);note(recovery,'Enable automatic crash recovery in the password-protected Windows companion Settings. The silent watcher respects intentional Exit and limits retries.');
   if(d?.history?.length){const events=card('health','Recent activity');for(const e of d.history)sysEvent(events,e.eventName,dateTime(e.at));}
   selectPcSection(pcSection);

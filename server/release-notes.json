@@ -137,6 +137,28 @@
         ]
       ],
       "important": "Enable the watcher in local password-protected Settings. It is off by default and does not enable Windows startup. Actual recovery depends on Windows process activation."
+    },
+    "0.1.0.17": {
+      "title": "Unattended deployment readiness",
+      "changes": [
+        [
+          "New",
+          "Report the actual Windows packaged startup task state to the phone."
+        ],
+        [
+          "Improvement",
+          "Report watcher readiness only after it validates and attaches to the companion process."
+        ],
+        [
+          "Fix",
+          "Mark completed crash watcher copies for later cleanup."
+        ],
+        [
+          "Testing",
+          "Require an installed disposable MSIX process to exit unexpectedly and be reactivated by its watcher with settings intact."
+        ]
+      ],
+      "important": "Windows still requires an interactive sign-in and permitted startup. A passing CI test does not replace destination-PC acceptance testing."
     }
   },
   "extension": {
@@ -208,19 +230,15 @@
     }
   },
   "phone": {
-    "title": "Service health and paired-phone profiles",
+    "title": "Unattended deployment preflight",
     "changes": [
       [
         "New",
-        "Service Health checks Render, Neon, GitHub, Windows and Chrome."
+        "Check Windows startup state, App Installer association, remote update permissions and crash watcher status from Health."
       ],
       [
         "New",
-        "Set full music, DJ or read-only permission profiles on individual paired phones."
-      ],
-      [
-        "New",
-        "Display companion crash recovery status."
+        "On-demand service health and per-phone permission profiles."
       ]
     ]
   }
