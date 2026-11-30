@@ -156,6 +156,10 @@
         [
           "Testing",
           "Require an installed disposable MSIX process to exit unexpectedly and be reactivated by its watcher with settings intact."
+        ],
+        [
+          "Fix",
+          "Start the crash watcher independently via a non-elevated demand-start Windows task; no console or PowerShell."
         ]
       ],
       "important": "Windows still requires an interactive sign-in and permitted startup. A passing CI test does not replace destination-PC acceptance testing."

@@ -91,3 +91,6 @@ Before installing a signed extension archive, the updater fingerprints the stage
 
 ### Optional crash recovery (0.1.0.16)
 Enable Automatic crash recovery in the local password-protected Settings. A separate GUI-subsystem helper monitors the exact companion process and, on unexpected nonzero exit, attempts a quiet restart of the same installed package. It does not run on boot, requires no new scheduled task or administrator access, and is stopped by intentional Exit, session ending and phone-requested updates. Three restart attempts in ten minutes are allowed. It cannot recover a hung process, zero-code exit, Windows shutdown or a helper killed independently. Health shows watcher status and the last recovery event.
+
+### Crash recovery hardening (0.1.0.17)
+The optional watcher now starts through a same-user, non-elevated, demand-start Windows Task Scheduler task rather than as a child process of the packaged app. It uses the windowless helper, has no boot/logon trigger, and is removed on normal exit or when the watcher finishes. Task Scheduler must be available. The Health readiness indicator distinguishes starting from armed. Publication requires the disposable installed MSIX crash-and-relaunch test to pass.
