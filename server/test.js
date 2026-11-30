@@ -656,6 +656,14 @@ let port;
     assert.deepStrictEqual(phoneOk.w.msgs.find(m=>m.request===ext.request).extensions,[{name:'Tab Helper',version:'2.4.7',enabled:true}]);
     const nav=await browserRequest('navigate',{url:'https://example.org/'});assert(nav.forward.action==='navigate'&&nav.forward.url==='https://example.org/');
     agent.w.send(JSON.stringify({type:'chrome_tabs_result',id:nav.forward.id,ok:true,tabs:[]}));await wait(100);
+    await browserRequest('calendar_sync');
+    assert(phoneOk.w.msgs.some(m=>m.request==='browser_calendar_sync'&&m.error?.includes('2.4.10')),'old shell receives upgrade hint');
+    agent.w.send(JSON.stringify({type:'caps',yt:true,shellBuild:'2.4.10',shellApi:2}));await wait(100);
+    const sync=await browserRequest('calendar_sync',{url:'https://example.org/private'});
+    assert.equal(sync.forward.action,'calendar_sync');assert(!('url' in sync.forward));
+    agent.w.send(JSON.stringify({type:'chrome_tabs_result',id:sync.forward.id,ok:true,synced:true,reused:true,tabs:[{id:12,title:'Private'}]}));await wait(100);
+    const syncReply=phoneOk.w.msgs.filter(m=>m.request===sync.request).at(-1);
+    assert.equal(syncReply.synced,true);assert.equal(syncReply.reused,true);assert(!('tabs' in syncReply));
     for(const [i,url] of ['javascript:alert(1)','file:///C:/test','chrome://settings','https://user:pass@example.org'].entries()){
       phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'chrome_tabs',value:{request:'unsafe'+i,action:'navigate',url}}));await wait(100);
       assert(phoneOk.w.msgs.some(m=>m.request==='unsafe'+i&&m.error),'unsafe navigation rejected');
@@ -808,7 +816,8 @@ let port;
     await wait(100);
     assert(!dev.msgs.some(m=>m.type==='native_status'),'guest cannot request native actions or state');
     dev.send(JSON.stringify({type:'cmd',cmd:'chrome_tabs',value:{request:'guest_tabs',action:'list'}}));await wait(100);
-    assert(!dev.msgs.some(m=>m.type==='chrome_tabs'),'guest cannot request browser tabs');
+    dev.send(JSON.stringify({type:'cmd',cmd:'chrome_tabs',value:{request:'guest_calendar_sync',action:'calendar_sync'}}));await wait(100);
+    assert(!dev.msgs.some(m=>m.type==='chrome_tabs'),'guest cannot request browser tabs or Calendar sync');
     // Reauthenticate the owner with strong codes before granting restricted profiles.
     owner.close();await wait(100);
     process.env.ACCESS_CODE='profile-owner-code';process.env.PC_CODE='profile-pc-code';
