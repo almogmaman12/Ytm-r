@@ -584,7 +584,7 @@ wss.on('connection', async (ws, info) => {
       room.native = ws; room.nativeState = null; room.nativePending = null;
       log(rid, 'Windows companion connected');
     } else if (role === 'agent') {
-      if (room.agent && room.agent !== ws) { const p=room.tabsPending;room.tabsPending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'chrome_tabs',request:p.request,error:'Chrome helper reconnected.'});}room.agent.close(4000, 'replaced'); }
+      if (room.agent && room.agent !== ws) { const sp=room.settingsPending;room.settingsPending=null;if(sp){clearTimeout(sp.timer);send(sp.caller,{type:'extension_settings',request:sp.request,error:'Chrome helper reconnected.'});}const p=room.tabsPending;room.tabsPending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'chrome_tabs',request:p.request,error:'Chrome helper reconnected.'});}room.agent.close(4000, 'replaced'); }
       room.agent = ws; room.browserUpdate=null;
       system.transition(token,'helper',true);ops.conn(token,'helper',true);
       ws.who = who;
@@ -660,6 +660,25 @@ wss.on('connection', async (ws, info) => {
       return;
     }
 
+    // Same narrow preference protocol for the authenticated owner and the local Windows companion.
+    // No queue: never execute stale settings changes after a disconnect or relay restart.
+    if((role==='phone'&&msg.type==='cmd'&&msg.cmd==='extension_settings')||(role==='native'&&msg.type==='extension_settings')){
+      if(role==='phone'?!calendarOwner():room.native!==ws||!calendarSecure())return;
+      const v=role==='phone'?msg.value:msg;
+      const request=v?.request,action=v?.action,key=v?.key,value=v?.value;
+      if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+      const reply=error=>send(ws,{type:'extension_settings',request,error});
+      if(raw.length>2048||overLimit(8))return reply('Too many settings requests.');
+      const keys=['reloadShellAtStartup','calendar','youtube','sound'];
+      if(!(['get','check','reload','restore'].includes(action)||action==='set'&&keys.includes(key)&&typeof value==='boolean'))return reply('Unsupported settings request.');
+      if(!room.agent)return reply('Chrome helper is offline. Open Chrome and retry.');
+      if(room.settingsPending)return reply('Another settings request is in progress.');
+      const id=crypto.randomBytes(16).toString('hex');
+      const timer=setTimeout(()=>{if(room.settingsPending?.id!==id)return;room.settingsPending=null;reply('No confirmation from Chrome. Refresh before retrying.');},action==='check'?35000:10000);timer.unref();
+      room.settingsPending={id,request,caller:ws,agent:room.agent,timer,action,key,value};
+      send(room.agent,{type:'extension_settings_request',id,action,...(action==='set'?{key,value}:{})});
+      return;
+    }
     if (role === 'native') {
       if (room.native !== ws || !calendarSecure() || raw.length > 12000 || overLimit(12)) return;
       if(msg.type==='native_result'){
@@ -689,6 +708,20 @@ wss.on('connection', async (ws, info) => {
     }
     // The helper only keeps the connection alive; it sends nothing else.
     if (role === 'agent') {
+      if(msg.type==='extension_settings_result'){
+        const pending=room.settingsPending;
+        if(room.agent!==ws||!calendarSecure()||!pending||pending.agent!==ws||msg.id!==pending.id||raw.length>4096)return;
+        room.settingsPending=null;clearTimeout(pending.timer);
+        const caller=pending.caller;
+        if(caller.readyState!==1||!caller.joined||caller.dev)return;
+        const reply=error=>send(caller,{type:'extension_settings',request:pending.request,error});
+        if(msg.ok!==true)return reply(text(msg.error,160)||'Chrome refused the settings request.');
+        const data=msg.settings,keys=['reloadShellAtStartup','calendar','youtube','sound'];
+        if(!data||!keys.every(k=>typeof data.values?.[k]==='boolean'&&typeof data.permissions?.[k]==='boolean'))return reply('Invalid settings response from Chrome.');
+        if(pending.action==='set'&&data.values[pending.key]!==pending.value)return reply('Chrome did not confirm the requested value.');
+        const settings={values:Object.fromEntries(keys.map(k=>[k,data.values[k]])),permissions:Object.fromEntries(keys.map(k=>[k,data.permissions[k]])),agent:data.agent===true,remoteTabs:data.remoteTabs===true,remoteBrowserTools:data.remoteBrowserTools===true,backup:data.backup===true};
+        return send(caller,{type:'extension_settings',request:pending.request,settings});
+      }
       if(msg.type==='chrome_tabs_result'){
         const pending=room.tabsPending;
         if(room.agent!==ws||!calendarSecure()||!pending||msg.id!==pending.id||raw.length>32768)return;
@@ -1115,6 +1148,8 @@ wss.on('connection', async (ws, info) => {
 
   ws.on('close', (code) => {
     clearTimeout(authTimer);
+    const sp=room.settingsPending;
+    if(sp&&(sp.caller===ws||sp.agent===ws)){room.settingsPending=null;clearTimeout(sp.timer);if(sp.agent===ws)send(sp.caller,{type:'extension_settings',request:sp.request,error:'Chrome disconnected. Refresh before retrying.'});}
     if (ws.joined) log(rid, `${role === 'pc' ? 'PC' : role === 'agent' ? 'PC helper' : role === 'native' ? 'Windows companion' : 'phone'} disconnected: ${who}${code === 4000 ? ' (replaced by another PC)' : ''}`);
     if (role === 'native') {
       if (room.native === ws) { room.native=null; room.nativeState=null; const p=room.nativePending;room.nativePending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'native_status',request:p.request,error:'Windows companion disconnected. Refresh before retrying.'});} }
