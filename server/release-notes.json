@@ -199,6 +199,32 @@
         ]
       ],
       "important": "A correct password intentionally stops recovery until the companion is reopened. Initial unconfigured setup can still exit after confirmation. Windows process management is outside the password protection."
+    },
+    "0.1.0.20": {
+      "title": "Unattended reliability hardening",
+      "changes": [
+        [
+          "New",
+          "UI heartbeat watchdog detects a stalled companion after three minutes of awake time and uses the existing bounded crash-recovery budget."
+        ],
+        [
+          "New",
+          "Recreate missing or incorrectly configured recovery tasks while the companion is running."
+        ],
+        [
+          "Improvement",
+          "Recover a newer installed MSIX after an unplanned package replacement without a phone-initiated restart task."
+        ],
+        [
+          "Improvement",
+          "On Windows resume, refresh native status and accelerate transient reconnect retries; preserve authentication cooldowns."
+        ],
+        [
+          "Testing",
+          "Require installed-package freeze, task-repair and external MSIX replacement tests in addition to existing crash and upgrade tests."
+        ]
+      ],
+      "important": "Requires locally enabled crash recovery and an interactive Windows session. The external package replacement test is not a test of the App Installer background service itself. Sleep and hibernation still need destination-PC testing."
     }
   },
   "extension": {
@@ -270,15 +296,19 @@
     }
   },
   "phone": {
-    "title": "Unattended deployment preflight",
+    "title": "Unattended recovery diagnostics",
     "changes": [
       [
         "New",
-        "Check Windows startup state, App Installer association, remote update permissions and crash watcher status from Health."
+        "Copy a sanitized diagnostic report from PC Health."
       ],
       [
         "New",
-        "On-demand service health and per-phone permission profiles."
+        "See heartbeat age, recovery task repairs, relay connection state and last Windows resume."
+      ],
+      [
+        "Improvement",
+        "Display recovery readiness and service health."
       ]
     ]
   }

@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.19",
-  "reason": "Require fresh local password authentication for configured tray Exit while keeping unattended recovery and updates intact"
+  "version": "0.1.0.20",
+  "reason": "Heartbeat watchdog, external package replacement recovery, recovery task self-repair, resume refresh and sanitized diagnostic report; preserve all recovery gates"
 }

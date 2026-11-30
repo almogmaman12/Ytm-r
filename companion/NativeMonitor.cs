@@ -61,6 +61,7 @@ internal sealed class NativeMonitor : IDisposable
     private int resumeRequested;
     internal string ConnectionStatus=>connectionStatus;
     internal void SignalResume()=>Interlocked.Exchange(ref resumeRequested,1);
+    internal static bool CanAccelerateRetry(int code)=>code!=4003&&code!=4008;
     public void Start(string protectedConfig, bool controlsEnabled)
     {
         Dispose();
@@ -108,7 +109,7 @@ internal sealed class NativeMonitor : IDisposable
                 // Resume can accelerate a transient reconnect, never bypass a rejected-auth cooldown.
                 while(seconds-->0)
                 {
-                    if(code!=4003&&code!=4008&&Interlocked.Exchange(ref resumeRequested,0)==1)break;
+                    if(CanAccelerateRetry(code)&&Interlocked.Exchange(ref resumeRequested,0)==1)break;
                     await Task.Delay(1000,ct);
                 }
                 await Task.Delay(Random.Shared.Next(0,750),ct);
