@@ -54,6 +54,7 @@ internal static class SettingsUpgradeProbe
                 var recovered=Store.Load();
                 if(!Store.RecoveredOnLoad||!Store.Verify(recovered,Password)||NativeCredentials.Unprotect(recovered.NativeConfig)!=Credentials)
                     throw new InvalidDataException("Packaged settings recovery failed.");
+                CompanionContext.VerifySettingsUi();
                 File.WriteAllText(result,"PASS verify "+version);
             }
             else if(args[1]=="crash"||args[1]=="double-crash"||args[1]=="normal-exit"||args[1]=="freeze"||args[1]=="repair"||args[1]=="background-update")

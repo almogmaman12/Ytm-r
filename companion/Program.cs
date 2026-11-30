@@ -257,7 +257,11 @@ internal sealed class CompanionContext : ApplicationContext
     private DateTime unlockAfter;
     private readonly ToolStripMenuItem statusItem = new("Not configured") { Enabled = false };
 
-    public CompanionContext(bool background)
+    public CompanionContext(bool background
+#if SETTINGS_UPGRADE_TEST
+        ,bool uiProbe=false
+#endif
+        )
     {
         backgroundLaunch = background;
         _ = dispatcher.Handle; // Marshal remote updater work onto the same UI thread as the tray updater.
@@ -282,9 +286,20 @@ internal sealed class CompanionContext : ApplicationContext
         menu.Items.Add("Settings…", null, (_, _) => OpenSettings());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit (password required)", null, (_, _) => RequestTrayExit());
-        tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "YTM Remote Companion", ContextMenuStrip = menu, Visible = true };
+        tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "YTM Remote Companion", ContextMenuStrip = menu,
+#if SETTINGS_UPGRADE_TEST
+            Visible = !uiProbe
+#else
+            Visible = true
+#endif
+        };
         tray.DoubleClick += (_, _) => OpenSettings();
         statusItem.Text = status;
+#if SETTINGS_UPGRADE_TEST
+        // Disposable installed UI smoke probe: build the real controls without starting the relay,
+        // background timers, or any recovery task.
+        if(uiProbe)return;
+#endif
         DiagnosticLog.Add(settingsUnreadable?"Settings unreadable":Store.RecoveredOnLoad?"Settings recovered":"Companion started");
         // Begin only after the WinForms message loop is running. No modal UI on startup.
         timer.Interval = 1000;
@@ -386,7 +401,16 @@ internal sealed class CompanionContext : ApplicationContext
         try
         {
             if(!Unlock())return;
-            using var form=new Form{Text="YTM Remote Companion - Settings",Width=760,Height=650,MinimumSize=new Size(680,480),StartPosition=FormStartPosition.CenterScreen};
+            using var form=BuildSettingsWindow();
+            form.ShowDialog();
+        }
+        catch{Status("Could not open or save settings.");}
+        finally{settingsOpen=false;}
+    }
+
+    private Form BuildSettingsWindow()
+    {
+            var form=new Form{Text="YTM Remote Companion - Settings",Width=760,Height=650,MinimumSize=new Size(680,480),StartPosition=FormStartPosition.CenterScreen};
             var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(12)};
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
@@ -430,11 +454,54 @@ internal sealed class CompanionContext : ApplicationContext
             Mount(updates,BuildMaintenancePanel(RefreshGeneral));
             Mount(diagnostics,BuildDiagnosticsPanel());
             tabs.SelectedIndexChanged+=(_,_)=>{if(tabs.SelectedTab==diagnostics)Mount(diagnostics,BuildDiagnosticsPanel());};
-            form.ShowDialog();
-        }
-        catch{Status("Could not open or save settings.");}
-        finally{settingsOpen=false;}
+            return form;
     }
+#if SETTINGS_UPGRADE_TEST
+    internal static void VerifySettingsUi()
+    {
+        ApplicationConfiguration.Initialize();
+        using var context=new CompanionContext(true,uiProbe:true);
+        try
+        {
+            string[] commands=context.tray.ContextMenuStrip!.Items.OfType<ToolStripMenuItem>().Where(m=>m.Enabled).Select(m=>m.Text).ToArray();
+            if(!commands.SequenceEqual(new[]{"Settings…","Exit (password required)"}))
+                throw new InvalidOperationException("Unexpected tray commands.");
+            static TabControl Tabs(Form f)=>f.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<TabControl>().Single();
+            static IEnumerable<Control> Descendants(Control c)=>c.Controls.Cast<Control>().SelectMany(x=>new[]{x}.Concat(Descendants(x)));
+            using(var configured=context.BuildSettingsWindow())
+            {
+                var tabs=Tabs(configured);
+                if(!tabs.TabPages.Cast<TabPage>().Select(x=>x.Text).SequenceEqual(new[]{"General","Connection","Updates","Backup","Diagnostics"}))
+                    throw new InvalidOperationException("Settings tabs are incomplete.");
+                if(tabs.TabPages.Cast<TabPage>().Any(p=>p.Controls.Count!=1))
+                    throw new InvalidOperationException("Settings page missing its content.");
+                var connection=Descendants(tabs.TabPages[1]).ToArray();
+                if(connection.OfType<TextBox>().Count(x=>x.UseSystemPasswordChar)!=2||
+                    !connection.OfType<CheckBox>().Where(x=>x.Text.StartsWith("Allow")||x.Text.StartsWith("Share Windows")).All(x=>x.Checked))
+                    throw new InvalidOperationException("Saved connection permissions or credential masking not reflected.");
+                var general=Descendants(tabs.TabPages[0]).ToArray();
+                if(!general.OfType<CheckBox>().Any(x=>x.Text.StartsWith("Automatically restart")&&x.Checked)||
+                    general.OfType<TextBox>().Count(x=>x.UseSystemPasswordChar)!=2)
+                    throw new InvalidOperationException("Saved recovery or password controls missing.");
+                if(!Descendants(tabs.TabPages[3]).OfType<TextBox>().Any(x=>x.UseSystemPasswordChar))
+                    throw new InvalidOperationException("Backup password field missing.");
+            }
+            context.settings=new Settings();
+            using(var fresh=context.BuildSettingsWindow())
+            {
+                var tabs=Tabs(fresh);
+                if(tabs.TabPages[1].Controls[0] is not Label||tabs.TabPages[3].Controls[0] is not Label||
+                    !Descendants(tabs.TabPages[0]).OfType<Button>().Any(x=>x.Text=="Save general settings"))
+                    throw new InvalidOperationException("First-run password setup gating failed.");
+            }
+        }
+        finally
+        {
+            context.tray.ContextMenuStrip?.Dispose();context.tray.Dispose();context.native.Dispose();
+            context.dispatcher.Dispose();context.timer.Dispose();context.heartbeatTimer.Dispose();
+        }
+    }
+#endif
 
     private Control BuildMaintenancePanel(Action settingsChanged)
     {
@@ -560,11 +627,11 @@ internal sealed class CompanionContext : ApplicationContext
                         {
                             if(string.IsNullOrEmpty(settings.PasswordHash)){info.Text="Create your local companion password in Settings first, then restore.";return;}
                             var result=await CloudBackup.Request(credentials,"get");var prefs=CloudBackup.Decrypt(result.GetProperty("envelope").GetString()!,password.Text);
-                            if(MessageBox.Show("Restore extension folder: "+prefs.ExtensionFolder+"\nAutomatic extension updates will be disabled until you enable them locally. Connection credentials and remote-control permissions remain unchanged.","Restore preferences",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
+                            if(MessageBox.Show("Restore extension folder: "+prefs.ExtensionFolder+"\nUnsaved General edits will be discarded. Automatic extension updates will be disabled until you enable them locally. Connection credentials and remote-control permissions remain unchanged.","Restore preferences",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
                             var folder=string.IsNullOrWhiteSpace(prefs.ExtensionFolder)?"":ExtensionUpdater.ValidateFolder(prefs.ExtensionFolder);
                             var next=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
                             next.ExtensionFolder=folder;next.AutomaticUpdates=false;next.StartWithWindows=prefs.StartWithWindows;next.CloudAutoConfig="";autoBackup.Checked=false;
-                            Store.Save(next);settings=next;preferencesRestored();Store.SetStartup(next.StartWithWindows);cloudBackupAt=result.GetProperty("updated").GetInt64();cloudBackupStatus="Preferences restored; auto backup off";info.Text="Preferences restored. Review General before enabling automatic updates.";
+                            Store.Save(next);settings=next;remotePreview=null;rollbackVersion=null;latestVersion=null;nextCheck=DateTime.MinValue;preferencesRestored();Store.SetStartup(next.StartWithWindows);cloudBackupAt=result.GetProperty("updated").GetInt64();cloudBackupStatus="Preferences restored; auto backup off";info.Text="Preferences restored. Review General before enabling automatic updates.";
                         }
                     }catch {info.Text="Backup operation failed. Check relay, room, PC code, recovery password, Neon and extension folder.";}
                     finally{busy=false;if(!panel.IsDisposed)panel.Enabled=true;if(!form.IsDisposed)form.ControlBox=true;}
@@ -938,7 +1005,7 @@ internal sealed class CompanionContext : ApplicationContext
         Label("Confirm new password");
         var confirm = new TextBox { UseSystemPasswordChar = true, Width = 525 };
         panel.Controls.Add(confirm);
-        Label("Settings are saved immediately and retained after shutdown. Windows startup is quiet: no settings window or routine update notifications. The tray icon remains available. The password protects settings and the tray Exit command, not against Windows process management or a Windows administrator.");
+        Label("Click Save general settings to apply this tab. Saved settings are retained after shutdown. Windows startup is quiet: no settings window or routine update notifications. The tray icon remains available. The password protects settings and the tray Exit command, not against Windows process management or a Windows administrator.");
         var save = new Button { Text = "Save general settings", AutoSize = true };
         var info=new Label{Text="",AutoSize=true,MaximumSize=new Size(540,0)};
         panel.Controls.Add(save);panel.Controls.Add(info);
