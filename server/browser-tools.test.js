@@ -17,7 +17,7 @@ const chrome={
  management:{getAll:async()=>[{type:'extension',name:'Example',version:'1.0',enabled:true,id:'secret-id'}]}
 };
 const ws={readyState:1,send:s=>responses.push(JSON.parse(s))};
-const run=new Function('chrome','agentWs','agentAuthed','agentScope','relayOrigin','CAL','calendarTabs',src.slice(start,end)+'\nreturn remoteTabsRequest;')(chrome,ws,true,origin+'|'+token,x=>x,'https://calendar.google.com/*',{get:id=>id===scanTab?{status:'ok',at:Date.now()}:undefined});
+const run=new Function('chrome','agentWs','agentAuthed','agentScope','relayOrigin','CAL','calendarTabs',src.slice(start,end)+'\nreturn remoteTabsRequest;')(chrome,ws,true,origin+'|'+token,x=>x,'https://calendar.google.com/*',{get:id=>id===scanTab?{status:'ok',confirmed:true,at:Date.now()}:undefined});
 async function request(action,extra={}){await run(ws,{id:'a'.repeat(32),action,...extra},origin,true);return responses.pop();}
 (async()=>{
  const tabs=await request('list');assert.equal(tabs.tabs.length,1);assert.equal(tabs.advanced,true);assert(!('url' in tabs.tabs[0]));
