@@ -325,7 +325,7 @@ async function saveCalendarTab(tabId,source,msg){
   const merged=new Map((calendarCache?.items||[]).filter(x=>!(x.source===source&&days.has(x.date))&&now-x.seenAt<CAL_TTL).map(x=>[x.key,x]));
   for(const x of items){const old=calendarCache?.items?.find(y=>y.key===x.key);if(x.end===null&&old?.end>x.start)x.end=old.end;merged.set(x.key,x);}
   const all=[...merged.values()].filter(x=>Date.parse(x.date)>=now-8*86400000&&Date.parse(x.date)<=now+61*86400000).sort((a,b)=>a.date.localeCompare(b.date)||(a.start??0)-(b.start??0)).slice(0,80);
-  calendarTabs.set(tabId,{at:now,status:'ok',keys:items.map(x=>x.key)});
+  calendarTabs.set(tabId,{at:now,status:'ok',keys:items.map(x=>x.key),confirmed:items.length>0||days.size>0});
   calendarCache={scope:calendarScope,at:now,items:all,emptyConfirmed:all.length===0&&days.size>0};
   await chrome.storage.local.set({calendarCacheV2:calendarCache});return true;
 }
@@ -461,7 +461,7 @@ async function remoteTabsRequest(ws,m,origin,guarded) {
       for(let attempt=0;attempt<50;attempt++){
         if(!await calendarAllowed())return respond({ok:false,error:'Calendar access or connection changed.'});
         const scan=calendarTabs.get(tab.id);
-        if(scan?.status==='ok'&&scan.at>=started)return respond({ok:true,synced:true,reused:!!existing});
+        if(scan?.status==='ok'&&scan.confirmed===true&&scan.at>=started)return respond({ok:true,synced:true,reused:!!existing});
         await new Promise(resolve=>setTimeout(resolve,1000));
       }
       return respond({ok:false,error:'Calendar opened, but no fresh events were confirmed. Check sign-in, Calendar view or user scripts.'});
