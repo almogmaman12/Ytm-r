@@ -1,54 +1,74 @@
 using System.Diagnostics;
+using System.Security.Principal;
 using Windows.ApplicationModel;
-using Windows.Storage;
+using ApplicationData = Windows.Storage.ApplicationData;
 
 namespace YtmCompanion;
 
-// A local, explicit opt-in. No service, scheduled startup, shell, network, or elevation.
-// The separate GUI helper observes only this exact process and exits after it ends.
+// Explicit local opt-in. A demand-start task runs outside the app's process tree,
+// under the same signed-in user, without elevation, console, or logon triggers.
 internal sealed class CrashRecovery : IDisposable
 {
     private readonly object gate=new();
-    private Process? watcher;
-    private string? directory;
-    internal string Status {get;private set;}="Off";
-    internal void Start(bool enabled)
+    private string? taskName,directory;
+    private string status="Off";
+    private static dynamic TaskFolder()
     {
-        lock(gate) StartCore(enabled);
+        var type=Type.GetTypeFromProgID("Schedule.Service")??throw new InvalidOperationException("Task Scheduler unavailable.");
+        dynamic service=Activator.CreateInstance(type)!;service.Connect();return service.GetFolder("\\");
     }
+    internal void Start(bool enabled){lock(gate)StartCore(enabled);}
     private void StartCore(bool enabled,string? testResult=null)
     {
         StopCore();
-        if(!enabled||!Store.Packaged){Status=enabled?"Unavailable outside MSIX":"Off";return;}
+        if(!enabled||!Store.Packaged){status=enabled?"Unavailable outside MSIX":"Off";return;}
         try
         {
             var package=Package.Current;
             var root=Path.Combine(ApplicationData.Current.LocalFolder.Path,"CrashRecovery");
             Directory.CreateDirectory(root);
+            dynamic folder=TaskFolder();
             foreach(var old in Directory.EnumerateDirectories(root))
             {
-                try{if((File.Exists(Path.Combine(old,"stop"))||File.Exists(Path.Combine(old,"finished")))&&DateTime.UtcNow-Directory.GetCreationTimeUtc(old)>TimeSpan.FromDays(7)&&(File.GetAttributes(old)&System.IO.FileAttributes.ReparsePoint)==0)Directory.Delete(old,true);}catch{}
+                try{
+                    string id=Path.GetFileName(old);
+                    if(!System.Text.RegularExpressions.Regex.IsMatch(id,@"\A[0-9a-f]{32}\z")||(File.GetAttributes(old)&FileAttributes.ReparsePoint)!=0)continue;
+                    if(DateTime.UtcNow-Directory.GetCreationTimeUtc(old)<TimeSpan.FromDays(7))continue;
+                    string name="YtmRemoteCompanion-Watch-"+id;
+                    bool active=false;
+                    try{dynamic t=folder.GetTask(name);active=(int)t.State==4||(int)t.State==2;if(!active)folder.DeleteTask(name,0);}catch{}
+                    if(!active)Directory.Delete(old,true);
+                }catch{}
             }
-            directory=Path.Combine(root,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
+            string idNew=Guid.NewGuid().ToString("N");
+            directory=Path.Combine(root,idNew);taskName="YtmRemoteCompanion-Watch-"+idNew;
+            Directory.CreateDirectory(directory);
             string helper=Path.Combine(directory,"YtmRestartHelper.exe");
             File.Copy(Path.Combine(package.InstalledLocation.Path,"YtmRestartHelper.exe"),helper,false);
             using var current=Process.GetCurrentProcess();
-            var start=new ProcessStartInfo(helper){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=directory};
-            start.ArgumentList.Add("--watch");
-            start.ArgumentList.Add(package.Id.FamilyName);
-            start.ArgumentList.Add(CompanionUpdater.CurrentVersion().ToString());
-            start.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            start.ArgumentList.Add(current.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            string args="--watch "+package.Id.FamilyName+" "+CompanionUpdater.CurrentVersion()+" "+Environment.ProcessId+" "+current.StartTime.ToUniversalTime().Ticks;
 #if SETTINGS_UPGRADE_TEST
             if(testResult!=null)
             {
                 if(package.Id.Publisher!="CN=YTM Remote Companion CI Test")throw new InvalidOperationException("CI package required.");
-                start.ArgumentList.Add(testResult);
+                args+=" "+Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(testResult));
             }
 #endif
-            watcher=Process.Start(start)??throw new InvalidOperationException("Watcher did not start.");
-            Status="Armed";
-        }catch{StopCore();Status="Unavailable";DiagnosticLog.Add("Crash recovery could not start");}
+            var sid=WindowsIdentity.GetCurrent().User?.Value??throw new InvalidOperationException("Missing Windows user.");
+            // Create and run from Task Scheduler, not Process.Start: it must survive a crash of the packaged process.
+            var type=Type.GetTypeFromProgID("Schedule.Service")!;
+            dynamic service=Activator.CreateInstance(type)!;service.Connect();
+            dynamic def=service.NewTask(0);
+            def.RegistrationInfo.Description="Optional YTM Remote Companion crash recovery for the current session.";
+            def.Principal.UserId=sid;def.Principal.LogonType=3;def.Principal.RunLevel=0;
+            def.Settings.Enabled=true;def.Settings.AllowDemandStart=true;def.Settings.DisallowStartIfOnBatteries=false;def.Settings.StopIfGoingOnBatteries=false;
+            def.Settings.ExecutionTimeLimit="PT0S";def.Settings.MultipleInstances=2;
+            dynamic action=def.Actions.Create(0);action.Path=helper;action.Arguments=args;action.WorkingDirectory=directory;
+            dynamic registered=folder.RegisterTaskDefinition(taskName,def,2,sid,null,3,null);
+            registered.Run(null);
+            status="Starting";
+        }
+        catch{StopCore();status="Unavailable";DiagnosticLog.Add("Crash recovery could not start");}
     }
 #if SETTINGS_UPGRADE_TEST
     internal void StartTest(string result)
@@ -56,34 +76,42 @@ internal sealed class CrashRecovery : IDisposable
         lock(gate)
         {
             StartCore(true,result);
-            var deadline=DateTime.UtcNow.AddSeconds(30);
-            while(DateTime.UtcNow<deadline&&watcher!=null&&!watcher.HasExited)
+            var deadline=DateTime.UtcNow.AddSeconds(45);
+            while(DateTime.UtcNow<deadline&&directory!=null)
             {
-                if(directory!=null&&File.Exists(Path.Combine(directory,"ready")))return;
+                if(File.Exists(Path.Combine(directory,"ready")))return;
+                if(File.Exists(Path.Combine(directory,"finished")))break;
                 Thread.Sleep(100);
             }
-            StopCore();throw new InvalidOperationException("Crash watcher did not arm.");
+            throw new InvalidOperationException("Crash watcher did not arm: "+LastEvent());
         }
     }
 #endif
     internal void Stop(){lock(gate)StopCore();}
     private void StopCore()
     {
-        // Mark intentional exit before the parent process disappears.
-        if(directory!=null)
+        if(directory!=null)try{File.WriteAllText(Path.Combine(directory,"stop"),"intentional");}catch{}
+        bool stopped=taskName==null;
+        if(taskName!=null)
         {
-            try{File.WriteAllText(Path.Combine(directory,"stop"),"intentional");}catch{}
+            try{dynamic folder=TaskFolder();dynamic t=folder.GetTask(taskName);t.Stop(0);folder.DeleteTask(taskName,0);stopped=true;}catch{}
         }
-        bool stopped=watcher==null;
-        if(watcher!=null)
-        {
-            try{if(!watcher.HasExited){watcher.Kill();watcher.WaitForExit(1000);}stopped=watcher.HasExited;}catch{}
-            watcher.Dispose();watcher=null;
-        }
-        if(directory!=null){if(stopped)try{Directory.Delete(directory,true);}catch{}directory=null;}
-        Status="Off";
+        if(directory!=null&&stopped)try{Directory.Delete(directory,true);}catch{}
+        taskName=null;directory=null;status="Off";
     }
-    internal string Snapshot(){lock(gate){try{return Status=="Armed"?(watcher==null||watcher.HasExited?"Watcher stopped":directory!=null&&File.Exists(Path.Combine(directory,"ready"))?"Armed":"Starting"):Status;}catch{return "Unavailable";}}}
+    internal string Snapshot()
+    {
+        lock(gate)
+        {
+            try{
+                if(directory==null)return status;
+                if(File.Exists(Path.Combine(directory,"finished")))return "Watcher stopped";
+                dynamic folder=TaskFolder();dynamic t=folder.GetTask(taskName);
+                if((int)t.State==4)return File.Exists(Path.Combine(directory,"ready"))?"Armed":"Starting";
+                return (int)t.State==2?"Starting":"Watcher stopped";
+            }catch{return "Unavailable";}
+        }
+    }
     internal static string LastEvent()
     {
         try{if(!Store.Packaged)return "";var path=Path.Combine(ApplicationData.Current.LocalFolder.Path,"CrashRecovery","crash-recovery.log");if(!File.Exists(path)||new FileInfo(path).Length>1024)return "";return File.ReadAllText(path).Trim();}catch{return "";}

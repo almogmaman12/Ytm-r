@@ -90,14 +90,15 @@ internal static class Program
         {
             var manager=new PackageManager();
             Windows.ApplicationModel.Package? Find()=>manager.FindPackagesForUser("",args[1]).FirstOrDefault(p=>p.Id.Name=="YtmRemote.Companion"&&p.Id.FamilyName==args[1]&&p.Id.Publisher==(test?"CN=YTM Remote Companion CI Test":"CN=YTM Remote Companion")&&VersionOf(p.Id.Version)==version);
-            var pkg=Find();if(pkg==null)return 1;
+            var pkg=Find();if(pkg==null){Log("Watcher could not find the expected installed package.");return 1;}
             string exe=Path.Combine(pkg.InstalledLocation.Path,"YtmCompanion.exe");
             using var parent=Process.GetProcessById(pid);
-            if(parent.StartTime.ToUniversalTime().Ticks!=started||!string.Equals(parent.MainModule?.FileName,exe,StringComparison.OrdinalIgnoreCase))return 1;
-            File.WriteAllText(Path.Combine(dir,"ready"),"armed");
+            if(parent.StartTime.ToUniversalTime().Ticks!=started||!string.Equals(parent.MainModule?.FileName,exe,StringComparison.OrdinalIgnoreCase)){Log("Watcher process identity mismatch.");return 1;}
+            Log("Watcher armed.");File.WriteAllText(Path.Combine(dir,"ready"),"armed");
             parent.WaitForExit();
             // Normal shutdown, explicit Exit and phone-requested update are marked or stop the watcher.
-            if(File.Exists(stop)||parent.ExitCode==0)return 0;
+            if(File.Exists(stop)||parent.ExitCode==0){Log("Watcher observed intentional or zero-code exit.");return 0;}
+            Log("Unexpected nonzero exit observed.");
             Thread.Sleep(5000);
             if(File.Exists(stop)||Find()==null||RunningAt(exe))return 0;
             // Bound the whole crash loop across re-launched instances: at most three attempts / ten minutes.
@@ -116,7 +117,7 @@ internal static class Program
                 if(File.Exists(stop)||Find()==null||RunningAt(exe))return 0;
                 string activation="--background";
 #if SETTINGS_UPGRADE_TEST
-                if(test)activation="--settings-upgrade-probe crash-recovered \""+Path.GetFullPath(args[5])+"\"";
+                if(test)activation="--settings-upgrade-probe crash-recovered \""+Path.GetFullPath(Encoding.UTF8.GetString(Convert.FromBase64String(args[5])))+"\"";
 #endif
                 Activate(args[1]+"!Companion",activation);
                 Log("Unexpected exit detected; companion activation requested.");return 0;
@@ -124,7 +125,7 @@ internal static class Program
             finally{if(locked)mutex.ReleaseMutex();}
         }
         catch(Exception e){Log("Crash recovery failed: "+e.GetType().Name);return 2;}
-        finally{try{File.WriteAllText(Path.Combine(dir,"finished"),"done");}catch{}}
+        finally{try{File.WriteAllText(Path.Combine(dir,"finished"),"done");}catch{}try{dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!)!;service.Connect();dynamic folder=service.GetFolder("\\");folder.DeleteTask("YtmRemoteCompanion-Watch-"+Path.GetFileName(dir),0);}catch{}}
     }
     private static Version VersionOf(Windows.ApplicationModel.PackageVersion v)=>new(v.Major,v.Minor,v.Build,v.Revision);
     private static bool OldRunning(int pid)

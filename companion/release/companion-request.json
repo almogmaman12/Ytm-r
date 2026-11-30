@@ -1,4 +1,4 @@
 {
   "version": "0.1.0.17",
-  "reason": "Unattended deployment preflight and installed MSIX crash recovery regression test"
+  "reason": "Run crash watcher independently through non-elevated Task Scheduler and improve installed crash test diagnostics"
 }

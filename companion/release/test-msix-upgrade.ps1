@@ -38,9 +38,14 @@ function Run-Probe($phase, $expectedVersion) {
   $aumid = $pkg.PackageFamilyName + '!Companion'
   $arguments = '--settings-upgrade-probe ' + $phase + ' "' + $result + '"'
   $probePid = [YtmTestActivation]::Launch($aumid,$arguments)
-  $deadline = (Get-Date).AddSeconds(60)
+  $deadline = (Get-Date).AddSeconds(100)
   while (!(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
-  if (!(Test-Path -LiteralPath $result)) { throw "Packaged $phase probe did not report a result" }
+  if (!(Test-Path -LiteralPath $result)) {
+    $log = Join-Path $env:LOCALAPPDATA ("Packages\" + $pkg.PackageFamilyName + "\LocalState\CrashRecovery\crash-recovery.log")
+    if (Test-Path -LiteralPath $log) { Write-Host (Get-Content -LiteralPath $log -Raw) }
+    Get-ScheduledTask -TaskName 'YtmRemoteCompanion-Watch-*' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ($_.TaskName + ' ' + $_.State); Get-ScheduledTaskInfo -InputObject $_ | Format-List LastRunTime,LastTaskResult | Out-String | Write-Host }
+    throw "Packaged $phase probe did not report a result"
+  }
   $message = Get-Content -LiteralPath $result -Raw
   Write-Host $message
   $expectedPhase = if ($phase -eq "crash") { "crash-recovered" } else { $phase }
@@ -77,8 +82,15 @@ try {
   if ($message -ne 'PASS verify 0.1.0.2') { throw 'Automatic restart or settings verification failed' }
   Write-Host 'PASS: independent task activated the upgraded signed MSIX; settings, credentials and recovery succeeded'
   # Launch the disposable installed process and let it exit unexpectedly. Only its watcher can relaunch it.
+  # Wait for the previous verification process to exit before activating another probe.
+  $deadline = (Get-Date).AddSeconds(20)
+  while (@(Get-Process -Name YtmCompanion -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq (Join-Path $second.InstallLocation 'YtmCompanion.exe')}).Count -gt 0) {
+    if ((Get-Date) -gt $deadline) { throw 'Previous packaged verification process did not exit' }
+    Start-Sleep -Milliseconds 250
+  }
   Run-Probe 'crash' '0.1.0.2'
 } finally {
+  Get-ScheduledTask -TaskName "YtmRemoteCompanion-Watch-*" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
   Get-TestPackage | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
   if ($cert) {
     Remove-Item -LiteralPath "Cert:\LocalMachine\TrustedPeople\$($cert.Thumbprint)" -ErrorAction SilentlyContinue
