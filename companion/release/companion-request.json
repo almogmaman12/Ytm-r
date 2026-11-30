@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.21",
-  "reason": "Consolidate local setup and maintenance into one password-protected tabbed Settings window, preserve existing reliability tests and add installed UI smoke probe"
+  "version": "0.1.0.22",
+  "reason": "Add authenticated extension settings tab to unified Windows settings and phone dashboard; preserve all recovery and MSIX gates"
 }

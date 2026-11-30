@@ -247,6 +247,20 @@
         ]
       ],
       "important": "General and Connection have separate save buttons; backup and maintenance actions operate on saved settings. Existing credentials, permission defaults and recovery behavior are unchanged."
+    },
+    "0.1.0.22": {
+      "title": "Extension settings integration",
+      "changes": [
+        [
+          "New",
+          "Manage approved Chrome extension preferences from the unified Windows settings window using the existing authenticated native connection."
+        ],
+        [
+          "Safety",
+          "Use confirmed live values, existing browser permissions and a scoped local opt-in."
+        ]
+      ],
+      "important": "Requires shell 2.4.9 and the matching deployed relay. Chrome must be online."
     }
   },
   "extension": {
@@ -315,22 +329,36 @@
         ]
       ],
       "important": "OTA recovery is for script registration failures, not a guarantee against all runtime issues."
+    },
+    "2.4.9": {
+      "title": "Remote extension preferences",
+      "changes": [
+        [
+          "New",
+          "Owner and companion can read and modify four approved preferences after explicit local opt-in."
+        ],
+        [
+          "New",
+          "Reload, OTA check and restore previous preferences."
+        ],
+        [
+          "Security",
+          "Credentials, agent, security permissions and password remain local. No new manifest permissions."
+        ]
+      ],
+      "important": "Enable Remote settings once in extension options. New Chrome permissions require local approval."
     }
   },
   "phone": {
-    "title": "Unattended recovery diagnostics",
+    "title": "Remote extension settings",
     "changes": [
       [
         "New",
-        "Copy a sanitized diagnostic report from PC Health."
+        "PC Settings tab with live approved preferences and restore previous values."
       ],
       [
-        "New",
-        "See heartbeat age, recovery task repairs, relay connection state and last Windows resume."
-      ],
-      [
-        "Improvement",
-        "Display recovery readiness and service health."
+        "Security",
+        "Owner only; no queued offline settings changes."
       ]
     ]
   }

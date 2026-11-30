@@ -825,7 +825,10 @@ let port;
     await change('dj');dev.send(JSON.stringify({type:'cmd',cmd:'next'}));dev.send(JSON.stringify({type:'cmd',cmd:'save_playlist',value:'blocked'}));await wait(150);
     assert.equal(pcP.msgs.filter(m=>m.cmd==='next').length,before+1,'DJ can control playback');
     assert(!pcP.msgs.some(m=>m.cmd==='save_playlist'),'DJ cannot save playlists');
-    await change('full');delete process.env.ACCESS_CODE;delete process.env.PC_CODE;
+    await change('full');
+    dev.send(JSON.stringify({type:'cmd',cmd:'extension_settings',value:{request:'guest_preferences',action:'get'}}));await wait(100);
+    assert(!dev.msgs.some(m=>m.type==='extension_settings'),'even full paired phones cannot access extension preferences');
+    delete process.env.ACCESS_CODE;delete process.env.PC_CODE;
     // Wrong key
     const wrongKey = await new Promise((resolve) => {
       const w = new WebSocket(`ws://localhost:${port}/ws?role=phone&device=${key.slice(0, 17)}${'A'.repeat(32)}`);

@@ -913,7 +913,7 @@
   /* PC control center: an independent, theme-aware dashboard, not System Center cards. */
   #v-pc .pc-hero{padding:18px 17px;border-radius:26px;background:linear-gradient(140deg,var(--phone-soft),var(--surface));}
   #v-pc .pc-hero h2{font-size:26px;letter-spacing:-.05em;}
-  #v-pc .pc-switch{position:sticky;top:0;z-index:2;grid-template-columns:repeat(4,minmax(0,1fr));margin:12px 0;padding:5px;backdrop-filter:blur(16px);}
+  #v-pc .pc-switch{position:sticky;top:0;z-index:2;grid-template-columns:repeat(5,minmax(0,1fr));margin:12px 0;padding:5px;backdrop-filter:blur(16px);}
   #v-pc .pc-switch button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:55px;font-size:10px;letter-spacing:.01em;}
   #v-pc .pc-switch svg{width:19px;height:19px;}
   .pc-connection-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px;}
@@ -1267,7 +1267,7 @@
   <section id="v-pc" class="view" aria-label="PC controls" hidden>
     <div class="head phone-page-head"><div><span class="page-eyebrow">Your computer</span><h2 class="section">PC control</h2></div></div>
     <div class="pc-hero"><div class="pc-hero-top"><span class="pc-hero-icon"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></span><div><span class="pc-state" id="pcOnline">Not connected</span><h2>Windows PC</h2></div><button id="pcRefresh" class="pill" type="button">Refresh</button></div><div class="pc-connection-grid"><div class="pc-connection-pill" id="pcWindowsState"><i></i><span>Windows unavailable</span></div><div class="pc-connection-pill" id="pcChromeState"><i></i><span>Chrome unavailable</span></div></div><p id="pcStatusText" class="hint" role="status">Connect to your PC.</p></div>
-    <div class="pc-switch" role="tablist" aria-label="PC control sections"><button role="tab" aria-selected="true" data-pc-section="overview"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Home</button><button role="tab" aria-selected="false" data-pc-section="browser"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>Browser</button><button role="tab" aria-selected="false" data-pc-section="updates"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Updates</button><button role="tab" aria-selected="false" data-pc-section="health"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Health</button></div>
+    <div class="pc-switch" role="tablist" aria-label="PC control sections"><button role="tab" aria-selected="true" data-pc-section="overview"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Home</button><button role="tab" aria-selected="false" data-pc-section="browser"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>Browser</button><button role="tab" aria-selected="false" data-pc-section="updates"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Updates</button><button role="tab" aria-selected="false" data-pc-section="settings"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M19 5l-3 3m-8 8-3 3"/></svg>Settings</button><button role="tab" aria-selected="false" data-pc-section="health"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Health</button></div>
     <div id="pcResults"></div>
     <section id="pcExtensionSettings" class="pc-card" hidden><h3 class="system-section-title">Extension settings</h3><p id="pcPreferenceStatus" class="pc-notice">Enable Remote settings in Chrome extension options once, then refresh.</p><div class="ops-actions"><button id="pcPreferenceRefresh" type="button" class="secondary">Refresh settings</button><button id="pcPreferenceCheck" type="button" class="secondary">Check OTA</button><button id="pcPreferenceReload" type="button" class="secondary">Reload extension</button><button id="pcPreferenceRestore" type="button" class="secondary" disabled>Restore previous</button></div><div id="pcPreferenceList"></div></section>
     <section id="pcBrowserTabs" class="pc-card" hidden><h3 class="system-section-title">Chrome browser tools</h3><div class="ops-actions"><button id="pcTabRefresh" type="button" class="secondary">Open tabs</button><button id="pcRecent" type="button" class="secondary">Recently closed</button><button id="pcExtensions" type="button" class="secondary">Extensions</button></div><div class="ops-actions"><input id="pcNavigateUrl" class="pc-version-input" type="url" placeholder="https://example.com" aria-label="Open web address on PC" maxlength="512"><button id="pcNavigate" type="button" class="secondary">Open on PC</button></div><p id="pcTabsStatus" class="hint" role="status">Enable Advanced browser tools in Chrome for the new controls.</p><div id="pcTabsList"></div></section>
@@ -3830,13 +3830,13 @@ function drawNative(m,root,status,act){
   }
   root.append(sysEl('p','relay-health-caption','Live status refreshes every minute and after actions. Only the owner phone can see it. Encrypted preferences backups are optional.'));
 }
-let pcId='',pcTimer=null,pcTabsId='',pcTabsTimer=null,pcSection='overview',pcNextPollAt=0,pcPendingAction='';
+let pcId='',pcTimer=null,pcTabsId='',pcTabsTimer=null,pcSection='overview',pcNextPollAt=0,pcPendingAction='',pcPreferenceId='',pcPreferenceTimer=null;
 function selectPcSection(section){
   pcSection=section;
   document.querySelectorAll('[data-pc-section]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.pcSection===section)));
   document.querySelectorAll('#pcResults .pc-panel').forEach(p=>p.hidden=p.dataset.section!==section);
   $('pcBrowserTabs').hidden=section!=='browser'||pcLastData?.browserOnline!==true;
-  $('pcExtensionSettings').hidden=section!=='browser';
+  $('pcExtensionSettings').hidden=section!=='settings';
 }
 document.querySelectorAll('[data-pc-section]').forEach(b=>b.onclick=()=>selectPcSection(b.dataset.pcSection));
 let pcLastData=null,pcCheckQueue=[],pcServiceId='',pcServiceTimer=null,pcServiceResult=null;
@@ -3905,7 +3905,7 @@ function drawPcDashboard(m){
   function actions(c,items,cls='pc-control-grid'){const a=sysEl('div',cls);for(const [label,fn] of items)opsButton(a,label,fn);c.append(a);}
   const jump=k=>()=>selectPcSection(k);
   const overview=card('overview','Quick access',controls?'Ready':ready?'Read only':'Limited');
-  const shortcuts=[['Browser tools',jump('browser')],['Update center',jump('updates')],['Diagnostics',jump('health')]];
+  const shortcuts=[['Browser tools',jump('browser')],['Extension settings',jump('settings')],['Update center',jump('updates')],['Diagnostics',jump('health')]];
   if(controls&&s.chromeOpen===false)shortcuts.unshift(['Launch Chrome',()=>pcAction('chrome_open')]);
   actions(overview,shortcuts);
   if(!ready)note(overview,browser?'Windows controls are unavailable, but Chrome browser tools still work.':'The dashboard will refresh automatically when the companion reconnects.');
@@ -4021,7 +4021,6 @@ function pcRequest(action=null,value=null){
 }
 function pcAction(action,value=null){if(action==='extension_rollback'&&!confirm('Restore this older signed extension? Automatic extension updates will be paused. Chrome will close and reopen if possible.'))return;if(action==='companion_update'&&!confirm('Update the Windows companion? It will temporarily disconnect. Chrome will stay open.'))return;if(action==='chrome_close'&&!confirm('Close all visible Chrome windows?'))return;if(action==='extension_update'&&!confirm('Install this exact signed update? Chrome will close gracefully and reopen if it was open. Review the permissions above first.'))return;pcRequest(action,value);}
 function pcBrowserBusy(busy){for(const id of ['pcTabRefresh','pcRecent','pcExtensions','pcNavigate'])$(id).disabled=busy;}
-let pcPreferenceId='',pcPreferenceTimer=null;
 function pcPreferenceBusy(busy){
   for(const id of ['pcPreferenceRefresh','pcPreferenceCheck','pcPreferenceReload'])$(id).disabled=busy;
   $('pcPreferenceRestore').disabled=busy||$('pcPreferenceRestore').dataset.available!=='true';
@@ -4050,7 +4049,7 @@ function pcPreferenceReceive(m){
     const row=sysEl('div','pc-detail-row');row.append(sysEl('span','',label),sysEl('strong','',(data[key]?'On':'Off')+' · local only'));root.append(row);
   }
   $('pcPreferenceRestore').dataset.available=String(data.backup===true);
-  $('pcPreferenceStatus').textContent='Chrome confirmed settings. New permissions and credentials remain local.';
+  $('pcPreferenceStatus').textContent='Chrome confirmed saved preferences. New permissions and credentials remain local.';
   pcPreferenceBusy(false);
 }
 $('pcPreferenceRefresh').onclick=()=>pcPreferenceRequest();
