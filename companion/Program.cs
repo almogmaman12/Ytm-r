@@ -280,17 +280,7 @@ internal sealed class CompanionContext : ApplicationContext
         menu.Items.Add(new ToolStripMenuItem($"Companion {version} ({channel})") { Enabled = false });
         menu.Items.Add(statusItem);
         menu.Items.Add("Settings…", null, (_, _) => OpenSettings());
-        menu.Items.Add("Windows status connection…", null, (_, _) => ConfigureNative());
-        menu.Items.Add("Encrypted cloud backup…", null, async (_, _) => await CloudBackupDialog());
-        menu.Items.Add("Companion diagnostics…",null,(_,_)=>ShowDiagnostics());
-        menu.Items.Add("Check for extension update", null, async (_, _) => await CheckAsync(true));
-        menu.Items.Add("Verify installed extension…",null,async (_,_)=>{if(busy||settingsOpen||settingsUnreadable||!Unlock())return;busy=true;try{integrityVersion=ExtensionUpdater.InstalledVersion(settings.ExtensionFolder);integrityStatus=await updater.VerifyInstalledAsync(settings);integrityAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();Status(integrityStatus);}catch{integrityStatus="Verification unavailable";integrityAt=0;Status(integrityStatus);}finally{busy=false;}});
-        menu.Items.Add("Review signed update…", null, async (_, _) => await CheckAsync(true, true));
-        menu.Items.Add("Open companion data folder", null, (_, _) =>
-        {
-            Directory.CreateDirectory(Store.Folder);
-            Process.Start(new ProcessStartInfo(Store.Folder) { UseShellExecute = true });
-        });
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit (password required)", null, (_, _) => RequestTrayExit());
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "YTM Remote Companion", ContextMenuStrip = menu, Visible = true };
         tray.DoubleClick += (_, _) => OpenSettings();
@@ -386,46 +376,114 @@ internal sealed class CompanionContext : ApplicationContext
     }
     private void OpenSettings()
     {
-        if (settingsOpen || busy) return;
-        if (settingsUnreadable)
+        if(settingsOpen||busy)return;
+        if(settingsUnreadable)
         {
-            MessageBox.Show("Your saved settings could not be read. Automatic updates are disabled and the saved file has not been overwritten. Restore a known-good settings file or contact the maintainer.", "YTM Remote Companion");
+            MessageBox.Show("Saved settings could not be read. Updates are disabled; restore a known-good settings file.", "YTM Remote Companion");
             return;
         }
-        if (!Unlock()) return;
-        settingsOpen = true;
+        settingsOpen=true;
         try
         {
-            using var form = new SettingsForm(settings, status);
-            if (form.ShowDialog() == DialogResult.OK)
+            if(!Unlock())return;
+            using var form=new Form{Text="YTM Remote Companion - Settings",Width=760,Height=650,MinimumSize=new Size(680,480),StartPosition=FormStartPosition.CenterScreen};
+            var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(12)};
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(new Label{Text="YTM Remote Companion "+CompanionUpdater.CurrentVersion()+"   |   Save changes on each tab.",AutoSize=true,Padding=new Padding(4,4,4,10)},0,0);
+            var tabs=new TabControl{Dock=DockStyle.Fill};
+            var general=new TabPage("General");
+            var connection=new TabPage("Connection");
+            var updates=new TabPage("Updates");
+            var backup=new TabPage("Backup");
+            var diagnostics=new TabPage("Diagnostics");
+            tabs.TabPages.AddRange(new[]{general,connection,updates,backup,diagnostics});
+            layout.Controls.Add(tabs,0,1);
+            var footer=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
+            var close=new Button{Text="Close settings",AutoSize=true};
+            close.Click+=(_,_)=>form.Close();footer.Controls.Add(close);layout.Controls.Add(footer,0,2);
+            form.Controls.Add(layout);
+            form.FormClosing+=(_,e)=>{if(busy&&e.CloseReason==CloseReason.UserClosing)e.Cancel=true;};
+            void Mount(TabPage page,Control content)
             {
-                var next = form.Result!;
-                Store.Save(next);
-                settings = next;
-                crashRecovery.Start(next.AutomaticCrashRecovery);
-                remotePreview = null; latestVersion = null; remoteMessage = "Check for a signed extension release.";
-                nextCheck = DateTime.MinValue;
+                foreach(Control c in page.Controls.Cast<Control>().ToArray()){page.Controls.Remove(c);c.Dispose();}
+                page.Controls.Add(content);
+            }
+            Control SetupRequired()=>new Label{Text="Create and save a settings password on General first.",Dock=DockStyle.Fill,Padding=new Padding(16)};
+            void RefreshGeneral()=>Mount(general,BuildGeneralPanel(settings,ApplyGeneral));
+            void RefreshConnection()=>Mount(connection,string.IsNullOrEmpty(settings.PasswordHash)?SetupRequired():BuildConnectionPanel(RefreshBackup));
+            void RefreshBackup()=>Mount(backup,string.IsNullOrEmpty(settings.PasswordHash)?SetupRequired():BuildBackupPanel(form,RefreshGeneral));
+            void ApplyGeneral(Settings next)
+            {
+                if(busy)throw new InvalidOperationException("An operation is in progress.");
+                bool wasConfigured=!string.IsNullOrEmpty(settings.PasswordHash);
+                bool recoveryChanged=settings.AutomaticCrashRecovery!=next.AutomaticCrashRecovery;
+                Store.Save(next);settings=next;
+                if(recoveryChanged)crashRecovery.Start(next.AutomaticCrashRecovery);
+                remotePreview=null;latestVersion=null;remoteMessage="Check for a signed extension release.";nextCheck=DateTime.MinValue;
+                try{Store.SetStartup(next.StartWithWindows);Status(next.AutomaticUpdates?"Automatic extension updates enabled":"Automatic extension updates off");}
+                catch{Status("Settings saved, but Windows startup registration failed. Check Startup Apps.");}
+                if(!wasConfigured){RefreshConnection();RefreshBackup();}
+            }
+            RefreshGeneral();RefreshConnection();RefreshBackup();
+            Mount(updates,BuildMaintenancePanel(RefreshGeneral));
+            Mount(diagnostics,BuildDiagnosticsPanel());
+            tabs.SelectedIndexChanged+=(_,_)=>{if(tabs.SelectedTab==diagnostics)Mount(diagnostics,BuildDiagnosticsPanel());};
+            form.ShowDialog();
+        }
+        catch{Status("Could not open or save settings.");}
+        finally{settingsOpen=false;}
+    }
+
+    private Control BuildMaintenancePanel(Action settingsChanged)
+    {
+        var panel=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(16)};
+        var info=new Label{Text=status,AutoSize=true,MaximumSize=new Size(570,0)};
+        panel.Controls.Add(new Label{Text="Signed extension updates and integrity",AutoSize=true});
+        panel.Controls.Add(new Label{Text="Save General settings before running maintenance. Actions use the saved extension folder and publisher key.",AutoSize=true,MaximumSize=new Size(570,0)});
+        foreach(var entry in new[]{("Check for extension update",0),("Review signed update…",1),("Verify installed extension",2)})
+        {
+            var btn=new Button{Text=entry.Item1,AutoSize=true};panel.Controls.Add(btn);
+            btn.Click+=async (_,_)=>{
+                if(busy||settingsUnreadable||string.IsNullOrEmpty(settings.PasswordHash))return;
+                panel.Enabled=false;
+                bool priorAuto=settings.AutomaticUpdates;
                 try
                 {
-                    Store.SetStartup(next.StartWithWindows);
-                    Status(next.AutomaticUpdates ? "Automatic extension updates enabled" : "Automatic extension updates off");
+                    if(entry.Item2==2)
+                    {
+                        busy=true;
+                        try{integrityVersion=ExtensionUpdater.InstalledVersion(settings.ExtensionFolder);integrityStatus=await updater.VerifyInstalledAsync(settings);integrityAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();Status(integrityStatus);}
+                        catch{integrityStatus="Verification unavailable";integrityAt=0;Status(integrityStatus);}
+                        finally{busy=false;}
+                    }
+                    else await CheckAsync(true,entry.Item2==1,fromSettings:true);
+                    if(priorAuto!=settings.AutomaticUpdates)settingsChanged();
+                    info.Text=status;
                 }
-                catch
-                {
-                    Status("Settings saved, but Windows startup registration failed. Check Startup Apps.");
-                }
-            }
+                finally{if(!panel.IsDisposed)panel.Enabled=true;}
+            };
         }
-        catch { Status("Could not save settings."); }
-        finally { settingsOpen = false; }
+        panel.Controls.Add(info);
+        panel.Controls.Add(new Label{Text="Companion package updates use the signed App Installer channel or your authenticated owner phone.",AutoSize=true,MaximumSize=new Size(570,0)});
+        return panel;
     }
-    private void ShowDiagnostics()
+    private Control BuildDiagnosticsPanel()
     {
-        if(settingsOpen||busy||settingsUnreadable||!Unlock())return;
-        using var form=new Form{Text="Companion diagnostics",Width=650,Height=470,StartPosition=FormStartPosition.CenterScreen};
-        var text=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,Text="Version "+CompanionUpdater.CurrentVersion()+Environment.NewLine+"Cloud: "+cloudBackupStatus+Environment.NewLine+"Last restart: "+ReadRestartStatus()+Environment.NewLine+Environment.NewLine+DiagnosticLog.Report()};
-        form.Controls.Add(text);form.ShowDialog();
+        var panel=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Padding=new Padding(12)};
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent,100));panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var text=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Dock=DockStyle.Fill,WordWrap=false};
+        void Refresh()=>text.Text="Version: "+CompanionUpdater.CurrentVersion()+Environment.NewLine+"Relay: "+native.ConnectionStatus+Environment.NewLine+"Recovery: "+crashRecovery.Snapshot()+Environment.NewLine+"Heartbeat age (awake seconds): "+crashRecovery.HeartbeatAge+Environment.NewLine+"Task repairs: "+crashRecovery.Repairs+Environment.NewLine+"Cloud: "+cloudBackupStatus+Environment.NewLine+"Last restart: "+ReadRestartStatus()+Environment.NewLine+"Last recovery: "+CrashRecovery.LastEvent()+Environment.NewLine+Environment.NewLine+DiagnosticLog.Report();
+        Refresh();panel.Controls.Add(text,0,0);
+        var buttons=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill};
+        var refresh=new Button{Text="Refresh",AutoSize=true};refresh.Click+=(_,_)=>Refresh();
+        var copy=new Button{Text="Copy diagnostics",AutoSize=true};copy.Click+=(_,_)=>{try{Clipboard.SetText(text.Text);}catch{MessageBox.Show("Clipboard unavailable. Select and copy the text manually.");}};
+        var folder=new Button{Text="Open data folder",AutoSize=true};folder.Click+=(_,_)=>{try{Directory.CreateDirectory(Store.Folder);Process.Start(new ProcessStartInfo(Store.Folder){UseShellExecute=true});}catch{MessageBox.Show("Data folder unavailable.");}};
+        buttons.Controls.AddRange(new Control[]{refresh,copy,folder});panel.Controls.Add(buttons,0,1);
+        return panel;
     }
+
     private void ReadCloudState()
     {
         cloudBackupAt=0;cloudBackupStatus="Manual backup only";
@@ -454,19 +512,13 @@ internal sealed class CompanionContext : ApplicationContext
         }
         catch {cloudBackupStatus="Automatic backup failed; check relay, Neon or room configuration";DiagnosticLog.Add("Cloud backup failed");throw;}
     }
-    private async Task CloudBackupDialog()
+    private Control BuildBackupPanel(Form form,Action preferencesRestored)
     {
-        if(busy||settingsOpen||settingsUnreadable||!Unlock())return;
-        settingsOpen=true;
-        try
-        {
-            using var form=new Form {Text="Encrypted Neon backup",Width=575,Height=465,StartPosition=FormStartPosition.CenterScreen};
             var panel=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(12)};
-            form.Controls.Add(panel);
             void Label(string value)=>panel.Controls.Add(new Label{Text=value,AutoSize=true,MaximumSize=new Size(510,0)});
             TextBox Field(string label,string value="",bool secret=false){Label(label);var f=new TextBox{Width=500,Text=value,UseSystemPasswordChar=secret};panel.Controls.Add(f);return f;}
             NativeCredentials? saved=null;try{saved=NativeCredentials.Unprotect(settings.NativeConfig);}catch{}
-            Label("One encrypted preferences backup per room. Save your recovery password separately. Connection credentials, local password and remote permissions are NOT backed up.");
+            Label("Save General and Connection settings before backup operations. One encrypted preferences backup per room. Save your recovery password separately. Connection credentials, local password and remote permissions are NOT backed up.");
             var relay=Field("Trusted HTTPS relay",saved?.RelayUrl??"");
             var token=Field("Room token",saved?.Token??"",true);
             var code=Field("PC code",saved?.PcCode??"",true);
@@ -479,8 +531,8 @@ internal sealed class CompanionContext : ApplicationContext
             {
                 var btn=new Button{Text=pair.Item1,AutoSize=true};buttons.Controls.Add(btn);
                 btn.Click+=async (_,_)=>{
-                    if(busy)return;
-                    busy=true;buttons.Enabled=false;form.ControlBox=false;
+                    if(busy||settingsUnreadable||string.IsNullOrEmpty(settings.PasswordHash))return;
+                    busy=true;panel.Enabled=false;form.ControlBox=false;
                     try
                     {
                         if(pair.Item2=="disable"){var local=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;local.CloudAutoConfig="";Store.Save(local);settings=local;autoBackup.Checked=false;cloudBackupStatus="Manual backup only";info.Text="Automatic backup disabled. Cloud copy retained.";return;}
@@ -490,7 +542,8 @@ internal sealed class CompanionContext : ApplicationContext
                         {
                             if(string.IsNullOrEmpty(settings.PasswordHash))throw new InvalidOperationException("Finish local setup first.");
                             if(MessageBox.Show("Replace this room's encrypted cloud backup?","Backup",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
-                            if(autoBackup.Checked&&(saved==null||NativeCredentials.NormalizeRelay(saved.RelayUrl)!=credentials.RelayUrl||saved.Token!=credentials.Token||saved.PcCode!=credentials.PcCode)){info.Text="Automatic backup requires your existing native relay connection.";return;}
+                            NativeCredentials? active=null;try{active=NativeCredentials.Unprotect(settings.NativeConfig);}catch{}
+                            if(autoBackup.Checked&&(active==null||NativeCredentials.NormalizeRelay(active.RelayUrl)!=credentials.RelayUrl||active.Token!=credentials.Token||active.PcCode!=credentials.PcCode)){info.Text="Automatic backup requires your existing native relay connection.";return;}
                             var prefs=CloudBackup.Preferences(settings);var envelope=CloudBackup.Encrypt(prefs,password.Text);
                             var result=await CloudBackup.Request(credentials,"put",envelope);cloudBackupAt=result.GetProperty("updated").GetInt64();
                             var next=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
@@ -511,27 +564,18 @@ internal sealed class CompanionContext : ApplicationContext
                             var folder=string.IsNullOrWhiteSpace(prefs.ExtensionFolder)?"":ExtensionUpdater.ValidateFolder(prefs.ExtensionFolder);
                             var next=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
                             next.ExtensionFolder=folder;next.AutomaticUpdates=false;next.StartWithWindows=prefs.StartWithWindows;next.CloudAutoConfig="";autoBackup.Checked=false;
-                            Store.Save(next);settings=next;Store.SetStartup(next.StartWithWindows);cloudBackupAt=result.GetProperty("updated").GetInt64();cloudBackupStatus="Preferences restored; auto backup off";info.Text="Preferences restored. Review Settings before enabling automatic updates.";
+                            Store.Save(next);settings=next;preferencesRestored();Store.SetStartup(next.StartWithWindows);cloudBackupAt=result.GetProperty("updated").GetInt64();cloudBackupStatus="Preferences restored; auto backup off";info.Text="Preferences restored. Review General before enabling automatic updates.";
                         }
                     }catch {info.Text="Backup operation failed. Check relay, room, PC code, recovery password, Neon and extension folder.";}
-                    finally{busy=false;buttons.Enabled=true;form.ControlBox=true;}
+                    finally{busy=false;if(!panel.IsDisposed)panel.Enabled=true;if(!form.IsDisposed)form.ControlBox=true;}
                 };
             }
-            panel.Controls.Add(buttons);panel.Controls.Add(info);form.ShowDialog();
-        }
-        finally{settingsOpen=false;}
+            panel.Controls.Add(buttons);panel.Controls.Add(info);return panel;
     }
 
-    private void ConfigureNative()
+    private Control BuildConnectionPanel(Action savedConnection)
     {
-        if (busy || settingsOpen || settingsUnreadable || string.IsNullOrEmpty(settings.PasswordHash) || !Unlock()) return;
-        settingsOpen = true;
-        try
-        {
-            using var form = new Form { Text = "Windows status connection", Width = 565, Height = 590,
-                StartPosition = FormStartPosition.CenterScreen };
             var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(12) };
-            form.Controls.Add(panel);
             void Label(string text) => panel.Controls.Add(new Label { Text = text, AutoSize = true, MaximumSize = new Size(510, 0) });
             NativeCredentials? prior = null;
             try { if (settings.NativeConfig.Length > 0) prior = NativeCredentials.Unprotect(settings.NativeConfig); } catch { }
@@ -560,10 +604,12 @@ internal sealed class CompanionContext : ApplicationContext
             Label("Relay PC code");
             var code = new TextBox { Width = 500, UseSystemPasswordChar = true };
             panel.Controls.Add(code);
-            var save = new Button { Text = "Save", AutoSize = true };
-            panel.Controls.Add(save);
+            var save = new Button { Text = "Save connection", AutoSize = true };
+            var info=new Label{Text="Use the same credentials as the Chrome extension.",AutoSize=true,MaximumSize=new Size(510,0)};
+            panel.Controls.Add(save);panel.Controls.Add(info);
             save.Click += (_, _) =>
             {
+                if(busy||settingsUnreadable||string.IsNullOrEmpty(settings.PasswordHash))return;
                 try
                 {
                     string config = "";
@@ -589,13 +635,12 @@ internal sealed class CompanionContext : ApplicationContext
                     catch { settings.NativeConfig = old; settings.NativeControls = oldControls; settings.NativeRemoteUpdates = oldUpdates; settings.NativeCompanionUpdates = oldCompanionUpdates; throw; }
                     remotePreview = null; companionLatest = null; companionReviewUntil = DateTime.MinValue;
                     native.Start(config, settings.NativeControls); ReadCloudState();
-                    form.Close();
+                    prior=enable.Checked?NativeCredentials.Unprotect(config):null;token.Clear();code.Clear();
+                    savedConnection();info.Text="Connection settings saved.";
                 }
                 catch { MessageBox.Show("Could not save connection. Enter a trusted HTTPS relay origin, valid token and PC code, or disable the connection.", "Windows status"); }
             };
-            form.ShowDialog();
-        }
-        finally { settingsOpen = false; }
+            return panel;
     }
     private static string ReadRestartStatus()
     {
@@ -806,9 +851,9 @@ internal sealed class CompanionContext : ApplicationContext
         dialog.Controls.Add(layout); dialog.CancelButton = cancel; dialog.Shown += (_,_) => cancel.Focus();
         return dialog.ShowDialog() == DialogResult.OK;
     }
-    private async Task CheckAsync(bool manual, bool reviewPermissions = false)
+    private async Task CheckAsync(bool manual, bool reviewPermissions = false,bool fromSettings=false)
     {
-        if (busy || settingsOpen || settingsUnreadable || string.IsNullOrEmpty(settings.PasswordHash) || (!manual && !settings.AutomaticUpdates)) return;
+        if (busy || (settingsOpen&&!fromSettings) || settingsUnreadable || string.IsNullOrEmpty(settings.PasswordHash) || (!manual && !settings.AutomaticUpdates)) return;
         if (!manual && (DateTime.UtcNow < nextCheck || (remotePreview != null && DateTime.UtcNow < remotePreviewUntil))) return;
         if (string.IsNullOrWhiteSpace(settings.EffectivePublicKey) || string.IsNullOrWhiteSpace(settings.ExtensionFolder))
         {
@@ -820,7 +865,7 @@ internal sealed class CompanionContext : ApplicationContext
         {
             // Ordinary checks use the existing trusted publisher key. Only an explicit
             // permission-review action needs the local settings password.
-            if (manual && reviewPermissions && !Unlock()) return;
+            if (manual && reviewPermissions && !fromSettings && !Unlock()) return;
             nextCheck = DateTime.UtcNow.AddHours(6);
             Status("Checking signed extension release…");
             remotePreview = null;
@@ -857,17 +902,10 @@ internal sealed class CompanionContext : ApplicationContext
         tray.Dispose();
         base.ExitThreadCore();
     }
-}
 
-internal sealed class SettingsForm : Form
-{
-    public Settings? Result { get; private set; }
-    public SettingsForm(Settings current, string status)
+    private Control BuildGeneralPanel(Settings current,Action<Settings> apply)
     {
-        Text = "YTM Remote Companion • Settings";
-        Width = 620; Height = 560; StartPosition = FormStartPosition.CenterScreen;
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(16) };
-        Controls.Add(panel);
         void Label(string text) => panel.Controls.Add(new Label { Text = text, AutoSize = true, MaximumSize = new Size(540, 0) });
         Label("Extension updates • " + status);
         Label("Select the exact folder currently loaded in chrome://extensions. Chrome profile files are never changed.");
@@ -893,21 +931,25 @@ internal sealed class SettingsForm : Form
         panel.Controls.Add(auto); panel.Controls.Add(startup);
         var recovery=new CheckBox{Text="Automatically restart after an unexpected companion crash",AutoSize=true,Checked=current.AutomaticCrashRecovery,Enabled=Store.Packaged};
         panel.Controls.Add(recovery);Label("Optional silent watcher. Respects password-authorized Exit and stops retrying after repeated crashes. Does not enable Windows startup.");
-        if (Store.Packaged) { startup.Enabled = false; Label("For the MSIX edition, enable startup in Windows Settings > Apps > Startup."); }
-        Label(string.IsNullOrEmpty(current.PasswordHash) ? "Create a settings password (6+ characters)" : "New password (leave blank to keep current password)");
+        if (Store.Packaged) { startup.Enabled = false; Label("For the MSIX edition, enable startup in Windows Settings > Apps > Startup."); var startupLink=new Button{Text="Open Windows Startup Apps",AutoSize=true};startupLink.Click+=(_,_)=>{try{Process.Start(new ProcessStartInfo("ms-settings:startupapps"){UseShellExecute=true});}catch{MessageBox.Show("Open Windows Settings > Apps > Startup manually.");}};panel.Controls.Add(startupLink); }
+        var passwordLabel=new Label{Text=string.IsNullOrEmpty(current.PasswordHash)?"Create a settings password (6+ characters)":"New password (leave blank to keep current password)",AutoSize=true};panel.Controls.Add(passwordLabel);
         var password = new TextBox { UseSystemPasswordChar = true, Width = 525 };
         panel.Controls.Add(password);
         Label("Confirm new password");
         var confirm = new TextBox { UseSystemPasswordChar = true, Width = 525 };
         panel.Controls.Add(confirm);
         Label("Settings are saved immediately and retained after shutdown. Windows startup is quiet: no settings window or routine update notifications. The tray icon remains available. The password protects settings and the tray Exit command, not against Windows process management or a Windows administrator.");
-        var save = new Button { Text = "Save settings", AutoSize = true };
-        panel.Controls.Add(save);
+        var save = new Button { Text = "Save general settings", AutoSize = true };
+        var info=new Label{Text="",AutoSize=true,MaximumSize=new Size(540,0)};
+        panel.Controls.Add(save);panel.Controls.Add(info);
         save.Click += (_, _) =>
         {
             try
             {
-                var next = new Settings { ExtensionFolder = folder.Text.Trim(), PublicKey = pinned ?? key.Text.Trim(), AutomaticUpdates = auto.Checked, StartWithWindows = startup.Checked, AutomaticCrashRecovery = recovery.Checked, Salt = current.Salt, PasswordHash = current.PasswordHash, NativeConfig = current.NativeConfig, CloudAutoConfig = current.CloudAutoConfig, NativeControls = current.NativeControls, NativeRemoteUpdates = current.NativeRemoteUpdates, NativeCompanionUpdates = current.NativeCompanionUpdates };
+                if(busy)return;
+                var next=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
+                next.ExtensionFolder=folder.Text.Trim();next.PublicKey=pinned??key.Text.Trim();next.AutomaticUpdates=auto.Checked;
+                next.StartWithWindows=startup.Checked;next.AutomaticCrashRecovery=recovery.Checked;
                 if (next.ExtensionFolder.Length > 0 || next.AutomaticUpdates)
                     ExtensionUpdater.ValidateFolder(next.ExtensionFolder);
                 if (next.PublicKey.Length > 0)
@@ -923,10 +965,12 @@ internal sealed class SettingsForm : Form
                     if (password.Text != confirm.Text) throw new ArgumentException("Passwords do not match.");
                     Store.SetPassword(next, password.Text);
                 }
-                Result = next; DialogResult = DialogResult.OK; Close();
+                apply(next);password.Clear();confirm.Clear();info.Text="General settings saved.";
+                if(!string.IsNullOrEmpty(next.PasswordHash))passwordLabel.Text="New password (leave blank to keep current password)";
             }
-            catch (Exception ex) when (ex is ArgumentException or IOException or CryptographicException or InvalidDataException)
+            catch (Exception ex) when (ex is ArgumentException or IOException or CryptographicException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
             { MessageBox.Show(ex.Message, "Cannot save settings"); }
         };
+        return panel;
     }
 }
