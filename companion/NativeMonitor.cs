@@ -206,7 +206,12 @@ internal sealed class NativeMonitor : IDisposable
                 await Send(ws,new {type="ping"},ct);
             }
             finally { gate.Release(); }
-            await Task.Delay(TimeSpan.FromSeconds(15),ct);
+            for(int second=0;second<15;second++)
+            {
+                await Task.Delay(1000,ct);
+                // Promptly ping and publish a fresh snapshot on resume without interrupting remote actions.
+                if(Interlocked.Exchange(ref resumeRequested,0)==1){tick=0;break;}
+            }
         }
     }
     private static async Task<JsonDocument> Read(ClientWebSocket ws, CancellationToken ct)

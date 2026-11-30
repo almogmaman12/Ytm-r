@@ -104,7 +104,8 @@ internal static class Program
             if(File.Exists(ready)&&!previouslyArmed){Log("Previous logon ended; removing recovery task.");return 0;}
             var manager=new PackageManager();
             Windows.ApplicationModel.Package? Find()=>manager.FindPackagesForUser("",args[1]).Where(p=>p.Id.Name=="YtmRemote.Companion"&&p.Id.FamilyName==args[1]&&p.Id.Publisher==(test?"CN=YTM Remote Companion CI Test":"CN=YTM Remote Companion")&&VersionOf(p.Id.Version)>=version).OrderByDescending(p=>VersionOf(p.Id.Version)).FirstOrDefault();
-            var pkg=Find();if(pkg==null){Log("Watcher could not find the expected installed package.");keepTask=previouslyArmed;return 1;}
+            var pkg=Find();if(pkg==null){Log("Watcher could not find the expected installed package.");keepTask=previouslyArmed&&PackageWaitAllowed(dir);return 1;}
+            try{File.Delete(Path.Combine(dir,"package-wait"));}catch{}
             bool newer=VersionOf(pkg.Id.Version)>version;
             if(newer&&!previouslyArmed){Log("Unarmed watcher cannot recover an updated package.");return 1;}
             string exe=Path.Combine(pkg.InstalledLocation.Path,"YtmCompanion.exe");
@@ -195,7 +196,7 @@ internal static class Program
                     pkg=Find();
                     if(pkg!=null&&VersionOf(pkg.Id.Version)>version)break;
                     if(!zeroExit&&pkg!=null)break;
-                    if(DateTime.UtcNow>=until){keepTask=pkg==null;return 0;}
+                    if(DateTime.UtcNow>=until){keepTask=pkg==null&&PackageWaitAllowed(dir);return 0;}
                     Thread.Sleep(3000);
                 }
                 exe=Path.Combine(pkg!.InstalledLocation.Path,"YtmCompanion.exe");
@@ -217,7 +218,7 @@ internal static class Program
                 recent.Add(now);File.WriteAllLines(path,recent.Select(x=>x.ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 if(File.Exists(stop))return 0;
                 var installed=Find();
-                if(installed==null){keepTask=true;return 0;}
+                if(installed==null){keepTask=PackageWaitAllowed(dir);return 0;}
                 if(frozen)
                 {
                     // Do not terminate during package replacement or if the UI recovered.
@@ -253,6 +254,16 @@ internal static class Program
     [DllImport("kernel32.dll",SetLastError=true)]
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool TerminateProcess(SafeProcessHandle process,uint exitCode);
+    private static bool PackageWaitAllowed(string dir)
+    {
+        try
+        {
+            if(!QueryUnbiasedInterruptTime(out ulong ticks))return false;
+            long now=(long)(ticks/10000000);string path=Path.Combine(dir,"package-wait");
+            if(!File.Exists(path)){File.WriteAllText(path,now.ToString(System.Globalization.CultureInfo.InvariantCulture));return true;}
+            return long.TryParse(File.ReadAllText(path),out long first)&&now>=first&&now-first<180;
+        }catch{return false;}
+    }
     private static bool HeartbeatStale(string path,int seconds)
     {
         try

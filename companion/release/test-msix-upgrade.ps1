@@ -65,7 +65,8 @@ function Run-Probe($phase, $expectedVersion) {
     if ($phase -eq 'background-update') {
       # No companion-requested restart task: Windows replaces the running package.
       Add-AppxPackage -Path (Join-Path $work 'YtmCompanion-0.1.0.3.msix') -ForceApplicationShutdown
-      if ([version](Get-TestPackage).Version -ne [version]'0.1.0.3') { throw 'External package upgrade failed' }
+      $replacement = Get-TestPackage
+      if ($null -eq $replacement -or [version]$replacement.Version -ne [version]'0.1.0.3') { throw 'External package upgrade failed' }
       $expectedVersion = '0.1.0.3'
     } elseif ($phase -ne 'freeze') {
       Stop-Process -Id $actualPid -Force -ErrorAction Stop

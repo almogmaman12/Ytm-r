@@ -11,7 +11,7 @@ namespace YtmCompanion;
 internal sealed class CrashRecovery : IDisposable
 {
     private readonly object gate=new();
-    private string? taskName,directory;
+    private string? taskName,directory,expectedArgs;
     private string status="Off";
     private long lastRepairAt, lastHeartbeatAt;
     private int repairs;
@@ -34,17 +34,18 @@ internal sealed class CrashRecovery : IDisposable
     // Called from the WinForms thread, including during modal message loops.
     internal void Tick(bool enabled,bool mayRepair)
     {
-        lock(gate)
-        {
-            if(!enabled)return;
-            PulseCore();
-            long now=AwakeSeconds();
-            if(!mayRepair||now<=0||now-lastRepairAt<60)return;
-            lastRepairAt=now;
-            if(TaskHealthy())return;
-            StartCore(true);
-            if(directory!=null){repairs++;DiagnosticLog.Add("Recovery task recreated");}
-        }
+        lock(gate)TickCore(enabled,mayRepair);
+    }
+    private void TickCore(bool enabled,bool mayRepair,string? testResult=null)
+    {
+        if(!enabled)return;
+        PulseCore();
+        long now=AwakeSeconds();
+        if(!mayRepair||now<=0||now-lastRepairAt<60)return;
+        lastRepairAt=now;
+        if(TaskHealthy())return;
+        StartCore(true,testResult);
+        if(directory!=null){repairs++;DiagnosticLog.Add("Recovery task recreated");}
     }
     private bool TaskHealthy()
     {
@@ -57,6 +58,7 @@ internal sealed class CrashRecovery : IDisposable
             if((int)definition.Actions.Count!=1||(int)definition.Triggers.Count!=1)return false;
             dynamic action=definition.Actions.Item(1),trigger=definition.Triggers.Item(1);
             return string.Equals((string)action.Path,Path.Combine(directory,"YtmRestartHelper.exe"),StringComparison.OrdinalIgnoreCase)&&
+                string.Equals((string)action.Arguments,expectedArgs,StringComparison.Ordinal)&&
                 (bool)trigger.Enabled&&string.Equals((string)trigger.Repetition.Interval,"PT1M",StringComparison.Ordinal);
         }catch{return false;}
     }
@@ -121,6 +123,7 @@ internal sealed class CrashRecovery : IDisposable
             trigger.Repetition.Interval="PT1M";
             trigger.Enabled=true;
             def.Settings.StartWhenAvailable=true;
+            expectedArgs=args;
             dynamic action=def.Actions.Create(0);action.Path=helper;action.Arguments=args;action.WorkingDirectory=directory;
             dynamic registered=folder.RegisterTaskDefinition(taskName,def,2,sid,null,3,null);
             registered.Run(null);
@@ -151,9 +154,10 @@ internal sealed class CrashRecovery : IDisposable
             if(taskName==null)throw new InvalidOperationException("No recovery task.");
             dynamic folder=TaskFolder();dynamic task=folder.GetTask(taskName);task.Stop(0);folder.DeleteTask(taskName,0);
             if(TaskHealthy())throw new InvalidOperationException("Deleted task still reported healthy.");
-            // Use the production detection and recreation path with a disposable probe target.
-            StartCore(true,result);
-            if(!TaskHealthy())throw new InvalidOperationException("Recovery task was not recreated.");
+            // Use the exact production tick with a disposable probe target and force the repair interval to expire.
+            lastRepairAt=-60;
+            TickCore(true,true,result);
+            if(!TaskHealthy()||repairs!=1)throw new InvalidOperationException("Recovery task was not recreated.");
         }
     }
 #endif
@@ -164,10 +168,10 @@ internal sealed class CrashRecovery : IDisposable
         bool stopped=taskName==null;
         if(taskName!=null)
         {
-            try{dynamic folder=TaskFolder();dynamic t=folder.GetTask(taskName);t.Stop(0);folder.DeleteTask(taskName,0);stopped=true;}catch{}
+            try{dynamic folder=TaskFolder();try{dynamic t=folder.GetTask(taskName);t.Stop(0);}catch{}folder.DeleteTask(taskName,0);stopped=true;}catch{}
         }
         if(directory!=null&&stopped)try{Directory.Delete(directory,true);}catch{}
-        taskName=null;directory=null;lastHeartbeatAt=0;status="Off";
+        taskName=null;directory=null;expectedArgs=null;lastHeartbeatAt=0;status="Off";
     }
     internal string Snapshot()
     {
