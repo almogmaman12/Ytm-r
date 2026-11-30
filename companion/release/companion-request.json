@@ -1,4 +1,4 @@
 {
   "version": "0.1.0.17",
-  "reason": "Run crash watcher independently through non-elevated Task Scheduler and improve installed crash test diagnostics"
+  "reason": "Use a persistent kernel process handle for crash monitoring; explicitly terminate an armed disposable installed test process"
 }

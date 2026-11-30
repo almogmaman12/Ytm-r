@@ -61,8 +61,12 @@ internal static class SettingsUpgradeProbe
                 if(version!=new Version(0,1,0,2))throw new InvalidOperationException("Expected upgraded package.");
                 var recovery=new CrashRecovery();
                 recovery.StartTest(result);
-                // Abrupt nonzero exit: do not dispose the watcher or invoke normal tray shutdown.
-                Environment.Exit(17);
+                // The harness independently terminates this actual packaged process only
+                // after the watcher has confirmed that it holds the correct process handle.
+                File.WriteAllText(result+".ready",Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                Thread.Sleep(TimeSpan.FromMinutes(3));
+                GC.KeepAlive(recovery);
+                throw new InvalidOperationException("Crash test process was not terminated.");
             }
             else if(args[1]=="crash-recovered")
             {

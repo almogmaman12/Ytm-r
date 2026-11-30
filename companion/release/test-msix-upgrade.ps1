@@ -39,6 +39,22 @@ function Run-Probe($phase, $expectedVersion) {
   $arguments = '--settings-upgrade-probe ' + $phase + ' "' + $result + '"'
   $probePid = [YtmTestActivation]::Launch($aumid,$arguments)
   $deadline = (Get-Date).AddSeconds(100)
+  if ($phase -eq 'crash') {
+    $ready = "$result.ready"
+    while (!(Test-Path -LiteralPath $ready) -and !(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    if (Test-Path -LiteralPath $result) { throw (Get-Content -LiteralPath $result -Raw) }
+    if (!(Test-Path -LiteralPath $ready)) {
+      $log = Join-Path $env:LOCALAPPDATA ("Packages\" + $pkg.PackageFamilyName + "\LocalState\CrashRecovery\crash-recovery.log")
+      if (Test-Path -LiteralPath $log) { Write-Host (Get-Content -LiteralPath $log -Raw) }
+      throw 'Packaged crash probe did not arm'
+    }
+    $actualPid = [int](Get-Content -LiteralPath $ready -Raw)
+    $target = Get-Process -Id $actualPid -ErrorAction Stop
+    if ($target.Path -ne (Join-Path $pkg.InstallLocation 'YtmCompanion.exe')) { throw 'Crash test target is not the disposable package' }
+    Write-Host "PASS: watcher armed against disposable process $actualPid; terminating it now"
+    Stop-Process -Id $actualPid -Force -ErrorAction Stop
+    $deadline = (Get-Date).AddSeconds(60)
+  }
   while (!(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
   if (!(Test-Path -LiteralPath $result)) {
     $log = Join-Path $env:LOCALAPPDATA ("Packages\" + $pkg.PackageFamilyName + "\LocalState\CrashRecovery\crash-recovery.log")

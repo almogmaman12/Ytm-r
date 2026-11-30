@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using Microsoft.Win32.SafeHandles;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -86,22 +88,38 @@ internal static class Program
         test=args.Length==6;
 #endif
         void Log(string message){try{File.WriteAllText(Path.Combine(root,"crash-recovery.log"),DateTimeOffset.Now.ToString("O")+" "+message);}catch{}}
+        string phase="package lookup";
         try
         {
             var manager=new PackageManager();
             Windows.ApplicationModel.Package? Find()=>manager.FindPackagesForUser("",args[1]).FirstOrDefault(p=>p.Id.Name=="YtmRemote.Companion"&&p.Id.FamilyName==args[1]&&p.Id.Publisher==(test?"CN=YTM Remote Companion CI Test":"CN=YTM Remote Companion")&&VersionOf(p.Id.Version)==version);
             var pkg=Find();if(pkg==null){Log("Watcher could not find the expected installed package.");return 1;}
             string exe=Path.Combine(pkg.InstalledLocation.Path,"YtmCompanion.exe");
-            using var parent=Process.GetProcessById(pid);
-            if(parent.StartTime.ToUniversalTime().Ticks!=started||!string.Equals(parent.MainModule?.FileName,exe,StringComparison.OrdinalIgnoreCase)){Log("Watcher process identity mismatch.");return 1;}
+            // Keep a kernel process handle from identity verification until exit. This avoids
+            // Process.MainModule and Process.ExitCode races across sessions and package activation.
+            phase="open process";
+            using var parent=OpenProcess(0x00101000,false,pid);
+            if(parent.IsInvalid)throw new Win32Exception(Marshal.GetLastWin32Error());
+            phase="verify process creation time";
+            if(!GetProcessTimes(parent,out long created,out _,out _,out _))throw new Win32Exception(Marshal.GetLastWin32Error());
+            phase="verify process image";
+            var image=new StringBuilder(32768);int length=image.Capacity;
+            if(!QueryFullProcessImageName(parent,0,image,ref length))throw new Win32Exception(Marshal.GetLastWin32Error());
+            if(DateTime.FromFileTimeUtc(created).Ticks!=started||!string.Equals(image.ToString(),exe,StringComparison.OrdinalIgnoreCase)){Log("Watcher process identity mismatch.");return 1;}
+            phase="arm watcher";
             Log("Watcher armed.");File.WriteAllText(Path.Combine(dir,"ready"),"armed");
-            parent.WaitForExit();
+            phase="wait for process exit";
+            if(WaitForSingleObject(parent,0xffffffff)!=0)throw new Win32Exception(Marshal.GetLastWin32Error());
+            phase="read exit code";
+            if(!GetExitCodeProcess(parent,out uint code))throw new Win32Exception(Marshal.GetLastWin32Error());
             // Normal shutdown, explicit Exit and phone-requested update are marked or stop the watcher.
-            if(File.Exists(stop)||parent.ExitCode==0){Log("Watcher observed intentional or zero-code exit.");return 0;}
+            if(File.Exists(stop)||code==0){Log("Watcher observed intentional or zero-code exit.");return 0;}
             Log("Unexpected nonzero exit observed.");
+            phase="check installed package after exit";
             Thread.Sleep(5000);
             if(File.Exists(stop)||Find()==null||RunningAt(exe))return 0;
             // Bound the whole crash loop across re-launched instances: at most three attempts / ten minutes.
+            phase="check recovery retry budget";
             var path=Path.Combine(root,"attempts.txt");
             using var mutex=new Mutex(false,@"Local\YtmRemoteCompanionCrashBudget");
             bool locked=false;
@@ -119,14 +137,28 @@ internal static class Program
 #if SETTINGS_UPGRADE_TEST
                 if(test)activation="--settings-upgrade-probe crash-recovered \""+Path.GetFullPath(Encoding.UTF8.GetString(Convert.FromBase64String(args[5])))+"\"";
 #endif
+                phase="activate companion";
                 Activate(args[1]+"!Companion",activation);
                 Log("Unexpected exit detected; companion activation requested.");return 0;
             }
             finally{if(locked)mutex.ReleaseMutex();}
         }
-        catch(Exception e){Log("Crash recovery failed: "+e.GetType().Name);return 2;}
+        catch(Exception e){Log("Crash recovery failed at "+phase+": "+e.GetType().Name+" (0x"+e.HResult.ToString("X8")+")");return 2;}
         finally{try{File.WriteAllText(Path.Combine(dir,"finished"),"done");}catch{}try{dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!)!;service.Connect();dynamic folder=service.GetFolder("\\");folder.DeleteTask("YtmRemoteCompanion-Watch-"+Path.GetFileName(dir),0);}catch{}}
     }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    private static extern SafeProcessHandle OpenProcess(uint access,[MarshalAs(UnmanagedType.Bool)]bool inherit,int pid);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(SafeProcessHandle process,out long creation,out long exit,out long kernel,out long user);
+    [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(SafeProcessHandle process,int flags,StringBuilder name,ref int size);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    private static extern uint WaitForSingleObject(SafeProcessHandle handle,uint milliseconds);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetExitCodeProcess(SafeProcessHandle process,out uint code);
     private static Version VersionOf(Windows.ApplicationModel.PackageVersion v)=>new(v.Major,v.Minor,v.Build,v.Revision);
     private static bool OldRunning(int pid)
     {
