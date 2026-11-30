@@ -12,6 +12,9 @@ internal static class Program
     private static int Main(string[] args)
     {
         if(args.Length==5&&args[0]=="--watch")return Watch(args);
+#if SETTINGS_UPGRADE_TEST
+        if(args.Length==6&&args[0]=="--watch")return Watch(args);
+#endif
         if(args.Length!=5 || !Regex.IsMatch(args[0],@"\AYtmRemote\.Companion_[a-z0-9]+\z") ||
             !Version.TryParse(args[1],out var target)||target.Revision<0 ||
             !Regex.IsMatch(args[2],@"\AYtmRemoteCompanion-Restart-[0-9a-f]{32}\z") ||
@@ -78,15 +81,20 @@ internal static class Program
         string? root=Path.GetDirectoryName(dir);
         if(root==null||Path.GetFileName(root)!="CrashRecovery"||!Regex.IsMatch(Path.GetFileName(dir),@"\A[0-9a-f]{32}\z"))return 1;
         string stop=Path.Combine(dir,"stop");
+        bool test=false;
+#if SETTINGS_UPGRADE_TEST
+        test=args.Length==6;
+#endif
         void Log(string message){try{File.WriteAllText(Path.Combine(root,"crash-recovery.log"),DateTimeOffset.Now.ToString("O")+" "+message);}catch{}}
         try
         {
             var manager=new PackageManager();
-            Windows.ApplicationModel.Package? Find()=>manager.FindPackagesForUser("",args[1]).FirstOrDefault(p=>p.Id.Name=="YtmRemote.Companion"&&p.Id.FamilyName==args[1]&&p.Id.Publisher=="CN=YTM Remote Companion"&&VersionOf(p.Id.Version)==version);
+            Windows.ApplicationModel.Package? Find()=>manager.FindPackagesForUser("",args[1]).FirstOrDefault(p=>p.Id.Name=="YtmRemote.Companion"&&p.Id.FamilyName==args[1]&&p.Id.Publisher==(test?"CN=YTM Remote Companion CI Test":"CN=YTM Remote Companion")&&VersionOf(p.Id.Version)==version);
             var pkg=Find();if(pkg==null)return 1;
             string exe=Path.Combine(pkg.InstalledLocation.Path,"YtmCompanion.exe");
             using var parent=Process.GetProcessById(pid);
             if(parent.StartTime.ToUniversalTime().Ticks!=started||!string.Equals(parent.MainModule?.FileName,exe,StringComparison.OrdinalIgnoreCase))return 1;
+            File.WriteAllText(Path.Combine(dir,"ready"),"armed");
             parent.WaitForExit();
             // Normal shutdown, explicit Exit and phone-requested update are marked or stop the watcher.
             if(File.Exists(stop)||parent.ExitCode==0)return 0;
@@ -106,12 +114,17 @@ internal static class Program
                 if(recent.Count>=3){Log("Crash recovery paused: retry limit reached.");return 2;}
                 recent.Add(now);File.WriteAllLines(path,recent.Select(x=>x.ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 if(File.Exists(stop)||Find()==null||RunningAt(exe))return 0;
-                Activate(args[1]+"!Companion","--background");
+                string activation="--background";
+#if SETTINGS_UPGRADE_TEST
+                if(test)activation="--settings-upgrade-probe crash-recovered \""+Path.GetFullPath(args[5])+"\"";
+#endif
+                Activate(args[1]+"!Companion",activation);
                 Log("Unexpected exit detected; companion activation requested.");return 0;
             }
             finally{if(locked)mutex.ReleaseMutex();}
         }
         catch(Exception e){Log("Crash recovery failed: "+e.GetType().Name);return 2;}
+        finally{try{File.WriteAllText(Path.Combine(dir,"finished"),"done");}catch{}}
     }
     private static Version VersionOf(Windows.ApplicationModel.PackageVersion v)=>new(v.Major,v.Minor,v.Build,v.Revision);
     private static bool OldRunning(int pid)

@@ -16,7 +16,7 @@ internal sealed class CrashRecovery : IDisposable
     {
         lock(gate) StartCore(enabled);
     }
-    private void StartCore(bool enabled)
+    private void StartCore(bool enabled,string? testResult=null)
     {
         StopCore();
         if(!enabled||!Store.Packaged){Status=enabled?"Unavailable outside MSIX":"Off";return;}
@@ -27,7 +27,7 @@ internal sealed class CrashRecovery : IDisposable
             Directory.CreateDirectory(root);
             foreach(var old in Directory.EnumerateDirectories(root))
             {
-                try{if(File.Exists(Path.Combine(old,"stop"))&&DateTime.UtcNow-Directory.GetCreationTimeUtc(old)>TimeSpan.FromDays(7)&&(File.GetAttributes(old)&System.IO.FileAttributes.ReparsePoint)==0)Directory.Delete(old,true);}catch{}
+                try{if((File.Exists(Path.Combine(old,"stop"))||File.Exists(Path.Combine(old,"finished")))&&DateTime.UtcNow-Directory.GetCreationTimeUtc(old)>TimeSpan.FromDays(7)&&(File.GetAttributes(old)&System.IO.FileAttributes.ReparsePoint)==0)Directory.Delete(old,true);}catch{}
             }
             directory=Path.Combine(root,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
             string helper=Path.Combine(directory,"YtmRestartHelper.exe");
@@ -39,10 +39,33 @@ internal sealed class CrashRecovery : IDisposable
             start.ArgumentList.Add(CompanionUpdater.CurrentVersion().ToString());
             start.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
             start.ArgumentList.Add(current.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+#if SETTINGS_UPGRADE_TEST
+            if(testResult!=null)
+            {
+                if(package.Id.Publisher!="CN=YTM Remote Companion CI Test")throw new InvalidOperationException("CI package required.");
+                start.ArgumentList.Add(testResult);
+            }
+#endif
             watcher=Process.Start(start)??throw new InvalidOperationException("Watcher did not start.");
             Status="Armed";
         }catch{StopCore();Status="Unavailable";DiagnosticLog.Add("Crash recovery could not start");}
     }
+#if SETTINGS_UPGRADE_TEST
+    internal void StartTest(string result)
+    {
+        lock(gate)
+        {
+            StartCore(true,result);
+            var deadline=DateTime.UtcNow.AddSeconds(30);
+            while(DateTime.UtcNow<deadline&&watcher!=null&&!watcher.HasExited)
+            {
+                if(directory!=null&&File.Exists(Path.Combine(directory,"ready")))return;
+                Thread.Sleep(100);
+            }
+            StopCore();throw new InvalidOperationException("Crash watcher did not arm.");
+        }
+    }
+#endif
     internal void Stop(){lock(gate)StopCore();}
     private void StopCore()
     {
@@ -60,7 +83,7 @@ internal sealed class CrashRecovery : IDisposable
         if(directory!=null){if(stopped)try{Directory.Delete(directory,true);}catch{}directory=null;}
         Status="Off";
     }
-    internal string Snapshot(){lock(gate){try{return Status=="Armed"&&(watcher==null||watcher.HasExited)?"Watcher stopped":Status;}catch{return "Unavailable";}}}
+    internal string Snapshot(){lock(gate){try{return Status=="Armed"?(watcher==null||watcher.HasExited?"Watcher stopped":directory!=null&&File.Exists(Path.Combine(directory,"ready"))?"Armed":"Starting"):Status;}catch{return "Unavailable";}}}
     internal static string LastEvent()
     {
         try{if(!Store.Packaged)return "";var path=Path.Combine(ApplicationData.Current.LocalFolder.Path,"CrashRecovery","crash-recovery.log");if(!File.Exists(path)||new FileInfo(path).Length>1024)return "";return File.ReadAllText(path).Trim();}catch{return "";}

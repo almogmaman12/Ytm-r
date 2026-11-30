@@ -56,6 +56,21 @@ internal static class SettingsUpgradeProbe
                     throw new InvalidDataException("Packaged settings recovery failed.");
                 File.WriteAllText(result,"PASS verify "+version);
             }
+            else if(args[1]=="crash")
+            {
+                if(version!=new Version(0,1,0,2))throw new InvalidOperationException("Expected upgraded package.");
+                var recovery=new CrashRecovery();
+                recovery.StartTest(result);
+                // Abrupt nonzero exit: do not dispose the watcher or invoke normal tray shutdown.
+                Environment.Exit(17);
+            }
+            else if(args[1]=="crash-recovered")
+            {
+                var s=Store.Load();
+                if(version!=new Version(0,1,0,2)||!s.AutomaticCrashRecovery||!Store.Verify(s,Password)||NativeCredentials.Unprotect(s.NativeConfig)!=Credentials)
+                    throw new InvalidDataException("Crash recovery did not retain settings.");
+                File.WriteAllText(result,"PASS crash-recovered "+version);
+            }
             else throw new InvalidOperationException("Unknown probe phase.");
         }
         catch(Exception e)

@@ -43,7 +43,8 @@ function Run-Probe($phase, $expectedVersion) {
   if (!(Test-Path -LiteralPath $result)) { throw "Packaged $phase probe did not report a result" }
   $message = Get-Content -LiteralPath $result -Raw
   Write-Host $message
-  if ($message -ne "PASS $phase $expectedVersion") { throw "Packaged settings $phase failed" }
+  $expectedPhase = if ($phase -eq "crash") { "crash-recovered" } else { $phase }
+  if ($message -ne "PASS $expectedPhase $expectedVersion") { throw "Packaged settings $phase failed" }
   $process = Get-Process -Id $probePid -ErrorAction SilentlyContinue
   if ($process -and !$process.WaitForExit(15000)) { throw "Packaged probe failed to exit" }
 }
@@ -75,6 +76,8 @@ try {
   Write-Host $message
   if ($message -ne 'PASS verify 0.1.0.2') { throw 'Automatic restart or settings verification failed' }
   Write-Host 'PASS: independent task activated the upgraded signed MSIX; settings, credentials and recovery succeeded'
+  # Launch the disposable installed process and let it exit unexpectedly. Only its watcher can relaunch it.
+  Run-Probe 'crash' '0.1.0.2'
 } finally {
   Get-TestPackage | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
   if ($cert) {
