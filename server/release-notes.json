@@ -163,6 +163,24 @@
         ]
       ],
       "important": "Windows still requires an interactive sign-in and permitted startup. A passing CI test does not replace destination-PC acceptance testing."
+    },
+    "0.1.0.18": {
+      "title": "Redundant crash recovery",
+      "changes": [
+        [
+          "Fix",
+          "A one-minute repeating Windows task can restart the watcher or recover the companion if both processes are terminated."
+        ],
+        [
+          "Safety",
+          "Fallback recovery requires a previously verified process in the same interactive logon session; intentional Exit cancels the task."
+        ],
+        [
+          "Testing",
+          "Require single-crash, watcher-plus-companion crash, and normal-exit cleanup tests on installed disposable MSIX packages."
+        ]
+      ],
+      "important": "Task Scheduler must remain available. Recovery after both processes are terminated is best effort, normally on the next scheduled trigger, not instantaneous."
     }
   },
   "extension": {
