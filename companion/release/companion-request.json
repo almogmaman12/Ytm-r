@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.17",
-  "reason": "Use a persistent kernel process handle for crash monitoring; explicitly terminate an armed disposable installed test process"
+  "version": "0.1.0.18",
+  "reason": "Same-session scheduled crash fallback survives termination of both companion and watcher; test both and intentional exit"
 }

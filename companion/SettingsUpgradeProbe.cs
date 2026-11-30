@@ -56,14 +56,15 @@ internal static class SettingsUpgradeProbe
                     throw new InvalidDataException("Packaged settings recovery failed.");
                 File.WriteAllText(result,"PASS verify "+version);
             }
-            else if(args[1]=="crash")
+            else if(args[1]=="crash"||args[1]=="double-crash"||args[1]=="normal-exit")
             {
                 if(version!=new Version(0,1,0,2))throw new InvalidOperationException("Expected upgraded package.");
                 var recovery=new CrashRecovery();
-                recovery.StartTest(result);
+                int helperPid=recovery.StartTest(result);
+                if(args[1]=="normal-exit"){recovery.Dispose();File.WriteAllText(result,"PASS normal-exit "+version);return true;}
                 // The harness independently terminates this actual packaged process only
                 // after the watcher has confirmed that it holds the correct process handle.
-                File.WriteAllText(result+".ready",Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                File.WriteAllText(result+".ready",Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)+" "+helperPid.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 Thread.Sleep(TimeSpan.FromMinutes(3));
                 GC.KeepAlive(recovery);
                 throw new InvalidOperationException("Crash test process was not terminated.");

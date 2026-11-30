@@ -59,10 +59,16 @@ internal sealed class CrashRecovery : IDisposable
             var type=Type.GetTypeFromProgID("Schedule.Service")!;
             dynamic service=Activator.CreateInstance(type)!;service.Connect();
             dynamic def=service.NewTask(0);
-            def.RegistrationInfo.Description="Optional YTM Remote Companion crash recovery for the current session.";
+            def.RegistrationInfo.Description="Optional YTM Remote Companion crash recovery, including a one-minute same-session fallback if the watcher stops.";
             def.Principal.UserId=sid;def.Principal.LogonType=3;def.Principal.RunLevel=0;
             def.Settings.Enabled=true;def.Settings.AllowDemandStart=true;def.Settings.DisallowStartIfOnBatteries=false;def.Settings.StopIfGoingOnBatteries=false;
             def.Settings.ExecutionTimeLimit="PT0S";def.Settings.MultipleInstances=2;
+            // A repeat trigger survives forced termination of both user processes. Ignore new instances while the watcher is running.
+            dynamic trigger=def.Triggers.Create(1);
+            trigger.StartBoundary=DateTime.Now.AddMinutes(1).ToString("yyyy-MM-dd'T'HH:mm:ss");
+            trigger.Repetition.Interval="PT1M";
+            trigger.Enabled=true;
+            def.Settings.StartWhenAvailable=true;
             dynamic action=def.Actions.Create(0);action.Path=helper;action.Arguments=args;action.WorkingDirectory=directory;
             dynamic registered=folder.RegisterTaskDefinition(taskName,def,2,sid,null,3,null);
             registered.Run(null);
@@ -71,7 +77,7 @@ internal sealed class CrashRecovery : IDisposable
         catch{StopCore();status="Unavailable";DiagnosticLog.Add("Crash recovery could not start");}
     }
 #if SETTINGS_UPGRADE_TEST
-    internal void StartTest(string result)
+    internal int StartTest(string result)
     {
         lock(gate)
         {
@@ -79,7 +85,7 @@ internal sealed class CrashRecovery : IDisposable
             var deadline=DateTime.UtcNow.AddSeconds(45);
             while(DateTime.UtcNow<deadline&&directory!=null)
             {
-                if(File.Exists(Path.Combine(directory,"ready")))return;
+                if(File.Exists(Path.Combine(directory,"ready"))&&File.Exists(Path.Combine(directory,"watcher-pid")))return int.Parse(File.ReadAllText(Path.Combine(directory,"watcher-pid")),System.Globalization.CultureInfo.InvariantCulture);
                 if(File.Exists(Path.Combine(directory,"finished")))break;
                 Thread.Sleep(100);
             }
@@ -108,7 +114,7 @@ internal sealed class CrashRecovery : IDisposable
                 if(File.Exists(Path.Combine(directory,"finished")))return "Watcher stopped";
                 dynamic folder=TaskFolder();dynamic t=folder.GetTask(taskName);
                 if((int)t.State==4)return File.Exists(Path.Combine(directory,"ready"))?"Armed":"Starting";
-                return (int)t.State==2?"Starting":"Watcher stopped";
+                return (int)t.State==2?"Starting":File.Exists(Path.Combine(directory,"ready"))?"Scheduled fallback ready":"Watcher stopped";
             }catch{return "Unavailable";}
         }
     }

@@ -39,7 +39,7 @@ function Run-Probe($phase, $expectedVersion) {
   $arguments = '--settings-upgrade-probe ' + $phase + ' "' + $result + '"'
   $probePid = [YtmTestActivation]::Launch($aumid,$arguments)
   $deadline = (Get-Date).AddSeconds(100)
-  if ($phase -eq 'crash') {
+  if ($phase -in @('crash','double-crash')) {
     $ready = "$result.ready"
     while (!(Test-Path -LiteralPath $ready) -and !(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
     if (Test-Path -LiteralPath $result) { throw (Get-Content -LiteralPath $result -Raw) }
@@ -48,12 +48,22 @@ function Run-Probe($phase, $expectedVersion) {
       if (Test-Path -LiteralPath $log) { Write-Host (Get-Content -LiteralPath $log -Raw) }
       throw 'Packaged crash probe did not arm'
     }
-    $actualPid = [int](Get-Content -LiteralPath $ready -Raw)
+    $pids = (Get-Content -LiteralPath $ready -Raw).Trim().Split(" ")
+    $actualPid = [int]$pids[0]
     $target = Get-Process -Id $actualPid -ErrorAction Stop
     if ($target.Path -ne (Join-Path $pkg.InstallLocation 'YtmCompanion.exe')) { throw 'Crash test target is not the disposable package' }
     Write-Host "PASS: watcher armed against disposable process $actualPid; terminating it now"
+    if ($phase -eq 'double-crash') {
+      $helperPid = [int]$pids[1]
+      $helper = Get-Process -Id $helperPid -ErrorAction Stop
+      $root = Join-Path $env:LOCALAPPDATA ("Packages\" + $pkg.PackageFamilyName + "\LocalState\CrashRecovery")
+      if (!$helper.Path.StartsWith($root + '\',[StringComparison]::OrdinalIgnoreCase) -or $helper.ProcessName -ne 'YtmRestartHelper') { throw 'Unexpected watcher process' }
+      Stop-Process -Id $helperPid -Force -ErrorAction Stop
+      if (!$helper.WaitForExit(10000)) { throw 'Watcher did not terminate' }
+      Write-Host 'PASS: terminated watcher before companion; only scheduled fallback can recover'
+    }
     Stop-Process -Id $actualPid -Force -ErrorAction Stop
-    $deadline = (Get-Date).AddSeconds(60)
+    $deadline = (Get-Date).AddSeconds(150)
   }
   while (!(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
   if (!(Test-Path -LiteralPath $result)) {
@@ -64,7 +74,7 @@ function Run-Probe($phase, $expectedVersion) {
   }
   $message = Get-Content -LiteralPath $result -Raw
   Write-Host $message
-  $expectedPhase = if ($phase -eq "crash") { "crash-recovered" } else { $phase }
+   $expectedPhase = if ($phase -in @("crash","double-crash")) { "crash-recovered" } else { $phase }
   if ($message -ne "PASS $expectedPhase $expectedVersion") { throw "Packaged settings $phase failed" }
   $process = Get-Process -Id $probePid -ErrorAction SilentlyContinue
   if ($process -and !$process.WaitForExit(15000)) { throw "Packaged probe failed to exit" }
@@ -105,6 +115,12 @@ try {
     Start-Sleep -Milliseconds 250
   }
   Run-Probe 'crash' '0.1.0.2'
+  Start-Sleep -Seconds 3
+  Run-Probe 'double-crash' '0.1.0.2'
+  Start-Sleep -Seconds 3
+  Run-Probe 'normal-exit' '0.1.0.2'
+  Start-Sleep -Seconds 3
+  if (Get-ScheduledTask -TaskName 'YtmRemoteCompanion-Watch-*' -ErrorAction SilentlyContinue) { throw 'Recovery task remained registered after normal exit' }
 } finally {
   Get-ScheduledTask -TaskName "YtmRemoteCompanion-Watch-*" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
   Get-TestPackage | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
