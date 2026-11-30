@@ -4,19 +4,20 @@ const src=fs.readFileSync(path.join(__dirname,'../extension/background.js'),'utf
 const start=src.indexOf('function ordinaryRemoteTab('),end=src.indexOf('const preferenceKeys=',start);
 assert(start>=0&&end>start);
 const origin='https://relay.example.com',token='abcdefghijklmnopqrstuvwx_1234';
-const state={relayUrl:origin,token,remoteTabs:true,remoteTabsOrigin:origin,remoteBrowserTools:true,remoteBrowserScope:origin+'|'+token};
+const state={calendar:true,relayUrl:origin,token,remoteTabs:true,remoteTabsOrigin:origin,remoteBrowserTools:true,remoteBrowserScope:origin+'|'+token};
 const responses=[],calls=[],regular={id:1,windowId:1,incognito:false,url:'https://example.org',title:'Regular',mutedInfo:{muted:false}},
  privateTab={id:2,windowId:2,incognito:true,url:'https://private.example',title:'Private'};
+let calendarTab=null,scanTab=null;
 let closed=[{tab:{incognito:false,sessionId:'123',url:'https://example.org',title:'Closed'}},{tab:{incognito:true,sessionId:'456',url:'https://private.example',title:'Private'}},{tab:{sessionId:'789',url:'https://unknown.example',title:'Unknown'}}];
 const chrome={
  storage:{local:{get:async()=>({...state})}},permissions:{contains:async()=>true},
- tabs:{query:async()=>[regular,privateTab],get:async id=>id===1?regular:privateTab,update:async(id,data)=>calls.push(['update',id,data]),create:async data=>calls.push(['create',data]),remove:async id=>calls.push(['remove',id])},
+ tabs:{query:async q=>q.url?(calendarTab?[calendarTab]:[]):[regular,privateTab],get:async id=>id===1?regular:privateTab,update:async(id,data)=>calls.push(['update',id,data]),create:async data=>{calls.push(['create',data]);return {id:3,windowId:1,incognito:false,url:data.url};},remove:async id=>calls.push(['remove',id])},
  windows:{getAll:async()=>[{id:1,focused:false,incognito:false},{id:2,focused:true,incognito:true}],create:async data=>calls.push(['window',data]),update:async()=>{}},
  sessions:{getRecentlyClosed:async()=>closed,restore:async id=>{calls.push(['restore',id]);closed=closed.filter(s=>s.tab.sessionId!==id);}},
  management:{getAll:async()=>[{type:'extension',name:'Example',version:'1.0',enabled:true,id:'secret-id'}]}
 };
 const ws={readyState:1,send:s=>responses.push(JSON.parse(s))};
-const run=new Function('chrome','agentWs','agentAuthed','agentScope','relayOrigin',src.slice(start,end)+'\nreturn remoteTabsRequest;')(chrome,ws,true,origin+'|'+token,x=>x);
+const run=new Function('chrome','agentWs','agentAuthed','agentScope','relayOrigin','CAL','calendarTabs',src.slice(start,end)+'\nreturn remoteTabsRequest;')(chrome,ws,true,origin+'|'+token,x=>x,'https://calendar.google.com/*',{get:id=>id===scanTab?{status:'ok',at:Date.now()}:undefined});
 async function request(action,extra={}){await run(ws,{id:'a'.repeat(32),action,...extra},origin,true);return responses.pop();}
 (async()=>{
  const tabs=await request('list');assert.equal(tabs.tabs.length,1);assert.equal(tabs.advanced,true);assert(!('url' in tabs.tabs[0]));
@@ -31,6 +32,13 @@ async function request(action,extra={}){await run(ws,{id:'a'.repeat(32),action,.
  assert(!(await request('disable_extension')).ok);
  state.remoteBrowserScope=origin+'|other';
  assert(!(await request('extensions')).ok);assert((await request('list')).ok);
- state.remoteTabs=false;assert(!(await request('list')).ok);
+ state.remoteBrowserTools=false;
+ scanTab=3;
+ assert((await request('calendar_sync')).synced);
+ assert.deepEqual(calls.pop(),['create',{windowId:1,url:'https://calendar.google.com/calendar/u/0/r/schedule',active:false}]);
+ calendarTab={id:4,windowId:1,incognito:false,url:'https://calendar.google.com/calendar/u/0/r/week'};scanTab=4;
+ const n=calls.length;assert((await request('calendar_sync')).reused);assert.equal(calls.length,n);
+ state.calendar=false;assert(!(await request('calendar_sync')).ok);
+ state.calendar=true;state.remoteTabs=false;assert(!(await request('calendar_sync')).ok);assert(!(await request('list')).ok);
  console.log('PASS: browser tools opt-in, scope binding, private-tab exclusion, safe navigation and read-only inventory');
 })().catch(e=>{console.error(e);process.exitCode=1;});
