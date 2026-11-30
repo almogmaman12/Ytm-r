@@ -1,4 +1,4 @@
 {
   "version": "0.1.0.18",
-  "reason": "Same-session scheduled crash fallback survives termination of both companion and watcher; test both and intentional exit"
+  "reason": "Use native token authentication ID and LSA logon timestamp for same-session scheduled fallback; retain all release gates"
 }

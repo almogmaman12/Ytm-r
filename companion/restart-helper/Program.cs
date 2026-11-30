@@ -95,10 +95,12 @@ internal static class Program
         try
         {
             if(File.Exists(stop))return 0;
-            // The logon SID binds recovery to the original interactive Windows session. Do not revive an old session after logoff or reboot.
-            var logonSid=WindowsIdentity.GetCurrent().Groups?.Select(g=>g.Value).FirstOrDefault(g=>g.StartsWith("S-1-5-5-",StringComparison.Ordinal));
-            if(string.IsNullOrEmpty(logonSid)){Log("Could not verify interactive logon identity.");return 1;}
-            bool previouslyArmed=File.Exists(ready)&&File.ReadAllText(ready)==logonSid;
+            // WindowsIdentity.Groups omits some token groups, including logon SIDs.
+            // TokenStatistics.AuthenticationId identifies the actual Windows logon instead.
+            phase="verify logon identity";
+            var (logonId, logonTime)=ReadLogonIdentity();
+            string logonMarker=logonId+"|"+logonTime.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            bool previouslyArmed=File.Exists(ready)&&File.ReadAllText(ready)==logonMarker;
             if(File.Exists(ready)&&!previouslyArmed){Log("Previous logon ended; removing recovery task.");return 0;}
             var manager=new PackageManager();
             Windows.ApplicationModel.Package? Find()=>manager.FindPackagesForUser("",args[1]).FirstOrDefault(p=>p.Id.Name=="YtmRemote.Companion"&&p.Id.FamilyName==args[1]&&p.Id.Publisher==(test?"CN=YTM Remote Companion CI Test":"CN=YTM Remote Companion")&&VersionOf(p.Id.Version)==version);
@@ -142,7 +144,7 @@ internal static class Program
                 phase="arm watcher";
                 // Only an authenticated handle may arm future scheduled recovery.
                 File.WriteAllText(Path.Combine(dir,"watcher-pid"),Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                File.WriteAllText(ready,logonSid);Log("Watcher armed.");
+                File.WriteAllText(ready,logonMarker);Log("Watcher armed.");
                 phase="wait for process exit";
                 if(WaitForSingleObject(parent,0xffffffff)!=0)throw new Win32Exception(Marshal.GetLastWin32Error());
                 phase="read exit code";
@@ -181,6 +183,55 @@ internal static class Program
         }
         catch(Exception e){Log("Crash recovery failed at "+phase+": "+e.GetType().Name+" (0x"+e.HResult.ToString("X8")+")");keepTask=phase=="activate companion"&&!File.Exists(stop);return 2;}
         finally{if(!keepTask){try{File.WriteAllText(Path.Combine(dir,"finished"),"done");}catch{}try{dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!)!;service.Connect();dynamic folder=service.GetFolder("\\");folder.DeleteTask("YtmRemoteCompanion-Watch-"+Path.GetFileName(dir),0);}catch{}}}
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid { public uint Low; public int High; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenStatistics
+    {
+        public Luid TokenId, AuthenticationId;
+        public long ExpirationTime;
+        public int TokenType, ImpersonationLevel;
+        public uint DynamicCharged, DynamicAvailable, GroupCount, PrivilegeCount;
+        public Luid ModifiedId;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LsaUnicodeString { public ushort Length, MaximumLength; public IntPtr Buffer; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LogonSessionPrefix
+    {
+        public uint Size;
+        public Luid LogonId;
+        public LsaUnicodeString UserName, LogonDomain, AuthenticationPackage;
+        public uint LogonType, Session;
+        public IntPtr Sid;
+        public long LogonTime;
+    }
+    [DllImport("advapi32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(SafeAccessTokenHandle token,int informationClass,out TokenStatistics statistics,int size,out int returned);
+    [DllImport("secur32.dll")]
+    private static extern uint LsaGetLogonSessionData(ref Luid logonId,out IntPtr buffer);
+    [DllImport("secur32.dll")]
+    private static extern uint LsaFreeReturnBuffer(IntPtr buffer);
+    private static (string identity,long logonTime) ReadLogonIdentity()
+    {
+        using var identity=WindowsIdentity.GetCurrent();
+        if(!GetTokenInformation(identity.AccessToken,10,out var stats,Marshal.SizeOf<TokenStatistics>(),out _))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        var id=stats.AuthenticationId;
+        uint status=LsaGetLogonSessionData(ref id,out var buffer);
+        if(status!=0||buffer==IntPtr.Zero)throw new InvalidOperationException("Cannot read logon session: "+status.ToString("X8"));
+        try
+        {
+            int required=Marshal.OffsetOf<LogonSessionPrefix>(nameof(LogonSessionPrefix.LogonTime)).ToInt32()+sizeof(long);
+            if(Marshal.ReadInt32(buffer)<required)throw new InvalidOperationException("Incomplete logon session data.");
+            var session=Marshal.PtrToStructure<LogonSessionPrefix>(buffer);
+            if(session.LogonTime<=0||session.LogonId.Low!=id.Low||session.LogonId.High!=id.High)
+                throw new InvalidOperationException("Logon session identity unavailable.");
+            return (identity.User!.Value+"|"+id.High.ToString("X8")+id.Low.ToString("X8")+"|"+session.Session,session.LogonTime);
+        }
+        finally{LsaFreeReturnBuffer(buffer);}
     }
     [DllImport("kernel32.dll",SetLastError=true)]
     private static extern SafeProcessHandle OpenProcess(uint access,[MarshalAs(UnmanagedType.Bool)]bool inherit,int pid);
