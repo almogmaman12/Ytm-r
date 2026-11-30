@@ -781,7 +781,7 @@ wss.on('connection', async (ws, info) => {
         if(action==='calendar_sync'){
           const build=room.browserUpdate?.shellBuild;
           const parts=String(build||'').split('.').map(Number);
-          if(!(parts[0]>2||parts[0]===2&&(parts[1]>4||parts[1]===4&&parts[2]>=10)))return reply('Update Chrome extension to 2.4.10 or newer to sync Calendar.');
+          if(build&&!(parts[0]>2||parts[0]===2&&(parts[1]>4||parts[1]===4&&parts[2]>=10)))return reply('Update Chrome extension to 2.4.10 or newer to sync Calendar.');
         }
         if(room.tabsPending)return reply('A tab request is already in progress.');
         const id=crypto.randomBytes(16).toString('hex');
