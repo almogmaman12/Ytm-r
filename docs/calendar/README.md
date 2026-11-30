@@ -7,7 +7,7 @@
 1. Set strong ACCESS_CODE and PC_CODE on the relay and connect the owner phone.
 2. Enable Calendar in the extension options and accept Chrome's optional site access.
 3. Open any Google Calendar tab on the PC and display the dates you want to sync.
-4. Open Calendar on your phone. To receive reminders, enable notifications there and grant browser permission.
+4. Open Calendar on your phone. The owner can use **Sync Calendar on PC** with shell 2.4.10 or newer and locally enabled Remote tabs and Calendar access. It reuses a readable normal Calendar tab or opens Agenda in the background; if Chrome is closed, the companion must be online with Windows controls enabled. It waits for a fresh scan, preserves saved events on failure, and only fetches rendered dates. The refresh icon still retrieves cached events. To receive reminders, enable notifications there and grant browser permission.
 5. Configure [Neon](../neon/README.md) to preserve cached events and push subscriptions across relay restarts.
 
 ## Optional Google Calendar website grabber and push reminders
