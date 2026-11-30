@@ -103,9 +103,17 @@ internal static class Program
             bool previouslyArmed=File.Exists(ready)&&File.ReadAllText(ready)==logonMarker;
             if(File.Exists(ready)&&!previouslyArmed){Log("Previous logon ended; removing recovery task.");return 0;}
             var manager=new PackageManager();
-            Windows.ApplicationModel.Package? Find()=>manager.FindPackagesForUser("",args[1]).FirstOrDefault(p=>p.Id.Name=="YtmRemote.Companion"&&p.Id.FamilyName==args[1]&&p.Id.Publisher==(test?"CN=YTM Remote Companion CI Test":"CN=YTM Remote Companion")&&VersionOf(p.Id.Version)==version);
-            var pkg=Find();if(pkg==null){Log("Watcher could not find the expected installed package.");return 1;}
+            Windows.ApplicationModel.Package? Find()=>manager.FindPackagesForUser("",args[1]).Where(p=>p.Id.Name=="YtmRemote.Companion"&&p.Id.FamilyName==args[1]&&p.Id.Publisher==(test?"CN=YTM Remote Companion CI Test":"CN=YTM Remote Companion")&&VersionOf(p.Id.Version)>=version).OrderByDescending(p=>VersionOf(p.Id.Version)).FirstOrDefault();
+            var pkg=Find();if(pkg==null){Log("Watcher could not find the expected installed package.");keepTask=previouslyArmed;return 1;}
+            bool newer=VersionOf(pkg.Id.Version)>version;
+            if(newer&&!previouslyArmed){Log("Unarmed watcher cannot recover an updated package.");return 1;}
             string exe=Path.Combine(pkg.InstalledLocation.Path,"YtmCompanion.exe");
+            bool zeroExit=false,frozen=false;
+            string heartbeat=Path.Combine(dir,"heartbeat");
+            int timeout=180;
+#if SETTINGS_UPGRADE_TEST
+            if(test&&Encoding.UTF8.GetString(Convert.FromBase64String(args[5])).EndsWith("freeze-result.txt",StringComparison.Ordinal))timeout=15;
+#endif
             // Keep a kernel process handle from identity verification until exit. This avoids
             // Process.MainModule and Process.ExitCode races across sessions and package activation.
             phase="open process";
@@ -136,7 +144,10 @@ internal static class Program
                         if(!previouslyArmed||WaitForSingleObject(parent,0)!=0)throw new Win32Exception(Marshal.GetLastWin32Error());
                         gone=true;
                     }
-                    else if(!string.Equals(image.ToString(),exe,StringComparison.OrdinalIgnoreCase)){Log("Watcher process image mismatch.");return 1;}
+                    else if(!string.Equals(image.ToString(),exe,StringComparison.OrdinalIgnoreCase)){
+                        if(newer&&previouslyArmed){keepTask=true;Log("Package changed; waiting for previous process to exit.");return 0;}
+                        Log("Watcher process image mismatch.");return 1;
+                    }
                 }
             }
             if(!gone)
@@ -145,17 +156,51 @@ internal static class Program
                 // Only an authenticated handle may arm future scheduled recovery.
                 File.WriteAllText(Path.Combine(dir,"watcher-pid"),Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 File.WriteAllText(ready,logonMarker);Log("Watcher armed.");
-                phase="wait for process exit";
-                if(WaitForSingleObject(parent,0xffffffff)!=0)throw new Win32Exception(Marshal.GetLastWin32Error());
-                phase="read exit code";
-                if(!GetExitCodeProcess(parent,out uint code))throw new Win32Exception(Marshal.GetLastWin32Error());
-                if(File.Exists(stop)||code==0){Log("Watcher observed intentional or zero-code exit.");return 0;}
-                Log("Unexpected nonzero exit observed.");
+                phase="watch process and heartbeat";
+                // Awake time excludes standby/hibernate. Require a stale valid heartbeat twice.
+                int staleChecks=0;
+                while(true)
+                {
+                    uint wait=WaitForSingleObject(parent,5000);
+                    if(wait==0)break;
+                    if(wait!=258)throw new Win32Exception(Marshal.GetLastWin32Error());
+                    if(File.Exists(stop))return 0;
+                    if(HeartbeatStale(heartbeat,timeout))
+                    {
+                        if(++staleChecks>=2){frozen=true;break;}
+                    }
+                    else staleChecks=0;
+                }
+                if(!frozen)
+                {
+                    phase="read exit code";
+                    if(!GetExitCodeProcess(parent,out uint code))throw new Win32Exception(Marshal.GetLastWin32Error());
+                    if(File.Exists(stop)){Log("Watcher observed intentional exit.");return 0;}
+                    zeroExit=code==0;
+                    Log(zeroExit?"Unmarked zero-code exit; checking package replacement.":"Unexpected nonzero exit observed.");
+                }
+                else Log("UI heartbeat stalled; checking recovery eligibility.");
             }
             else Log("Scheduled fallback: previously armed watcher and companion are gone.");
             phase="check installed package after exit";
-            Thread.Sleep(5000);
-            if(File.Exists(stop)||Find()==null||RunningAt(exe))return 0;
+            if(!frozen)
+            {
+                // A background MSIX replacement can temporarily hide the package or end with exit code zero.
+                // Wait for the signed newer package; do not resurrect a clean same-version zero-code exit.
+                var until=DateTime.UtcNow.AddSeconds(zeroExit?180:30);
+                Thread.Sleep(5000);
+                while(true)
+                {
+                    if(File.Exists(stop))return 0;
+                    pkg=Find();
+                    if(pkg!=null&&VersionOf(pkg.Id.Version)>version)break;
+                    if(!zeroExit&&pkg!=null)break;
+                    if(DateTime.UtcNow>=until){keepTask=pkg==null;return 0;}
+                    Thread.Sleep(3000);
+                }
+                exe=Path.Combine(pkg!.InstalledLocation.Path,"YtmCompanion.exe");
+                if(RunningAt(exe))return 0;
+            }
             // Bound the whole crash loop across re-launched instances: at most three attempts / ten minutes.
             phase="check recovery retry budget";
             var path=Path.Combine(root,"attempts.txt");
@@ -170,19 +215,53 @@ internal static class Program
                     .Select(x=>long.TryParse(x,out var value)?value:0).Where(x=>x>now-600&&x<=now).TakeLast(3).ToList();
                 if(recent.Count>=3){Log("Crash recovery paused: retry limit reached.");return 2;}
                 recent.Add(now);File.WriteAllLines(path,recent.Select(x=>x.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-                if(File.Exists(stop)||Find()==null||RunningAt(exe))return 0;
+                if(File.Exists(stop))return 0;
+                var installed=Find();
+                if(installed==null){keepTask=true;return 0;}
+                if(frozen)
+                {
+                    // Do not terminate during package replacement or if the UI recovered.
+                    if(VersionOf(installed.Id.Version)!=version||!HeartbeatStale(heartbeat,timeout)||WaitForSingleObject(parent,0)!=258)
+                    {keepTask=true;return 0;}
+                    // Acquire terminate rights only for the exact previously authenticated process, then recheck creation time.
+                    using var killer=OpenProcess(0x00101001,false,pid);
+                    if(killer.IsInvalid||!GetProcessTimes(killer,out long creation,out _,out _,out _)||DateTime.FromFileTimeUtc(creation).Ticks!=started)
+                    {keepTask=true;return 0;}
+                    if(File.Exists(stop)||!HeartbeatStale(heartbeat,timeout)){keepTask=true;return 0;}
+                    phase="terminate stalled companion";
+                    if(!TerminateProcess(killer,17)||WaitForSingleObject(killer,10000)!=0)throw new Win32Exception(Marshal.GetLastWin32Error());
+                    Log("Stalled companion terminated after heartbeat timeout.");
+                }
+                exe=Path.Combine(installed.InstalledLocation.Path,"YtmCompanion.exe");
+                if(File.Exists(stop)||RunningAt(exe))return 0;
                 string activation="--background";
 #if SETTINGS_UPGRADE_TEST
                 if(test)activation="--settings-upgrade-probe crash-recovered \""+Path.GetFullPath(Encoding.UTF8.GetString(Convert.FromBase64String(args[5])))+"\"";
 #endif
                 phase="activate companion";
                 Activate(args[1]+"!Companion",activation);
-                Log("Unexpected exit detected; companion activation requested.");return 0;
+                Log(frozen?"Heartbeat recovery activation requested.":VersionOf(installed.Id.Version)>version?"Updated companion activation requested.":"Unexpected exit detected; companion activation requested.");return 0;
             }
             finally{if(locked)mutex.ReleaseMutex();}
         }
-        catch(Exception e){Log("Crash recovery failed at "+phase+": "+e.GetType().Name+" (0x"+e.HResult.ToString("X8")+")");keepTask=phase=="activate companion"&&!File.Exists(stop);return 2;}
+        catch(Exception e){Log("Crash recovery failed at "+phase+": "+e.GetType().Name+" (0x"+e.HResult.ToString("X8")+")");keepTask=(phase=="activate companion"||phase=="terminate stalled companion")&&!File.Exists(stop);return 2;}
         finally{if(!keepTask){try{File.WriteAllText(Path.Combine(dir,"finished"),"done");}catch{}try{dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!)!;service.Connect();dynamic folder=service.GetFolder("\\");folder.DeleteTask("YtmRemoteCompanion-Watch-"+Path.GetFileName(dir),0);}catch{}}}
+    }
+    [DllImport("kernel32.dll")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryUnbiasedInterruptTime(out ulong ticks);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(SafeProcessHandle process,uint exitCode);
+    private static bool HeartbeatStale(string path,int seconds)
+    {
+        try
+        {
+            if(!QueryUnbiasedInterruptTime(out ulong ticks)||!File.Exists(path)||new FileInfo(path).Length>64)return false;
+            long now=(long)(ticks/10000000);
+            return long.TryParse(File.ReadAllText(path),out long last)&&last>0&&now>=last&&now-last>=seconds;
+        }
+        catch{return false;}
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct Luid { public uint Low; public int High; }
