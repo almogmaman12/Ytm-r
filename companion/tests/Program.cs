@@ -65,6 +65,14 @@ else if (args[0] == "read")
     Check(s.ExtensionFolder == @"C:\Example\Extension","Folder did not persist");
     Check(s.AutomaticUpdates && s.StartWithWindows,"Options did not persist");
     Check(Store.Verify(s,password) && !Store.Verify(s,"incorrect"),"Password verification failed");
+    int prompts=0;
+    Check(!Store.AuthorizeTrayExit(s,false,()=>{prompts++;return false;}),"Cancelled tray exit was allowed");
+    Check(!Store.AuthorizeTrayExit(s,false,()=>{prompts++;return Store.Verify(s,"incorrect");}),"Wrong password allowed tray exit");
+    Check(Store.AuthorizeTrayExit(s,false,()=>{prompts++;return Store.Verify(s,password);}),"Correct password did not authorize tray exit");
+    Check(prompts==3,"Tray exit did not require fresh authentication");
+    Check(!Store.AuthorizeTrayExit(s,true,()=>throw new Exception("Unreadable settings must not authenticate")),"Unreadable settings allowed tray exit");
+    Check(Store.AuthorizeTrayExit(new Settings(),false,()=>throw new Exception("Unconfigured app has no password")),"Unconfigured setup cannot exit");
+    Console.WriteLine("PASS: tray exit password policy (cancel, incorrect, correct, unreadable settings and unconfigured setup)");
     var oldHash=s.PasswordHash;
     s.AutomaticUpdates=false;
     Store.SaveTo(s,path);

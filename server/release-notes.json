@@ -181,6 +181,24 @@
         ]
       ],
       "important": "Task Scheduler must remain available. Recovery after both processes are terminated is best effort, normally on the next scheduled trigger, not instantaneous."
+    },
+    "0.1.0.19": {
+      "title": "Password-protected tray exit",
+      "changes": [
+        [
+          "Security",
+          "Require the existing local settings password on every configured tray Exit."
+        ],
+        [
+          "Safety",
+          "Cancelled or incorrect passwords leave the companion and its recovery task running; block Exit during updates."
+        ],
+        [
+          "Compatibility",
+          "Normal Windows shutdown and signed companion updates remain silent and never ask for this password."
+        ]
+      ],
+      "important": "A correct password intentionally stops recovery until the companion is reopened. Initial unconfigured setup can still exit after confirmation. Windows process management is outside the password protection."
     }
   },
   "extension": {

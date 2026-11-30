@@ -192,6 +192,12 @@ internal static class Store
         s.Salt = Convert.ToBase64String(salt);
         s.PasswordHash = Convert.ToBase64String(Rfc2898DeriveBytes.Pbkdf2(password, salt, 600000, HashAlgorithmName.SHA256, 32));
     }
+    internal static bool AuthorizeTrayExit(Settings s, bool unreadable, Func<bool> authenticate)
+    {
+        if (unreadable) return false;
+        // A newly installed, unconfigured app can still be closed with confirmation.
+        return string.IsNullOrEmpty(s.PasswordHash) || authenticate();
+    }
     public static bool Verify(Settings s, string password)
     {
         try
@@ -282,7 +288,7 @@ internal sealed class CompanionContext : ApplicationContext
             Directory.CreateDirectory(Store.Folder);
             Process.Start(new ProcessStartInfo(Store.Folder) { UseShellExecute = true });
         });
-        menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        menu.Items.Add("Exit (password required)", null, (_, _) => RequestTrayExit());
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "YTM Remote Companion", ContextMenuStrip = menu, Visible = true };
         tray.DoubleClick += (_, _) => OpenSettings();
         statusItem.Text = status;
@@ -312,7 +318,7 @@ internal sealed class CompanionContext : ApplicationContext
         status = message;
         statusItem.Text = message;
     }
-    private bool Unlock()
+    private bool Unlock(string title = "Unlock companion settings", string action = "Unlock")
     {
         if (string.IsNullOrEmpty(settings.PasswordHash)) return true;
         if (DateTime.UtcNow < unlockAfter)
@@ -320,15 +326,42 @@ internal sealed class CompanionContext : ApplicationContext
             MessageBox.Show("Too many attempts. Try again in a minute.", "YTM Remote Companion");
             return false;
         }
-        using var prompt = new Form { Text = "Unlock companion settings", Width = 390, Height = 160, StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+        using var prompt = new Form { Text = title, Width = 390, Height = 160, StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
         var password = new TextBox { UseSystemPasswordChar = true, Dock = DockStyle.Top, Margin = new Padding(12) };
-        var ok = new Button { Text = "Unlock", DialogResult = DialogResult.OK, Dock = DockStyle.Bottom };
+        var ok = new Button { Text = action, DialogResult = DialogResult.OK, Dock = DockStyle.Bottom };
         prompt.Controls.Add(password); prompt.Controls.Add(ok); prompt.AcceptButton = ok;
         if (prompt.ShowDialog() != DialogResult.OK) return false;
         if (Store.Verify(settings, password.Text)) { failedUnlocks = 0; return true; }
         if (++failedUnlocks >= 5) { unlockAfter = DateTime.UtcNow.AddMinutes(1); failedUnlocks = 0; }
         MessageBox.Show("Incorrect password.", "YTM Remote Companion");
         return false;
+    }
+    private void RequestTrayExit()
+    {
+        if (busy || settingsOpen)
+        {
+            MessageBox.Show("The companion is busy. Try exiting again after the current operation finishes.", "YTM Remote Companion");
+            return;
+        }
+        if (settingsUnreadable)
+        {
+            MessageBox.Show("Cannot authenticate Exit because saved settings are unreadable. Restore your settings or use normal Windows shutdown.", "YTM Remote Companion");
+            return;
+        }
+        // Block other settings and remote updates during the fresh password prompt.
+        settingsOpen = true;
+        bool approved = false;
+        try
+        {
+            approved = Store.AuthorizeTrayExit(settings, settingsUnreadable,
+                () => Unlock("Enter password to exit YTM Remote Companion", "Exit companion"));
+            if (approved && string.IsNullOrEmpty(settings.PasswordHash))
+                approved = MessageBox.Show("Exit the unconfigured companion?", "YTM Remote Companion",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+        }
+        finally { settingsOpen = false; }
+        // This gate is deliberately only on the tray action: OS shutdown and signed updates never prompt.
+        if (approved) ExitThread();
     }
     private void OpenSettings()
     {
@@ -835,7 +868,7 @@ internal sealed class SettingsForm : Form
         var startup = new CheckBox { Text = "Start YTM Remote Companion with Windows", AutoSize = true, Checked = current.StartWithWindows };
         panel.Controls.Add(auto); panel.Controls.Add(startup);
         var recovery=new CheckBox{Text="Automatically restart after an unexpected companion crash",AutoSize=true,Checked=current.AutomaticCrashRecovery,Enabled=Store.Packaged};
-        panel.Controls.Add(recovery);Label("Optional silent watcher. Respects Exit and stops retrying after repeated crashes. Does not enable Windows startup.");
+        panel.Controls.Add(recovery);Label("Optional silent watcher. Respects password-authorized Exit and stops retrying after repeated crashes. Does not enable Windows startup.");
         if (Store.Packaged) { startup.Enabled = false; Label("For the MSIX edition, enable startup in Windows Settings > Apps > Startup."); }
         Label(string.IsNullOrEmpty(current.PasswordHash) ? "Create a settings password (6+ characters)" : "New password (leave blank to keep current password)");
         var password = new TextBox { UseSystemPasswordChar = true, Width = 525 };
@@ -843,7 +876,7 @@ internal sealed class SettingsForm : Form
         Label("Confirm new password");
         var confirm = new TextBox { UseSystemPasswordChar = true, Width = 525 };
         panel.Controls.Add(confirm);
-        Label("Settings are saved immediately and retained after shutdown. Windows startup is quiet: no settings window or routine update notifications. The tray icon remains available. The password protects the settings UI, not against a Windows administrator.");
+        Label("Settings are saved immediately and retained after shutdown. Windows startup is quiet: no settings window or routine update notifications. The tray icon remains available. The password protects settings and the tray Exit command, not against Windows process management or a Windows administrator.");
         var save = new Button { Text = "Save settings", AutoSize = true };
         panel.Controls.Add(save);
         save.Click += (_, _) =>
