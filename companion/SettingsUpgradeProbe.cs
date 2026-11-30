@@ -56,12 +56,13 @@ internal static class SettingsUpgradeProbe
                     throw new InvalidDataException("Packaged settings recovery failed.");
                 File.WriteAllText(result,"PASS verify "+version);
             }
-            else if(args[1]=="crash"||args[1]=="double-crash"||args[1]=="normal-exit")
+            else if(args[1]=="crash"||args[1]=="double-crash"||args[1]=="normal-exit"||args[1]=="freeze"||args[1]=="repair"||args[1]=="background-update")
             {
                 if(version!=new Version(0,1,0,2))throw new InvalidOperationException("Expected upgraded package.");
                 var recovery=new CrashRecovery();
                 int helperPid=recovery.StartTest(result);
                 if(args[1]=="normal-exit"){recovery.Dispose();File.WriteAllText(result,"PASS normal-exit "+version);return true;}
+                if(args[1]=="repair"){recovery.TestRepair(result);recovery.Dispose();File.WriteAllText(result,"PASS repair "+version);return true;}
                 // The harness independently terminates this actual packaged process only
                 // after the watcher has confirmed that it holds the correct process handle.
                 File.WriteAllText(result+".ready",Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)+" "+helperPid.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -72,7 +73,8 @@ internal static class SettingsUpgradeProbe
             else if(args[1]=="crash-recovered")
             {
                 var s=Store.Load();
-                if(version!=new Version(0,1,0,2)||!s.AutomaticCrashRecovery||!Store.Verify(s,Password)||NativeCredentials.Unprotect(s.NativeConfig)!=Credentials)
+                var expected=Path.GetFileName(result)=="background-update-result.txt"?new Version(0,1,0,3):new Version(0,1,0,2);
+                if(version!=expected||!s.AutomaticCrashRecovery||!Store.Verify(s,Password)||NativeCredentials.Unprotect(s.NativeConfig)!=Credentials)
                     throw new InvalidDataException("Crash recovery did not retain settings.");
                 File.WriteAllText(result,"PASS crash-recovered "+version);
             }

@@ -39,7 +39,7 @@ function Run-Probe($phase, $expectedVersion) {
   $arguments = '--settings-upgrade-probe ' + $phase + ' "' + $result + '"'
   $probePid = [YtmTestActivation]::Launch($aumid,$arguments)
   $deadline = (Get-Date).AddSeconds(100)
-  if ($phase -in @('crash','double-crash')) {
+  if ($phase -in @('crash','double-crash','freeze','background-update')) {
     $ready = "$result.ready"
     while (!(Test-Path -LiteralPath $ready) -and !(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
     if (Test-Path -LiteralPath $result) { throw (Get-Content -LiteralPath $result -Raw) }
@@ -52,7 +52,7 @@ function Run-Probe($phase, $expectedVersion) {
     $actualPid = [int]$pids[0]
     $target = Get-Process -Id $actualPid -ErrorAction Stop
     if ($target.Path -ne (Join-Path $pkg.InstallLocation 'YtmCompanion.exe')) { throw 'Crash test target is not the disposable package' }
-    Write-Host "PASS: watcher armed against disposable process $actualPid; terminating it now"
+    Write-Host "PASS: watcher armed against disposable process $actualPid"
     if ($phase -eq 'double-crash') {
       $helperPid = [int]$pids[1]
       $helper = Get-Process -Id $helperPid -ErrorAction Stop
@@ -62,8 +62,15 @@ function Run-Probe($phase, $expectedVersion) {
       if (!$helper.WaitForExit(10000)) { throw 'Watcher did not terminate' }
       Write-Host 'PASS: terminated watcher before companion; only scheduled fallback can recover'
     }
-    Stop-Process -Id $actualPid -Force -ErrorAction Stop
-    $deadline = (Get-Date).AddSeconds(150)
+    if ($phase -eq 'background-update') {
+      # No companion-requested restart task: Windows replaces the running package.
+      Add-AppxPackage -Path (Join-Path $work 'YtmCompanion-0.1.0.3.msix') -ForceApplicationShutdown
+      if ([version](Get-TestPackage).Version -ne [version]'0.1.0.3') { throw 'External package upgrade failed' }
+      $expectedVersion = '0.1.0.3'
+    } elseif ($phase -ne 'freeze') {
+      Stop-Process -Id $actualPid -Force -ErrorAction Stop
+    } else { Write-Host 'Leaving the disposable process alive with a stalled heartbeat; only the watchdog may terminate it' }
+    $deadline = (Get-Date).AddSeconds(240)
   }
   while (!(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
   if (!(Test-Path -LiteralPath $result)) {
@@ -74,7 +81,7 @@ function Run-Probe($phase, $expectedVersion) {
   }
   $message = Get-Content -LiteralPath $result -Raw
   Write-Host $message
-   $expectedPhase = if ($phase -in @("crash","double-crash")) { "crash-recovered" } else { $phase }
+    $expectedPhase = if ($phase -in @("crash","double-crash","freeze","background-update")) { "crash-recovered" } else { $phase }
   if ($message -ne "PASS $expectedPhase $expectedVersion") { throw "Packaged settings $phase failed" }
   $process = Get-Process -Id $probePid -ErrorAction SilentlyContinue
   if ($process -and !$process.WaitForExit(15000)) { throw "Packaged probe failed to exit" }
@@ -88,7 +95,7 @@ try {
   $cer = Join-Path $work 'test.cer'
   Export-Certificate -Cert $cert -FilePath $cer | Out-Null
   Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
-  foreach ($version in @('0.1.0.1','0.1.0.2')) {
+  foreach ($version in @('0.1.0.1','0.1.0.2','0.1.0.3')) {
     & "$PSScriptRoot/package-msix.ps1" -Publisher $publisher -CertificateThumbprint $cert.Thumbprint -Version $version -OutputDirectory $work -ExtensionPublicKeyPath $key -SettingsUpgradeTest
   }
   Add-AppxPackage -Path (Join-Path $work 'YtmCompanion-0.1.0.1.msix')
@@ -121,6 +128,14 @@ try {
   Run-Probe 'normal-exit' '0.1.0.2'
   Start-Sleep -Seconds 3
   if (Get-ScheduledTask -TaskName 'YtmRemoteCompanion-Watch-*' -ErrorAction SilentlyContinue) { throw 'Recovery task remained registered after normal exit' }
+  Run-Probe 'repair' '0.1.0.2'
+  # New independent scenarios use a fresh retry budget in this disposable package only.
+  $budget = Join-Path $env:LOCALAPPDATA ("Packages\" + $second.PackageFamilyName + "\LocalState\CrashRecovery\attempts.txt")
+  Remove-Item -LiteralPath $budget -ErrorAction SilentlyContinue
+  Run-Probe 'freeze' '0.1.0.2'
+  Start-Sleep -Seconds 3
+  Run-Probe 'background-update' '0.1.0.2'
+  Write-Host 'PASS: watchdog freeze recovery and external package replacement with settings intact'
 } finally {
   Get-ScheduledTask -TaskName "YtmRemoteCompanion-Watch-*" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
   Get-TestPackage | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
