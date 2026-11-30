@@ -1,0 +1,31 @@
+name: Remove merged Calendar development branch
+on:
+  push:
+    branches: [feature/windows-companion]
+    paths: ['.github/workflows/cleanup-calendar-branch.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  cleanup:
+    if: github.ref == 'refs/heads/feature/windows-companion'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Delete only the verified merged temporary branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=refs/heads/feature/calendar-quick-sync
+          expected=0a0518339c97b253a18280e1441d98f16a8d39e6
+          actual=$(git ls-remote --heads origin "$target" | cut -f1)
+          if [ -z "$actual" ]; then
+            echo "Temporary branch already absent."
+            exit 0
+          fi
+          test "$actual" = "$expected"
+          git fetch origin refs/heads/feature/windows-companion
+          git merge-base --is-ancestor "$expected" FETCH_HEAD
+          git push --force-with-lease="$target:$expected" origin ":$target"
