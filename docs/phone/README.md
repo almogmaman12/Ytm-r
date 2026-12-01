@@ -88,3 +88,7 @@ In Settings → Connection & diagnostics → Chrome profile, select an installed
 ### Launch Chrome minimized
 
 PC → Quick access or Browser shows **Launch Chrome minimized** when the companion supports it, Windows controls are enabled, and Chrome has no open window. Uses the selected phone Chrome profile (or automatic default). Existing open windows are not intentionally changed. Chrome may briefly appear during startup; the companion checks the resulting window state. Requires companion 0.1.0.24 or newer and the matching relay.
+
+## Home dashboard and navigation
+
+Open Home in the bottom navigation, then Edit. Choose the default landing page, spacing, card order/visibility/width, favorite quick actions, and bottom-tab order/visibility. Home and Playing remain available; PC, System Center and calendar controls retain their existing authorization. Layouts are local by default. The owner can explicitly save a layout to Neon and load it on another owner phone from the editor. This saves layout preferences only, not credentials, calendar events or playback history. No background sync or additional Windows installation is required.

@@ -412,6 +412,10 @@
       [
         "Improvement",
         "Search settings by individual control labels; keep all existing controls and permissions."
+      ],
+      [
+        "New",
+        "Owner-only Neon save and restore for dashboard layouts; local preferences remain available offline."
       ]
     ]
   }

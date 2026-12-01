@@ -234,6 +234,7 @@ const cloudDevices=cloudQuery?createDeviceStore(cloudQuery):null;
 const cloudCalendar=cloudQuery?createCalendarCloud(cloudQuery):null;
 const activity=createActivity(cloudQuery);
 const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
+const phoneLayout=require('./phone-layout').createPhoneLayoutStore(cloudQuery);
 const relayStarted=Date.now();
 const pendingPairs=new Map();
 const deviceAccessPending=new Set();
@@ -571,6 +572,7 @@ wss.on('connection', async (ws, info) => {
   let authed = false;
   let lastDiag=0,lastActivityRead=0,lastSystemRead=0,lastOpsRead=0;
   const actionLogged=new Map();
+  let lastPhoneLayout=0,phoneLayoutBusy=false;
   const calendarOwner = () => role === 'phone' && !viaDevice && calendarSecure();
   const calendarReader = () => role === 'phone' && mayReadCalendar(viaDevice);
   let authTimer = null;
@@ -766,6 +768,19 @@ wss.on('connection', async (ws, info) => {
       if (raw.length > MAX_PHONE_MSG_BYTES || msg.type !== 'cmd') return;
       if (overLimit(MAX_CMDS_PER_SEC)) return;
       if(viaDevice&&!profileAllows(viaDevice,msg.cmd))return send(ws,{type:'status',message:'Your phone permission profile does not allow this action.'});
+      if(msg.cmd==='phone_layout'){
+        if(!calendarOwner())return;
+        const request=msg.value?.request,action=msg.value?.action;
+        if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request)||!['load','save'].includes(action))return;
+        const reply=data=>{if(ws.joined&&ws.readyState===1&&!ws.dev)send(ws,{type:'phone_layout',request,...data});};
+        if(!cloudQuery)return reply({error:'Neon is not configured. Your layout remains local.'});
+        if(phoneLayoutBusy||Date.now()-lastPhoneLayout<3000)return reply({error:'Please wait before another cloud layout request.'});
+        lastPhoneLayout=Date.now();phoneLayoutBusy=true;
+        try{const result=action==='save'?await phoneLayout.save(roomKey(token),msg.value.layout):await phoneLayout.load(roomKey(token));reply(result);}
+        catch{reply({error:'Cloud layout request failed. Local layout is unchanged.'});}
+        finally{phoneLayoutBusy=false;}
+        return;
+      }
       if(msg.cmd==='chrome_tabs'){
         if(!calendarOwner())return;
         const request=msg.value?.request,action=msg.value?.action,tabId=msg.value?.tabId,url=msg.value?.url,sessionId=msg.value?.sessionId;

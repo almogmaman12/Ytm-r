@@ -1093,7 +1093,9 @@
   .dash-edit-row{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--line,rgba(128,128,128,.2));flex-wrap:wrap}
   .dash-edit-row label{flex:1;min-width:120px;display:flex;align-items:center;gap:8px}
   .dash-edit-row button{min-width:38px;padding:8px}.dash-edit-row select{max-width:105px}
-  #dashboardEditor .sheetBody{overflow:auto}#dashboardEditor h3{margin:18px 0 8px}
+  #dashboardEditor{max-height:90dvh;padding:0;width:min(95vw,480px);background:var(--bg);color:var(--ink)}
+  #dashboardEditor[open]{display:flex;flex-direction:column}#dashboardEditor .sheetBody{overflow:auto;min-height:0;flex:1;padding:16px}#dashboardEditor h3{margin:18px 0 8px}
+  body[data-view="dashboard"] #toast{bottom:calc(var(--nav-h) + var(--mini-h) + var(--safe-b) + 24px)}
   .dash-pref-row{display:flex;justify-content:space-between;gap:10px;align-items:center;margin:12px 0}
   </style>
 </head>
@@ -1423,6 +1425,7 @@
     <h3>Dashboard cards</h3><p class="small">Show, hide, reorder or resize individual cards.</p><div id="dashCardEditor"></div>
     <h3>Quick actions</h3><div id="dashActionEditor"></div>
     <h3>Bottom navigation</h3><p class="small">Home and Playing always remain available. PC appears only for the owner.</p><div id="dashNavEditor"></div>
+    <section id="dashCloud" hidden><h3>Cloud layout</h3><p class="small">Save your layout to Neon, or load a saved layout on another owner phone. Only dashboard preferences are stored. Your local layout works offline.</p><div class="ops-actions"><button id="dashCloudSave" type="button" class="secondary">Save to cloud</button><button id="dashCloudLoad" type="button" class="secondary">Load cloud layout</button></div><p id="dashCloudStatus" class="small" role="status"></p></section>
     <button id="dashReset" type="button" class="secondary">Reset layout</button>
   </div>
 </dialog>
@@ -1807,6 +1810,7 @@ function connect() {
     else if (m.type === 'blocklist') renderBlocklist(m.items);
     else if (m.type === 'pair_code') showPairCode(m);
     else if (m.type === 'devices') renderDevices(m.list);
+    else if(m.type==='phone_layout')dashboardCloudReceive(m);
     else if(m.type==='relay_health')relayHealthReceive(m);
     else if(m.type==='native_status'){if(!dashboardReceive(m)&&!calendarSyncReceive(m)&&!chromeProfileReceive(m))nativeReceive(m);}
     else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
@@ -4507,7 +4511,7 @@ let dashboardId='',dashboardTimer=null,dashboardNative=null,dashboardSocket=null
 const dashboardOwner=()=>!!getToken()&&!!getCode();
 const dashboardReady=()=>!!ws?.phoneAuthed&&ws.readyState===1&&!phonePaused;
 const dashboardCalendar=()=>!phonePaused&&calendarAllowed&&!!calendarOwnerToken&&calendarOwnerToken===calendarIdentity();
-function dashboardResetConnection(){clearTimeout(dashboardTimer);dashboardId='';dashboardNative=null;dashboardSocket=null;dashboardLastRequest=0;dashboardNotice='';}
+function dashboardResetConnection(){clearTimeout(dashboardTimer);dashboardId='';dashboardNative=null;dashboardSocket=null;dashboardLastRequest=0;dashboardNotice='';dashboardCloudReset();}
 function dashboardRequest(){
   if(view!=='dashboard'||document.hidden||!dashboardOwner()||!dashboardReady()||dashboardId||Date.now()-dashboardLastRequest<30000)return;
   dashboardLastRequest=Date.now();dashboardSocket=ws;dashboardId=reqId();
@@ -4541,7 +4545,7 @@ function dashboardApply(){
   for(const r of dashboardPrefs.cards){const {b}=dashboardCardNodes.get(r.id);b.dataset.wide=String(r.wide);$('dashCards').append(b);}
   for(const r of dashboardPrefs.nav){const b=$('tabs').querySelector('[data-view="'+r.id+'"]');if(!b)continue;b.hidden=!r.show||r.id==='pc'&&!dashboardOwner();$('tabs').append(b);}
   $('dashActions').replaceChildren(...dashboardPrefs.actions.map(id=>dashboardActionNodes.get(id)));
-  $('v-dashboard').dataset.density=dashboardPrefs.density;dashboardDraw();
+  $('v-dashboard').dataset.density=dashboardPrefs.density;$('dashCloud').hidden=!dashboardOwner();dashboardCloudUI();dashboardDraw();
 }
 function dashboardDraw(){
   const relay=dashboardReady(),owner=dashboardOwner(),play=relay&&$('app').dataset.pc==='on',cal=dashboardCalendar(),native=owner&&relay&&dashboardSocket===ws?dashboardNative:null;
@@ -4572,14 +4576,40 @@ function dashboardEditDraw(){
   const root=$('dashActionEditor');root.replaceChildren();
   for(const [id,label] of Object.entries(DASH_ACTIONS)){const row=document.createElement('label'),box=document.createElement('input');row.className='dash-edit-row';box.type='checkbox';box.checked=dashboardPrefs.actions.includes(id);box.onchange=()=>{dashboardPrefs.actions=box.checked?[...dashboardPrefs.actions,id]:dashboardPrefs.actions.filter(x=>x!==id);dashboardSave();};row.append(box,document.createTextNode(label));root.append(row);}
 }
-function dashboardEditOpen(){dashboardEditDraw();$('dashboardEditor').showModal();}
+let dashboardCloudJob=null,dashboardCloudTimer=null;
+function dashboardCloudUI(){const disabled=!dashboardOwner()||!dashboardReady()||!!dashboardCloudJob;$('dashCloudSave').disabled=disabled;$('dashCloudLoad').disabled=disabled;}
+function dashboardCloudReset(){clearTimeout(dashboardCloudTimer);dashboardCloudJob=null;$('dashCloudStatus').textContent='';dashboardCloudUI();}
+function dashboardCloudRequest(action){
+  if(!dashboardOwner()||!dashboardReady()||dashboardCloudJob)return;
+  if(action==='save'&&!confirm('Save this layout to the cloud? This replaces the previous cloud layout, not other phones’ local layouts.'))return;
+  if(action==='load'&&!confirm('Load the saved cloud layout? This will replace the dashboard layout on this phone.'))return;
+  const request=reqId(),sock=ws,identity=getToken(),before=JSON.stringify(dashboardPrefs);
+  dashboardCloudJob={request,sock,identity,action,before};dashboardCloudUI();$('dashCloudStatus').textContent='Contacting cloud…';
+  if(!rawCmd('phone_layout',{request,action,...(action==='save'?{layout:dashboardPrefs}:{})})){dashboardCloudReset();$('dashCloudStatus').textContent='Relay unavailable.';return;}
+  dashboardCloudTimer=setTimeout(()=>{dashboardCloudReset();$('dashCloudStatus').textContent='No confirmation. Local layout is unchanged.';},25000);
+}
+function dashboardCloudReceive(m){
+  const job=dashboardCloudJob;if(!job||m.request!==job.request)return;
+  dashboardCloudReset();
+  if(job.sock!==ws||job.identity!==getToken()||!dashboardOwner()||!dashboardReady())return;
+  if(m.error){$('dashCloudStatus').textContent=m.error;return;}
+  if(job.action==='load'){
+    if(!m.layout){$('dashCloudStatus').textContent='No saved cloud layout yet.';return;}
+    if(job.before!==JSON.stringify(dashboardPrefs)){ $('dashCloudStatus').textContent='Local layout changed while loading. Load again if you want to replace it.';return;}
+    dashboardPrefs=dashboardNormalize(m.layout);dashboardSave();
+  }
+  $('dashCloudStatus').textContent=(job.action==='save'?'Saved to cloud':'Cloud layout loaded')+(Number.isFinite(m.updated)?' · '+new Date(m.updated).toLocaleString():'')+'.';
+}
+$('dashCloudSave').onclick=()=>dashboardCloudRequest('save');
+$('dashCloudLoad').onclick=()=>dashboardCloudRequest('load');
+function dashboardEditOpen(){dashboardEditDraw();dashboardCloudUI();$('dashboardEditor').showModal();}
 $('dashEdit').onclick=dashboardEditOpen;
 $('dashSettingsLink').onclick=()=>{$('settings').close();dashboardEditOpen();};
 $('dashDone').onclick=()=>$('dashboardEditor').close();
 $('dashLanding').onchange=()=>{dashboardPrefs.landing=$('dashLanding').value;dashboardSave();};
 $('dashDensity').onchange=()=>{dashboardPrefs.density=$('dashDensity').value;dashboardSave();};
 $('dashReset').onclick=()=>{dashboardPrefs=dashboardDefaults();dashboardSave();};
-setInterval(()=>{if(view==='dashboard'&&!document.hidden&&!phonePaused){dashboardDraw();dashboardRequest();}},2000);
+setInterval(()=>{if(view==='dashboard'&&!document.hidden&&!phonePaused){dashboardDraw();dashboardRequest();}if($('dashboardEditor').open)dashboardCloudUI();},2000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view==='dashboard'){dashboardDraw();dashboardRequest();}});
 dashboardApply();
 /* End dashboard preferences */
