@@ -301,6 +301,7 @@ internal sealed class NativeMonitor : IDisposable
             companionUpdate = companionSnapshot(),
             chromeRunning = WindowsControls.ChromeRunning(),
             chromeOpen = WindowsControls.ChromeOpen(),
+            canLaunchChromeMinimized = controlsEnabled,
             chromeProfiles = controlsEnabled ? WindowsControls.ReadChromeProfiles() : Array.Empty<WindowsControls.ChromeProfile>(),
             audio = controlsEnabled ? WindowsControls.ReadAudio() : null,
             nowPlaying = controlsEnabled ? await NowPlaying.ReadAsync(ct) : null,

@@ -609,6 +609,23 @@ let port;
     assert.equal(launch.action,'chrome_profile_open');assert.deepStrictEqual(launch.value,{profile:'Profile 2',site:'calendar'});
     native.w.send(JSON.stringify({type:'native_result',id:launch.id,ok:true,message:'Launch requested'}));await wait(100);
     assert.deepStrictEqual(find(phoneOk.w,'profile_open').data.state.chromeProfiles,[{id:'Default',name:'Music'},{id:'Profile 2',name:'Personal'}]);
+    action(phoneOk.w,'min_old','chrome_open_minimized',null);await wait(100);
+    assert(find(phoneOk.w,'min_old').error);
+    native.w.send(JSON.stringify({type:'native_snapshot',controls:true,chromeOpen:false,canLaunchChromeMinimized:true,chromeProfiles:[{id:'Profile 2',name:'Personal'}]}));await wait(100);
+    action(phoneOk.w,'min_bad','chrome_open_minimized','../Default');await wait(100);
+    assert(find(phoneOk.w,'min_bad').error);
+    action(phoneOk.w,'min_missing','chrome_open_minimized','Default');await wait(100);
+    assert(find(phoneOk.w,'min_missing').error);
+    for(const [request,profile] of [['min_default',null],['min_selected','Profile 2']]){
+      action(phoneOk.w,request,'chrome_open_minimized',profile);await wait(100);
+      const min=native.w.msgs.filter(m=>m.type==='native_action').at(-1);
+      assert.equal(min.action,'chrome_open_minimized');assert.strictEqual(min.value,profile);
+      native.w.send(JSON.stringify({type:'native_result',id:min.id,ok:true,message:'Chrome launched minimized.'}));await wait(100);
+      assert(find(phoneOk.w,request).actionOk);
+    }
+    native.w.send(JSON.stringify({type:'native_snapshot',controls:true,chromeOpen:true,canLaunchChromeMinimized:true}));await wait(100);
+    action(phoneOk.w,'min_existing','chrome_open_minimized',null);await wait(100);
+    assert(find(phoneOk.w,'min_existing').error);
     const otherToken='other_native_room_token_12345';
     const isolated=await new Promise((resolve,reject)=>{
       const w=new WebSocket(`ws://localhost:${port}/ws?role=phone&token=${otherToken}`,{headers:{'x-forwarded-for':'198.51.100.43'}});
@@ -822,6 +839,7 @@ let port;
     await wait(150);
     assert.ok(!dev.msgs.some((m) => m.type === 'pair_code' || m.type === 'devices'), 'a paired phone cannot pair or list phones');
     dev.send(JSON.stringify({type:'cmd',cmd:'native_action',value:{request:'guest',action:'chrome_open',value:null}}));
+    dev.send(JSON.stringify({type:'cmd',cmd:'native_action',value:{request:'guest_minimized',action:'chrome_open_minimized',value:null}}));
     dev.send(JSON.stringify({type:'cmd',cmd:'native_status',value:{request:'guest_status'}}));
     await wait(100);
     assert(!dev.msgs.some(m=>m.type==='native_status'),'guest cannot request native actions or state');

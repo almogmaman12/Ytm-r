@@ -84,3 +84,7 @@ PC > Health > Check services reports live relay, companion, helper and music-tab
 ### Chrome launch profile
 
 In Settings → Connection & diagnostics → Chrome profile, select an installed profile or Chrome default (automatic). The owner-only setting is saved for the current connection on this phone. Companion 0.1.0.23 or newer and locally enabled Windows controls are required. Chrome, YouTube, YouTube Music and Calendar launch requests target that profile. Profile-specific site launches open the fixed site without closing other tabs. Live playback, tab management and calendar data still belong to the connected extension helper; configure that extension in the chosen profile. The phone cannot verify the helper's profile, so a fresh calendar snapshot is not proof of its profile. Close Chrome and signed updates still affect the whole browser. Custom URL opening through the helper requires automatic profile selection.
+
+### Launch Chrome minimized
+
+PC → Quick access or Browser shows **Launch Chrome minimized** when the companion supports it, Windows controls are enabled, and Chrome has no open window. Uses the selected phone Chrome profile (or automatic default). Existing open windows are not intentionally changed. Chrome may briefly appear during startup; the companion checks the resulting window state. Requires companion 0.1.0.24 or newer and the matching relay.

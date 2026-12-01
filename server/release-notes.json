@@ -279,6 +279,20 @@
         ]
       ],
       "important": "Selection is saved per phone connection. The selected profile must have YTM Remote configured for automatic sync."
+    },
+    "0.1.0.24": {
+      "title": "Minimized Chrome launch",
+      "changes": [
+        [
+          "New",
+          "Launch Chrome minimized using the selected phone Chrome profile or the automatic default."
+        ],
+        [
+          "Safety",
+          "Owner-only Windows action; existing Chrome windows are left alone."
+        ]
+      ],
+      "important": "A brief startup flash is possible; the companion checks whether the window actually minimized."
     }
   },
   "extension": {
@@ -387,6 +401,10 @@
   "phone": {
     "title": "Remote extension settings",
     "changes": [
+      [
+        "New",
+        "Launch Chrome minimized in PC Quick access and Browser when Chrome has no open window."
+      ],
       [
         "New",
         "Choose a Chrome launch profile in Connection & diagnostics."

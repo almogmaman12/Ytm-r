@@ -3941,7 +3941,7 @@ function drawNative(m,root,status,act){
   if(s.controls!==true){
     root.append(sysEl('p','relay-health-caption','Remote controls are disabled. Enable the separate Windows controls option in the companion tray settings.'));
   }else{
-    const chromeActions=sysEl('div','ops-actions');opsButton(chromeActions,'Launch Chrome',()=>act('chrome_open'));opsButton(chromeActions,'Close Chrome',()=>act('chrome_close'));root.append(chromeActions);
+    const chromeActions=sysEl('div','ops-actions');opsButton(chromeActions,'Launch Chrome',()=>act('chrome_open'));if(s.canLaunchChromeMinimized===true&&s.chromeOpen===false)opsButton(chromeActions,'Launch Chrome minimized',()=>act('chrome_open_minimized',chosenChromeProfile()||null));opsButton(chromeActions,'Close Chrome',()=>act('chrome_close'));root.append(chromeActions);
     sysTitle(root,'Windows audio');
     const a=s.audio;
     if(a&&Number.isFinite(a.volume)){
@@ -4045,6 +4045,7 @@ function drawPcDashboard(m){
   const overview=card('overview','Quick access',controls?'Ready':ready?'Read only':'Limited');
   const shortcuts=[['Browser tools',jump('browser')],['Extension settings',jump('settings')],['Update center',jump('updates')],['Diagnostics',jump('health')]];
   if(controls&&(s.chromeOpen===false||chosenChromeProfile()))shortcuts.unshift(['Launch Chrome',()=>pcAction('chrome_open')]);
+  if(controls&&s.canLaunchChromeMinimized===true&&s.chromeOpen===false)shortcuts.unshift(['Launch Chrome minimized',()=>pcAction('chrome_open_minimized',chosenChromeProfile()||null)]);
   actions(overview,shortcuts);
   if(!ready)note(overview,browser?'Windows controls are unavailable, but Chrome browser tools still work.':'The dashboard will refresh automatically when the companion reconnects.');
   const a=s?.audio;
@@ -4072,6 +4073,7 @@ function drawPcDashboard(m){
   const chrome=card('browser','Chrome',browser?'Helper online':'Helper offline');
   rows(chrome,[['Browser windows',s?.chromeOpen===true?'Open':s?.chromeRunning===true?'Background':s?.chromeOpen===false?'Closed':'Unknown'],['Running shell',bu?.shellBuild||'Not reported']]);
   if(controls)actions(chrome,chosenChromeProfile()?[['Launch selected profile',()=>pcAction('chrome_open')],...(s.chromeOpen?[['Close all Chrome windows',()=>pcAction('chrome_close')]]:[])]:[[s.chromeOpen?'Close Chrome':'Launch Chrome',()=>pcAction(s.chromeOpen?'chrome_close':'chrome_open')]]);
+  if(controls&&s.canLaunchChromeMinimized===true&&s.chromeOpen===false)actions(chrome,[['Launch Chrome minimized',()=>pcAction('chrome_open_minimized',chosenChromeProfile()||null)]]);
   if(!browser)note(chrome,'Browser tools appear when the Chrome helper connects. Launch Chrome on the PC or use the available Windows control.');
   const update=card('updates','Update center','Four components');
   note(update,'Check versions and review signed updates here. Nothing is installed by Check all.');

@@ -39,6 +39,11 @@ if (args.Length == 1 && args[0] == "native")
         Valid("chrome_profile_open","{\"profile\":\"Guest Profile\",\"site\":\"chrome\"}") ||
         Valid("chrome_profile_open","{\"profile\":\"Default\",\"site\":\"https://example.com\"}"))
         throw new Exception("Chrome profile launch allowlist failed.");
+    if(!Valid("chrome_open_minimized","null") || !Valid("chrome_open_minimized","\"Profile 2\"") ||
+        !Valid("chrome_open_minimized","\"Default\"") || Valid("chrome_open_minimized","\"../Default\"") ||
+        Valid("chrome_open_minimized","true") || Valid("chrome_open_minimized","{}") ||
+        Valid("chrome_open_minimized","\"--incognito\""))
+        throw new Exception("Minimized Chrome action allowlist failed.");
     var fixture=Path.Combine(Path.GetTempPath(),"ytmr-profile-test-"+Guid.NewGuid().ToString("N"));
     try
     {

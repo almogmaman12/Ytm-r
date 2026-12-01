@@ -74,6 +74,7 @@ internal static class WindowsControls
     internal static bool Valid(string action, JsonElement value) => action switch
     {
         "chrome_profile_open" => ProfileLaunch(value),
+        "chrome_open_minimized" => value.ValueKind == JsonValueKind.Null || (value.ValueKind == JsonValueKind.String && ProfileId(value.GetString())),
         "volume" => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int n) && n >= 0 && n <= 100,
         "mute" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         "output" => value.ValueKind == JsonValueKind.String && System.Text.RegularExpressions.Regex.IsMatch(value.GetString()!, @"\A[0-9a-f]{32}\z"),
@@ -109,6 +110,8 @@ internal static class WindowsControls
                 OpenChrome(profile,ProfileSite(value.GetProperty("site").GetString()!));
                 return "Selected Chrome profile launch requested.";
             case "chrome_open": OpenChrome(); return "Chrome launch requested.";
+            case "chrome_open_minimized":
+                return OpenChromeMinimized(value.ValueKind == JsonValueKind.String ? value.GetString() : null);
             case "chrome_close":
                 return CloseChrome() == 0 ? "No visible Chrome windows to close." : "Chrome close requested. Dialogs or background processes may remain.";
             default: throw new ArgumentException("Unknown action.");
@@ -207,6 +210,38 @@ internal static class WindowsControls
         if(url is not null)info.ArgumentList.Add(url);
         using var process = Process.Start(info);
     }
+    private static string OpenChromeMinimized(string? profile)
+    {
+        if (profile is not null && !ReadChromeProfiles().Any(p=>p.id==profile))
+            throw new InvalidOperationException("Chrome profile is unavailable.");
+        // Do not minimize windows that were already open.
+        if (ChromeOpen()) return "Chrome already has an open window. No windows were changed.";
+        var path = ChromePaths().FirstOrDefault(File.Exists) ?? throw new InvalidOperationException("Chrome was not found in a standard installation folder.");
+        var info = new ProcessStartInfo(path) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Minimized };
+        if (profile is not null) info.ArgumentList.Add("--profile-directory="+profile);
+        using var process = Process.Start(info);
+        // Background Chrome can ignore the shell's startup show state.
+        var timer = Stopwatch.StartNew();
+        while (timer.ElapsedMilliseconds < 5000)
+        {
+            var windows = ChromeWindowHandles();
+            if (windows.Count > 0)
+            {
+                foreach (var hwnd in windows)
+                    if (!IsIconic(hwnd)) ShowWindowAsync(hwnd, 7); // SW_SHOWMINNOACTIVE
+                System.Threading.Thread.Sleep(250);
+                var current = ChromeWindowHandles();
+                if (current.Count > 0 && current.All(IsIconic))
+                    return "Chrome launched minimized.";
+            }
+            System.Threading.Thread.Sleep(200);
+        }
+        return "Chrome launch requested, but minimized state could not be confirmed.";
+    }
+    [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindowAsync(IntPtr hwnd,int command);
     private delegate bool WindowCallback(IntPtr hwnd,IntPtr data);
     [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumWindows(WindowCallback callback,IntPtr data);
@@ -217,17 +252,18 @@ internal static class WindowsControls
     private static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr wParam,IntPtr lParam);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,StringBuilder name,int maxCount);
     private static int CloseChrome() => ChromeWindows(true);
-    private static int ChromeWindows(bool close)
+    private static List<IntPtr> ChromeWindowHandles()
     {
         var ids=ChromeProcesses();
-        int count=0;
+        var windows=new List<IntPtr>();
         EnumWindows((hwnd,_)=>{
             GetWindowThreadProcessId(hwnd,out uint pid);
             if(!ids.Contains((int)pid)||!IsWindowVisible(hwnd)) return true;
             var name=new StringBuilder(64);
-            if(GetClassName(hwnd,name,name.Capacity)>0 && name.ToString()=="Chrome_WidgetWin_1" && (!close||PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero))) count++;
+            if(GetClassName(hwnd,name,name.Capacity)>0 && name.ToString()=="Chrome_WidgetWin_1") windows.Add(hwnd);
             return true;
         },IntPtr.Zero);
-        return count;
+        return windows;
     }
+    private static int ChromeWindows(bool close) => ChromeWindowHandles().Count(hwnd=>!close||PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero));
 }
