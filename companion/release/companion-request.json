@@ -1,4 +1,4 @@
 {
   "version": "0.1.0.24",
-  "reason": "Add owner-only minimized Chrome launch for default and selected profiles; preserve existing windows and signed MSIX gates"
+  "reason": "Retry signed companion 0.1.0.24 release after fixing relay test expectations for minimized Chrome launches"
 }
