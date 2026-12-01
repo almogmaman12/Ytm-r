@@ -1425,7 +1425,14 @@
     </details>
 
     <details id="maint">
-      <summary>Fix and check</summary><p id="verLine" class="small"></p><section id="relayHealthCard" class="relay-health-card"><div class="relay-health-head"><h3>Connection health</h3><button id="relayHealthRefresh">Check now</button></div><p id="relayHealthStatus" class="relay-health-caption" role="status">Check your relay, database and calendar storage without interrupting music.</p><div id="relayHealthRows"></div></section>
+      <summary>Fix and check</summary>
+      <section id="chromeProfilePanel" class="relay-health-card" hidden>
+        <div class="relay-health-head"><h3>Chrome profile</h3><button id="chromeProfileRefresh" type="button">Refresh</button></div>
+        <label class="lbl" for="chromeProfileChoice">Launch Chrome using</label>
+        <select id="chromeProfileChoice" class="pc-version-input" style="width:100%" disabled><option value="">Chrome default (automatic)</option></select>
+        <p id="chromeProfileStatus" class="relay-health-caption" role="status">Connect to the Windows companion to load profiles.</p>
+        <p class="small">Applies to Chrome, YouTube, YouTube Music and Calendar launches. Tab controls and cached events still belong to the connected Chrome helper. Closing Chrome closes all visible Chrome windows.</p>
+      </section><p id="verLine" class="small"></p><section id="relayHealthCard" class="relay-health-card"><div class="relay-health-head"><h3>Connection health</h3><button id="relayHealthRefresh">Check now</button></div><p id="relayHealthStatus" class="relay-health-caption" role="status">Check your relay, database and calendar storage without interrupting music.</p><div id="relayHealthRows"></div></section>
       <div class="row">
         <button id="reloadPage" class="secondary">Reload this page</button>
         <button id="reloadPc" class="secondary">Reload YouTube Music on the PC</button>
@@ -1682,7 +1689,7 @@ function setPc(online, wake, version, agoMs, why, helper, yt) {
   const cameOnline = online && !wasOnline;
   wasOnline = online;
   $('app').dataset.pc = online ? 'on' : 'off';
-  $('app').dataset.wake = !online && wake ? 'on' : 'off';
+  $('app').dataset.wake = !online && (wake||chosenChromeProfile()) ? 'on' : 'off';
   if (cameOnline) { scheduleAutoCheck(); cmd('block_list'); if(view==='library')loadLibrary(false); }
   if (online) finishRefresh();
   $('status').textContent = online ? 'PC connected' : 'PC offline';browseOnline();
@@ -1760,7 +1767,7 @@ function connect() {
     else if (m.type === 'pair_code') showPairCode(m);
     else if (m.type === 'devices') renderDevices(m.list);
     else if(m.type==='relay_health')relayHealthReceive(m);
-    else if(m.type==='native_status'){if(!calendarSyncReceive(m))nativeReceive(m);}
+    else if(m.type==='native_status'){if(!calendarSyncReceive(m)&&!chromeProfileReceive(m))nativeReceive(m);}
     else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
     else if(m.type==='extension_settings')pcPreferenceReceive(m);
     else if(m.type==='system_history'||m.type==='system_usage')systemReceive(m);
@@ -1776,7 +1783,7 @@ function connect() {
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
-    clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;relayHealthDisconnected();systemDisconnected();pcClear();
+    clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
     $('app').dataset.pc = 'off';
     if(ev.code===4008){phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
     calendarDisconnect(ev.code===4003||ev.code===4005);
@@ -1971,6 +1978,12 @@ $('pickClose').onclick=()=>$('picker').close();
 $('picker').addEventListener('close',()=>{if(!$('picker').open){phonePickType='';$('pickList').textContent='';$('pickContext').textContent='';}});
 /* ---------- open or switch YouTube and YouTube Music on the PC ---------- */
 function openSiteSheet() {
+  if(chosenChromeProfile()){
+    pick('Open in selected Chrome profile',[
+      {value:'ytm',label:'Open YouTube Music',sub:'Selected Chrome profile'},
+      {value:'yt',label:'Open YouTube',sub:'Selected Chrome profile'}
+    ],null,v=>launchChosenChrome(v));return;
+  }
   if (!helperOn) {
     toast("The extension's helper isn't connected. Turn on “Let my phone wake YouTube Music…” in its options and reload the extension (version 2.2 or newer).");
     return;
@@ -2573,6 +2586,13 @@ function calendarSyncStart(){
   if(calendarSyncJob||!calendarAllowed||!calendarConnected||!getToken()||!getCode())return;
   calendarSyncJob={identity:calendarIdentity(),request:reqId(),stage:'launch'};
   calendarSyncUI();
+  const profile=chosenChromeProfile();
+  if(profile){
+    calendarSyncJob.stage='profileLaunch';calendarSyncJob.before=calendarData?.at||0;
+    $('calendarSyncStatus').textContent='Opening Calendar in the selected Chrome profile…';
+    if(!rawCmd('native_action',{request:calendarSyncJob.request,action:'chrome_profile_open',value:{profile,site:'calendar'}}))return calendarSyncFinish('Relay offline. Saved events are still available.');
+    calendarSyncTimer=setTimeout(()=>calendarSyncFinish('Windows did not confirm Calendar launch.'),15000);return;
+  }
   if(helperOn)return calendarSyncSend();
   $('calendarSyncStatus').textContent='Launching Chrome on the PC…';
   if(!rawCmd('native_action',{request:calendarSyncJob.request,action:'chrome_open',value:null}))return calendarSyncFinish('Relay offline. Saved events are still available.');
@@ -2582,6 +2602,15 @@ function calendarSyncReceive(m){
   const job=calendarSyncJob;
   if(!job||job.request!==m.request)return false;
   if(job.identity!==calendarIdentity()){calendarSyncFinish('Connection changed. Try again.');return true;}
+  if(job.stage==='profileLaunch'&&m.type==='native_status'){
+    clearTimeout(calendarSyncTimer);
+    if(m.error||m.actionOk!==true){calendarSyncFinish(m.error||m.actionMessage||'Windows could not launch Calendar.');return true;}
+    job.stage='profileScan';
+    $('calendarSyncStatus').textContent='Calendar launch confirmed. Waiting for the connected helper to report fresh events…';
+    if(calendarData?.status==='ok'&&calendarData.at>job.before){calendarSyncFinish('Fresh events received from the connected helper (profile not verified).');return true;}
+    rawCmd('calendar_get');
+    calendarSyncTimer=setTimeout(()=>calendarSyncFinish('Calendar launch confirmed, but no fresh events received. Check that the selected profile has the extension configured.'),90000);return true;
+  }
   if(job.stage==='launch'&&m.type==='native_status'){
     clearTimeout(calendarSyncTimer);
     if(m.error||m.actionOk!==true){calendarSyncFinish(m.error||m.actionMessage||'Windows could not launch Chrome.');return true;}
@@ -2817,6 +2846,7 @@ function calendarIdentity(){return getToken()||getDevice()||'';}
 function renderCalendar(m) {
   if(!calendarAllowed||!calendarConnected||calendarOwnerToken!==calendarIdentity())return;
   calendarData=m;
+  if(calendarSyncJob?.stage==='profileScan'&&m.status==='ok'&&m.at>calendarSyncJob.before)calendarSyncFinish('Fresh events received from the connected helper (profile not verified).');
   drawCalendar();drawUpcomingEvent();
 }
 function clearCalendarView() {
@@ -2908,7 +2938,56 @@ $('calendarDisablePush').onclick=async()=>{
 };
 
 /* ---------- pairing ---------- */
+function chosenChromeProfile(){
+  if(!getToken()||!getCode())return '';
+  try{const saved=JSON.parse(localStorage.getItem('ytmrChromeProfile')||'null');return saved?.scope===getToken()&&/^(?:Default|Profile [1-9][0-9]{0,5})$/.test(saved.id)?saved.id:'';}catch{return '';}
+}
+let chromeProfileRequest='',chromeProfileLaunchRequest='',chromeProfileTimer=null,chromeProfileLaunchTimer=null;
+function chromeProfileRefresh(){
+  $('chromeProfilePanel').hidden=!getToken()||!getCode();
+  if($('chromeProfilePanel').hidden||chromeProfileRequest)return;
+  $('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=true;
+  $('chromeProfileStatus').textContent='Loading Chrome profiles…';
+  chromeProfileRequest=reqId();
+  if(!rawCmd('native_status',{request:chromeProfileRequest})){chromeProfileRequest='';$('chromeProfileRefresh').disabled=false;$('chromeProfileStatus').textContent='Relay unavailable.';return;}
+  chromeProfileTimer=setTimeout(()=>{chromeProfileRequest='';$('chromeProfileRefresh').disabled=false;$('chromeProfileStatus').textContent='Companion did not respond. Try Refresh.';},10000);
+}
+function chromeProfileReceive(m){
+  if(chromeProfileLaunchRequest&&m.request===chromeProfileLaunchRequest){
+    clearTimeout(chromeProfileLaunchTimer);chromeProfileLaunchRequest='';
+    toast(m.error||m.actionMessage||'Chrome launch not confirmed.');return true;
+  }
+  if(!chromeProfileRequest||m.request!==chromeProfileRequest)return false;
+  clearTimeout(chromeProfileTimer);chromeProfileRequest='';$('chromeProfileRefresh').disabled=false;
+  const select=$('chromeProfileChoice'),saved=chosenChromeProfile(),state=m.data?.state;
+  select.replaceChildren(new Option('Chrome default (automatic)',''));
+  const profiles=state?.controls===true&&Array.isArray(state.chromeProfiles)?state.chromeProfiles:[];
+  for(const p of profiles)select.add(new Option(p.name+' ('+p.id+')',p.id));
+  if(saved&&!profiles.some(p=>p.id===saved))select.add(new Option(saved+' (currently unavailable)',saved));
+  select.value=saved;
+  select.disabled=!state?.controls||!Array.isArray(state.chromeProfiles);
+  $('chromeProfileStatus').textContent=m.error||(!state?.controls?'Connect the companion and enable Windows controls.':!Array.isArray(state.chromeProfiles)?'Update the Windows companion to load Chrome profiles.':profiles.length?'Saved on this phone for this connection.':'No standard Chrome profiles found. Open Chrome locally first.');
+  return true;
+}
+$('chromeProfileRefresh').onclick=chromeProfileRefresh;
+$('chromeProfileChoice').onchange=()=>{
+  if(!getToken()||!getCode())return;
+  const id=$('chromeProfileChoice').value;
+  try{if(id)localStorage.setItem('ytmrChromeProfile',JSON.stringify({scope:getToken(),id}));else localStorage.removeItem('ytmrChromeProfile');}
+  catch{toast('Could not save Chrome profile.');return;}
+  $('chromeProfileStatus').textContent=id?'Selected profile saved.':'Chrome default restored.';
+  toast('Chrome launch preference saved.');
+};
+function launchChosenChrome(site){
+  const profile=chosenChromeProfile();
+  if(!profile||chromeProfileLaunchRequest)return false;
+  chromeProfileLaunchRequest=reqId();
+  if(!rawCmd('native_action',{request:chromeProfileLaunchRequest,action:'chrome_profile_open',value:{profile,site}})){chromeProfileLaunchRequest='';return false;}
+  chromeProfileLaunchTimer=setTimeout(()=>{chromeProfileLaunchRequest='';toast('No Chrome launch confirmation.');},15000);
+  toast('Opening selected Chrome profile…');return true;
+}
 function rawCmd(c, value) {   // like cmd(), but works while the PC is offline
+  if(c==='native_action'&&value?.action==='chrome_open'&&chosenChromeProfile())value={...value,action:'chrome_profile_open',value:{profile:chosenChromeProfile(),site:'chrome'}};
   if(phonePaused)return false;
   if (!ws || ws.readyState !== 1) { toast('Not connected. Reconnecting…'); return false; }
   ws.send(JSON.stringify({ type: 'cmd', cmd: c, value }));
@@ -3004,6 +3083,7 @@ $('codeCancel').onclick = () => $('codeDlg').close();
 $('changeCode').onclick = () => { $('settings').close(); askCode('Enter the new access code.'); };
 $('tapPcBtn').onclick=()=>{if(cmd('activate_sound')){toast('Requesting a tap on the PC…');$('tapPcBtn').disabled=true;setTimeout(()=>{$('tapPcBtn').disabled=false;},3000);}};
 $('wakeBtn').onclick = () => {
+  if(chosenChromeProfile()){launchChosenChrome('ytm');return;}
   if (!ws || ws.readyState !== 1) return toast('Not connected. Reconnecting…');
   ws.send(JSON.stringify({ type: 'cmd', cmd: 'open_music' }));
   toast('Asking your PC to wake YouTube Music…');
@@ -3509,7 +3589,7 @@ $('forget').addEventListener('click',phoneClearPins);
 
 /* Phone-only submenu navigation and confirmations. */
 function phoneTrackKey(s=last){return JSON.stringify([s?.videoId||'',s?.title||'',s?.artist||'',s?.art||'',s?.site||'']);}
-const phoneSettingsMeta=[['Appearance & feel','Theme, colors, density and gestures','i-sliders','theme accent dark amoled haptic gestures'],['Do-not-play list','Manage blocked songs and artists','i-block','blocked blacklist music'],['On this phone','Device name, lock screen, display and volume limit','i-vol-hi','rename profile name screen volume media'],['Connection & diagnostics','Relay, PC and calendar health, repair tools','i-swap','health database check reload troubleshoot'],['Paired phones','Pair, pause, resume and view activity','i-user','devices guest calendar permission history'],['Security','Change access code or connection token','i-block','password authentication token'],['System Center','Notifications, analytics, Neon, logs, security and updates','i-swap','alerts report update database usage optimization log latency'],['Calendar appearance','Timeline, event colors and Now Playing preview','i-sliders','calendar agenda color event upcoming month week timeline privacy'],['Cache manager','View and clear data saved on this phone','i-lib','cache storage clear local library history']];
+const phoneSettingsMeta=[['Appearance & feel','Theme, colors, density and gestures','i-sliders','theme accent dark amoled haptic gestures'],['Do-not-play list','Manage blocked songs and artists','i-block','blocked blacklist music'],['On this phone','Device name, lock screen, display and volume limit','i-vol-hi','rename profile name screen volume media'],['Connection & diagnostics','Chrome profile, relay and PC health, repair tools','i-swap','chrome user browser profile health database check reload troubleshoot'],['Paired phones','Pair, pause, resume and view activity','i-user','devices guest calendar permission history'],['Security','Change access code or connection token','i-block','password authentication token'],['System Center','Notifications, analytics, Neon, logs, security and updates','i-swap','alerts report update database usage optimization log latency'],['Calendar appearance','Timeline, event colors and Now Playing preview','i-sliders','calendar agenda color event upcoming month week timeline privacy'],['Cache manager','View and clear data saved on this phone','i-lib','cache storage clear local library history']];
 const phoneSettingsSections=Array.from($('settings').querySelectorAll('.sheetBody > details'));
 const settingsBody=$('settings').querySelector('.sheetBody');
 let settingsIndex=-1,settingsHomeScroll=0,settingsSystemScroll=0;
@@ -3541,7 +3621,7 @@ function phoneSettingsPage(index){
   $('settingsHome').hidden=!!detail;$('settingsBack').hidden=!detail;$('settingsHeading').textContent=detail?phoneSettingsMeta[index][0]:'Settings';$('settingsBreadcrumb').textContent=detail?'Settings':'YTM Remote';$('closeSettings').textContent=detail?'Back to settings':'Close';
   phoneSettingsSections.forEach((d,i)=>{d.hidden=i!==index;d.open=i===index;});
   settingsBody.scrollTop=detail?0:settingsHomeScroll;phoneSettingsStatus();phoneSettingsFilter();
-  if(index===3){$('relayHealthCard').hidden=!getToken();if(getToken())relayHealthRequest();}
+  if(index===3){$('relayHealthCard').hidden=!getToken();$('chromeProfilePanel').hidden=!getToken()||!getCode();if(getToken()){relayHealthRequest();chromeProfileRefresh();}}
   if(index===6)systemOpen();
   if(index===8)phoneCacheDraw();
 }
@@ -3964,7 +4044,7 @@ function drawPcDashboard(m){
   const jump=k=>()=>selectPcSection(k);
   const overview=card('overview','Quick access',controls?'Ready':ready?'Read only':'Limited');
   const shortcuts=[['Browser tools',jump('browser')],['Extension settings',jump('settings')],['Update center',jump('updates')],['Diagnostics',jump('health')]];
-  if(controls&&s.chromeOpen===false)shortcuts.unshift(['Launch Chrome',()=>pcAction('chrome_open')]);
+  if(controls&&(s.chromeOpen===false||chosenChromeProfile()))shortcuts.unshift(['Launch Chrome',()=>pcAction('chrome_open')]);
   actions(overview,shortcuts);
   if(!ready)note(overview,browser?'Windows controls are unavailable, but Chrome browser tools still work.':'The dashboard will refresh automatically when the companion reconnects.');
   const a=s?.audio;
@@ -3991,7 +4071,7 @@ function drawPcDashboard(m){
   }
   const chrome=card('browser','Chrome',browser?'Helper online':'Helper offline');
   rows(chrome,[['Browser windows',s?.chromeOpen===true?'Open':s?.chromeRunning===true?'Background':s?.chromeOpen===false?'Closed':'Unknown'],['Running shell',bu?.shellBuild||'Not reported']]);
-  if(controls)actions(chrome,[[s.chromeOpen?'Close Chrome':'Launch Chrome',()=>pcAction(s.chromeOpen?'chrome_close':'chrome_open')]]);
+  if(controls)actions(chrome,chosenChromeProfile()?[['Launch selected profile',()=>pcAction('chrome_open')],...(s.chromeOpen?[['Close all Chrome windows',()=>pcAction('chrome_close')]]:[])]:[[s.chromeOpen?'Close Chrome':'Launch Chrome',()=>pcAction(s.chromeOpen?'chrome_close':'chrome_open')]]);
   if(!browser)note(chrome,'Browser tools appear when the Chrome helper connects. Launch Chrome on the PC or use the available Windows control.');
   const update=card('updates','Update center','Four components');
   note(update,'Check versions and review signed updates here. Nothing is installed by Check all.');
@@ -4118,6 +4198,7 @@ function pcTabsRequest(action='list',value=null){
   if(view!=='pc'||pcTabsId||!getToken()||!getCode()||ws?.readyState!==1)return;
   if(action==='close'&&!confirm('Close this Chrome tab? Unsaved work may be lost.'))return;
   if(action==='navigate'){
+    if(chosenChromeProfile()){ $('pcTabsStatus').textContent='Custom URLs use the connected browser helper; reset the Chrome profile to automatic to use this command.';return; }
     try{const u=new URL(value);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.href.length>512)throw Error('invalid');value=u.href;}
     catch{$('pcTabsStatus').textContent='Enter a normal HTTP or HTTPS web address.';return;}
   }

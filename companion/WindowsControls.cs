@@ -33,8 +33,47 @@ internal static class WindowsControls
         }
         catch { return new AudioState(null, null, null, Array.Empty<Output>()); }
     }
+    internal record ChromeProfile(string id, string name);
+    internal static bool ProfileId(string? id) => id is not null &&
+        System.Text.RegularExpressions.Regex.IsMatch(id, @"\A(?:Default|Profile [1-9][0-9]{0,5})\z");
+    private static string ChromeUserData() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Google","Chrome","User Data");
+    internal static ChromeProfile[] ReadChromeProfiles() => ReadChromeProfiles(ChromeUserData());
+    internal static ChromeProfile[] ReadChromeProfiles(string root)
+    {
+        try
+        {
+            using var stream = File.Open(Path.Combine(root,"Local State"),FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            using var doc = JsonDocument.Parse(stream);
+            var entries = doc.RootElement.GetProperty("profile").GetProperty("info_cache");
+            var result = new List<ChromeProfile>();
+            foreach (var p in entries.EnumerateObject())
+            {
+                if (!ProfileId(p.Name) || !Directory.Exists(Path.Combine(root,p.Name)) || p.Value.ValueKind != JsonValueKind.Object) continue;
+                if (p.Value.TryGetProperty("is_omitted",out var omitted) && omitted.ValueKind == JsonValueKind.True) continue;
+                var label = p.Value.TryGetProperty("name",out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null;
+                label = string.IsNullOrWhiteSpace(label) ? p.Name : new string(label.Where(c=>!char.IsControl(c)).Take(64).ToArray()).Trim();
+                result.Add(new ChromeProfile(p.Name,string.IsNullOrWhiteSpace(label)?p.Name:label));
+                if (result.Count>=24) break;
+            }
+            return result.OrderBy(p=>p.id=="Default"?0:1).ThenBy(p=>p.id,StringComparer.Ordinal).ToArray();
+        }
+        catch { return Array.Empty<ChromeProfile>(); }
+    }
+    private static bool ProfileLaunch(JsonElement value) =>
+        value.ValueKind==JsonValueKind.Object &&
+        value.TryGetProperty("profile",out var p) && p.ValueKind==JsonValueKind.String && ProfileId(p.GetString()) &&
+        value.TryGetProperty("site",out var s) && s.ValueKind==JsonValueKind.String &&
+        s.GetString() is "chrome" or "ytm" or "yt" or "calendar";
+    internal static string? ProfileSite(string site) => site switch {
+        "chrome" => null,
+        "ytm" => "https://music.youtube.com/",
+        "yt" => "https://www.youtube.com/",
+        "calendar" => "https://calendar.google.com/calendar/u/0/r/schedule",
+        _ => throw new ArgumentException("Unsupported destination.")
+    };
     internal static bool Valid(string action, JsonElement value) => action switch
     {
+        "chrome_profile_open" => ProfileLaunch(value),
         "volume" => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int n) && n >= 0 && n <= 100,
         "mute" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         "output" => value.ValueKind == JsonValueKind.String && System.Text.RegularExpressions.Regex.IsMatch(value.GetString()!, @"\A[0-9a-f]{32}\z"),
@@ -64,6 +103,11 @@ internal static class WindowsControls
             case "media_next": MediaKey(0xB0); return "Next media key sent.";
             case "media_previous": MediaKey(0xB1); return "Previous media key sent.";
             case "media_stop": MediaKey(0xB2); return "Stop media key sent.";
+            case "chrome_profile_open":
+                var profile = value.GetProperty("profile").GetString()!;
+                if (!ReadChromeProfiles().Any(p=>p.id==profile)) throw new InvalidOperationException("Chrome profile is unavailable.");
+                OpenChrome(profile,ProfileSite(value.GetProperty("site").GetString()!));
+                return "Selected Chrome profile launch requested.";
             case "chrome_open": OpenChrome(); return "Chrome launch requested.";
             case "chrome_close":
                 return CloseChrome() == 0 ? "No visible Chrome windows to close." : "Chrome close requested. Dialogs or background processes may remain.";
@@ -153,10 +197,15 @@ internal static class WindowsControls
     }
     internal static bool ChromeRunning() => ChromeProcesses().Count > 0;
     internal static bool ChromeOpen() => ChromeWindows(false) > 0;
-    private static void OpenChrome()
+    private static void OpenChrome(string? profile=null,string? url=null)
     {
         var path = ChromePaths().FirstOrDefault(File.Exists) ?? throw new InvalidOperationException("Chrome was not found in a standard installation folder.");
-        using var process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        if(profile is null){using var original = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });return;}
+        if(!ProfileId(profile))throw new ArgumentException("Invalid Chrome profile.");
+        var info = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true };
+        info.ArgumentList.Add("--profile-directory="+profile);
+        if(url is not null)info.ArgumentList.Add(url);
+        using var process = Process.Start(info);
     }
     private delegate bool WindowCallback(IntPtr hwnd,IntPtr data);
     [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]

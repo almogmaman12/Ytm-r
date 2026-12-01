@@ -80,3 +80,7 @@ Home shows only available audio/media controls and system metrics; Browser is in
 
 ### Service health and phone permissions
 PC > Health > Check services reports live relay, companion, helper and music-tab status plus on-demand Neon SQL and GitHub release endpoint reachability checks, cached for one minute. GitHub reachability is not a signed package verification. Settings > paired phones lets an owner with strong codes set Full music, DJ or Read only. DJ allows playback and queue changes, not saved-library changes; Read only allows status and lookup requests. Calendar access is separate. Existing paired phones keep their full music access until changed. Windows, browser management, and updates remain owner-only.
+
+### Chrome launch profile
+
+In Settings → Connection & diagnostics → Chrome profile, select an installed profile or Chrome default (automatic). The owner-only setting is saved for the current connection on this phone. Companion 0.1.0.23 or newer and locally enabled Windows controls are required. Chrome, YouTube, YouTube Music and Calendar launch requests target that profile. Profile-specific site launches open the fixed site without closing other tabs. Live playback, tab management and calendar data still belong to the connected extension helper; configure that extension in the chosen profile. The phone cannot verify the helper's profile, so a fresh calendar snapshot is not proof of its profile. Close Chrome and signed updates still affect the whole browser. Custom URL opening through the helper requires automatic profile selection.

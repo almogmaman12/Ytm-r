@@ -261,6 +261,24 @@
         ]
       ],
       "important": "Requires shell 2.4.9 and the matching deployed relay. Chrome must be online."
+    },
+    "0.1.0.23": {
+      "title": "Chrome profile selection",
+      "changes": [
+        [
+          "New",
+          "List standard installed Chrome profiles and launch the owner's selected profile for Chrome, YouTube, YouTube Music and Calendar."
+        ],
+        [
+          "Safety",
+          "Allow only discovered profile directories and fixed site destinations; existing Windows controls opt-in remains required."
+        ],
+        [
+          "Compatibility",
+          "Tab control and calendar cache remain connected-helper scoped. Closing Chrome and signed updates remain browser-wide."
+        ]
+      ],
+      "important": "Selection is saved per phone connection. The selected profile must have YTM Remote configured for automatic sync."
     }
   },
   "extension": {
@@ -369,6 +387,10 @@
   "phone": {
     "title": "Remote extension settings",
     "changes": [
+      [
+        "New",
+        "Choose a Chrome launch profile in Connection & diagnostics."
+      ],
       [
         "New",
         "Sync Calendar on PC from the Calendar view, including Chrome launch through the Windows companion."

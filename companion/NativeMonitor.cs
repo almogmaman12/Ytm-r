@@ -212,7 +212,7 @@ internal sealed class NativeMonitor : IDisposable
                 else if (action is null || !WindowsControls.Valid(action,value)) message="Unsupported action or value.";
                 else
                 {
-                    try { message=WindowsControls.Execute(action,value); ok=true; if (action is "chrome_open" or "chrome_close") await Task.Delay(1200,ct); }
+                    try { message=WindowsControls.Execute(action,value); ok=true; if (action is "chrome_open" or "chrome_close" or "chrome_profile_open") await Task.Delay(1200,ct); }
                     catch { message="Windows could not complete this action. Check the device or app locally."; }
                 }
             }
@@ -301,6 +301,7 @@ internal sealed class NativeMonitor : IDisposable
             companionUpdate = companionSnapshot(),
             chromeRunning = WindowsControls.ChromeRunning(),
             chromeOpen = WindowsControls.ChromeOpen(),
+            chromeProfiles = controlsEnabled ? WindowsControls.ReadChromeProfiles() : Array.Empty<WindowsControls.ChromeProfile>(),
             audio = controlsEnabled ? WindowsControls.ReadAudio() : null,
             nowPlaying = controlsEnabled ? await NowPlaying.ReadAsync(ct) : null,
             version = typeof(Program).Assembly.GetName().Version?.ToString(4),

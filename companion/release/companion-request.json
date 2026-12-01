@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.22",
-  "reason": "Add authenticated extension settings tab to unified Windows settings and phone dashboard; preserve all recovery and MSIX gates"
+  "version": "0.1.0.23",
+  "reason": "Owner phone Chrome launch profile selector, scoped profile discovery and fixed destinations; preserve signed MSIX gates"
 }

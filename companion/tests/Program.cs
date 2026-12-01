@@ -33,6 +33,24 @@ if (args.Length == 1 && args[0] == "native")
         !Valid("chrome_close","null") || Valid("chrome_open","\"https://example.com\"") ||
         Valid("powershell","null") || Valid("shutdown","null"))
         throw new Exception("Windows action allowlist failed.");
+    if(!Valid("chrome_profile_open","{\"profile\":\"Profile 2\",\"site\":\"calendar\"}") ||
+        !Valid("chrome_profile_open","{\"profile\":\"Default\",\"site\":\"ytm\"}") ||
+        Valid("chrome_profile_open","{\"profile\":\"../Default\",\"site\":\"chrome\"}") ||
+        Valid("chrome_profile_open","{\"profile\":\"Guest Profile\",\"site\":\"chrome\"}") ||
+        Valid("chrome_profile_open","{\"profile\":\"Default\",\"site\":\"https://example.com\"}"))
+        throw new Exception("Chrome profile launch allowlist failed.");
+    var fixture=Path.Combine(Path.GetTempPath(),"ytmr-profile-test-"+Guid.NewGuid().ToString("N"));
+    try
+    {
+        Directory.CreateDirectory(Path.Combine(fixture,"Default"));
+        Directory.CreateDirectory(Path.Combine(fixture,"Profile 2"));
+        Directory.CreateDirectory(Path.Combine(fixture,"Profile 3"));
+        File.WriteAllText(Path.Combine(fixture,"Local State"),"""{"profile":{"info_cache":{"Default":{"name":"Personal","user_name":"private@example.com"},"Profile 2":{"name":"Music"},"Profile 3":{"name":"Hidden","is_omitted":true},"Profile 4":{"name":"Missing"},"Guest Profile":{"name":"Guest"},"../Other":{"name":"Unsafe"}}}}""");
+        var profiles=WindowsControls.ReadChromeProfiles(fixture);
+        if(profiles.Length!=2||profiles[0].id!="Default"||profiles[0].name!="Personal"||profiles[1].id!="Profile 2"||profiles[1].name!="Music")throw new Exception("Chrome profile discovery failed.");
+        if(WindowsControls.ProfileSite("calendar")!="https://calendar.google.com/calendar/u/0/r/schedule")throw new Exception("Unexpected Calendar target.");
+    }
+    finally { if(Directory.Exists(fixture))Directory.Delete(fixture,true); }
     var feed=CompanionUpdater.Feed;
     var descriptor=$"""<AppInstaller xmlns="http://schemas.microsoft.com/appx/appinstaller/2018" Version="0.1.0.8" Uri="{feed}"><MainPackage Name="YtmRemote.Companion" Publisher="CN=YTM Remote Companion" Version="0.1.0.8" ProcessorArchitecture="x64" Uri="{CompanionUpdater.BaseUrl}YtmCompanion-0.1.0.8.msix"/><UpdateSettings/></AppInstaller>""";
     if(CompanionUpdater.ParseFeed(descriptor)!=new Version(0,1,0,8))throw new Exception("Companion feed version mismatch");
