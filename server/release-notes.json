@@ -399,27 +399,19 @@
     }
   },
   "phone": {
-    "title": "Remote extension settings",
+    "title": "Customizable phone dashboard",
     "changes": [
       [
         "New",
-        "Launch Chrome minimized in PC Quick access and Browser when Chrome has no open window."
+        "Optional Home dashboard with live music, Windows, Chrome, calendar and relay status."
       ],
       [
         "New",
-        "Choose a Chrome launch profile in Connection & diagnostics."
+        "Customize card order, size, visibility, quick actions, navigation order and default landing page."
       ],
       [
-        "New",
-        "Sync Calendar on PC from the Calendar view, including Chrome launch through the Windows companion."
-      ],
-      [
-        "New",
-        "PC Settings tab with live approved preferences and restore previous values."
-      ],
-      [
-        "Security",
-        "Owner only; no queued offline settings changes."
+        "Improvement",
+        "Search settings by individual control labels; keep all existing controls and permissions."
       ]
     ]
   }

@@ -1076,7 +1076,26 @@
   .cache-row button{min-height:44px;padding:8px 12px;border-radius:12px;font-size:12px;}
   @media(max-width:600px){#mixDlg{width:100%;height:100dvh;max-height:100dvh;max-width:100%;border:0;border-radius:0;margin:0;}#mixDlg .settings-top{padding-top:max(14px,env(safe-area-inset-top));}}
   @media (prefers-reduced-motion: reduce) { * { transition:none !important;animation:none !important; } }
-</style>
+/* Phone dashboard */
+  #tabs button[hidden],#v-dashboard [hidden],#dashboardEditor [hidden]{display:none!important}
+  #tabs button{min-width:0}
+  #v-dashboard{padding:12px 14px 24px}
+  .dash-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+  .dash-head h2{margin:0;font-size:24px}.dash-head p{margin:4px 0;color:var(--muted);font-size:13px}
+  .dash-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .dash-card{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:7px;min-width:0;padding:15px;border:1px solid var(--line,rgba(128,128,128,.25));border-radius:18px;background:var(--card,rgba(128,128,128,.08));color:inherit;min-height:108px}
+  .dash-card[data-wide="true"]{grid-column:1/-1}.dash-card strong{font-size:17px;overflow-wrap:anywhere;max-width:100%}
+  .dash-card small,.dash-card span{font-size:12px;color:var(--muted);overflow-wrap:anywhere;max-width:100%}
+  .dash-card[data-good="true"] .dash-state{color:#67d4a1}.dash-card[data-good="false"] .dash-state{color:var(--muted)}
+  #v-dashboard[data-density="compact"] .dash-card{padding:10px;min-height:80px;gap:4px}
+  .dash-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 18px}
+  .dash-actions button{padding:12px 7px;min-width:0;white-space:normal}
+  .dash-edit-row{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--line,rgba(128,128,128,.2));flex-wrap:wrap}
+  .dash-edit-row label{flex:1;min-width:120px;display:flex;align-items:center;gap:8px}
+  .dash-edit-row button{min-width:38px;padding:8px}.dash-edit-row select{max-width:105px}
+  #dashboardEditor .sheetBody{overflow:auto}#dashboardEditor h3{margin:18px 0 8px}
+  .dash-pref-row{display:flex;justify-content:space-between;gap:10px;align-items:center;margin:12px 0}
+  </style>
 </head>
 <body data-view="playing">
 
@@ -1144,6 +1163,12 @@
   <section id="appUpdateBanner" class="system-update" hidden aria-live="polite"><strong>App update available</strong><p id="appUpdateNote">A new version of YTM Remote is ready.</p><div class="system-update-actions"><button id="appUpdateLater" class="secondary">Later</button><button id="appUpdateNow">Update now</button></div></section>
 
 
+  <section id="v-dashboard" class="view" aria-label="Dashboard" hidden>
+    <div class="dash-head"><div><h2>Dashboard</h2><p id="dashSummary">Waiting for connection</p></div><button id="dashEdit" type="button" class="secondary">Edit</button></div>
+    <div id="dashCards" class="dash-grid"></div>
+    <h3>Quick actions</h3><div id="dashActions" class="dash-actions"></div>
+    <p id="dashUpdated" class="small" role="status"></p>
+  </section>
   <section id="v-playing" class="view" aria-label="Now playing">
     <div class="np-kicker"><span>Now playing</span><span id="playingIndicator">Ready</span></div>
     <div id="art" role="img" aria-label="Album art"><button id="srcChip" type="button" aria-label="Open or switch site"><svg class="i"><use id="srcIcon" href="#i-srcytm"/></svg><span id="srcName">YouTube Music</span></button></div>
@@ -1273,6 +1298,7 @@
     <section id="pcBrowserTabs" class="pc-card" hidden><h3 class="system-section-title">Chrome browser tools</h3><div class="ops-actions"><button id="pcTabRefresh" type="button" class="secondary">Open tabs</button><button id="pcRecent" type="button" class="secondary">Recently closed</button><button id="pcExtensions" type="button" class="secondary">Extensions</button></div><div class="ops-actions"><input id="pcNavigateUrl" class="pc-version-input" type="url" placeholder="https://example.com" aria-label="Open web address on PC" maxlength="512"><button id="pcNavigate" type="button" class="secondary">Open on PC</button></div><p id="pcTabsStatus" class="hint" role="status">Enable Advanced browser tools in Chrome for the new controls.</p><div id="pcTabsList"></div></section>
   </section>
   <nav id="tabs" aria-label="Sections">
+    <button data-view="dashboard" aria-selected="false"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Home</button>
     <button data-view="playing" aria-selected="true"><svg class="i"><use href="#i-bars"/></svg>Playing</button>
     <button data-view="search" aria-selected="false"><svg class="i"><use href="#i-search"/></svg>Search</button>
     <button data-view="library" aria-selected="false"><svg class="i"><use href="#i-lib"/></svg>Library</button>
@@ -1388,6 +1414,18 @@
     <footer class="cal-footer">Read-only · Events cached on your relay server</footer>
   </div>
 </dialog>
+<dialog id="dashboardEditor" aria-labelledby="dashboardEditorTitle">
+  <header class="settings-top"><div class="settings-title"><span class="page-eyebrow">Personalize</span><h2 id="dashboardEditorTitle">Dashboard &amp; navigation</h2></div><button id="dashDone" type="button" class="secondary">Done</button></header>
+  <div class="sheetBody">
+    <p class="small">Preferences are saved on this phone. Changes are applied immediately.</p>
+    <label class="dash-pref-row">Open app on <select id="dashLanding"><option value="playing">Now playing</option><option value="dashboard">Dashboard</option></select></label>
+    <label class="dash-pref-row">Dashboard spacing <select id="dashDensity"><option value="normal">Comfortable</option><option value="compact">Compact</option></select></label>
+    <h3>Dashboard cards</h3><p class="small">Show, hide, reorder or resize individual cards.</p><div id="dashCardEditor"></div>
+    <h3>Quick actions</h3><div id="dashActionEditor"></div>
+    <h3>Bottom navigation</h3><p class="small">Home and Playing always remain available. PC appears only for the owner.</p><div id="dashNavEditor"></div>
+    <button id="dashReset" type="button" class="secondary">Reset layout</button>
+  </div>
+</dialog>
 <dialog id="settings" aria-labelledby="settingsHeading">
   <header class="settings-top"><button id="settingsBack" class="icon-btn" aria-label="Back to settings" hidden><svg class="i" viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></svg></button><div class="settings-title"><span id="settingsBreadcrumb" class="page-eyebrow">YTM Remote</span><h2 id="settingsHeading">Settings</h2></div><button id="settingsCloseTop" class="icon-btn" aria-label="Close settings"><svg class="i"><use href="#i-x"/></svg></button></header>
   <div class="sheetBody"><div id="settingsHome">
@@ -1404,6 +1442,7 @@
       <div class="appearance-row" id="phoneThemes" role="group" aria-label="Theme"><button data-theme="dark">Dark</button><button data-theme="black">AMOLED</button><button data-theme="midnight">Midnight</button><button data-theme="forest">Forest</button><button data-theme="plum">Plum</button><button data-theme="warm">Warm dusk</button></div>
       <label class="lbl">Accent</label>
       <div class="appearance-row" id="phoneAccents" role="group" aria-label="Accent"><button data-accent="auto">Album art</button><button data-accent="purple">Purple</button><button data-accent="blue">Blue</button><button data-accent="green">Green</button><button data-accent="rose">Rose</button><button data-accent="amber">Amber</button><button data-accent="teal">Teal</button></div>
+      <button id="dashSettingsLink" type="button" class="secondary">Dashboard &amp; navigation</button>
       <label class="lbl">List density</label>
       <div class="appearance-row" id="phoneDensities" role="group" aria-label="List density"><button data-density="normal">Comfortable</button><button data-density="compact">Compact</button></div>
       <label class="optrow"><input type="checkbox" id="phoneHaptics"><span>Haptic feedback<small>When supported by this phone.</small></span></label>
@@ -1591,17 +1630,18 @@ function cmd(c, value) {
 /* ---------- views ---------- */
 const phoneScroll={};
 function setView(name) {
-  if (!['playing','search','library','queue','pc'].includes(name)||name==='pc'&&(!getToken()||!getCode())) return;
+  if (!['dashboard','playing','search','library','queue','pc'].includes(name)||name==='pc'&&(!getToken()||!getCode())) return;
   const changed=view!==name;if(changed)phoneScroll[view]=window.scrollY;
   view = name;
   document.body.dataset.view = name;
-  for (const v of ['playing', 'search', 'library', 'queue','pc']) $('v-' + v).hidden = v !== name;
+  for (const v of ['dashboard','playing', 'search', 'library', 'queue','pc']) $('v-' + v).hidden = v !== name;
   document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === name)));
   $('mini').hidden = name === 'playing'||name==='pc';
   if(name==='pc')pcRequest();else if(changed)pcClear();
   if(changed)window.scrollTo(0,phoneScroll[name]||0);
   if (name === 'library') loadLibrary(false);
   if (name === 'playing') drawUpcomingEvent();
+  if (name === 'dashboard') { dashboardDraw(); dashboardRequest(); }
   if(name==='search'){$('musicSearchClear').hidden=!$('q').value;if(!phoneBrowse&&!$('q').value&&!$('results').children.length)drawSuggest();}
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { buzz(); setView(b.dataset.view); }; });
@@ -1616,9 +1656,10 @@ function show() {
   pcClear();
   if(!token){$('queueNow').hidden=true;$('miniProgressFill').style.width='0%';$('libRecent').hidden=true;$('libRecentItems').textContent='';}
   if (token) {
-    setView('playing');
+    dashboardResetConnection();dashboardApply();
+    setView(dashboardPrefs.landing);
     const want = new URLSearchParams(location.search).get('view');
-    if (['search', 'library', 'queue','pc'].includes(want)) setView(want);
+    if (['dashboard','playing','search', 'library', 'queue','pc'].includes(want)) setView(want);
     if(rememberedPause())phoneSetPaused(true);
     connect();
   }
@@ -1767,7 +1808,7 @@ function connect() {
     else if (m.type === 'pair_code') showPairCode(m);
     else if (m.type === 'devices') renderDevices(m.list);
     else if(m.type==='relay_health')relayHealthReceive(m);
-    else if(m.type==='native_status'){if(!calendarSyncReceive(m)&&!chromeProfileReceive(m))nativeReceive(m);}
+    else if(m.type==='native_status'){if(!dashboardReceive(m)&&!calendarSyncReceive(m)&&!chromeProfileReceive(m))nativeReceive(m);}
     else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
     else if(m.type==='extension_settings')pcPreferenceReceive(m);
     else if(m.type==='system_history'||m.type==='system_usage')systemReceive(m);
@@ -1779,11 +1820,11 @@ function connect() {
     else if(m.type==='calendar_access'){calendarAuth(m);}
     else if (m.type === 'calendar_push') $('calendarPushStatus').textContent = m.message;
     else if(m.type==='device_profile'){showPairedProfile(m.profile);toast('Your music permission profile changed.');}
-    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);checkAppUpdate(false);$('pcNav').hidden=!getToken()||!getCode();if(view==='pc')pcRequest(); }
+    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
-    clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
+    clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;dashboardResetConnection();clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
     $('app').dataset.pc = 'off';
     if(ev.code===4008){phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
     calendarDisconnect(ev.code===4003||ev.code===4005);
@@ -1814,7 +1855,7 @@ function connect() {
 // Close the current connection without scheduling a retry.
 function drop() {
   const s = ws;
-  ws = null;wasOnline=false;$('app').dataset.pc='off';
+  ws = null;wasOnline=false;dashboardResetConnection();$('app').dataset.pc='off';
   clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;
   relayHealthDisconnected();systemDisconnected();calendarDisconnect(false);
   clearTimeout(retryTimer);
@@ -3608,7 +3649,8 @@ function phoneSettingsFilter(){
     let visible=0;
     for(const row of group.querySelectorAll('[data-settings-index]')){
       const index=Number(row.dataset.settingsIndex),allowed=index!==5||!!getToken();
-      row.hidden=!allowed||!phoneSettingsMeta[index].join(' ').toLowerCase().includes(q);
+      const words=q.split(/\s+/).filter(Boolean);const hay=(phoneSettingsMeta[index].join(' ')+' '+Array.from(phoneSettingsSections[index]?.querySelectorAll('label,button,summary,option,[aria-label]')||[]).map(el=>el.textContent+' '+(el.getAttribute('aria-label')||'')).join(' ')).toLowerCase();
+      row.hidden=!allowed||!words.every(word=>hay.includes(word));
       if(!row.hidden){visible++;count++;}
     }
     group.hidden=!visible;
@@ -4449,6 +4491,99 @@ function phoneCacheDraw(){
   $('phoneCacheNote').textContent=$('phoneCacheNote').textContent||'Sizes are estimates. The offline app shell and credentials are not included.';
 }
 $('phoneCacheRefresh').onclick=phoneCacheDraw;
+
+/* Dashboard preferences: layout only, no credentials, titles or connection data. */
+const DASH_CARDS={music:'Now playing',pc:'Windows PC',chrome:'Chrome',calendar:'Calendar',health:'Connection health'};
+const DASH_ACTIONS={toggle:'Play / pause',next:'Next track',previous:'Previous track',site:'Open music / YouTube',calendar:'Open calendar',sync:'Sync calendar',pc:'PC controls',health:'System Center',settings:'Settings'};
+const DASH_NAV={dashboard:'Home',playing:'Playing',search:'Search',library:'Library',queue:'Up next',pc:'PC'};
+function dashboardDefaults(){return {landing:'playing',density:'normal',cards:Object.keys(DASH_CARDS).map(id=>({id,show:true,wide:id==='music'||id==='calendar'})),actions:['toggle','next','calendar','pc','health','settings'],nav:Object.keys(DASH_NAV).map(id=>({id,show:true}))};}
+function dashboardNormalize(input){
+  const d=dashboardDefaults(),v=input&&typeof input==='object'?input:{};
+  function rows(source,base,wide=false){const seen=new Set(),out=[];for(const r of Array.isArray(source)?source:[]){const item=base.find(x=>x.id===r?.id);if(!item||seen.has(item.id))continue;seen.add(item.id);out.push({id:item.id,show:item.id==='dashboard'||item.id==='playing'||r.show!==false,...(wide?{wide:typeof r.wide==='boolean'?r.wide:item.wide}:{})});}return [...out,...base.filter(x=>!seen.has(x.id))];}
+  return {landing:v.landing==='dashboard'?'dashboard':'playing',density:v.density==='compact'?'compact':'normal',cards:rows(v.cards,d.cards,true),actions:Array.isArray(v.actions)?[...new Set(v.actions.filter(x=>typeof x==='string'&&Object.hasOwn(DASH_ACTIONS,x)))]:d.actions,nav:rows(v.nav,d.nav)};
+}
+let dashboardPrefs;try{dashboardPrefs=dashboardNormalize(JSON.parse(phoneRead('dashboardLayout','null')));}catch{dashboardPrefs=dashboardDefaults();}
+let dashboardId='',dashboardTimer=null,dashboardNative=null,dashboardSocket=null,dashboardLastRequest=0,dashboardNotice='';
+const dashboardOwner=()=>!!getToken()&&!!getCode();
+const dashboardReady=()=>!!ws?.phoneAuthed&&ws.readyState===1&&!phonePaused;
+const dashboardCalendar=()=>!phonePaused&&calendarAllowed&&!!calendarOwnerToken&&calendarOwnerToken===calendarIdentity();
+function dashboardResetConnection(){clearTimeout(dashboardTimer);dashboardId='';dashboardNative=null;dashboardSocket=null;dashboardLastRequest=0;dashboardNotice='';}
+function dashboardRequest(){
+  if(view!=='dashboard'||document.hidden||!dashboardOwner()||!dashboardReady()||dashboardId||Date.now()-dashboardLastRequest<30000)return;
+  dashboardLastRequest=Date.now();dashboardSocket=ws;dashboardId=reqId();
+  if(!rawCmd('native_status',{request:dashboardId})){dashboardId='';return;}
+  dashboardTimer=setTimeout(()=>{dashboardId='';dashboardNative=null;dashboardNotice='Windows status did not respond.';dashboardDraw();},12000);
+}
+function dashboardReceive(m){
+  if(!dashboardId||m.request!==dashboardId)return false;
+  clearTimeout(dashboardTimer);dashboardId='';
+  if(dashboardSocket!==ws||!dashboardOwner()||!dashboardReady())return true;
+  dashboardNative=m.error?null:m.data||null;dashboardNotice=m.error?'Windows status unavailable.':'';dashboardDraw();return true;
+}
+function dashboardRun(id){
+  if(phonePaused)return;
+  if(['toggle','next','previous'].includes(id)){cmd(id);return;}
+  if(id==='site'){$('siteBtn').click();return;}
+  if(id==='calendar'||id==='sync'){if(!dashboardCalendar()||$('calendarBtn').hidden)return;$('calendarBtn').click();if(id==='sync'&&dashboardOwner()&&dashboardReady())calendarSyncStart();return;}
+  if(id==='pc'&&dashboardOwner()){setView('pc');return;}
+  if(id==='health'&&dashboardOwner()){$('settingsBtn').click();phoneSettingsPage(6);return;}
+  if(id==='settings')$('settingsBtn').click();
+}
+const dashboardCardNodes=new Map(),dashboardActionNodes=new Map();
+for(const [id,label] of Object.entries(DASH_CARDS)){
+  const b=document.createElement('button'),name=document.createElement('span'),value=document.createElement('strong'),detail=document.createElement('small');
+  b.type='button';b.className='dash-card';name.textContent=label;value.className='dash-state';b.append(name,value,detail);
+  b.onclick=()=>{if(id==='music')setView('playing');else if(id==='calendar')dashboardRun('calendar');else if(id==='health'){if(dashboardOwner())dashboardRun('health');else dashboardRun('settings');}else dashboardRun('pc');};
+  dashboardCardNodes.set(id,{b,value,detail});$('dashCards').append(b);
+}
+for(const [id,label] of Object.entries(DASH_ACTIONS)){const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=label;b.onclick=()=>dashboardRun(id);dashboardActionNodes.set(id,b);}
+function dashboardApply(){
+  for(const r of dashboardPrefs.cards){const {b}=dashboardCardNodes.get(r.id);b.dataset.wide=String(r.wide);$('dashCards').append(b);}
+  for(const r of dashboardPrefs.nav){const b=$('tabs').querySelector('[data-view="'+r.id+'"]');if(!b)continue;b.hidden=!r.show||r.id==='pc'&&!dashboardOwner();$('tabs').append(b);}
+  $('dashActions').replaceChildren(...dashboardPrefs.actions.map(id=>dashboardActionNodes.get(id)));
+  $('v-dashboard').dataset.density=dashboardPrefs.density;dashboardDraw();
+}
+function dashboardDraw(){
+  const relay=dashboardReady(),owner=dashboardOwner(),play=relay&&$('app').dataset.pc==='on',cal=dashboardCalendar(),native=owner&&relay&&dashboardSocket===ws?dashboardNative:null;
+  const s=native?.online&&native.state&&Number.isFinite(native.state.at)&&Date.now()-native.state.at<90000?native.state:null;
+  const freshMusic=play&&last&&Date.now()-lastAt<90000;
+  $('dashSummary').textContent=relay?'Relay connected · '+(play?'Music connected':'Music offline'):'Relay not connected';
+  $('dashUpdated').textContent=dashboardNotice|| (s?'Windows snapshot: '+new Date(s.at).toLocaleTimeString():'Live status when connected. Windows data may be unavailable.');
+  function card(id,value,detail,good,allowed=true){const node=dashboardCardNodes.get(id);node.b.hidden=!allowed||!dashboardPrefs.cards.find(r=>r.id===id).show;node.value.textContent=value;node.detail.textContent=detail;node.b.dataset.good=String(good);}
+  card('music',freshMusic?(last.title||'No track'):play?'Connected':'Offline',freshMusic?((last.artist||'')+(last.playing?' · Playing':' · Paused')):'Open Now playing',play);
+  card('pc',s?'Connected':native?.online?'Waiting for fresh status':relay?'Unknown / offline':'Unavailable',s?'Companion '+(s.version||'connected'):'Open PC controls',!!s,owner);
+  card('chrome',s?s.chromeOpen===true?'Open':s.chromeOpen===false?'Closed':'Unknown':relay&&helperOn?'Helper connected':'Unknown',s?.chromeRunning===true&&s.chromeOpen===false?'Background processes running':s?'Windows snapshot':'Window state not confirmed',s?.chromeOpen===true,owner);
+  const event=cal?chooseUpcoming(calItems(),Date.now(),calToday(),relay&&calendarConnected&&calendarData?.status==='ok'&&Date.now()-calendarData.at<180000):null;
+  card('calendar',event?(phoneRead('calPrivate','0')==='1'?'Calendar event':event.event.title||'Calendar event'):cal?'No upcoming event':'Unavailable',event?(event.event.allDay?'All day':new Date(event.event.start).toLocaleString())+' · '+(calendarConnected&&relay?'Calendar snapshot':'Saved'):'Open calendar',cal&&calendarConnected&&relay,cal);
+  card('health',relay?'Relay connected':'Relay offline',relay?(play?'Playback connected':'Playback offline')+' · '+(helperOn?'Helper connected':'Helper offline'):'Reconnect for live status',relay);
+  for(const [id,b] of dashboardActionNodes){b.hidden=(['pc','health','sync'].includes(id)&&!owner)||(['calendar','sync'].includes(id)&&!cal);b.disabled=phonePaused||(['toggle','next','previous'].includes(id)&&!play)||(id==='sync'&&!relay);}
+}
+function dashboardSave(){dashboardPrefs=dashboardNormalize(dashboardPrefs);phoneWrite('dashboardLayout',JSON.stringify(dashboardPrefs));dashboardApply();dashboardEditDraw();}
+function dashboardEditDraw(){
+  $('dashLanding').value=dashboardPrefs.landing;$('dashDensity').value=dashboardPrefs.density;
+  function editRows(root,rows,labels,cards){root.replaceChildren();rows.forEach((r,i)=>{
+    const line=document.createElement('div'),label=document.createElement('label'),check=document.createElement('input');line.className='dash-edit-row';check.type='checkbox';check.checked=r.show;check.disabled=!cards&&['dashboard','playing'].includes(r.id);
+    check.onchange=()=>{r.show=check.checked;dashboardSave();};label.append(check,document.createTextNode(labels[r.id]));line.append(label);
+    if(cards){const size=document.createElement('select');size.setAttribute('aria-label',labels[r.id]+' width');size.add(new Option('Half','half'));size.add(new Option('Full','full'));size.value=r.wide?'full':'half';size.onchange=()=>{r.wide=size.value==='full';dashboardSave();};line.append(size);}
+    for(const [delta,txt] of [[-1,'↑'],[1,'↓']]){const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=txt;b.setAttribute('aria-label','Move '+labels[r.id]+(delta<0?' up':' down'));b.disabled=i+delta<0||i+delta>=rows.length;b.onclick=()=>{[rows[i],rows[i+delta]]=[rows[i+delta],rows[i]];dashboardSave();};line.append(b);}
+    root.append(line);
+  });}
+  editRows($('dashCardEditor'),dashboardPrefs.cards,DASH_CARDS,true);editRows($('dashNavEditor'),dashboardPrefs.nav,DASH_NAV,false);
+  const root=$('dashActionEditor');root.replaceChildren();
+  for(const [id,label] of Object.entries(DASH_ACTIONS)){const row=document.createElement('label'),box=document.createElement('input');row.className='dash-edit-row';box.type='checkbox';box.checked=dashboardPrefs.actions.includes(id);box.onchange=()=>{dashboardPrefs.actions=box.checked?[...dashboardPrefs.actions,id]:dashboardPrefs.actions.filter(x=>x!==id);dashboardSave();};row.append(box,document.createTextNode(label));root.append(row);}
+}
+function dashboardEditOpen(){dashboardEditDraw();$('dashboardEditor').showModal();}
+$('dashEdit').onclick=dashboardEditOpen;
+$('dashSettingsLink').onclick=()=>{$('settings').close();dashboardEditOpen();};
+$('dashDone').onclick=()=>$('dashboardEditor').close();
+$('dashLanding').onchange=()=>{dashboardPrefs.landing=$('dashLanding').value;dashboardSave();};
+$('dashDensity').onchange=()=>{dashboardPrefs.density=$('dashDensity').value;dashboardSave();};
+$('dashReset').onclick=()=>{dashboardPrefs=dashboardDefaults();dashboardSave();};
+setInterval(()=>{if(view==='dashboard'&&!document.hidden&&!phonePaused){dashboardDraw();dashboardRequest();}},2000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view==='dashboard'){dashboardDraw();dashboardRequest();}});
+dashboardApply();
+/* End dashboard preferences */
+
 resetColour();
 show();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
