@@ -609,6 +609,8 @@ let port;
     assert.equal(launch.action,'chrome_profile_open');assert.deepStrictEqual(launch.value,{profile:'Profile 2',site:'calendar'});
     native.w.send(JSON.stringify({type:'native_result',id:launch.id,ok:true,message:'Launch requested'}));await wait(100);
     assert.deepStrictEqual(find(phoneOk.w,'profile_open').data.state.chromeProfiles,[{id:'Default',name:'Music'},{id:'Profile 2',name:'Personal'}]);
+    // Start a fresh rate-limit window before the additional launch tests.
+    await wait(1100);
     action(phoneOk.w,'min_old','chrome_open_minimized',null);await wait(100);
     assert(find(phoneOk.w,'min_old').error);
     native.w.send(JSON.stringify({type:'native_snapshot',controls:true,chromeOpen:false,canLaunchChromeMinimized:true,chromeProfiles:[{id:'Profile 2',name:'Personal'}]}));await wait(100);
@@ -617,8 +619,11 @@ let port;
     action(phoneOk.w,'min_missing','chrome_open_minimized','Default');await wait(100);
     assert(find(phoneOk.w,'min_missing').error);
     for(const [request,profile] of [['min_default',null],['min_selected','Profile 2']]){
+      const before=native.w.msgs.filter(m=>m.type==='native_action').length;
       action(phoneOk.w,request,'chrome_open_minimized',profile);await wait(100);
-      const min=native.w.msgs.filter(m=>m.type==='native_action').at(-1);
+      const forwarded=native.w.msgs.filter(m=>m.type==='native_action');
+      assert.equal(forwarded.length,before+1,'exactly one new minimized launch forwarded');
+      const min=forwarded.at(-1);
       assert.equal(min.action,'chrome_open_minimized');assert.strictEqual(min.value,profile);
       native.w.send(JSON.stringify({type:'native_result',id:min.id,ok:true,message:'Chrome launched minimized.'}));await wait(100);
       assert(find(phoneOk.w,request).actionOk);
@@ -640,7 +645,16 @@ let port;
     assert.match(isolatedData.ota.version,/^[a-f0-9]{6,64}$/);
     assert(Number.isInteger(isolatedData.ota.requiresShell)&&isolatedData.ota.requiresShell>=1);
     assert(find(isolated,'cross').error,'other room cannot control Windows');
-    assert.strictEqual(native.w.msgs.filter(m=>m.type==='native_action').length,6);
+    assert.deepStrictEqual(native.w.msgs.filter(m=>m.type==='native_action').map(({action,value})=>({action,value})),[
+      {action:'volume',value:45},
+      {action:'extension_check',value:null},
+      {action:'extension_update',value:hash},
+      {action:'companion_check',value:null},
+      {action:'companion_update',value:'0.1.0.8'},
+      {action:'chrome_profile_open',value:{profile:'Profile 2',site:'calendar'}},
+      {action:'chrome_open_minimized',value:null},
+      {action:'chrome_open_minimized',value:'Profile 2'}
+    ],'only authorized Windows actions forwarded, including both minimized launches');
     isolated.close();
     native.w.close();await wait(2200);
     ask(phoneOk.w,'native2');await wait(100);
