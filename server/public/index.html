@@ -1886,6 +1886,166 @@
   }
   @media(max-height:740px){#art{width:min(100%,31dvh,300px)}.player-art-zone{padding-block:4px 8px}.controls #toggle{height:62px;width:62px}}
   @media(prefers-reduced-motion:reduce){.player-atmosphere{transition:none}}
+
+  /* Review pass, based on the rendered 390 x 844 screenshots. */
+  :root{--phone-gutter:clamp(14px,4.6vw,22px);--review-card:color-mix(in srgb,var(--phone-panel) 94%,var(--ink));--review-muted:color-mix(in srgb,var(--muted) 88%,var(--ink))}
+  /* The global header and dock should feel like chrome, not compete with content. */
+  .app-top{gap:4px;border-bottom:1px solid var(--line);background:var(--bg)}
+  .app-brand .i{border-radius:9px}
+  .app-actions{gap:0}
+  .app-actions .icon-btn{width:44px}
+  .app-actions .i{width:19px;height:19px}
+  #settingsBtn{background:transparent}
+  #tabs{height:62px;border-radius:23px;bottom:calc(var(--safe-b) + 7px);background:color-mix(in srgb,var(--phone-panel) 94%,var(--ink));padding:4px 5px}
+  #tabs button{height:52px;gap:4px;font-size:10px;font-weight:650}
+  #tabs button[aria-selected="true"]{background:var(--accent);border-radius:16px;font-weight:800}
+  #mini .card{background:var(--phone-panel);border:1px solid color-mix(in srgb,var(--accent) 23%,var(--line));height:62px;border-radius:17px}
+  #miniArt{border-radius:9px}
+  #miniTitle{font-size:14px;font-weight:750}
+  #miniArtist{font-size:11px}
+  /* Now Playing: fit the core experience on the first screen, with room to scroll. */
+  #v-playing .np-kicker{margin:0 0 6px}
+  .player-art-zone{padding:6px var(--phone-gutter) 9px;background:none}
+  .player-atmosphere{opacity:.32;filter:blur(50px)}
+  #art{width:min(100%,35dvh,326px);border-radius:19px;outline:0}
+  #srcChip{min-height:32px;padding:6px 9px;font-size:10px;bottom:8px;left:8px}
+  .player-deck{margin-top:6px}
+  #title{font-size:clamp(24px,7.3vw,34px)}
+  #artist{font-size:14px;margin-top:4px}
+  #seek{margin-top:0}
+  .times{margin-top:-3px}
+  .controls{margin:3px 0 2px}
+  .controls #toggle{width:65px;height:65px}
+  .player-essentials{border:0;margin:1px 0 0;padding:0}
+  .player-essentials button{background:var(--surface);border-radius:12px;min-height:44px}
+  .player-deck .vol{margin-top:4px}
+  .player-section-heading{margin:17px 0 9px}
+  #quickRow button{background:var(--phone-panel);border-radius:14px;min-height:58px}
+  /* Home: one unmistakable album feature, then a two-column control dashboard. */
+  .dash-head{margin:13px 0 9px}
+  .dash-head h2{font-size:43px}
+  .dash-connection{margin-bottom:12px;padding-bottom:8px}
+  .dash-editorial-label{margin-bottom:8px}
+  .dash-grid{gap:8px;align-items:stretch}
+  .dash-card{border-radius:16px;padding:10px;min-height:99px;background:var(--phone-panel);border:1px solid var(--line);gap:6px}
+  .dash-card[data-wide="true"]{min-height:69px}
+  .dash-visual{width:33px;height:33px;border-radius:10px}
+  .dash-visual .i{width:18px;height:18px}
+  .dash-copy{gap:3px}
+  .dash-card .dash-label{font-size:11px;color:var(--review-muted)}
+  .dash-card .dash-state{font-size:16px;line-height:1.15}
+  .dash-card small{font-size:11px}
+  .dash-card .dash-arrow{top:9px;right:10px}
+  .dash-card[data-wide="true"] .dash-visual{width:43px;height:43px}
+  .dash-card[data-card="music"][data-wide="true"]{min-height:154px;align-items:center;padding:14px;flex-direction:row-reverse;gap:12px;background:linear-gradient(120deg,var(--phone-soft),var(--phone-panel))}
+  .dash-card[data-card="music"][data-wide="true"]::before{opacity:.35;filter:blur(23px);transform:scale(1.15)}
+  .dash-card[data-card="music"][data-art="true"][data-wide="true"]::after{background:linear-gradient(100deg,#09090dd9,#09090d55)}
+  .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:100px;height:100px;border-radius:13px}
+  .dash-card[data-card="music"][data-wide="true"] .dash-state{font-size:23px;letter-spacing:-.045em}
+  .dash-card[data-card="music"][data-wide="true"] .dash-arrow{display:none}
+  .dash-card[data-card="calendar"]{background:var(--phone-soft)}
+  .dash-actions-section{margin-top:18px}
+  .dash-section-title{font-size:21px;margin-bottom:9px}
+  .dash-actions{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+  .dash-actions .dash-action{flex-direction:column;justify-content:center;text-align:center;gap:6px;min-height:65px;padding:8px 4px;font-size:11px;border-radius:14px;background:var(--phone-panel)}
+  .dash-actions .dash-action .i{width:22px;height:22px}
+  #v-dashboard[data-density="compact"] .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:65px;height:65px}
+  /* Search landing page stays intact. Results get a readable, music-centric list. */
+  .search-results-heading{display:none;align-items:baseline;justify-content:space-between;gap:8px;margin:16px 0 4px}
+  .search-results-heading h3{font-size:21px;margin:0;letter-spacing:-.045em}
+  .search-results-heading span{font-size:12px;color:var(--muted)}
+  #v-search:has(#results li) .search-results-heading{display:flex}
+  #v-search[data-browse="on"] .search-results-heading{display:none}
+  .view ul.tracks:not(.grid-library):not(.browse-grid) li:not(.shelf){min-height:70px;gap:10px}
+  .view ul.tracks:not(.grid-library):not(.browse-grid) .t{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.25;overflow-wrap:anywhere}
+  .view ul.tracks:not(.grid-library):not(.browse-grid) .th{width:50px;height:50px;border-radius:10px}
+  .view ul.tracks:not(.grid-library):not(.browse-grid) .acts3{gap:0}
+  .view ul.tracks .acts3 .act{width:44px}
+  .view ul.tracks .acts3 .act:last-child{color:var(--ink)}
+  .view ul.tracks:not(.grid-library):not(.browse-grid) li:not(.shelf):not(.sel):not(.dragging):not(.now-track){border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
+  /* Library: collections on a clean two-column gallery, a compact tool strip. */
+  #v-library .phone-page-head{gap:12px;margin-bottom:14px}
+  #libMix{min-height:44px;justify-content:center;border-radius:14px}
+  #libRefresh{height:44px;border-radius:14px}
+  #libTabs{padding-bottom:4px;gap:6px;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
+  #libTabs .chip{flex:none;white-space:nowrap}
+  .library-tools{margin:0 0 10px;min-height:44px;border-bottom:1px solid var(--line)}
+  .library-tools .pill{background:transparent;border:0;padding-inline:8px;color:var(--accent)}
+  #libRecent h3{margin-bottom:10px}
+  #libList.grid-library .th,.browse-grid .th,.recent-card .th{border-radius:14px}
+  #libList.grid-library li:not(.shelf),.browse-grid li:not(.shelf){gap:5px;padding-bottom:8px}
+  #libList.grid-library .t,.browse-grid .t{min-height:2.5em;font-size:14px}
+  #libList.grid-library .acts3,.browse-grid .acts3{background:transparent;justify-content:flex-end;gap:1px}
+  #libList.grid-library .acts3 .act,.browse-grid .acts3 .act{background:var(--surface);border-radius:11px}
+  /* Queue: current track and counts in a calmer, integrated layout. */
+  #v-queue .phone-page-head{flex-wrap:wrap;gap:10px;margin-bottom:13px}
+  #v-queue .phone-page-head .pills{margin-left:auto}
+  #v-queue .phone-page-head .pills .pill{background:transparent;border:1px solid var(--line);min-height:44px}
+  #queueNow{border-radius:19px;background:linear-gradient(120deg,var(--phone-soft),var(--phone-panel))}
+  #queueNowArt{border-radius:11px;width:65px;height:65px}
+  #queueSummary{margin:0 0 11px;padding-bottom:8px}
+  #queueSummary span{gap:6px;padding:7px 3px}
+  #queueSummary strong{font-size:22px}
+  .queue-list-heading{margin:8px 0 2px}
+  .queue-list-heading h3{font-size:21px}
+  /* PC: contrast without a huge colored block; status and command sections share rhythm. */
+  #v-pc .phone-page-head{margin:13px 0 14px}
+  #v-pc .phone-page-head h2.section{font-size:clamp(30px,9vw,40px)}
+  #v-pc .pc-hero{background:linear-gradient(135deg,var(--phone-soft),var(--phone-panel));border:1px solid var(--line);color:var(--ink);border-radius:20px;padding:13px}
+  #v-pc .pc-hero h2{font-size:22px;color:var(--ink);letter-spacing:-.035em;margin:3px 0}
+  #v-pc .pc-hero-icon{width:41px;height:41px;background:var(--accent);color:var(--accent-ink);border-radius:13px}
+  #v-pc .pc-hero .pc-state,#v-pc .pc-hero .hint{color:var(--muted);opacity:1}
+  #v-pc .pc-hero .pc-state[data-online="true"]{color:var(--ok)}
+  #v-pc .pc-hero .pc-connection-pill{background:var(--surface);color:var(--ink);border:0;padding:8px 7px;border-radius:10px;font-size:11px}
+  #v-pc #pcRefresh{background:var(--surface);color:var(--ink);border-radius:12px;min-height:44px;font-size:12px}
+  #v-pc .pc-connection-grid{margin-top:10px}
+  #v-pc .pc-hero .hint{margin:8px 0 0;font-size:12px}
+  #v-pc .pc-switch{margin:10px 0 16px;padding:4px;border:0;border-radius:16px;background:var(--phone-panel)}
+  #v-pc .pc-switch button{border-radius:11px;min-height:52px}
+  #v-pc .pc-switch button[aria-selected="true"]{background:var(--accent);color:var(--accent-ink);box-shadow:none}
+  #v-pc .pc-card{padding:14px;border-radius:17px;border:1px solid var(--line);background:var(--phone-panel)}
+  .pc-control-grid button,.pc-card .ops-actions button{background:var(--surface);border-radius:12px}
+  .pc-card .ops-actions button:active,.pc-control-grid button:active{background:var(--phone-soft)}
+  /* Settings should be truly full screen on phones; old dialog#settings rule won. */
+  @media(max-width:600px){dialog#settings{height:100dvh;max-height:100dvh;width:100%;max-width:100%;margin:0;border-radius:0;border:0}}
+  #settings .settings-hero{border-radius:20px;padding:13px}
+  #settings .settings-hero-copy strong{font-size:20px}
+  #settings .settings-shortcuts button{min-height:72px;border-radius:15px}
+  #settings .settings-shortcuts .i{width:22px;height:22px;margin-bottom:0}
+  #settings .settings-group{margin-bottom:17px}
+  #settings .settings-nav-row{min-height:61px}
+  #settings .settings-section-icon{border-radius:13px;background:var(--phone-soft)}
+  #settings .settings-group>h3{font-size:11px;color:var(--muted);letter-spacing:.1em}
+  /* Calendar: make agenda useful without scrolling past a tall calendar. */
+  #calendarDlg .cal-head{background:var(--cal-panel)}
+  .cal-top h2{font-size:25px}
+  .cal-monthbar{margin:10px 0 7px}
+  #calendarMonthTitle{font-size:clamp(24px,6.5vw,32px)}
+  .cal-toolbar{margin-bottom:7px}
+  #calendarDays[data-mode="month"] .cal-day{min-height:37px;padding:2px 0}
+  #calendarDays[data-mode="month"] .cal-day strong{font-size:15px}
+  .cal-day{min-height:47px}
+  .cal-legend{margin-top:5px}
+  .cal-scroll{padding-top:13px}
+  .cal-overview{gap:6px;margin-bottom:12px}
+  .cal-stat{padding:7px 5px;border:0;background:var(--cal-panel);border-radius:11px}
+  .cal-stat strong{font-size:24px}
+  .cal-stat span{font-size:10px}
+  .cal-hero{border-radius:18px;margin-bottom:14px;padding:14px}
+  .cal-agenda-title h3{font-size:26px}
+  @media(max-width:740px){#calendarDlg .cal-head{max-height:45dvh;padding-bottom:10px}}
+  @media(max-width:380px){
+    .app-brand .i{padding:3px}.app-brand{font-size:11px}
+    #art{width:min(100%,33dvh,300px)}
+    .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:81px;height:81px}
+    .dash-card[data-card="music"][data-wide="true"] .dash-state{font-size:19px}
+    .view ul.tracks:not(.grid-library):not(.browse-grid) li:has(> .song-actions){flex-wrap:nowrap;gap:7px}
+    .view ul.tracks:not(.grid-library):not(.browse-grid) li:has(> .song-actions) > .txt{flex:1;min-width:0}
+    .view ul.tracks:not(.grid-library):not(.browse-grid) li:has(> .song-actions) > .song-actions{flex:none;background:none}
+    #v-pc .pc-hero h2{font-size:19px}
+    #libList.grid-library .acts3 .act,.browse-grid .acts3 .act{width:40px}
+  }
+  @media(max-height:740px){#art{width:min(100%,28dvh,270px)}.controls #toggle{width:59px;height:59px}.player-art-zone{padding-block:2px 4px}}
 </style>
 </head>
 <body data-view="playing">
@@ -2034,8 +2194,8 @@
     </div>
     <button id="backBtn" class="back" hidden>‹ Back to results</button>
     <button id="artistRadioBtn" class="secondary" hidden style="width:100%;margin:6px 0"><svg class="i"><use href="#i-radio"/></svg> Start artist radio</button>
-    <div id="searchMsg" class="hint"></div>
-    <div id="searchEmpty" class="empty discovery-empty"><span class="empty-emblem" aria-hidden="true"><svg class="i"><use href="#i-search"/></svg></span><strong>Find something to play</strong><p>Search your music, explore artists and discover albums.</p><div class="search-guide"><span><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Tap a song to play</span><span><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg>Play next</span><span><svg class="i" aria-hidden="true"><use href="#i-end"/></svg>Add to queue</span></div></div>
+    <div id="searchMsg" class="hint"></div><div class="search-results-heading"><h3>Results</h3><span id="searchResultCount"></span></div>
+    <div id="searchEmpty" class="empty discovery-empty"><span class="empty-emblem" aria-hidden="true"><svg class="i"><use href="#i-search"/></svg></span><strong>Find something to play</strong><p>Search your music, explore artists and discover albums.</p><div class="search-guide"><span><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Tap a song to play</span><span><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg>Play next</span><span><svg class="i" aria-hidden="true"><use href="#i-more"/></svg>More actions, including add to queue</span></div></div>
     <div id="searchLoading" class="loading-list" aria-hidden="true" hidden><i></i><i></i><i></i></div>
     <ul id="results" class="tracks"></ul>
     <section id="browsePage" hidden aria-labelledby="browseTitle">
@@ -3181,9 +3341,9 @@ function itemRow(r) {
   }
   const box = document.createElement('div');
   box.className = 'acts3';
+  box.classList.add('song-actions');
   box.append(
     actionButton('i-queue', 'Play next', () => addSong('play_next', r)),
-    actionButton('i-end', 'Add to end of queue', () => addSong('queue_end', r)),
     actionButton('i-more', 'More song actions', () => openTrackActions(r)));
   return trackRow(r, box, () => {
     buzz();
@@ -3202,6 +3362,7 @@ function renderResults(m) {
   const list = $('results');
   list.textContent = '';
   currentResults = m.results || [];
+  $('searchResultCount').textContent=currentResults.length+' '+(currentResults.length===1?'result':'results');
   $('searchEmpty').hidden = true;
   $('backBtn').hidden = !prevSearch;
   $('artistRadioBtn').hidden = !(m.query.startsWith('open:UC') && !m.error && (m.results || []).length);
