@@ -1688,6 +1688,204 @@
   @media(max-height:740px){#art{width:min(100%,29dvh,290px)}.controls #toggle{height:60px}}
   @media(max-width:740px){#calendarDlg .cal-head{max-height:54dvh}.cal-scroll{padding-top:16px}}
   @media(max-width:600px){#dashboardEditor{width:100%;max-width:100%;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0}#dashboardEditor .settings-top{padding-top:max(14px,env(safe-area-inset-top))}#dashboardEditor .sheetBody{padding-bottom:calc(22px + var(--safe-b))}}
+
+  /* Editorial redesign: replace the boxed look with artwork, typography and a floating dock. */
+  :root{--nav-h:76px;--phone-bottom-clearance:calc(var(--nav-h) + var(--safe-b) + 25px);--editorial-surface:color-mix(in srgb,var(--bg) 75%,var(--phone-panel));--editorial-raised:color-mix(in srgb,var(--phone-panel) 94%,var(--ink))}
+  :root:not([data-phone-theme]),:root[data-phone-theme="dark"]{--bg:#101014;--phone-panel:#1d1d24;--ink:#f7f5f2;--muted:#aaa8b3}
+  .headline-dot{color:var(--accent)}
+  #glow{opacity:.15;filter:blur(95px)}
+  .app-top{background:color-mix(in srgb,var(--bg) 96%,transparent);border-bottom:1px solid var(--line);padding-bottom:8px}
+  .app-brand{font-size:15px;letter-spacing:-.045em}
+  .app-brand .i{width:21px;height:21px;background:var(--accent);color:var(--accent-ink);padding:4px;border-radius:7px;box-sizing:content-box}
+  .app-identity{gap:2px}
+  .app-top .pill{margin-left:2px;font-size:10px;line-height:1.2}
+  .app-actions .icon-btn{background:transparent;border:0}
+  #settingsBtn{background:var(--surface);border-radius:50%}
+  .phone-page-head{margin:17px 0 22px}
+  .phone-page-head h2.section,.dash-head h2{font-size:clamp(33px,10vw,46px);font-weight:800;letter-spacing:-.07em;line-height:.99}
+  .phone-page-head .page-eyebrow,.dash-head .page-eyebrow{font-size:10px;color:var(--muted);letter-spacing:.15em;margin-bottom:8px}
+  .screen-description{font-size:14px;margin-top:9px}
+  .screen-emblem{display:none}
+  #setup .screen-emblem{display:grid}
+  /* Floating dock. Fixed clearance still follows the existing nav/mini variables. */
+  #tabs{left:10px;right:10px;bottom:calc(var(--safe-b) + 8px);height:60px;max-width:520px;padding:3px 4px;gap:0;background:var(--phone-panel);border:1px solid var(--line);border-radius:24px;box-shadow:0 12px 34px #0007}
+  #tabs button{height:52px;min-height:48px;gap:3px;font-size:10px;letter-spacing:-.02em}
+  #tabs button .i{padding:0;width:22px;height:22px;box-sizing:content-box;border-radius:0;background:transparent}
+  #tabs button[aria-selected="true"]{color:var(--accent-ink);background:var(--accent);border-radius:18px;box-shadow:none}
+  #tabs button[aria-selected="true"] .i{color:inherit;background:transparent}
+  #tabs .badge{top:2px;right:2px}
+  #mini{bottom:calc(var(--nav-h) + var(--safe-b));padding:0 12px 4px}
+  #mini .card{border-radius:18px;background:var(--editorial-raised);border-color:var(--line);box-shadow:0 7px 25px #0005}
+  #miniTitle{font-size:14px}
+  /* Player: artwork is a full stage, no enclosing panel. */
+  #v-playing{padding-top:12px}
+  #v-playing .np-kicker{position:relative;margin:2px 0 12px;color:var(--ink);font-size:11px;letter-spacing:.14em}
+  #playingIndicator{background:transparent;padding:2px 0}
+  .player-stage{padding:0;border:0;border-radius:0;background:none;box-shadow:none;isolation:auto}
+  .player-art-zone{position:relative;isolation:isolate;display:grid;place-items:center;overflow:hidden;margin:0 calc(-1 * var(--phone-gutter));padding:10px var(--phone-gutter) 14px;background:linear-gradient(180deg,var(--phone-soft),transparent);min-width:0}
+  .player-atmosphere{position:absolute;z-index:-1;inset:-35px;background-size:cover;background-position:center;filter:blur(38px) saturate(1.2);opacity:.43;pointer-events:none}
+  .player-art-zone::after{content:'';position:absolute;z-index:-1;inset:0;background:linear-gradient(180deg,transparent 25%,var(--bg) 100%);pointer-events:none}
+  #art{width:min(100%,39dvh,360px);border-radius:10px;box-shadow:0 18px 42px #0006;outline:1px solid #fff1}
+  #srcChip{border-radius:99px;background:#111d;color:#fff;border:1px solid #ffffff28;bottom:9px;left:9px}
+  .player-deck{padding:0;margin:11px 0 0}
+  .player-deck .meta{margin:0}
+  #title{font-size:clamp(25px,7.9vw,36px);font-weight:800;letter-spacing:-.045em}
+  #artist{font-size:15px}
+  #seek{margin-inline:0}
+  #seek .track{height:4px}
+  .times{margin-inline:0}
+  .controls{margin:10px 0 8px;grid-template-columns:repeat(2,minmax(44px,1fr)) minmax(66px,1.4fr) repeat(2,minmax(44px,1fr))}
+  .controls #toggle{height:70px;width:70px;max-width:100%;border-radius:50%;box-shadow:0 6px 24px color-mix(in srgb,var(--accent) 20%,transparent)}
+  .controls .ctl{background:none}
+  .player-essentials{margin:0 0 6px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:3px 0}
+  .player-essentials button{min-height:44px;background:transparent}
+  .player-deck .vol{border:0;padding:0;margin:0;min-height:44px}
+  .player-section-heading{margin:22px 0 10px}
+  .player-section-heading h2{font-size:22px;letter-spacing:-.045em}
+  #quickRow{gap:7px}
+  #quickRow button{background:var(--editorial-raised);border-radius:10px;min-height:69px}
+  .phone-more{border:0;background:transparent;border-bottom:1px solid var(--line);border-radius:0;padding:0}
+  .phone-mix-link,.phone-calendar-preview{border-radius:13px;border:0;background:var(--phone-panel)}
+  /* Home: feature artwork + compact utility grid, rather than identical cards. */
+  .dash-head{margin:17px 0 17px;align-items:center}
+  #dashEdit{background:transparent;border:1px solid var(--line);border-radius:99px}
+  .dash-connection{background:none;border-radius:0;padding:0 0 12px;margin-bottom:15px;border-bottom:1px solid var(--line);min-height:32px}
+  .dash-editorial-label,.library-shelf-label{display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--muted);font-weight:750;letter-spacing:.1em;margin:0 0 10px}
+  .dash-editorial-label span:last-child,.library-shelf-label span:last-child{font-weight:500;letter-spacing:0}
+  .dash-card{background:var(--editorial-raised);border:0;border-radius:13px;min-height:124px;padding:12px}
+  .dash-card[data-wide="true"]{min-height:86px}
+  .dash-card[data-card="music"][data-wide="true"]{isolation:isolate;overflow:hidden;min-height:173px;align-items:flex-end;background:linear-gradient(135deg,var(--phone-soft),var(--phone-panel));padding:15px}
+  .dash-card[data-card="music"][data-wide="true"]::before{content:'';position:absolute;inset:0;z-index:-2;background-image:var(--dash-cover,none);background-size:cover;background-position:center;opacity:.75}
+  .dash-card[data-card="music"][data-art="true"][data-wide="true"]::after{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(0deg,#08080aee 5%,#08080a66 65%,#08080a10)}
+  .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:72px;height:72px;border-radius:8px;box-shadow:0 5px 16px #0005}
+  .dash-card[data-card="music"][data-wide="true"] .dash-state{font-size:22px;line-height:1.12}
+  .dash-card[data-card="music"][data-art="true"][data-wide="true"] .dash-state{color:#fff}
+  .dash-card[data-card="music"][data-art="true"][data-wide="true"] .dash-label,.dash-card[data-card="music"][data-art="true"][data-wide="true"] small,.dash-card[data-card="music"][data-art="true"][data-wide="true"] .dash-arrow{color:#e3e3e5}
+  .dash-card[data-card="music"][data-wide="true"] .dash-arrow{align-self:flex-end}
+  .dash-card[data-card="calendar"]{background:var(--phone-soft)}
+  .dash-visual{border-radius:10px;background:var(--surface)}
+  .dash-card .dash-label{font-size:11px;letter-spacing:.04em}
+  .dash-card .dash-state{font-weight:800}
+  .dash-actions-section{border:0;margin-top:25px;padding-top:0}
+  .dash-section-title{font-size:22px;letter-spacing:-.045em}
+  .dash-actions .dash-action{min-height:52px;background:var(--editorial-raised);border-radius:10px}
+  #v-dashboard[data-density="compact"] .dash-card[data-card="music"][data-wide="true"]{min-height:94px}
+  /* Search: large editorial filter tiles when browsing, a compact toolbar while searching. */
+  #v-search .searchbar .field{background:var(--editorial-raised);border-radius:12px;border:0;box-shadow:none}
+  #kinds{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #kinds .chip{position:relative;overflow:hidden;min-height:80px;justify-content:space-between;align-items:flex-start;flex-direction:row;padding:12px;font-size:15px;font-weight:800;letter-spacing:-.02em;border:0;border-radius:12px;background:var(--editorial-raised);text-align:left}
+  #kinds .chip .i{position:absolute;width:50px;height:50px;right:-3px;bottom:-5px;opacity:.32;transform:rotate(-17deg);color:var(--accent)}
+  #kinds .chip[aria-pressed="true"] .i{color:var(--accent-ink);opacity:.5}
+  #v-search:has(#results li) #kinds,#v-search:has(#searchLoading:not([hidden])) #kinds,#v-search:has(#q:not(:placeholder-shown)) #kinds{grid-template-columns:repeat(4,minmax(0,1fr))}
+  #v-search:has(#results li) #kinds .chip,#v-search:has(#searchLoading:not([hidden])) #kinds .chip,#v-search:has(#q:not(:placeholder-shown)) #kinds .chip{min-height:44px;font-size:12px;justify-content:center;align-items:center;padding:6px 2px}
+  #v-search:has(#results li) #kinds .i,#v-search:has(#searchLoading:not([hidden])) #kinds .i,#v-search:has(#q:not(:placeholder-shown)) #kinds .i{display:none}
+  #searchEmpty{border:0;background:none;padding:17px 3px;text-align:left}
+  #searchEmpty .empty-emblem{display:none}
+  #searchEmpty strong{font-size:23px;letter-spacing:-.045em}
+  #searchEmpty p{margin:6px 0}
+  .search-guide{background:transparent;padding:0;margin-top:12px}
+  .browse-hero{grid-template-columns:1fr;background:transparent;border:0;border-radius:0;padding:8px 0 0;gap:10px;text-align:center}
+  #browseArt{width:min(62%,210px);max-width:210px;margin:0 auto;border-radius:10px}
+  .browse-hero-copy{text-align:center}
+  #browseTitle{font-size:30px;letter-spacing:-.05em}
+  #browseBackdrop{opacity:.23;filter:blur(28px)}
+  .browse-actions{gap:8px}
+  .browse-actions button{border-radius:10px}
+  /* Library: editorial album shelf, edge-to-edge art, unboxed collection lists. */
+  #v-library .phone-page-head{flex-wrap:wrap;gap:13px}
+  #v-library .phone-page-head>div:first-child{flex:1 0 100%}
+  .library-head-actions{width:100%;display:flex}
+  #libMix{flex:1;justify-content:flex-start;padding-inline:14px;min-height:49px;border-radius:12px}
+  #libRefresh{height:49px;border-radius:12px}
+  #libTabs{background:none;border:0;padding:0;gap:6px}
+  #libTabs .chip{background:var(--surface);border-radius:99px;min-height:44px;padding-inline:11px}
+  #libTabs .chip[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
+  #libRecent{margin:6px 0 24px}
+  #libRecent h3{font-size:23px;letter-spacing:-.05em}
+  #libRecent h3 .i{display:none}
+  .recent-card{flex-basis:138px}
+  .recent-card .th,#libList.grid-library .th,.browse-grid .th{border-radius:8px;box-shadow:none}
+  #libList.grid-library,.browse-grid{gap:15px 12px}
+  #libList.grid-library .acts3,.browse-grid .acts3{border-radius:9px;background:var(--surface)}
+  .view ul.tracks:not(.grid-library):not(.browse-grid) li:not(.shelf):not(.sel):not(.dragging):not(.now-track){border-color:transparent;background:none;border-radius:0;padding-inline:0}
+  .view ul.tracks .th{border-radius:7px}
+  .view ul.tracks .t{font-size:15px}
+  .view ul.tracks .act{color:var(--muted)}
+  /* Queue: compact album banner and numbered playlist rather than a card stack. */
+  #queueNow{background:var(--phone-soft);border:0;border-radius:12px}
+  #queueNowArt{border-radius:8px}
+  #queueSummary{padding:0 0 12px;border-bottom:1px solid var(--line);gap:4px}
+  #queueSummary span{background:none;border-radius:0;padding:8px 2px}
+  #queueSummary strong{font-size:24px;letter-spacing:-.06em}
+  .queue-list-heading h3{font-size:23px;letter-spacing:-.045em}
+  #ytqueue .queue-index{font-size:13px;font-weight:750;color:var(--accent)}
+  #v-queue .empty{border:0;background:transparent}
+  #saveQueue{background:var(--accent);color:var(--accent-ink);border-radius:10px}
+  /* Control room: a high-contrast status console, flat section tabs, grouped controls. */
+  #v-pc .phone-page-head{margin-bottom:19px}
+  #v-pc .pc-hero{background:var(--accent);color:var(--accent-ink);border:0;border-radius:15px}
+  #v-pc .pc-hero h2{font-size:28px;letter-spacing:-.06em;color:var(--accent-ink)}
+  #v-pc .pc-hero-icon{background:color-mix(in srgb,var(--accent-ink) 12%,transparent);color:var(--accent-ink);border-radius:11px}
+  #v-pc .pc-hero .pc-state,#v-pc .pc-hero .hint{color:var(--accent-ink);opacity:.88}
+  #v-pc .pc-hero .pc-connection-pill{background:color-mix(in srgb,var(--accent-ink) 10%,transparent);color:var(--accent-ink);border:0;border-radius:9px}
+  #v-pc #pcRefresh{background:var(--accent-ink);color:var(--accent);border:0}
+  #v-pc .pc-switch{background:var(--bg);border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;padding:4px 0}
+  #v-pc .pc-switch button{border-radius:0;min-height:55px}
+  #v-pc .pc-switch button[aria-selected="true"]{background:transparent;color:var(--accent);box-shadow:inset 0 -3px 0 var(--accent)}
+  #v-pc .pc-card{border:0;border-bottom:1px solid var(--line);background:none;border-radius:0;padding:10px 0 19px;margin-bottom:14px}
+  #v-pc .pc-card-head h3,.pc-card .system-section-title{font-size:21px;letter-spacing:-.04em}
+  .pc-metric-tile,.pc-card .system-metric{background:var(--editorial-raised);border:0;border-radius:11px}
+  .pc-card .ops-actions button,.pc-control-grid button{border-radius:10px;background:var(--editorial-raised)}
+  /* Settings: flat native list, profile as a feature, visible theme tiles. */
+  #settings .settings-top{background:var(--bg);border:0}
+  #settings .settings-top h2{font-size:33px;letter-spacing:-.06em}
+  #settings .settings-hero{background:var(--phone-soft);border:0;border-radius:14px}
+  #settings .settings-hero-icon{border-radius:50%}
+  #settings .settings-shortcuts button{background:var(--editorial-raised);border-radius:11px}
+  #settings .settings-group>h3{color:var(--accent);font-size:11px}
+  #settings .settings-group-body{background:transparent;border-radius:0}
+  #settings .settings-nav-row{padding:10px 0;min-height:68px;border-bottom:1px solid var(--line)}
+  #settings .settings-nav-row+.settings-nav-row{border-top:0!important}
+  #settings .settings-section-icon{background:var(--surface);border-radius:10px}
+  #settings[data-page="sub"] .optrow{border-radius:0;background:transparent;border-bottom:1px solid var(--line);margin:0;padding-inline:0}
+  #phoneThemes button,#phoneAccents button{border-radius:10px;background:var(--editorial-raised)}
+  #settingsThemePreview{border-radius:12px}
+  /* Calendar: typography-led agenda and clear date marks without a sea of rounded cards. */
+  #calendarDlg .cal-head{background:var(--cal-panel)}
+  .cal-top h2{font-size:29px;letter-spacing:-.05em}
+  #calendarMonthTitle{font-size:clamp(27px,7vw,37px);letter-spacing:-.06em}
+  .cal-day{border-radius:9px}
+  .cal-day[aria-pressed="true"]{border-radius:9px}
+  #calendarDlg .cal-day.today[aria-pressed="true"] strong{color:var(--accent-ink)}
+  .cal-stat{border-radius:0;background:none;border-bottom:1px solid var(--line)}
+  .cal-stat strong{font-size:28px;letter-spacing:-.06em}
+  .cal-hero{border-radius:13px}
+  .cal-daymap{border:0;border-radius:12px}
+  .cal-layout-switch,.cal-agenda-filter{border-radius:10px}
+  .cal-event{border-radius:10px;background:var(--cal-card)}
+  #calendarDlg[data-cal-layout="timeline"] .cal-event{border:0;border-inline-start:3px solid var(--event-color);border-radius:5px 11px 11px 5px}
+  .cal-agenda-title h3{font-size:29px;letter-spacing:-.055em}
+  /* Secondary sheets */
+  .studio-top h2,#mixDlg h2,#dashboardEditorTitle{font-size:28px;letter-spacing:-.055em}
+  .studio-track{border-radius:11px}
+  .studio-meter{border-radius:12px}
+  .track-action-grid button,.studio-presets button,#pickList .pickOpt{border-radius:10px}
+  .studio-action{border-radius:12px}
+  @media(max-width:380px){
+    #tabs{left:6px;right:6px;padding-inline:2px;border-radius:20px}
+    #tabs button{font-size:10px}
+    .app-brand{font-size:12px}.app-brand .i{width:17px;height:17px;padding:3px}
+    .phone-page-head h2.section,.dash-head h2{font-size:34px}
+    .dash-card[data-card="music"][data-wide="true"]{min-height:152px}
+    .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:61px;height:61px}
+    .dash-card[data-card="music"][data-wide="true"] .dash-state{font-size:19px}
+    #kinds .chip{min-height:71px}
+    .recent-card{flex-basis:117px}
+    .controls{gap:2px;grid-template-columns:repeat(2,minmax(44px,1fr)) minmax(59px,1.2fr) repeat(2,minmax(44px,1fr))}
+    .controls #toggle{width:62px;height:62px}
+  }
+  @media(max-height:740px){#art{width:min(100%,31dvh,300px)}.player-art-zone{padding-block:4px 8px}.controls #toggle{height:62px;width:62px}}
+  @media(prefers-reduced-motion:reduce){.player-atmosphere{transition:none}}
 </style>
 </head>
 <body data-view="playing">
@@ -1761,14 +1959,14 @@
 
 
   <section id="v-dashboard" class="view" aria-label="Dashboard" hidden>
-    <div class="dash-head"><div><span class="page-eyebrow">Your remote</span><h2>Home</h2></div><button id="dashEdit" type="button" class="secondary"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Customize</button></div><div class="dash-connection"><span class="dash-connection-dot" aria-hidden="true"></span><p id="dashSummary">Waiting for connection</p></div>
-    <div id="dashCards" class="dash-grid"></div>
+    <div class="dash-head"><div><span class="page-eyebrow">Your remote</span><h2>Home<span class="headline-dot">.</span></h2></div><button id="dashEdit" type="button" class="secondary"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Customize</button></div><div class="dash-connection"><span class="dash-connection-dot" aria-hidden="true"></span><p id="dashSummary">Waiting for connection</p></div>
+    <div class="dash-editorial-label"><span>YOUR SPACE</span><span>Live overview</span></div><div id="dashCards" class="dash-grid"></div>
     <div class="dash-actions-section"><h3 class="dash-section-title">Quick actions</h3><div id="dashActions" class="dash-actions"></div></div>
     <p id="dashUpdated" class="small" role="status"></p>
   </section>
   <section id="v-playing" class="view" aria-label="Now playing">
     <div class="np-kicker"><span>Now playing</span><span id="playingIndicator">Ready</span></div>
-    <div class="player-stage"><div id="art" role="img" aria-label="Album art"><button id="srcChip" type="button" aria-label="Open or switch site"><svg class="i"><use id="srcIcon" href="#i-srcytm"/></svg><span id="srcName">YouTube Music</span></button></div>
+    <div class="player-stage"><div class="player-art-zone"><div class="player-atmosphere" aria-hidden="true"></div><div id="art" role="img" aria-label="Album art"><button id="srcChip" type="button" aria-label="Open or switch site"><svg class="i"><use id="srcIcon" href="#i-srcytm"/></svg><span id="srcName">YouTube Music</span></button></div></div>
     <div class="player-deck"><div class="meta">
       <h1 id="title">Nothing playing</h1>
       <p id="artist"></p>
@@ -1819,7 +2017,7 @@
   </section>
 
   <section id="v-search" class="view" aria-label="Search" hidden>
-    <div class="phone-page-head discovery-head"><div><span class="page-eyebrow">Discover</span><h2 class="section">Search</h2><p class="screen-description">Find your next favorite.</p></div><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-search"/></svg></span></div>
+    <div class="phone-page-head discovery-head"><div><span class="page-eyebrow">Discover</span><h2 class="section">Discover<span class="headline-dot">.</span></h2><p class="screen-description">Music worth finding.</p></div><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-search"/></svg></span></div>
     <form id="searchForm" class="searchbar" role="search">
       <label class="field">
         <svg class="i"><use href="#i-search"/></svg>
@@ -1852,7 +2050,7 @@
   </section>
 
   <section id="v-library" class="view" aria-label="Library" hidden>
-    <div class="head phone-page-head"><div><span class="page-eyebrow">Your collection</span><h2 class="section">Library</h2><p class="screen-description">Your music, all together.</p></div><div class="pills library-head-actions"><button id="libMix" class="pill"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg> Quick Mix</button><button id="libRefresh" class="pill" aria-label="Refresh library"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg><span>Refresh</span></button></div></div>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Your collection</span><h2 class="section">Your library<span class="headline-dot">.</span></h2></div><div class="pills library-head-actions"><button id="libMix" class="pill"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg> Quick Mix</button><button id="libRefresh" class="pill" aria-label="Refresh library"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg><span>Refresh</span></button></div></div>
     <div id="libTabs" class="chips" role="group" aria-label="Library section">
       <button class="chip" data-section="home" aria-pressed="true">Home</button>
       <button class="chip" data-section="playlists" aria-pressed="false">Playlists</button>
@@ -1860,14 +2058,14 @@
       <button class="chip" data-section="history" aria-pressed="false">Recently played</button>
     </div>
     <div class="library-tools"><span id="libCount" class="hint"></span><button id="libLayout" class="pill" aria-pressed="false">Grid view</button></div>
-    <section id="libRecent" hidden><h3><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg> Recently played</h3><div id="libRecentItems" aria-label="Recently played tracks"></div></section>
+    <section id="libRecent" hidden><div class="library-shelf-label"><span>ON ROTATION</span><span>Swipe to explore</span></div><h3><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg> Recently played</h3><div id="libRecentItems" aria-label="Recently played tracks"></div></section>
     <div id="libMsg" class="hint"></div><div id="libLoading" class="loading-list" aria-hidden="true" hidden><i></i><i></i><i></i></div>
     <ul id="libList" class="tracks"></ul>
   </section>
 
   <section id="v-queue" class="view" aria-label="Up next" hidden>
-    <div class="head phone-page-head"><div><span class="page-eyebrow">Playback</span><h2 class="section">Up next</h2><p class="screen-description">Make the queue your own.</p></div><div class="pills"><button id="clearBtn" class="pill" hidden>Clear</button><button id="selectBtn" class="pill" hidden>Select</button><button id="editBtn" class="pill" hidden>Edit</button></div></div>
-    <div id="queueNow" class="queue-now" hidden><div id="queueNowArt"></div><div class="queue-now-copy"><span class="page-eyebrow">Now playing</span><strong id="queueNowTitle"></strong><span id="queueNowArtist"></span></div><button id="queueNowOpen" class="icon-btn" aria-label="Open now playing"><svg class="i"><use href="#i-bars"/></svg></button></div>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Playback</span><h2 class="section">Up next<span class="headline-dot">.</span></h2></div><div class="pills"><button id="clearBtn" class="pill" hidden>Clear</button><button id="selectBtn" class="pill" hidden>Select</button><button id="editBtn" class="pill" hidden>Edit</button></div></div>
+    <div id="queueNow" class="queue-now" hidden><div id="queueNowArt"></div><div class="queue-now-copy"><span class="page-eyebrow">CURRENT TRACK</span><strong id="queueNowTitle"></strong><span id="queueNowArtist"></span></div><button id="queueNowOpen" class="icon-btn" aria-label="Open now playing"><svg class="i"><use href="#i-bars"/></svg></button></div>
     <div id="queueSummary" hidden><span><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg><strong id="queueCount">0</strong> queued</span><span><svg class="i" aria-hidden="true"><use href="#i-radio"/></svg><strong id="autoCount">0</strong> autoplay</span><span id="queueEta" hidden></span></div>
     <div id="queueEmpty" class="empty"><span class="empty-emblem" aria-hidden="true"><svg class="i"><use href="#i-queue"/></svg></span><strong>Nothing queued</strong><p>Upcoming songs will appear here. Add music from Search or Library.</p></div>
     <div class="queue-list-heading"><h3>Next in queue</h3><span>Tap to play</span></div><ul id="ytqueue" class="tracks"></ul>
@@ -1889,7 +2087,7 @@
   </div>
 
   <section id="v-pc" class="view" aria-label="PC controls" hidden>
-    <div class="head phone-page-head"><div><span class="page-eyebrow">Your computer</span><h2 class="section">PC control</h2><p class="screen-description">Your computer, within reach.</p></div><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-monitor"/></svg></span></div>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Your computer</span><h2 class="section">Control room<span class="headline-dot">.</span></h2></div><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-monitor"/></svg></span></div>
     <div class="pc-hero"><div class="pc-hero-top"><span class="pc-hero-icon"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></span><div><span class="pc-state" id="pcOnline">Not connected</span><h2>Windows PC</h2></div><button id="pcRefresh" class="pill" type="button">Refresh</button></div><div class="pc-connection-grid"><div class="pc-connection-pill" id="pcWindowsState"><i></i><span>Windows unavailable</span></div><div class="pc-connection-pill" id="pcChromeState"><i></i><span>Chrome unavailable</span></div></div><p id="pcStatusText" class="hint" role="status">Connect to your PC.</p></div>
     <div class="pc-switch" role="tablist" aria-label="PC control sections"><button role="tab" aria-selected="true" data-pc-section="overview"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Home</button><button role="tab" aria-selected="false" data-pc-section="browser"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>Browser</button><button role="tab" aria-selected="false" data-pc-section="updates"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Updates</button><button role="tab" aria-selected="false" data-pc-section="settings"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M19 5l-3 3m-8 8-3 3"/></svg>Settings</button><button role="tab" aria-selected="false" data-pc-section="health"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Health</button></div>
     <div id="pcResults"></div>
@@ -2547,6 +2745,7 @@ function render(s) {
   $('toggle').setAttribute('aria-label', s.playing ? 'Pause' : 'Play');
   const bg = s.art ? cssUrl(s.art) : '';
   $('art').style.backgroundImage = bg;
+  $('v-playing').querySelector('.player-atmosphere').style.backgroundImage = bg;
   $('miniArt').style.backgroundImage = bg;
   $('queueNowArt').style.backgroundImage = bg;
   applyColour(s.art || '');
@@ -5160,7 +5359,7 @@ function dashboardDraw(){
   function card(id,value,detail,good,allowed=true){const node=dashboardCardNodes.get(id);node.b.hidden=!allowed||!dashboardPrefs.cards.find(r=>r.id===id).show;node.value.textContent=value;node.detail.textContent=detail;node.b.dataset.good=String(good);}
   card('music',freshMusic?(last.title||'No track'):play?'Connected':'Offline',freshMusic?((last.artist||'')+(last.playing?' · Playing':' · Paused')):'Open Now playing',play);
   const musicVisual=dashboardCardNodes.get('music').visual, musicArt=freshMusic&&last.art?cssUrl(last.art):'';
-  musicVisual.style.backgroundImage=musicArt;musicVisual.dataset.art=musicArt?'true':'false';dashboardCardNodes.get('music').b.dataset.playing=String(!!(freshMusic&&last.playing));
+  musicVisual.style.backgroundImage=musicArt;musicVisual.dataset.art=musicArt?'true':'false';dashboardCardNodes.get('music').b.style.setProperty('--dash-cover',musicArt||'none');dashboardCardNodes.get('music').b.dataset.art=musicArt?'true':'false';dashboardCardNodes.get('music').b.dataset.playing=String(!!(freshMusic&&last.playing));
   card('pc',s?'Connected':native?.online?'Waiting for fresh status':relay?'Unknown / offline':'Unavailable',s?'Companion '+(s.version||'connected'):'Open PC controls',!!s,owner);
   card('chrome',s?s.chromeOpen===true?'Open':s.chromeOpen===false?'Closed':'Unknown':relay&&helperOn?'Helper connected':'Unknown',s?.chromeRunning===true&&s.chromeOpen===false?'Background processes running':s?'Windows snapshot':'Window state not confirmed',s?.chromeOpen===true,owner);
   const event=cal?chooseUpcoming(calItems(),Date.now(),calToday(),relay&&calendarConnected&&calendarData?.status==='ok'&&Date.now()-calendarData.at<180000):null;
