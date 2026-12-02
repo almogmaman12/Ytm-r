@@ -10,4 +10,22 @@ const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome'
   const a='a'.repeat(64),b='b'.repeat(64);await store.save(a,layout);assert.deepEqual((await store.load(a)).layout,clean);assert.deepEqual(await store.load(b),{layout:null});assert.equal(creates,1);
   await assert.rejects(()=>store.save('invalid',layout));await assert.rejects(()=>createPhoneLayoutStore(null).load(a));
   console.log('PASS: phone cloud layout validation, credential stripping, room isolation and round trip');
+
+  // Exercise the actual phone implementation without loading the network or DOM.
+  const vm=require('node:vm'),html=require('node:fs').readFileSync(require('node:path').join(__dirname,'public/index.html'),'utf8');
+  function part(start,end){const a=html.indexOf(start),b=html.indexOf(end,a);assert(a>=0&&b>a,'Missing phone source: '+start);return html.slice(a,b);}
+  const storage={theme:'midnight',polling:'adaptive',token:'SECRET_DO_NOT_EXPORT',code:'SECRET_DO_NOT_EXPORT'};
+  const ctx=vm.createContext({URL,location:{origin:'https://old.example'},phoneRead:(k,d)=>storage[k]??d,dashboardNative:null});
+  vm.runInContext(part('const DASH_CARDS=','let dashboardPrefs;')+'\nlet dashboardPrefs=dashboardDefaults();\n'+part('const phonePrefAllowed=','function applyPortablePhonePrefs')+part('function trustedRelayOrigin','function migrationDraw')+part('let pcPollFailures=0;','function pollPolicyRefresh'),ctx);
+  const run=code=>vm.runInContext(code,ctx);
+  const exported=run('JSON.stringify(portablePhonePrefs())');assert(!exported.includes('SECRET_DO_NOT_EXPORT'));assert.equal(JSON.parse(exported).preferences.theme,'midnight');
+  const sanitized=run('JSON.stringify(normalizePortablePhonePrefs({...portablePhonePrefs(),token:"SECRET",layout:{...dashboardPrefs,code:"SECRET"}}))');assert(!sanitized.includes('SECRET'));
+  assert.throws(()=>run('normalizePortablePhonePrefs({...portablePhonePrefs(),preferences:{...portablePhonePrefs().preferences,theme:"invalid"}})'));
+  assert.equal(run('trustedRelayOrigin("https://new.example/")'),'https://new.example');
+  for(const invalid of ['http://new.example','https://user:pw@new.example','https://old.example','https://new.example/?token=secret','https://new.example/path','javascript:alert(1)'])assert.equal(run('trustedRelayOrigin('+JSON.stringify(invalid)+')'),'');
+  assert.equal(run('pcPollDelay(false,false)'),5000);assert.equal(run('pcPollDelay(false,false)'),10000);assert.equal(run('pcPollDelay(false,false)'),20000);assert.equal(run('pcPollDelay(false,false)'),30000);assert.equal(run('pcPollDelay(true,false)'),60000);assert.equal(run('pcPollDelay(false,true)'),5000);
+  storage.polling='economy';assert.equal(run('pollInterval("update")'),900000);assert.equal(run('pollInterval("dashboard")'),60000);
+  storage.polling='standard';assert.equal(run('pcPollDelay(false,false)'),5000);
+  console.log('PASS: portable preference allowlist, relay URL validation and adaptive polling');
+
 })().catch(e=>{console.error(e);process.exitCode=1;});
