@@ -28,4 +28,25 @@ const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome'
   storage.polling='standard';assert.equal(run('pcPollDelay(false,false)'),5000);
   console.log('PASS: portable preference allowlist, relay URL validation and adaptive polling');
 
+  const cryptoContext=vm.createContext({URL,TextEncoder,TextDecoder,crypto:require('node:crypto').webcrypto,btoa,atob,Uint8Array,phoneRead:(k,d)=>d});
+  vm.runInContext(part('const DASH_CARDS=','let dashboardPrefs;')+'\nlet dashboardPrefs=dashboardDefaults();\n'+part('const phonePrefAllowed=','function applyPortablePhonePrefs')+'\nconst TOKEN_RE=/^[A-Za-z0-9_-]{20,}$/;\n'+part('const MIGRATION_ROUNDS=','let secureMigrationMode=')+part('function healDecision','function healTick'),cryptoContext);
+  const secretRun=code=>vm.runInContext(code,cryptoContext);
+  const envelope=await secretRun('sealMigration({version:1,destination:"https://new.example",token:"test_token_1234567890123456",accessCode:"phone-code-secret",secrets:{PC_CODE:"pc-code-secret",DATABASE_URL:"postgresql://example-secret"},prefs:portablePhonePrefs()},"a sufficiently strong password")');
+  assert(!JSON.stringify(envelope).includes('secret'));
+  cryptoContext.envelope=envelope;
+  const restored=await secretRun('openMigration(envelope,"a sufficiently strong password","https://new.example")');
+  assert.equal(restored.accessCode,'phone-code-secret');assert.equal(restored.secrets.PC_CODE,'pc-code-secret');
+  assert.equal(restored.token,'test_token_1234567890123456');
+  await assert.rejects(()=>secretRun('openMigration(envelope,"a sufficiently strong password","https://wrong.example")'));
+  await assert.rejects(()=>secretRun('openMigration(envelope,"a different strong password","https://new.example")'));
+  await assert.rejects(()=>secretRun('openMigration({...envelope,ciphertext:(envelope.ciphertext[0]==="A"?"B":"A")+envelope.ciphertext.slice(1)},"a sufficiently strong password","https://new.example")'));
+  assert.equal(secretRun('healDecision({online:false,authed:false})'),'internet');
+  assert.equal(secretRun('healDecision({online:true,authed:false})'),'relay');
+  assert.equal(secretRun('healDecision({online:true,authed:true,music:true})'),'');
+  assert.equal(secretRun('healDecision({online:true,authed:true,music:false,helper:true,wake:true,why:"tab",autoWake:true})'),'music');
+  assert.equal(secretRun('healDecision({online:true,authed:true,music:false,helper:true,wake:true,why:"tab",autoWake:false})'),'pc');
+  assert.equal(secretRun('healDecision({online:true,authed:true,music:false,helper:false,wake:true,why:"chrome",autoWake:true})'),'pc');
+  console.log('PASS: encrypted migration round trip, wrong relay/password, tamper rejection and recovery eligibility');
+
+
 })().catch(e=>{console.error(e);process.exitCode=1;});
