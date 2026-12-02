@@ -1332,6 +1332,99 @@
     .player-deck { margin-top:11px;padding-top:11px; }
     .controls #toggle { height:60px; }
   }
+
+  /* Studio finish: a continuous artwork-led player and more purposeful dashboard. */
+  :root { --finish-card:color-mix(in srgb,var(--phone-panel) 96%,var(--ink)); --finish-shadow:0 8px 24px rgba(0,0,0,.16); }
+  .app-top { border-bottom-color:transparent; }
+  .app-brand { font-size:14px; letter-spacing:-.04em; }
+  .app-brand .i { width:18px;height:18px; }
+  .app-actions .icon-btn { border-radius:50%; }
+  .player-stage { position:relative;isolation:isolate;border:1px solid var(--design-line);border-radius:29px;padding:14px 12px 9px;background:radial-gradient(ellipse at 50% 0%,color-mix(in srgb,var(--accent) 18%,var(--phone-panel)),transparent 72%),var(--phone-panel);box-shadow:var(--finish-shadow); }
+  #art { width:min(100%,35dvh,350px);margin:0 auto;border-radius:19px;border:0;box-shadow:0 12px 30px #0005; }
+  #app:not([data-has="1"]) #art::after { content:none; }
+  #art:not([style*="url("]) { background:linear-gradient(145deg,var(--phone-soft),var(--surface)); }
+  #srcChip { min-height:44px;bottom:4px;left:5px;background:#0009; }
+  .player-deck { margin-top:14px;padding:0 2px;border:0;border-radius:0;background:none; }
+  .player-deck .meta { margin:0 5px; }
+  #title { font-size:clamp(23px,6.6vw,33px);font-weight:800;line-height:1.08; }
+  #artist { margin-top:5px; }
+  #seek { margin-top:2px; }
+  #seek .track { height:4px;top:20px; }
+  #fill::after { top:-4.5px; }
+  .controls { grid-template-columns:minmax(44px,1fr) minmax(44px,1.05fr) minmax(62px,1.5fr) minmax(44px,1.05fr) minmax(44px,1fr);gap:3px;margin:7px 0 3px; }
+  .controls .ctl:not(.sm) svg.i { width:32px;height:32px; }
+  .controls .ctl.sm svg.i { width:23px;height:23px; }
+  .controls #toggle { width:min(100%,74px);height:64px;border-radius:50%; }
+  .player-essentials { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:4px 0 2px; }
+  .player-essentials button { min-height:44px;flex-direction:row;justify-content:center;align-items:center;gap:5px;padding:5px 2px;border-radius:12px;background:transparent;font-size:12px;color:var(--muted); }
+  .player-essentials button .i { width:20px;height:20px;flex:none; }
+  .player-essentials button[aria-pressed="true"] { background:var(--phone-soft);color:var(--accent); }
+  .player-deck .vol { margin-top:3px;padding:3px 4px 0; }
+  .player-section-heading { margin:21px 2px 10px;align-items:baseline; }
+  .player-section-heading span { color:var(--muted);font-size:11px; }
+  #quickRow { gap:8px; }
+  #quickRow button { min-height:64px;flex-direction:column;gap:5px;font-size:12px;background:var(--finish-card); }
+  #quickRow button .i { width:23px;height:23px; }
+  .phone-more { margin-top:8px; }
+  .phone-mix-link,.phone-calendar-preview { background:var(--finish-card); }
+  #mini { padding-bottom:7px; }
+  #mini .card { background:var(--phone-panel);border-color:color-mix(in srgb,var(--accent) 28%,var(--line)); }
+  #miniToggle { border-radius:50%;width:42px;height:42px; }
+  #miniNext { color:var(--muted); }
+  #tabs { box-shadow:0 -4px 24px #0002; }
+  #tabs button[aria-selected="true"] { font-weight:800; }
+  #tabs button[aria-selected="true"] .i { background:var(--accent);color:var(--accent-ink); }
+  .dash-head { margin:7px 0 12px; }
+  .dash-head h2 { font-size:38px;letter-spacing:-.06em; }
+  #dashEdit { display:flex;align-items:center;justify-content:center;gap:7px;font-size:12px;border-radius:99px;padding-inline:12px; }
+  #dashEdit .i { width:16px;height:16px; }
+  .dash-connection { display:flex;align-items:center;gap:9px;min-height:42px;padding:9px 12px;margin-bottom:14px;border-radius:13px;background:var(--surface); }
+  .dash-connection-dot { width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none; }
+  .dash-connection[data-ready="true"] .dash-connection-dot { background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 15%,transparent); }
+  #dashSummary { margin:0;line-height:1.4;font-size:12px;color:var(--muted); }
+  .dash-grid { gap:9px; }
+  .dash-card { min-height:132px;gap:9px;background:var(--finish-card);border-color:var(--design-line);box-shadow:var(--finish-shadow); }
+  .dash-card[data-wide="true"] { min-height:88px; }
+  .dash-card[data-card="music"] { background:radial-gradient(ellipse at 0% 0%,var(--phone-soft),transparent 75%),var(--phone-panel); }
+  .dash-card[data-card="music"][data-wide="true"] { min-height:113px;padding:12px; }
+  .dash-card[data-card="music"][data-wide="true"] .dash-visual { width:84px;height:84px;border-radius:15px; }
+  .dash-card[data-card="music"][data-wide="true"] .dash-state { font-size:clamp(17px,5vw,22px); }
+  .dash-card[data-card="music"][data-playing="true"] .dash-label { color:var(--accent); }
+  .dash-card .dash-label { font-size:12px; }
+  .dash-card .dash-arrow { font-size:21px;opacity:.65; }
+  .dash-card .dash-state { letter-spacing:-.025em; }
+  .dash-actions-section { border-top:1px solid var(--line);margin-top:22px;padding-top:15px; }
+  .dash-actions-section:has(.dash-action:not([hidden])) { display:block; }
+  .dash-actions-section:not(:has(.dash-action:not([hidden]))) { display:none; }
+  .dash-section-title { margin:0 0 12px; }
+  .dash-actions .dash-action { min-height:52px;background:var(--surface);border:0;border-radius:15px; }
+  .dash-actions .dash-action:not(:disabled):active { background:var(--surface-2); }
+  .dash-actions .dash-action:first-child .i { color:var(--accent); }
+  #dashUpdated { text-align:center;font-size:11px;line-height:1.5; }
+  #v-dashboard[data-density="compact"] .dash-card[data-card="music"][data-wide="true"] { min-height:88px; }
+  #v-dashboard[data-density="compact"] .dash-card[data-card="music"][data-wide="true"] .dash-visual { width:56px;height:56px; }
+  .field:focus-within { border-color:var(--accent); }
+  .view .empty { border-style:solid;background:var(--surface); }
+  #v-pc .pc-hero { background:radial-gradient(ellipse at 0% 0%,var(--phone-soft),transparent 80%),var(--phone-panel); }
+  #v-pc .pc-switch button[aria-selected="true"] { background:var(--accent);color:var(--accent-ink); }
+  .pc-control-grid button,.pc-card .ops-actions button { border:1px solid var(--design-line);background:var(--surface); }
+  .pc-media-buttons button:nth-child(2) { background:var(--accent);color:var(--accent-ink); }
+  #settings .settings-group-body { border-color:var(--design-line);background:var(--finish-card); }
+  @media(max-width:380px) {
+    .app-brand { font-size:12px; }
+    .player-stage { padding:10px 8px 6px;border-radius:23px; }
+    .player-deck { padding:0; }
+    .controls { gap:2px;grid-template-columns:repeat(2,minmax(44px,1fr)) minmax(60px,1.3fr) repeat(2,minmax(44px,1fr)); }
+    .dash-card[data-card="music"][data-wide="true"] .dash-visual { width:65px;height:65px; }
+    .dash-card[data-card="music"][data-wide="true"] { min-height:96px; }
+    .dash-head h2 { font-size:34px; }
+  }
+  @media(max-height:740px) {
+    #art { width:min(100%,27dvh,280px); }
+    .player-stage { padding-top:10px; }
+    .player-deck { margin-top:11px; }
+    .controls #toggle { height:60px; }
+  }
 </style>
 </head>
 <body data-view="playing">
@@ -1405,14 +1498,14 @@
 
 
   <section id="v-dashboard" class="view" aria-label="Dashboard" hidden>
-    <div class="dash-head"><div><span class="page-eyebrow">Your remote</span><h2>Home</h2><p id="dashSummary">Waiting for connection</p></div><button id="dashEdit" type="button" class="secondary">Edit</button></div>
+    <div class="dash-head"><div><span class="page-eyebrow">Your remote</span><h2>Home</h2></div><button id="dashEdit" type="button" class="secondary"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Customize</button></div><div class="dash-connection"><span class="dash-connection-dot" aria-hidden="true"></span><p id="dashSummary">Waiting for connection</p></div>
     <div id="dashCards" class="dash-grid"></div>
-    <h3 class="dash-section-title">Quick actions</h3><div id="dashActions" class="dash-actions"></div>
+    <div class="dash-actions-section"><h3 class="dash-section-title">Quick actions</h3><div id="dashActions" class="dash-actions"></div></div>
     <p id="dashUpdated" class="small" role="status"></p>
   </section>
   <section id="v-playing" class="view" aria-label="Now playing">
     <div class="np-kicker"><span>Now playing</span><span id="playingIndicator">Ready</span></div>
-    <div id="art" role="img" aria-label="Album art"><button id="srcChip" type="button" aria-label="Open or switch site"><svg class="i"><use id="srcIcon" href="#i-srcytm"/></svg><span id="srcName">YouTube Music</span></button></div>
+    <div class="player-stage"><div id="art" role="img" aria-label="Album art"><button id="srcChip" type="button" aria-label="Open or switch site"><svg class="i"><use id="srcIcon" href="#i-srcytm"/></svg><span id="srcName">YouTube Music</span></button></div>
     <div class="player-deck"><div class="meta">
       <h1 id="title">Nothing playing</h1>
       <p id="artist"></p>
@@ -1423,24 +1516,26 @@
     </div>
     <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
     <div class="controls">
-      <button id="prev" class="ctl" aria-label="Previous"><svg class="i"><use href="#i-prev"/></svg></button>
       <button id="back10" class="ctl sm" aria-label="Back 10 seconds"><svg class="i"><use href="#i-back10"/></svg></button>
+      <button id="prev" class="ctl" aria-label="Previous"><svg class="i"><use href="#i-prev"/></svg></button>
       <button id="toggle" aria-label="Play"><svg class="i"><use id="toggleIcon" href="#i-play"/></svg></button>
-      <button id="fwd10" class="ctl sm" aria-label="Forward 10 seconds"><svg class="i"><use href="#i-fwd10"/></svg></button>
       <button id="next" class="ctl" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button>
+      <button id="fwd10" class="ctl sm" aria-label="Forward 10 seconds"><svg class="i"><use href="#i-fwd10"/></svg></button>
+    </div>
+    <div class="pbtns player-essentials" aria-label="Playback preferences">
+      <button id="likeBtn" type="button" aria-pressed="false"><svg class="i fillable"><use href="#i-heart"/></svg><span id="likeLbl">Like</span></button>
+      <button id="shuffleBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg>Shuffle</button>
+      <button id="repeatBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-repeat"/></svg><span id="repeatLbl">Repeat</span></button>
     </div>
     <div class="vol">
       <svg class="i"><use href="#i-vol-lo"/></svg>
       <input type="range" id="vol" min="0" max="100" value="50" aria-label="Volume">
       <svg class="i"><use href="#i-vol-hi"/></svg><output id="volumeValue" for="vol">50%</output>
-    </div></div>
+    </div></div></div>
     <p id="lastSeen" class="hint" aria-live="polite"></p>
     <button id="wakeBtn" type="button">Wake YouTube Music on the PC</button>
     <button id="tapPcBtn" type="button" aria-label="Tap PC to unlock sound"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11V5a2 2 0 0 1 4 0v7l2-1a2 2 0 0 1 3 2v3a5 5 0 0 1-5 5h-2a5 5 0 0 1-4-2l-3-4a2 2 0 0 1 3-2l2 2"/></svg>Tap PC / unlock sound</button>
-    <div class="player-section-heading"><h2>Playback tools</h2></div><div class="pbtns" id="quickRow">
-      <button id="likeBtn" type="button" aria-pressed="false"><svg class="i fillable"><use href="#i-heart"/></svg><span id="likeLbl">Like</span></button>
-      <button id="shuffleBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg>Shuffle</button>
-      <button id="repeatBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-repeat"/></svg><span id="repeatLbl">Repeat</span></button>
+    <div class="player-section-heading"><h2>Listening tools</h2><span>Make it yours</span></div><div class="pbtns" id="quickRow">
       <button id="boostBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-boost"/></svg><span id="boostLbl">Boost</span></button>
       <button id="speedBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-speed"/></svg><span id="speedLbl">1x</span></button>
       <button id="sleepBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-moon"/></svg><span id="sleepLbl">Sleep</span></button>
@@ -4797,18 +4892,18 @@ function dashboardDraw(){
   const relay=dashboardReady(),owner=dashboardOwner(),play=relay&&$('app').dataset.pc==='on',cal=dashboardCalendar(),native=owner&&relay&&dashboardSocket===ws?dashboardNative:null;
   const s=native?.online&&native.state&&Number.isFinite(native.state.at)&&Date.now()-native.state.at<90000?native.state:null;
   const freshMusic=play&&last&&Date.now()-lastAt<90000;
-  $('dashSummary').textContent=relay?'Relay connected · '+(play?'Music connected':'Music offline'):'Relay not connected';
+  $('dashSummary').textContent=relay?'Relay connected · '+(play?'Music connected':'Music offline'):'Relay not connected';$('dashSummary').parentElement.dataset.ready=String(relay&&play);
   $('dashUpdated').textContent=dashboardNotice|| (s?'Windows snapshot: '+new Date(s.at).toLocaleTimeString():'Live status when connected. Windows data may be unavailable.');
   function card(id,value,detail,good,allowed=true){const node=dashboardCardNodes.get(id);node.b.hidden=!allowed||!dashboardPrefs.cards.find(r=>r.id===id).show;node.value.textContent=value;node.detail.textContent=detail;node.b.dataset.good=String(good);}
   card('music',freshMusic?(last.title||'No track'):play?'Connected':'Offline',freshMusic?((last.artist||'')+(last.playing?' · Playing':' · Paused')):'Open Now playing',play);
   const musicVisual=dashboardCardNodes.get('music').visual, musicArt=freshMusic&&last.art?cssUrl(last.art):'';
-  musicVisual.style.backgroundImage=musicArt;musicVisual.dataset.art=musicArt?'true':'false';
+  musicVisual.style.backgroundImage=musicArt;musicVisual.dataset.art=musicArt?'true':'false';dashboardCardNodes.get('music').b.dataset.playing=String(!!(freshMusic&&last.playing));
   card('pc',s?'Connected':native?.online?'Waiting for fresh status':relay?'Unknown / offline':'Unavailable',s?'Companion '+(s.version||'connected'):'Open PC controls',!!s,owner);
   card('chrome',s?s.chromeOpen===true?'Open':s.chromeOpen===false?'Closed':'Unknown':relay&&helperOn?'Helper connected':'Unknown',s?.chromeRunning===true&&s.chromeOpen===false?'Background processes running':s?'Windows snapshot':'Window state not confirmed',s?.chromeOpen===true,owner);
   const event=cal?chooseUpcoming(calItems(),Date.now(),calToday(),relay&&calendarConnected&&calendarData?.status==='ok'&&Date.now()-calendarData.at<180000):null;
   card('calendar',event?(phoneRead('calPrivate','0')==='1'?'Calendar event':event.event.title||'Calendar event'):cal?'No upcoming event':'Unavailable',event?(event.event.allDay?'All day':new Date(event.event.start).toLocaleString())+' · '+(calendarConnected&&relay?'Calendar snapshot':'Saved'):'Open calendar',cal&&calendarConnected&&relay,cal);
   card('health',relay?'Relay connected':'Relay offline',relay?(play?'Playback connected':'Playback offline')+' · '+(helperOn?'Helper connected':'Helper offline'):'Reconnect for live status',relay);
-  for(const [id,b] of dashboardActionNodes){b.hidden=(['pc','health','sync'].includes(id)&&!owner)||(['calendar','sync'].includes(id)&&!cal);b.disabled=phonePaused||(['toggle','next','previous'].includes(id)&&!play)||(id==='sync'&&!relay);}
+  for(const [id,b] of dashboardActionNodes){if(id==='toggle'){const playing=!!(freshMusic&&last.playing);b.querySelector('use').setAttribute('href',playing?'#i-pause':'#i-play');b.querySelector('span').textContent=playing?'Pause':'Play';}b.hidden=(['pc','health','sync'].includes(id)&&!owner)||(['calendar','sync'].includes(id)&&!cal);b.disabled=phonePaused||(['toggle','next','previous'].includes(id)&&!play)||(id==='sync'&&!relay);}
 }
 function dashboardSave(){dashboardPrefs=dashboardNormalize(dashboardPrefs);phoneWrite('dashboardLayout',JSON.stringify(dashboardPrefs));dashboardApply();dashboardEditDraw();}
 function dashboardEditDraw(){
