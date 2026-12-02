@@ -22,4 +22,12 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: Check mobile layouts in Chromium
+        env:
+          PHONE_SCREENSHOTS: phone-screenshots
         run: node phone-visual.test.js
+      - name: Upload phone design previews
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-design-previews
+          path: server/phone-screenshots/
+          retention-days: 7
