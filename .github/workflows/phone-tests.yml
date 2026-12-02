@@ -21,3 +21,5 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci
       - run: npm test
+      - name: Check mobile layouts in Chromium
+        run: node phone-visual.test.js
