@@ -2233,6 +2233,17 @@
     .mix-hero-copy small{font-size:10px}
   }
   @media(max-height:740px){#art{width:min(100%,28dvh,270px)}.controls #toggle{width:62px;height:62px}.player-art-zone{padding-bottom:5px}.controls{margin-block:4px}.controls .ctl{height:56px}}
+
+  /* Shortcuts are reachable immediately, independently of dashboard card ordering. */
+  .dash-actions-section{margin:0 0 20px;padding:0}
+  .dash-shortcut-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+  .dash-shortcut-head .dash-section-title{font-size:17px;margin:0 0 8px}
+  .dash-shortcut-head>span{display:none;font-size:11px;color:var(--muted)}
+  .dash-actions-section:has(.dash-action:not([hidden]) ~ .dash-action:not([hidden]) ~ .dash-action:not([hidden]) ~ .dash-action:not([hidden])) .dash-shortcut-head>span{display:block}
+  #dashActions{display:flex;gap:7px;overflow-x:auto;scroll-snap-type:x proximity;scrollbar-width:none;padding:0 0 3px}
+  #dashActions .dash-action{flex:0 0 calc((100% - 21px) / 4);min-width:72px;min-height:65px;scroll-snap-align:start}
+  #dashActions .dash-action span{overflow-wrap:anywhere;font-size:10px;line-height:1.15}
+  @media(max-width:380px){#dashActions .dash-action{flex-basis:calc((100% - 14px) / 3)}}
 </style>
 </head>
 <body data-view="playing">
@@ -2307,8 +2318,8 @@
 
   <section id="v-dashboard" class="view" aria-label="Dashboard" hidden>
     <div class="dash-head"><div><span class="page-eyebrow">Your remote</span><h2>Home<span class="headline-dot">.</span></h2></div><button id="dashEdit" type="button" class="secondary"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Customize</button></div><div class="dash-connection"><span class="dash-connection-dot" aria-hidden="true"></span><p id="dashSummary">Waiting for connection</p></div>
+    <div class="dash-actions-section"><div class="dash-shortcut-head"><h3 class="dash-section-title">Remote shortcuts</h3><span>Swipe for more</span></div><div id="dashActions" class="dash-actions"></div></div>
     <div class="dash-editorial-label"><span>AT A GLANCE</span><span>Live overview</span></div><div id="dashCards" class="dash-grid"></div>
-    <div class="dash-actions-section"><h3 class="dash-section-title">Remote shortcuts</h3><div id="dashActions" class="dash-actions"></div></div>
     <p id="dashUpdated" class="small" role="status"></p>
   </section>
   <section id="v-playing" class="view" aria-label="Now playing">
@@ -2329,10 +2340,10 @@
       <button id="next" class="ctl" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button>
     </div>
     <div class="pbtns player-essentials" aria-label="Playback preferences">      <button id="back10" class="ctl sm" aria-label="Back 10 seconds"><svg class="i"><use href="#i-back10"/></svg></button>
-      <button id="fwd10" class="ctl sm" aria-label="Forward 10 seconds"><svg class="i"><use href="#i-fwd10"/></svg></button>
 
       <button id="shuffleBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg>Shuffle</button>
       <button id="repeatBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-repeat"/></svg><span id="repeatLbl">Repeat</span></button>
+      <button id="fwd10" class="ctl sm" aria-label="Forward 10 seconds"><svg class="i"><use href="#i-fwd10"/></svg></button>
     </div>
     <div class="volume-caption"><span>VOLUME</span><span>Remote audio</span></div><div class="vol">
       <svg class="i"><use href="#i-vol-lo"/></svg>
