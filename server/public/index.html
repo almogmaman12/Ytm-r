@@ -1425,6 +1425,269 @@
     .player-deck { margin-top:11px; }
     .controls #toggle { height:60px; }
   }
+
+  /* Whole-app design system */
+  :root{--ui-panel:color-mix(in srgb,var(--phone-panel) 96%,var(--ink));--ui-raised:color-mix(in srgb,var(--phone-panel) 91%,var(--ink));--ui-accent-panel:color-mix(in srgb,var(--phone-panel) 86%,var(--accent));--ui-border:color-mix(in srgb,var(--ink) 10%,transparent)}
+  .screen-description{color:var(--muted);font-size:13px;margin:5px 0 0;line-height:1.4}
+  .screen-emblem,.empty-emblem{display:grid;place-items:center;flex:none;width:49px;height:49px;border-radius:17px;background:var(--phone-soft);color:var(--accent)}
+  .screen-emblem .i{width:25px;height:25px}
+  .phone-page-head{margin:8px 0 19px;align-items:flex-start}
+  .phone-page-head h2.section{font-size:clamp(31px,9vw,40px);line-height:1.06}
+  .phone-page-head .page-eyebrow{display:block;margin-bottom:5px}
+  .phone-page-head .screen-emblem{margin-top:8px}
+  .phone-page-head .pill{border:0;background:var(--ui-raised);min-height:44px;border-radius:13px}
+  .view h3.sub,.view ul.tracks li.shelf,.browse-section h3{font-size:17px;letter-spacing:-.025em;text-transform:none;color:var(--ink);font-weight:750}
+  .view .empty{text-align:center;padding:28px 17px;background:radial-gradient(ellipse at top,var(--phone-soft),transparent 75%),var(--ui-panel);border:1px solid var(--ui-border);border-radius:22px}
+  .empty-emblem{width:66px;height:66px;margin:0 auto 14px;border-radius:23px}
+  .empty-emblem .i{width:31px;height:31px}
+  .view .empty p{margin:7px auto 0;max-width:290px;font-size:13px;line-height:1.55;color:var(--muted)}
+  /* Search & collection browsing */
+  #v-search .searchbar .field{height:56px;border-radius:17px;background:var(--ui-raised);border:1px solid var(--ui-border);padding-inline:13px}
+  #v-search .searchbar .field:focus-within{border-color:var(--accent)}
+  #v-search .field .i{color:var(--accent)}
+  #musicSearchClear{min-width:44px;min-height:44px;display:grid;place-items:center}
+  #kinds{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:8px 0 15px;padding:0}
+  #kinds .chip{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-width:0;min-height:64px;padding:7px 2px;background:var(--ui-panel);border-radius:15px;font-size:12px}
+  #kinds .chip .i{width:21px;height:21px;color:var(--muted)}
+  #kinds .chip[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
+  #kinds .chip[aria-pressed="true"] .i{color:inherit}
+  #suggest{padding:4px 9px;background:var(--ui-panel);border:1px solid var(--ui-border);border-radius:17px}
+  #suggest li button{min-height:44px;margin:0;padding:10px 3px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;overflow-wrap:anywhere}
+  #suggest li:last-child button{border-bottom:0}
+  .search-guide{display:flex;flex-direction:column;text-align:start;margin-top:19px;padding:0 10px;border-radius:15px;background:var(--surface)}
+  .search-guide span{display:flex;align-items:center;gap:10px;padding:12px 3px;font-size:13px;color:var(--ink)}
+  .search-guide span+span{border-top:1px solid var(--line)}
+  .search-guide .i{width:19px;height:19px;color:var(--accent)}
+  .browse-hero{display:grid;grid-template-columns:minmax(92px,38%) minmax(0,1fr);align-items:center;gap:15px;padding:18px 14px;background:linear-gradient(145deg,var(--ui-accent-panel),var(--phone-panel));border-radius:25px}
+  #browseArt{width:100%;max-width:176px;margin:0;border-radius:17px;box-shadow:0 8px 23px #0004}
+  .browse-hero-copy{min-width:0;text-align:start}
+  #browseTitle{font-size:clamp(20px,6vw,31px);line-height:1.1;letter-spacing:-.045em}
+  #browseSubtitle{font-size:12px}
+  .browse-actions{grid-column:1/-1;margin:0;gap:8px}
+  .browse-actions button{border:0;background:var(--ui-raised);min-width:44px;min-height:48px;border-radius:14px}
+  .browse-actions .browse-primary{background:var(--accent);color:var(--accent-ink)}
+  #browseFilters button{border-radius:99px;min-height:44px}
+  .browse-section{margin-top:24px}
+  /* Library & track lists */
+  #v-library .phone-page-head{align-items:center}
+  .library-head-actions{gap:6px}
+  .library-head-actions .pill{display:flex;align-items:center;justify-content:center;gap:5px}
+  .library-head-actions .i{width:17px;height:17px;flex:none}
+  #libMix{background:var(--accent);color:var(--accent-ink)}
+  #libRefresh{width:44px;padding:0}
+  #libRefresh span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #libTabs{gap:7px;margin:0 0 14px;padding:5px;border-radius:17px;background:var(--ui-panel)}
+  #libTabs .chip{border:0;border-radius:12px;background:transparent;min-height:44px;padding-inline:11px}
+  #libTabs .chip[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
+  .library-tools .pill{min-height:44px;border-radius:13px;background:var(--ui-raised)}
+  #libRecent{margin:4px 0 23px}
+  #libRecent h3{display:flex;align-items:center;gap:8px;font-size:18px;letter-spacing:-.025em;margin:0 0 11px}
+  #libRecent h3 .i{width:19px;height:19px;color:var(--accent)}
+  #libRecentItems{gap:12px;padding-bottom:10px}
+  .recent-card{flex-basis:124px;padding:0;border:0;background:transparent}
+  .recent-card .th{border-radius:15px;box-shadow:0 4px 14px #0003}
+  .recent-card strong{font-size:13px;margin:8px 1px 2px}
+  .recent-card small{font-size:12px;margin:0 1px}
+  #libList.grid-library,.browse-section .browse-grid{gap:13px}
+  #libList.grid-library li:not(.shelf),.browse-grid li:not(.shelf){background:transparent;border:0;border-radius:16px;padding:0 0 7px;gap:7px}
+  #libList.grid-library .th,.browse-grid .th{border-radius:16px;box-shadow:0 4px 15px #0003}
+  #libList.grid-library .txt,.browse-grid .txt{padding:0 3px}
+  #libList.grid-library .t,.browse-grid .t{font-size:15px;line-height:1.3;min-height:0}
+  #libList.grid-library .acts3,.browse-grid .acts3{background:var(--ui-panel);border-radius:13px}
+  .view ul.tracks .t{font-size:15px;font-weight:700;line-height:1.35}
+  .view ul.tracks .s{font-size:12px;line-height:1.35;margin-top:3px}
+  .view ul.tracks:not(.grid-library):not(.browse-grid) li:not(.shelf){padding-block:9px;gap:9px;min-height:68px}
+  .view ul.tracks .th{border-radius:11px}
+  .view ul.tracks .act{color:var(--muted);border-radius:12px}
+  .view ul.tracks .act:active{background:var(--ui-raised);color:var(--accent)}
+  .view ul.tracks .act[aria-pressed="true"]{color:var(--accent)}
+  :root[data-phone-density="compact"] .view ul.tracks:not(.grid-library):not(.browse-grid) li:not(.shelf){padding-block:5px;min-height:54px;gap:7px}
+  /* Queue */
+  #v-queue .phone-page-head{align-items:center}
+  #queueNow{padding:13px;gap:12px;border-radius:23px;background:radial-gradient(ellipse at 0% 0%,var(--ui-accent-panel),transparent 90%),var(--phone-panel)}
+  #queueNowArt{width:70px;height:70px;border-radius:15px}
+  #queueNowTitle{font-size:17px}
+  #queueNowArtist{font-size:12px;margin-top:5px}
+  #queueNowOpen{background:var(--accent);color:var(--accent-ink);flex:none}
+  #queueSummary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-bottom:19px}
+  #queueSummary span{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:10px 8px;min-height:44px;border-radius:13px;background:var(--ui-panel);font-size:12px}
+  #queueSummary span .i{width:17px;height:17px;color:var(--accent);flex:none}
+  #queueSummary strong{font-size:17px;font-variant-numeric:tabular-nums}
+  #queueEta{grid-column:1/-1}
+  .queue-list-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:10px 0 7px}
+  .queue-list-heading h3{margin:0;font-size:17px;letter-spacing:-.025em}
+  .queue-list-heading span{font-size:12px;color:var(--muted)}
+  .queue-list-heading:has(+ #ytqueue:empty){display:none}
+  #ytqueue .queue-index{font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted);min-width:19px;text-align:center;flex:none}
+  #ytqueue .queue-edit-actions{gap:1px}
+  #ytqueue .queue-edit-actions .act,#ytqueue .grip{width:44px;height:44px}
+  #ytqueue .chk{margin:0 4px}
+  #selBar{border:1px solid var(--ui-border);border-radius:18px 18px 0 0}
+  #selBar button{border-radius:12px;background:var(--ui-raised)}
+  #selBar button.danger{color:#ff9fa9}
+  #saveQueue{min-height:50px;background:var(--phone-soft);color:var(--accent)}
+  /* PC command center */
+  #v-pc .pc-hero{padding:16px;background:linear-gradient(135deg,var(--ui-accent-panel),var(--phone-panel));border-radius:24px}
+  .pc-hero-icon{width:48px;height:48px;background:var(--phone-panel);border:0}
+  .pc-connection-grid{margin-top:16px}
+  .pc-connection-pill{padding:10px 8px;background:var(--phone-panel);border:1px solid var(--ui-border);font-size:12px}
+  #v-pc .pc-switch{padding:5px;background:var(--phone-panel);border:1px solid var(--ui-border);box-shadow:0 5px 16px #0003;margin:13px 0 16px}
+  #v-pc .pc-switch button{min-height:55px;font-size:11px;border-radius:11px}
+  #v-pc .pc-switch button[aria-selected="true"]{background:var(--phone-soft);color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)}
+  #v-pc .pc-card{background:var(--ui-panel);border:1px solid var(--ui-border);border-radius:22px;padding:15px}
+  .pc-card-head{margin-bottom:14px}
+  .pc-card-head h3,.pc-card .system-section-title{font-size:17px;font-weight:800}
+  .pc-metric-grid,.pc-version-pair{gap:8px}
+  .pc-metric-tile,.pc-card .system-metric{background:var(--phone-panel);border:1px solid var(--ui-border);padding:12px;border-radius:15px}
+  .pc-metric-tile small,.pc-card .system-metric small{font-size:12px}
+  .pc-metric-tile strong{font-size:23px;font-variant-numeric:tabular-nums}
+  .pc-version-pair .pc-metric-tile strong{font-size:15px}
+  .pc-big-value{font-size:36px}
+  .pc-detail-row{font-size:13px;min-height:44px;align-items:center}
+  .pc-detail-row span{min-width:0;overflow-wrap:anywhere}
+  .pc-notice{background:var(--phone-panel);border-inline-start:3px solid var(--accent);padding:11px 12px}
+  .pc-card .ops-actions button,.pc-control-grid button{background:var(--ui-raised);border:0;border-radius:13px;font-size:13px}
+  .pc-card .pc-version-input{background:var(--phone-panel);font-size:16px}
+  .pc-media-buttons button{border-radius:13px}
+  .pc-release-notes{background:var(--phone-panel)}
+  /* Settings, themes, system center */
+  #settings{background:var(--bg)}
+  #settings .settings-top,#dashboardEditor .settings-top,#mixDlg .settings-top{background:var(--phone-panel);border-bottom:1px solid var(--ui-border)}
+  #settings .settings-top h2{font-size:28px;letter-spacing:-.045em}
+  #settings .settings-top .icon-btn{border:0;background:var(--ui-raised);border-radius:50%}
+  #settings .sheetBody{padding-inline:var(--phone-gutter)}
+  .settings-hero{background:linear-gradient(135deg,var(--ui-accent-panel),var(--phone-panel));border-radius:23px;padding:15px}
+  .settings-hero-icon{width:54px;height:54px;border-radius:18px;background:var(--phone-panel)}
+  .settings-hero-copy strong{font-size:21px;letter-spacing:-.035em}
+  #settingsEditDevice{background:var(--ui-raised)}
+  #settings .settings-connection{background:var(--phone-panel)}
+  .settings-shortcut-heading{font-size:15px;margin:21px 3px 9px}
+  #settings .settings-shortcuts{gap:8px;margin-bottom:20px}
+  #settings .settings-shortcuts button{background:var(--ui-panel);border:0;min-height:86px;border-radius:17px}
+  #settings .settings-shortcuts .i{width:24px;height:24px;margin-bottom:5px}
+  .settings-search-wrap{background:var(--ui-raised);border:0;border-radius:15px;min-height:52px}
+  .settings-group{margin-bottom:22px}
+  .settings-group>h3{font-size:12px;letter-spacing:.055em;text-transform:uppercase;margin:0 0 8px 3px}
+  #settings .settings-group-body{background:var(--ui-panel);border:0;border-radius:19px}
+  #settings .settings-nav-row{padding:12px 13px;gap:12px;min-height:71px}
+  #settings .settings-section-icon{width:41px;height:41px;border-radius:13px}
+  #settings .settings-section-copy strong{font-size:15px}
+  #settings .settings-section-copy small{font-size:12px;line-height:1.4}
+  #settings[data-page="sub"] .optrow{background:var(--ui-panel);padding:14px 12px;border-radius:13px;border-bottom:0;margin:5px 0}
+  #settings .optrow span{flex:1;min-width:0;overflow-wrap:anywhere}
+  #settings .optrow small{font-size:12px;line-height:1.5}
+  #settingsThemePreview{background:linear-gradient(140deg,var(--ui-accent-panel),var(--phone-panel));border:0;border-radius:22px;padding:18px}
+  #phoneThemes,#phoneAccents{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+  #phoneThemes button,#phoneAccents button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:76px;background:var(--ui-panel);border-color:transparent;border-radius:14px}
+  #phoneThemes button::before,#phoneAccents button::before{content:'';width:25px;height:25px;border-radius:50%;border:1px solid #fff3;background:var(--swatch,var(--accent))}
+  #phoneThemes button[data-theme="dark"]{--swatch:#26232f}
+  #phoneThemes button[data-theme="black"]{--swatch:#000}
+  #phoneThemes button[data-theme="midnight"]{--swatch:#142237}
+  #phoneThemes button[data-theme="forest"]{--swatch:#234c35}
+  #phoneThemes button[data-theme="plum"]{--swatch:#57376e}
+  #phoneThemes button[data-theme="warm"]{--swatch:#6a4738}
+  #phoneAccents button[data-accent="auto"]{--swatch:conic-gradient(#b8a5ff,#91c8ff,#92e7b1,#f7cb88,#ffa9c4,#b8a5ff)}
+  #phoneAccents button[data-accent="purple"]{--swatch:#b8a5ff}
+  #phoneAccents button[data-accent="blue"]{--swatch:#91c8ff}
+  #phoneAccents button[data-accent="green"]{--swatch:#92e7b1}
+  #phoneAccents button[data-accent="rose"]{--swatch:#ffa9c4}
+  #phoneAccents button[data-accent="amber"]{--swatch:#f7cb88}
+  #phoneAccents button[data-accent="teal"]{--swatch:#80e1dc}
+  #phoneThemes button[aria-pressed="true"],#phoneAccents button[aria-pressed="true"]{background:var(--phone-soft);color:var(--accent);border-color:var(--accent)}
+  #settings .relay-health-card,#devList li.device-card{background:var(--ui-panel);border:0;border-radius:20px}
+  .system-metric{background:var(--ui-panel);border-color:var(--ui-border)}
+  .system-metric strong{font-variant-numeric:tabular-nums}
+  .system-event{padding-block:13px}
+  /* Calendar */
+  #calendarDlg[data-cal-palette="app"]{--cal-panel:var(--phone-panel);--cal-card:var(--ui-raised)}
+  #calendarDlg .cal-head{background:var(--cal-panel)}
+  .cal-top .icon-btn{border:0;background:var(--cal-card);border-radius:50%}
+  .cal-top h2{font-size:25px}
+  .cal-monthbar{margin:17px 0 12px}
+  #calendarMonthTitle{font-size:clamp(23px,6vw,32px);letter-spacing:-.045em}
+  .cal-segments{background:var(--cal-card);border:0;border-radius:13px}
+  .cal-segments button{min-height:44px}
+  .cal-segments button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);box-shadow:none}
+  .cal-day{border-radius:12px;background:transparent}
+  .cal-day.has-events:not([aria-pressed="true"]){background:var(--cal-card);border-color:transparent}
+  .cal-day.today:not([aria-pressed="true"]){border-color:var(--accent)}
+  .cal-day[aria-pressed="true"]{background:var(--accent);box-shadow:none}
+  .cal-stat{background:var(--cal-panel);border:0;border-radius:15px}
+  .cal-stat strong{font-size:23px}
+  .cal-stat span{font-size:12px}
+  .cal-hero{border-radius:23px;background:var(--accent);box-shadow:none}
+  .cal-daymap{background:var(--cal-panel);border-color:var(--ui-border)}
+  .cal-map-track{background:var(--bg)}
+  .cal-layout-switch,.cal-agenda-filter{background:var(--cal-panel);border:0}
+  .cal-layout-switch button[aria-pressed="true"],.cal-agenda-filter button[aria-pressed="true"]{color:var(--accent);background:var(--cal-card)}
+  .cal-agenda-title h3{font-size:25px;letter-spacing:-.04em}
+  .cal-event{border-color:var(--ui-border);border-radius:16px}
+  .cal-event strong{font-size:15px;line-height:1.35}
+  .cal-event .cal-state{font-size:11px}
+  .cal-event-main{min-height:64px}
+  #calendarDlg[data-cal-layout="compact"] .cal-event-main{min-height:49px}
+  /* Dialogs and setup */
+  dialog:not(#calendarDlg):not(#settings){color:var(--ink);background:var(--phone-panel)}
+  .studio-top h2,#mixDlg h2,#dashboardEditorTitle{font-size:clamp(23px,6vw,28px);letter-spacing:-.045em;line-height:1.15;margin:4px 0 0}
+  .studio-top .icon-btn{border-radius:50%;background:var(--ui-raised)}
+  .studio-track{background:var(--ui-panel);border:0;border-radius:19px}
+  .studio-art{width:60px;height:60px;border-radius:13px}
+  .studio-tabs button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
+  .studio-meter{background:radial-gradient(ellipse at top,var(--ui-accent-panel),transparent 90%),var(--bg);border:0}
+  .studio-meter output{font-size:clamp(47px,14vw,64px)}
+  .studio-slider-row input{height:44px}
+  .studio-presets button{border:0;background:var(--ui-raised)}
+  .studio-presets button[aria-pressed="true"]{background:var(--phone-soft);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+  .track-action-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .track-action-grid button{min-height:77px;border:0;background:var(--ui-raised);border-radius:16px}
+  .track-action-grid button:first-child{background:var(--phone-soft)}
+  #pickList .pickOpt{border:0;background:var(--ui-raised)}
+  #pickList .pickOpt[aria-pressed="true"]{background:var(--phone-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+  #activityDlg .activity-entry{padding-block:14px}
+  #activityDlg .activity-filters button{min-height:44px}
+  #mixDlg .mix-row{background:var(--ui-panel);padding:12px;border:0;border-radius:13px;margin:5px 0}
+  #mixDlg .mix-row input{width:23px;height:23px}
+  #dashboardEditor .dash-pref-row{background:var(--ui-panel);padding:12px;border-radius:13px}
+  #dashboardEditor .dash-edit-row{padding:10px 6px}
+  #dashboardEditor .dash-edit-row input{width:20px;height:20px;accent-color:var(--accent)}
+  #dashboardEditor .dash-edit-row select,#dashboardEditor .dash-pref-row select{min-height:44px;border:1px solid var(--ui-border);background:var(--ui-raised);color:var(--ink);border-radius:10px}
+  #dashDone{min-height:44px;padding-inline:14px;background:var(--accent);color:var(--accent-ink)}
+  #setup{padding-top:max(55px,12dvh)}
+  .setup-brand{display:flex;align-items:center;gap:10px;font-size:17px;font-weight:800;margin-bottom:28px}
+  .setup-brand .screen-emblem{width:46px;height:46px}
+  #setup .field{background:var(--ui-raised)}
+  #waking .box{background:var(--ui-panel);border:0}
+  /* Home and player */
+  .dash-grid{gap:10px}
+  .dash-card{background:var(--ui-panel);box-shadow:none}
+  .dash-card[data-card="music"][data-wide="true"]{min-height:126px}
+  .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:90px;height:90px}
+  .dash-card[data-card="calendar"][data-wide="true"]{background:linear-gradient(110deg,var(--ui-accent-panel),var(--phone-panel))}
+  .dash-actions .dash-action{background:var(--ui-panel);min-height:55px}
+  .player-stage{background:radial-gradient(ellipse at top,var(--ui-accent-panel),transparent 76%),var(--phone-panel);border-radius:27px}
+  #art{width:min(100%,37dvh,360px);border-radius:20px}
+  .controls #toggle{width:min(100%,72px);height:66px}
+  #quickRow button{min-height:63px;border:0;background:var(--ui-panel)}
+  #quickRow button[aria-pressed="true"]{background:var(--phone-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+  #mini .card{background:var(--ui-accent-panel);border-color:var(--ui-border)}
+  #miniToggle{width:44px;height:44px}
+  #tabs{background:var(--bg)}
+  @media(max-width:380px){
+    .screen-description{font-size:12px}.screen-emblem{width:44px;height:44px}
+    #kinds .chip{font-size:11px}.browse-hero{gap:10px;padding:13px 10px}
+    #libList.grid-library,.browse-section .browse-grid{gap:10px}
+    .view ul.tracks:not(.grid-library):not(.browse-grid) li:has(> .acts3){gap:5px}
+    .view ul.tracks:not(.grid-library):not(.browse-grid) li:has(> .acts3) > .acts3{background:var(--ui-panel);border-radius:12px;justify-content:space-evenly}
+    #ytqueue.editing li{flex-wrap:wrap}#ytqueue.editing li .txt{flex:1}#ytqueue .queue-edit-actions{flex:1 0 100%!important;justify-content:flex-end}
+    #v-pc .pc-switch button{font-size:10px}#v-pc .pc-card{padding:12px}.pc-metric-tile strong{font-size:20px}
+    .cal-stat{padding:9px 6px}.cal-stat span{font-size:10px}
+    #calendarDlg[data-cal-layout="timeline"] .cal-timeline-entry{grid-template-columns:45px minmax(0,1fr);gap:6px}
+    .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:70px;height:70px}
+    .dash-card[data-card="music"][data-wide="true"]{min-height:104px}
+  }
+  @media(max-height:740px){#art{width:min(100%,29dvh,290px)}.controls #toggle{height:60px}}
+  @media(max-width:740px){#calendarDlg .cal-head{max-height:54dvh}.cal-scroll{padding-top:16px}}
+  @media(max-width:600px){#dashboardEditor{width:100%;max-width:100%;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0}#dashboardEditor .settings-top{padding-top:max(14px,env(safe-area-inset-top))}#dashboardEditor .sheetBody{padding-bottom:calc(22px + var(--safe-b))}}
 </style>
 </head>
 <body data-view="playing">
@@ -1475,7 +1738,7 @@
 </svg>
 
 <div id="setup" hidden>
-  <h1>Connect to your PC</h1>
+  <div class="setup-brand"><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-bars"/></svg></span><span>YTM Remote</span></div><h1>Connect to your PC</h1>
   <p>Paste the secret token from the extension's settings.</p>
   <div class="field"><input id="tokenInput" type="text" placeholder="Secret token" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Secret token"></div>
   <button id="saveToken" class="primary">Connect</button>
@@ -1556,7 +1819,7 @@
   </section>
 
   <section id="v-search" class="view" aria-label="Search" hidden>
-    <div class="phone-page-head"><div><span class="page-eyebrow">Discover</span><h2 class="section">Search</h2></div></div>
+    <div class="phone-page-head discovery-head"><div><span class="page-eyebrow">Discover</span><h2 class="section">Search</h2><p class="screen-description">Find your next favorite.</p></div><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-search"/></svg></span></div>
     <form id="searchForm" class="searchbar" role="search">
       <label class="field">
         <svg class="i"><use href="#i-search"/></svg>
@@ -1566,15 +1829,15 @@
     </form>
     <ul id="suggest" hidden></ul>
     <div id="kinds" class="chips" role="group" aria-label="What to search for">
-      <button class="chip" data-kind="song" aria-pressed="true">Songs</button>
-      <button class="chip" data-kind="album" aria-pressed="false">Albums</button>
-      <button class="chip" data-kind="artist" aria-pressed="false">Artists</button>
-      <button class="chip" data-kind="playlist" aria-pressed="false">Playlists</button>
+      <button class="chip" data-kind="song" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg>Songs</button>
+      <button class="chip" data-kind="album" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-lib"/></svg>Albums</button>
+      <button class="chip" data-kind="artist" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg>Artists</button>
+      <button class="chip" data-kind="playlist" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>Playlists</button>
     </div>
     <button id="backBtn" class="back" hidden>‹ Back to results</button>
     <button id="artistRadioBtn" class="secondary" hidden style="width:100%;margin:6px 0"><svg class="i"><use href="#i-radio"/></svg> Start artist radio</button>
     <div id="searchMsg" class="hint"></div>
-    <div id="searchEmpty" class="empty"><strong>Find something to play</strong>Search for songs, albums, artists or playlists. Tap a result to play it now, or use the buttons to play it next or add it to the end of the queue.</div>
+    <div id="searchEmpty" class="empty discovery-empty"><span class="empty-emblem" aria-hidden="true"><svg class="i"><use href="#i-search"/></svg></span><strong>Find something to play</strong><p>Search your music, explore artists and discover albums.</p><div class="search-guide"><span><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Tap a song to play</span><span><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg>Play next</span><span><svg class="i" aria-hidden="true"><use href="#i-end"/></svg>Add to queue</span></div></div>
     <div id="searchLoading" class="loading-list" aria-hidden="true" hidden><i></i><i></i><i></i></div>
     <ul id="results" class="tracks"></ul>
     <section id="browsePage" hidden aria-labelledby="browseTitle">
@@ -1589,7 +1852,7 @@
   </section>
 
   <section id="v-library" class="view" aria-label="Library" hidden>
-    <div class="head phone-page-head"><div><span class="page-eyebrow">Your collection</span><h2 class="section">Library</h2></div><div class="pills"><button id="libMix" class="pill">Quick Mix</button><button id="libRefresh" class="pill">Refresh</button></div></div>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Your collection</span><h2 class="section">Library</h2><p class="screen-description">Your music, all together.</p></div><div class="pills library-head-actions"><button id="libMix" class="pill"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg> Quick Mix</button><button id="libRefresh" class="pill" aria-label="Refresh library"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg><span>Refresh</span></button></div></div>
     <div id="libTabs" class="chips" role="group" aria-label="Library section">
       <button class="chip" data-section="home" aria-pressed="true">Home</button>
       <button class="chip" data-section="playlists" aria-pressed="false">Playlists</button>
@@ -1597,17 +1860,17 @@
       <button class="chip" data-section="history" aria-pressed="false">Recently played</button>
     </div>
     <div class="library-tools"><span id="libCount" class="hint"></span><button id="libLayout" class="pill" aria-pressed="false">Grid view</button></div>
-    <section id="libRecent" hidden><h3>Recently played</h3><div id="libRecentItems" aria-label="Recently played tracks"></div></section>
+    <section id="libRecent" hidden><h3><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg> Recently played</h3><div id="libRecentItems" aria-label="Recently played tracks"></div></section>
     <div id="libMsg" class="hint"></div><div id="libLoading" class="loading-list" aria-hidden="true" hidden><i></i><i></i><i></i></div>
     <ul id="libList" class="tracks"></ul>
   </section>
 
   <section id="v-queue" class="view" aria-label="Up next" hidden>
-    <div class="head phone-page-head"><div><span class="page-eyebrow">Playback</span><h2 class="section">Up next</h2></div><div class="pills"><button id="clearBtn" class="pill" hidden>Clear</button><button id="selectBtn" class="pill" hidden>Select</button><button id="editBtn" class="pill" hidden>Edit</button></div></div>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Playback</span><h2 class="section">Up next</h2><p class="screen-description">Make the queue your own.</p></div><div class="pills"><button id="clearBtn" class="pill" hidden>Clear</button><button id="selectBtn" class="pill" hidden>Select</button><button id="editBtn" class="pill" hidden>Edit</button></div></div>
     <div id="queueNow" class="queue-now" hidden><div id="queueNowArt"></div><div class="queue-now-copy"><span class="page-eyebrow">Now playing</span><strong id="queueNowTitle"></strong><span id="queueNowArtist"></span></div><button id="queueNowOpen" class="icon-btn" aria-label="Open now playing"><svg class="i"><use href="#i-bars"/></svg></button></div>
-    <div id="queueSummary" hidden><span><strong id="queueCount">0</strong> queued</span><span><strong id="autoCount">0</strong> autoplay</span><span id="queueEta" hidden></span></div>
-    <div id="queueEmpty" class="empty"><strong>Nothing queued</strong>The songs coming up in YouTube Music show here. Add more with the queue button on a search result.</div>
-    <ul id="ytqueue" class="tracks"></ul>
+    <div id="queueSummary" hidden><span><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg><strong id="queueCount">0</strong> queued</span><span><svg class="i" aria-hidden="true"><use href="#i-radio"/></svg><strong id="autoCount">0</strong> autoplay</span><span id="queueEta" hidden></span></div>
+    <div id="queueEmpty" class="empty"><span class="empty-emblem" aria-hidden="true"><svg class="i"><use href="#i-queue"/></svg></span><strong>Nothing queued</strong><p>Upcoming songs will appear here. Add music from Search or Library.</p></div>
+    <div class="queue-list-heading"><h3>Next in queue</h3><span>Tap to play</span></div><ul id="ytqueue" class="tracks"></ul>
     <h3 id="autoHead" class="sub" hidden>Autoplay</h3>
     <p id="autoNote" class="hint" hidden>YouTube Music adds these when the queue ends. Tap one to play it now.</p>
     <ul id="autoqueue" class="tracks"></ul>
@@ -1626,7 +1889,7 @@
   </div>
 
   <section id="v-pc" class="view" aria-label="PC controls" hidden>
-    <div class="head phone-page-head"><div><span class="page-eyebrow">Your computer</span><h2 class="section">PC control</h2></div></div>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Your computer</span><h2 class="section">PC control</h2><p class="screen-description">Your computer, within reach.</p></div><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-monitor"/></svg></span></div>
     <div class="pc-hero"><div class="pc-hero-top"><span class="pc-hero-icon"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></span><div><span class="pc-state" id="pcOnline">Not connected</span><h2>Windows PC</h2></div><button id="pcRefresh" class="pill" type="button">Refresh</button></div><div class="pc-connection-grid"><div class="pc-connection-pill" id="pcWindowsState"><i></i><span>Windows unavailable</span></div><div class="pc-connection-pill" id="pcChromeState"><i></i><span>Chrome unavailable</span></div></div><p id="pcStatusText" class="hint" role="status">Connect to your PC.</p></div>
     <div class="pc-switch" role="tablist" aria-label="PC control sections"><button role="tab" aria-selected="true" data-pc-section="overview"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Home</button><button role="tab" aria-selected="false" data-pc-section="browser"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>Browser</button><button role="tab" aria-selected="false" data-pc-section="updates"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Updates</button><button role="tab" aria-selected="false" data-pc-section="settings"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M19 5l-3 3m-8 8-3 3"/></svg>Settings</button><button role="tab" aria-selected="false" data-pc-section="health"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Health</button></div>
     <div id="pcResults"></div>
@@ -1768,7 +2031,7 @@
   <div class="sheetBody"><div id="settingsHome">
     <section class="settings-hero"><div class="settings-hero-top"><span class="settings-hero-icon"><svg class="i"><use href="#i-user"/></svg></span><div class="settings-hero-copy"><small id="settingsRole">Owner device</small><strong id="settingsDeviceTitle">This phone</strong></div><button type="button" id="settingsEditDevice" class="secondary">Edit</button></div>
     <button type="button" id="settingsConnectionLink" class="settings-connection"><span id="settingsConnectionDot" class="settings-dot"></span><div><strong id="settingsPcStatus">Connecting…</strong><small id="settingsPcNote">Remote connection</small></div><span aria-hidden="true">›</span></button></section>
-    <div class="settings-shortcuts"><button id="settingsStudio"><svg class="i"><use href="#i-speed"/></svg><span>Playback studio</span></button><button id="settingsCalendar"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg><span>Calendar</span></button><button type="button" id="settingsSystemQuick"><svg class="i"><use href="#i-swap"/></svg><span>System Center</span></button></div>
+    <h3 class="settings-shortcut-heading">Quick access</h3><div class="settings-shortcuts"><button id="settingsStudio"><svg class="i"><use href="#i-speed"/></svg><span>Playback studio</span></button><button id="settingsCalendar"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg><span>Calendar</span></button><button type="button" id="settingsSystemQuick"><svg class="i"><use href="#i-swap"/></svg><span>System Center</span></button></div>
     <div class="settings-search-wrap"><svg class="i" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="settingsSearch" type="search" placeholder="Find a setting" aria-label="Search settings" autocomplete="off"><button type="button" id="settingsSearchClear" aria-label="Clear search" hidden>×</button></div>
     <div id="settingsGroups"></div><p id="settingsEmpty" class="small" hidden>No matching settings. Try another search.</p>
     <p class="settings-home-foot">YTM Remote · Settings are saved on this phone unless otherwise noted.</p></div>
@@ -2601,7 +2864,7 @@ function drawQueue() {
       grip.className = 'grip'; grip.setAttribute('aria-label', 'Drag to reorder'); grip.title = 'Drag to reorder';
       grip.innerHTML = '<svg class="i"><use href="#i-grip"/></svg>';
       const box = document.createElement('div');
-      box.style.cssText = 'display:flex;align-items:center;flex:none';
+      box.className = 'queue-edit-actions'; box.style.cssText = 'display:flex;align-items:center;flex:none';
       const last = siteItems.length - 1;
       if (k > 0) box.append(actionButton('i-top', 'Move to top', () => moveSong(k, r, 0)));
       if (k < last) box.append(actionButton('i-bottom', 'Move to bottom', () => moveSong(k, r, last)));
