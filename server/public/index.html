@@ -2046,6 +2046,193 @@
     #libList.grid-library .acts3 .act,.browse-grid .acts3 .act{width:40px}
   }
   @media(max-height:740px){#art{width:min(100%,28dvh,270px)}.controls #toggle{width:59px;height:59px}.player-art-zone{padding-block:2px 4px}}
+
+  /* Studio layout: dedicated compositions instead of repeating one card style. */
+  :root{--studio-ink:var(--ink);--studio-soft:color-mix(in srgb,var(--accent) 11%,var(--phone-panel));--studio-rule:color-mix(in srgb,var(--ink) 9%,transparent)}
+  .app-top{border:0;background:var(--bg)}
+  .app-brand{letter-spacing:-.025em;font-weight:800}
+  .app-top .pill{font-size:10px}
+  #tabs{border:1px solid var(--studio-rule);border-radius:24px;background:var(--phone-panel);box-shadow:0 10px 30px #0006}
+  #tabs button[aria-selected="true"]{background:var(--phone-soft);color:var(--accent);box-shadow:none}
+  #tabs button[aria-selected="true"] .i{color:var(--accent)}
+  #tabs button[aria-selected="true"]::after{content:'';position:absolute;bottom:2px;width:16px;height:3px;border-radius:4px;background:var(--accent)}
+  #tabs button{position:relative;padding-bottom:4px}
+  #mini .card{border:0;background:var(--studio-soft);box-shadow:0 4px 14px #0005}
+  #miniProgress{left:9px;right:9px;height:2px;bottom:2px;border-radius:4px}
+  /* Now Playing: cover, left-aligned song identity, independent Like control, three main transport keys. */
+  #v-playing{padding-top:9px}
+  #v-playing .np-kicker{margin:1px 0 10px;letter-spacing:.12em}
+  .player-art-zone{margin-inline:0;padding:0 0 11px;overflow:visible}
+  .player-art-zone::after{background:linear-gradient(180deg,transparent,var(--bg));inset:-8px -12px}
+  .player-atmosphere{inset:-4px;opacity:.27;filter:blur(32px);border-radius:27px}
+  #art{width:min(100%,36dvh,330px);border-radius:22px;margin:0 auto;outline:1px solid #ffffff15;box-shadow:0 11px 28px #0005}
+  #srcChip{min-height:44px;bottom:5px;left:5px}
+  .player-deck{margin-top:5px}
+  .player-deck .meta{display:grid;grid-template-columns:minmax(0,1fr) 48px;align-items:center;gap:10px;margin:0}
+  .track-identity{min-width:0}
+  #title{font-size:clamp(25px,7.6vw,34px);line-height:1.08;letter-spacing:-.045em}
+  #artist{margin:6px 0 0;font-size:15px}
+  .player-favorite{display:flex;margin:0!important;align-items:center;justify-content:center}
+  .player-favorite button{width:48px;height:48px;min-height:48px;display:grid;place-items:center;padding:0;border:1px solid var(--studio-rule);border-radius:50%;background:var(--phone-panel)}
+  .player-favorite button .i{width:25px;height:25px;color:var(--ink)}
+  .player-favorite button[aria-pressed="true"]{background:var(--phone-soft);border-color:var(--accent)}
+  .player-favorite button[aria-pressed="true"] .i{color:var(--accent)}
+  .player-favorite #likeLbl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #adBar{grid-column:1/-1}
+  #seek{height:32px;margin-top:4px}
+  #seek .track{top:15px;height:5px;border-radius:99px}
+  .times{font-size:11px;margin-top:0}
+  .controls{display:grid;grid-template-columns:1fr 84px 1fr;gap:10px;margin:7px auto 8px;max-width:320px}
+  .controls .ctl{height:64px}
+  .controls .ctl svg.i{width:31px;height:31px}
+  .controls #toggle{height:74px;width:74px;max-width:100%;border-radius:26px;justify-self:center;box-shadow:0 8px 22px color-mix(in srgb,var(--accent) 20%,transparent)}
+  .controls #toggle svg.i{width:32px;height:32px}
+  .player-essentials{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:0 0 9px}
+  .player-essentials button{height:44px;min-height:44px;background:var(--phone-panel);border-radius:12px;font-size:11px;display:flex;align-items:center;justify-content:center;gap:4px}
+  .player-essentials button .i{width:19px;height:19px;flex:none}
+  .player-essentials #back10{grid-column:1;grid-row:1}
+  .player-essentials #fwd10{grid-column:4;grid-row:1}
+  .player-essentials #shuffleBtn{grid-column:2;grid-row:1}
+  .player-essentials #repeatBtn{grid-column:3;grid-row:1}
+  .volume-caption{display:flex;justify-content:space-between;font-size:10px;font-weight:700;letter-spacing:.11em;color:var(--muted);margin:9px 2px 0}
+  .volume-caption span:last-child{font-weight:500;letter-spacing:0}
+  .player-deck .vol{background:transparent;padding:0 2px;margin:0}
+  .player-section-heading{margin:16px 0 9px}
+  #quickRow button{min-height:63px;background:var(--studio-soft);border:0;border-radius:15px}
+  #quickRow button .i{color:var(--accent)}
+  #quickRow button[aria-pressed="true"]{box-shadow:inset 0 0 0 1px var(--accent)}
+  #tapPcBtn{margin-top:10px}
+  .phone-more{background:var(--phone-panel);border:0;border-radius:14px;padding:0 12px}
+  .phone-mix-link,.phone-calendar-preview{background:var(--phone-panel);border-radius:15px}
+  /* Home: colorful functional tiles and compact status indicators. */
+  .dash-head h2{font-size:42px}
+  .dash-connection{border:0;padding:4px 0;margin-bottom:11px}
+  .dash-editorial-label{margin:0 0 9px}
+  .dash-card{min-height:104px;border:0;border-radius:18px;background:var(--phone-panel);overflow:hidden;position:relative}
+  .dash-card[data-wide="true"]{min-height:73px}
+  .dash-card[data-card="music"][data-wide="true"]{min-height:170px;padding:15px;gap:12px;background:var(--studio-soft);border-radius:23px}
+  .dash-card[data-card="music"][data-wide="true"]::before{opacity:.44;filter:blur(15px)}
+  .dash-card[data-card="music"][data-art="true"][data-wide="true"]::after{background:linear-gradient(90deg,#08080de0,#08080d44)}
+  .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:105px;height:105px;border-radius:17px;outline:1px solid #ffffff28}
+  .dash-card[data-card="music"][data-wide="true"] .dash-state{font-size:24px;line-height:1.12}
+  .dash-card[data-card="music"][data-wide="true"] .dash-label{font-size:11px;letter-spacing:.1em;text-transform:uppercase}
+  .dash-card[data-card="music"][data-wide="true"] .dash-detail{font-size:12px}
+  .dash-card[data-card="pc"]{background:color-mix(in srgb,#76b6ff 12%,var(--phone-panel))}
+  .dash-card[data-card="chrome"]{background:color-mix(in srgb,#87d7ac 10%,var(--phone-panel))}
+  .dash-card[data-card="health"]{background:color-mix(in srgb,#66d8d0 10%,var(--phone-panel))}
+  .dash-card[data-card="calendar"]{background:color-mix(in srgb,#d9a5f7 13%,var(--phone-panel))}
+  .dash-card[data-card="pc"] .dash-visual{color:#9acaff;background:#86baff20}
+  .dash-card[data-card="chrome"] .dash-visual{color:#9be6b4;background:#91e6b420}
+  .dash-card[data-card="calendar"] .dash-visual{color:#dbbaff;background:#d9a5ff20}
+  .dash-card[data-card="health"] .dash-visual{color:#a0e7df;background:#66d8d020}
+  .dash-card[data-good="false"]:not([data-card="music"]) .dash-state{color:var(--muted)}
+  .dash-card[data-good="true"] .dash-state{color:var(--ink)}
+  .dash-card .dash-arrow{color:var(--muted);opacity:.8}
+  .dash-actions-section{margin-top:19px}
+  .dash-actions .dash-action{min-height:70px;border-radius:14px;background:var(--phone-panel);border:1px solid var(--studio-rule)}
+  .dash-actions .dash-action[data-action="toggle"]{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+  .dash-actions .dash-action[data-action="toggle"] .i{color:inherit}
+  #v-dashboard[data-density="compact"] .dash-card[data-card="music"][data-wide="true"]{min-height:100px}
+  #v-dashboard[data-density="compact"] .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:64px;height:64px}
+  /* Search retains the tile landing layout; only the result state is refined. */
+  #v-search:has(#results li) .discovery-head{margin-bottom:12px}
+  #v-search:has(#results li) .screen-description{display:none}
+  #v-search:has(#results li) .discovery-head h2{font-size:33px}
+  #v-search:has(#results li) .search-results-heading{padding:7px 0 8px;border-bottom:1px solid var(--studio-rule)}
+  #results li .song-actions .act:last-child{background:var(--phone-panel);border-radius:50%}
+  #results li .song-actions .act:first-child{color:var(--accent)}
+  /* Library: dedicated mix feature and gallery controls that do not steal artwork space. */
+  #v-library .phone-page-head{gap:14px}
+  .library-head-actions{align-items:stretch}
+  #libMix{min-height:80px;display:flex;align-items:center;justify-content:flex-start;gap:11px;padding:12px;background:linear-gradient(110deg,var(--accent),color-mix(in srgb,var(--accent) 80%,white));border-radius:19px;color:var(--accent-ink);text-align:left;position:relative;overflow:hidden}
+  #libMix::after{content:'';position:absolute;width:110px;height:110px;border:12px solid currentColor;border-radius:50%;right:-41px;top:-50px;opacity:.08;pointer-events:none}
+  .mix-hero-icon{width:42px;height:42px;flex:none;display:grid;place-items:center;background:color-mix(in srgb,var(--accent-ink) 11%,transparent);border-radius:13px}
+  .mix-hero-icon .i{width:23px;height:23px}
+  .mix-hero-copy{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+  .mix-hero-copy strong{font-size:17px;letter-spacing:-.03em}
+  .mix-hero-copy small{font-size:11px;line-height:1.3;font-weight:600}
+  .mix-hero-arrow{font-size:25px;flex:none}
+  #libRefresh{height:80px;width:46px;background:var(--phone-panel);border-radius:16px}
+  #libTabs{margin-bottom:8px}
+  #libList.grid-library,.browse-grid{gap:16px 12px}
+  #libList.grid-library .th,.browse-grid .th{border-radius:16px;outline:1px solid #ffffff12}
+  #libList.grid-library .txt,.browse-grid .txt{padding-inline:2px}
+  #libList.grid-library .t,.browse-grid .t{font-size:14px;min-height:0}
+  #libList.grid-library .acts3,.browse-grid .acts3{gap:4px;margin:1px 0 0;justify-content:flex-end}
+  #libList.grid-library .acts3 .act,.browse-grid .acts3 .act{border-radius:50%;background:var(--phone-panel)}
+  #libList.grid-library .acts3 .act:first-child,.browse-grid .acts3 .act:first-child{color:var(--accent)}
+  /* Queue: current track with integrated dark surface, clearer ordering and management buttons. */
+  #queueNow{border-radius:22px;background:var(--studio-soft);padding:12px 13px}
+  #queueNowArt{width:68px;height:68px;border-radius:14px}
+  #queueNowOpen{border-radius:50%;width:43px;height:43px}
+  #queueSummary{border:0;background:var(--phone-panel);border-radius:15px;padding:8px 10px;margin-bottom:14px}
+  #queueSummary span{font-size:12px}
+  #queueSummary strong{font-size:21px}
+  #v-queue .phone-page-head .pills{margin:0;width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+  #v-queue .phone-page-head .pills .pill{background:var(--phone-panel);border:0;text-align:center;min-width:0}
+  #v-queue .phone-page-head .pills:has(button:not([hidden])){margin-bottom:1px}
+  #v-queue .phone-page-head .pills:not(:has(button:not([hidden]))){display:none}
+  #ytqueue .queue-index{color:var(--muted);font-weight:700}
+  /* PC: action tiles, a large audio meter and less repetitive text-only commands. */
+  #v-pc .pc-hero{border:0;background:var(--studio-soft);border-radius:22px;padding:13px}
+  #v-pc .pc-hero-icon{background:var(--accent);border-radius:15px}
+  #v-pc .pc-switch{border:0;background:var(--phone-panel);border-radius:16px}
+  #v-pc .pc-switch button[aria-selected="true"]{background:var(--phone-soft);color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)}
+  #v-pc .pc-card{border:0;background:var(--phone-panel);border-radius:20px}
+  #v-pc .pc-card[data-feature="shortcuts"]{background:transparent;border:0;padding:0}
+  #v-pc .pc-card[data-feature="shortcuts"] .pc-control-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #v-pc .pc-card[data-feature="shortcuts"] button{min-height:78px;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:7px;padding:12px;background:var(--studio-soft);border-radius:16px;text-align:left}
+  #v-pc .pc-card[data-feature="shortcuts"] button:nth-child(2n){background:color-mix(in srgb,#88b9f3 11%,var(--phone-panel))}
+  #v-pc .pc-card[data-feature="shortcuts"] button .i{width:23px;height:23px;color:var(--accent)}
+  #v-pc .pc-card[data-feature="audio"]{background:linear-gradient(140deg,var(--studio-soft),var(--phone-panel))}
+  #v-pc .pc-card[data-feature="audio"] .pc-big-value{font-size:46px;color:var(--accent)}
+  #v-pc .pc-card[data-feature="audio"] input[type=range]{accent-color:var(--accent)}
+  #v-pc .pc-card[data-feature="metrics"] .pc-metric-tile{background:var(--bg);border-radius:14px}
+  /* Settings: icon-coded sections, larger heading, a native-looking device card. */
+  #settings .settings-top h2{font-size:35px;letter-spacing:-.055em}
+  #settings .settings-hero{background:var(--studio-soft);border:0;border-radius:22px}
+  #settings .settings-shortcuts button{background:var(--studio-soft);border:0;min-height:76px;border-radius:16px}
+  #settings #settingsCalendar{background:color-mix(in srgb,#d5a8ff 13%,var(--phone-panel))}
+  #settings #settingsSystemQuick{background:color-mix(in srgb,#8ec4ff 13%,var(--phone-panel))}
+  #settings .settings-shortcuts .i{width:24px;height:24px}
+  #settings .settings-search-wrap{background:var(--phone-panel);border:1px solid var(--studio-rule)}
+  #settings .settings-nav-row{min-height:64px;padding:10px 3px}
+  #settings .settings-section-icon{border-radius:14px;width:42px;height:42px}
+  #settings [data-settings-index="4"] .settings-section-icon,#settings [data-settings-index="5"] .settings-section-icon{background:#6ad5b220;color:#9ce5c7}
+  #settings [data-settings-index="3"] .settings-section-icon,#settings [data-settings-index="6"] .settings-section-icon{background:#80b9ff20;color:#a3cfff}
+  #settings [data-settings-index="7"] .settings-section-icon{background:#d8adff20;color:#e0c1ff}
+  /* Calendar: complete date grid with an agenda that scrolls naturally on phones. */
+  @media(max-width:740px){
+    #calendarDlg[open]{display:block;overflow-y:auto;overscroll-behavior:contain}
+    #calendarDlg .cal-head{max-height:none;overflow:visible;padding-bottom:12px;border-bottom:0}
+    #calendarDlg .cal-scroll{overflow:visible;min-height:0;padding-bottom:calc(24px + var(--safe-b));background:var(--bg)}
+    #calendarDlg .cal-top{position:sticky;top:0;z-index:3;background:var(--cal-panel);padding:4px 0}
+  }
+  #calendarDlg .cal-head{background:var(--cal-panel)}
+  .cal-day{min-height:48px;border-radius:12px}
+  #calendarDays[data-mode="month"] .cal-day{min-height:40px}
+  .cal-hero{background:linear-gradient(125deg,var(--accent),color-mix(in srgb,var(--accent) 82%,white));border-radius:22px}
+  .cal-stat{border-radius:14px}
+  .cal-stat strong{font-size:25px}
+  .cal-event{border-radius:14px}
+  #calendarDlg[data-cal-layout="timeline"] .cal-event{border-radius:7px 14px 14px 7px}
+  .cal-layout-switch,.cal-agenda-filter{border-radius:14px}
+  .cal-agenda-title h3{font-size:28px}
+  /* Small devices keep controls at sensible sizes and preserve existing responsive padding. */
+  @media(max-width:380px){
+    #art{width:min(100%,34dvh,300px)}
+    .controls{grid-template-columns:1fr 70px 1fr;gap:8px}
+    .controls #toggle{width:66px;height:66px;border-radius:23px}
+    .player-essentials{gap:4px}
+    .player-essentials button{font-size:10px;padding-inline:2px}
+    .dash-card[data-card="music"][data-wide="true"]{min-height:144px}
+    .dash-card[data-card="music"][data-wide="true"] .dash-visual{width:79px;height:79px}
+    .dash-card[data-card="music"][data-wide="true"] .dash-state{font-size:20px}
+    #libMix{gap:8px;padding:10px}
+    .mix-hero-icon{width:36px;height:36px}
+    .mix-hero-copy small{font-size:10px}
+  }
+  @media(max-height:740px){#art{width:min(100%,28dvh,270px)}.controls #toggle{width:62px;height:62px}.player-art-zone{padding-bottom:5px}.controls{margin-block:4px}.controls .ctl{height:56px}}
 </style>
 </head>
 <body data-view="playing">
@@ -2120,16 +2307,16 @@
 
   <section id="v-dashboard" class="view" aria-label="Dashboard" hidden>
     <div class="dash-head"><div><span class="page-eyebrow">Your remote</span><h2>Home<span class="headline-dot">.</span></h2></div><button id="dashEdit" type="button" class="secondary"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Customize</button></div><div class="dash-connection"><span class="dash-connection-dot" aria-hidden="true"></span><p id="dashSummary">Waiting for connection</p></div>
-    <div class="dash-editorial-label"><span>YOUR SPACE</span><span>Live overview</span></div><div id="dashCards" class="dash-grid"></div>
-    <div class="dash-actions-section"><h3 class="dash-section-title">Quick actions</h3><div id="dashActions" class="dash-actions"></div></div>
+    <div class="dash-editorial-label"><span>AT A GLANCE</span><span>Live overview</span></div><div id="dashCards" class="dash-grid"></div>
+    <div class="dash-actions-section"><h3 class="dash-section-title">Remote shortcuts</h3><div id="dashActions" class="dash-actions"></div></div>
     <p id="dashUpdated" class="small" role="status"></p>
   </section>
   <section id="v-playing" class="view" aria-label="Now playing">
     <div class="np-kicker"><span>Now playing</span><span id="playingIndicator">Ready</span></div>
     <div class="player-stage"><div class="player-art-zone"><div class="player-atmosphere" aria-hidden="true"></div><div id="art" role="img" aria-label="Album art"><button id="srcChip" type="button" aria-label="Open or switch site"><svg class="i"><use id="srcIcon" href="#i-srcytm"/></svg><span id="srcName">YouTube Music</span></button></div></div>
-    <div class="player-deck"><div class="meta">
+    <div class="player-deck"><div class="meta"><div class="track-identity">
       <h1 id="title">Nothing playing</h1>
-      <p id="artist"></p>
+      <p id="artist"></p></div><div class="pbtns player-favorite"><button id="likeBtn" type="button" aria-pressed="false"><svg class="i fillable"><use href="#i-heart"/></svg><span id="likeLbl">Like</span></button></div>
       <div id="adBar" role="status"><span id="adText">Ad playing</span><button id="adSkip" type="button" hidden>Skip ad</button></div>
     </div>
     <div id="seek" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
@@ -2137,26 +2324,24 @@
     </div>
     <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
     <div class="controls">
-      <button id="back10" class="ctl sm" aria-label="Back 10 seconds"><svg class="i"><use href="#i-back10"/></svg></button>
       <button id="prev" class="ctl" aria-label="Previous"><svg class="i"><use href="#i-prev"/></svg></button>
       <button id="toggle" aria-label="Play"><svg class="i"><use id="toggleIcon" href="#i-play"/></svg></button>
       <button id="next" class="ctl" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button>
-      <button id="fwd10" class="ctl sm" aria-label="Forward 10 seconds"><svg class="i"><use href="#i-fwd10"/></svg></button>
     </div>
-    <div class="pbtns player-essentials" aria-label="Playback preferences">
-      <button id="likeBtn" type="button" aria-pressed="false"><svg class="i fillable"><use href="#i-heart"/></svg><span id="likeLbl">Like</span></button>
+    <div class="pbtns player-essentials" aria-label="Playback preferences">      <button id="back10" class="ctl sm" aria-label="Back 10 seconds"><svg class="i"><use href="#i-back10"/></svg></button>
+      <button id="fwd10" class="ctl sm" aria-label="Forward 10 seconds"><svg class="i"><use href="#i-fwd10"/></svg></button>
+
       <button id="shuffleBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg>Shuffle</button>
       <button id="repeatBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-repeat"/></svg><span id="repeatLbl">Repeat</span></button>
     </div>
-    <div class="vol">
+    <div class="volume-caption"><span>VOLUME</span><span>Remote audio</span></div><div class="vol">
       <svg class="i"><use href="#i-vol-lo"/></svg>
       <input type="range" id="vol" min="0" max="100" value="50" aria-label="Volume">
       <svg class="i"><use href="#i-vol-hi"/></svg><output id="volumeValue" for="vol">50%</output>
     </div></div></div>
     <p id="lastSeen" class="hint" aria-live="polite"></p>
     <button id="wakeBtn" type="button">Wake YouTube Music on the PC</button>
-    <button id="tapPcBtn" type="button" aria-label="Tap PC to unlock sound"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11V5a2 2 0 0 1 4 0v7l2-1a2 2 0 0 1 3 2v3a5 5 0 0 1-5 5h-2a5 5 0 0 1-4-2l-3-4a2 2 0 0 1 3-2l2 2"/></svg>Tap PC / unlock sound</button>
-    <div class="player-section-heading"><h2>Listening tools</h2><span>Make it yours</span></div><div class="pbtns" id="quickRow">
+    <div class="player-section-heading"><h2>Sound &amp; playback</h2></div><div class="pbtns" id="quickRow">
       <button id="boostBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-boost"/></svg><span id="boostLbl">Boost</span></button>
       <button id="speedBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-speed"/></svg><span id="speedLbl">1x</span></button>
       <button id="sleepBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-moon"/></svg><span id="sleepLbl">Sleep</span></button>
@@ -2169,6 +2354,7 @@
       <button id="plBtn" type="button"><svg class="i"><use href="#i-plus"/></svg>Playlist</button>
       <button id="blockBtn" aria-label="Never play this artist" title="Never play this artist" type="button"><svg class="i"><use href="#i-block"/></svg>Block</button>
     </div>
+    <button id="tapPcBtn" type="button" aria-label="Tap PC to unlock sound"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11V5a2 2 0 0 1 4 0v7l2-1a2 2 0 0 1 3 2v3a5 5 0 0 1-5 5h-2a5 5 0 0 1-4-2l-3-4a2 2 0 0 1 3-2l2 2"/></svg>Tap PC / unlock sound</button>
     </details>
     <button id="playerMix" type="button" class="phone-mix-link"><svg class="i"><use href="#i-shuffle"/></svg><span>Quick Mix<small>Build a queue from your music</small></span><span aria-hidden="true">›</span></button>
     <button id="playerCalendarCard" type="button" class="phone-calendar-preview" hidden><span class="calendar-preview-icon"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg></span><span class="calendar-preview-copy"><small id="playerCalendarLabel">Next event</small><strong id="playerCalendarTitle" dir="auto"></strong><small id="playerCalendarTime"></small></span><span aria-hidden="true">›</span></button>
@@ -2210,7 +2396,7 @@
   </section>
 
   <section id="v-library" class="view" aria-label="Library" hidden>
-    <div class="head phone-page-head"><div><span class="page-eyebrow">Your collection</span><h2 class="section">Your library<span class="headline-dot">.</span></h2></div><div class="pills library-head-actions"><button id="libMix" class="pill"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg> Quick Mix</button><button id="libRefresh" class="pill" aria-label="Refresh library"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg><span>Refresh</span></button></div></div>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Your collection</span><h2 class="section">Your library<span class="headline-dot">.</span></h2></div><div class="pills library-head-actions"><button id="libMix" class="pill"><span class="mix-hero-icon"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg></span><span class="mix-hero-copy"><strong>Quick Mix</strong><small>Make a queue from your music</small></span><span class="mix-hero-arrow" aria-hidden="true">›</span></button><button id="libRefresh" class="pill" aria-label="Refresh library"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg><span>Refresh</span></button></div></div>
     <div id="libTabs" class="chips" role="group" aria-label="Library section">
       <button class="chip" data-section="home" aria-pressed="true">Home</button>
       <button class="chip" data-section="playlists" aria-pressed="false">Playlists</button>
@@ -3644,7 +3830,7 @@ function calMonth(key){return key.slice(0,7)+'-01';}
 function calShiftMonth(key,n){const d=calDate(calMonth(key));d.setMonth(d.getMonth()+n);return calDayKey(d);}
 function calPeriod(key){return calendarMode==='month'?calMonth(key):calWeek(key);}
 function calPeriodEnd(key){return calendarMode==='month'?calAdd(calShiftMonth(key,1),-1):calAdd(key,6);}
-function calScrollTop(){const scroll=$('calendarItems').closest('.cal-scroll');if(scroll)scroll.scrollTop=0;}
+function calScrollTop(){const scroll=$('calendarItems').closest('.cal-scroll');if(scroll)scroll.scrollTop=0;if(window.matchMedia('(max-width:740px)').matches)$('calendarDlg').scrollTop=0;}
 function calSelectDay(date){calendarExpanded='';calendarRemaining=false;calendarSelected=date;calendarWeek=calPeriod(date);drawCalendar();calScrollTop();}
 function calMove(n){calendarExpanded='';calendarRemaining=false;calendarWeek=calendarMode==='month'?calShiftMonth(calendarWeek,n):calAdd(calendarWeek,n*7);calendarSelected='';drawCalendar();calScrollTop();}
 function calMoveDay(n){if(!calendarSelected)return;const date=calAdd(calendarSelected,n);const periods=[calPeriod(calToday()),...calItems().map(e=>calPeriod(e.date))].sort();if(date<periods[0]||date>calPeriodEnd(periods[periods.length-1]))return;calSelectDay(date);}
@@ -5043,9 +5229,9 @@ function drawPcDashboard(m){
   function note(c,value){c.append(sysEl('p','pc-notice',value));}
   function tiles(c,items,cls='pc-metric-grid'){const g=sysEl('div',cls);for(const [label,value] of items){const tile=sysEl('div','pc-metric-tile');tile.append(sysEl('small','',label),sysEl('strong','',String(value)));g.append(tile);}c.append(g);}
   function rows(c,items){for(const [label,value] of items){const r=sysEl('div','pc-detail-row');r.append(sysEl('span','',label),sysEl('strong','',String(value)));c.append(r);}}
-  function actions(c,items,cls='pc-control-grid'){const a=sysEl('div',cls);for(const [label,fn] of items)opsButton(a,label,fn);c.append(a);}
+  function actions(c,items,cls='pc-control-grid'){const a=sysEl('div',cls);for(const [label,fn] of items){const b=opsButton(a,label,fn);if(c.dataset.feature==='shortcuts'){const icons={'Browser tools':'browser','Extension settings':'sliders','Update center':'refresh','Diagnostics':'pulse','Launch Chrome':'browser','Launch Chrome minimized':'browser'};const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS('http://www.w3.org/2000/svg','use');icon.setAttribute('class','i');icon.setAttribute('aria-hidden','true');use.setAttribute('href','#i-'+(icons[label]||'monitor'));icon.append(use);const caption=sysEl('span','',label);b.replaceChildren(icon,caption);}}c.append(a);}
   const jump=k=>()=>selectPcSection(k);
-  const overview=card('overview','Quick access',controls?'Ready':ready?'Read only':'Limited');
+  const overview=card('overview','Quick access',controls?'Ready':ready?'Read only':'Limited');overview.dataset.feature='shortcuts';
   const shortcuts=[['Browser tools',jump('browser')],['Extension settings',jump('settings')],['Update center',jump('updates')],['Diagnostics',jump('health')]];
   if(controls&&(s.chromeOpen===false||chosenChromeProfile()))shortcuts.unshift(['Launch Chrome',()=>pcAction('chrome_open')]);
   if(controls&&s.canLaunchChromeMinimized===true&&s.chromeOpen===false)shortcuts.unshift(['Launch Chrome minimized',()=>pcAction('chrome_open_minimized',chosenChromeProfile()||null)]);
@@ -5053,7 +5239,7 @@ function drawPcDashboard(m){
   if(!ready)note(overview,browser?'Windows controls are unavailable, but Chrome browser tools still work.':'The dashboard will refresh automatically when the companion reconnects.');
   const a=s?.audio;
   if(controls&&a&&Number.isFinite(a.volume)){
-    const audio=card('overview','Audio output',a.muted?'Muted':'Windows');
+    const audio=card('overview','Audio output',a.muted?'Muted':'Windows');audio.dataset.feature='audio';
     const label=sysEl('div','pc-big-value',a.volume+'%'),range=sysEl('input');range.type='range';range.min='0';range.max='100';range.value=String(a.volume);range.style.width='100%';range.setAttribute('aria-label','Windows master volume');
     range.oninput=()=>label.textContent=range.value+'%';range.onchange=()=>pcAction('volume',Number(range.value));audio.append(label,range);
     if(typeof a.muted==='boolean')actions(audio,[[a.muted?'Unmute':'Mute',()=>pcAction('mute',!a.muted)]]);
@@ -5066,7 +5252,7 @@ function drawPcDashboard(m){
     actions(media,[['◀◀',()=>pcAction('media_previous')],['Play / pause',()=>pcAction('media_toggle')],['▶▶',()=>pcAction('media_next')],['Stop',()=>pcAction('media_stop')]],'pc-media-buttons');
   }
   if(s){
-    const metrics=card('overview','System at a glance');
+    const metrics=card('overview','System at a glance');metrics.dataset.feature='metrics';
     const values=[['Uptime',Number.isFinite(s.uptime)?sysDuration(s.uptime*1000):'Unknown'],['Companion',s.version||'Unknown']];
     if(Number.isFinite(s.ramTotal)&&Number.isFinite(s.ramAvailable)&&s.ramTotal>0)values.unshift(['RAM used',Math.round(100*(s.ramTotal-s.ramAvailable)/s.ramTotal)+'%']);
     if(Number.isFinite(s.battery))values.push(['Battery',s.battery+'%']);
@@ -5504,7 +5690,7 @@ for(const [id,label] of Object.entries(DASH_CARDS)){
   b.onclick=()=>{if(id==='music')setView('playing');else if(id==='calendar')dashboardRun('calendar');else if(id==='health'){if(dashboardOwner())dashboardRun('health');else dashboardRun('settings');}else dashboardRun('pc');};
   dashboardCardNodes.set(id,{b,value,detail,visual});$('dashCards').append(b);
 }
-for(const [id,label] of Object.entries(DASH_ACTIONS)){const b=document.createElement('button');b.type='button';b.className='secondary dash-action';const text=document.createElement('span');text.textContent=label;b.append(dashboardIcon(id),text);b.onclick=()=>dashboardRun(id);dashboardActionNodes.set(id,b);}
+for(const [id,label] of Object.entries(DASH_ACTIONS)){const b=document.createElement('button');b.type='button';b.className='secondary dash-action';b.dataset.action=id;const text=document.createElement('span');text.textContent=label;b.append(dashboardIcon(id),text);b.onclick=()=>dashboardRun(id);dashboardActionNodes.set(id,b);}
 function dashboardApply(){
   for(const r of dashboardPrefs.cards){const {b}=dashboardCardNodes.get(r.id);b.dataset.wide=String(r.wide);$('dashCards').append(b);}
   for(const r of dashboardPrefs.nav){const b=$('tabs').querySelector('[data-view="'+r.id+'"]');if(!b)continue;b.hidden=!r.show||r.id==='pc'&&!dashboardOwner();$('tabs').append(b);}
