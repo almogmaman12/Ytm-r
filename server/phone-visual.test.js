@@ -44,7 +44,7 @@ function inspect(width){
     if(!$('mini').hidden)inside($('miniCard'),name+' mini player');
     if(name==='search'){const title=$('results').querySelector('.txt');if(title.getBoundingClientRect().width<100)issues.push('Search track text too narrow');}
     if(document.documentElement.scrollWidth>width+2)issues.push(name+' document scroll width '+document.documentElement.scrollWidth);
-    for(const el of view.querySelectorAll('.controls button,.pc-switch button,#kinds button,.acts3 button,.phone-page-head button')){if(el.getClientRects().length)inside(el,name+' control');}
+    for(const el of view.querySelectorAll('.controls button,.player-essentials button,.player-favorite button,.pc-switch button,#kinds button,.acts3 button,.phone-page-head button')){if(el.getClientRects().length)inside(el,name+' control');}
   }
   $('v-pc').hidden=true;show('v-playing');
   // Calendar, settings and secondary dialogs exercise their actual shell sizes.
@@ -56,6 +56,7 @@ function inspect(width){
     dlg.showModal();inside(dlg,dlg.id);
     if(dlg.getBoundingClientRect().height>innerHeight+2)issues.push(dlg.id+' taller than viewport');
     if(dlg.id==='settings'&&dlg.getBoundingClientRect().height<innerHeight-2)issues.push('Settings must fill phone viewport');
+    if(dlg.id==='calendarDlg'&&width<=740&&$('calendarDays').getBoundingClientRect().bottom>dlg.querySelector('.cal-head').getBoundingClientRect().bottom+2)issues.push('Calendar dates are clipped by header');
     dlg.close();
   }
   return {width,innerWidth,issues};
@@ -95,7 +96,7 @@ function inspect(width){
           $('queueCount').textContent='3';$('autoCount').textContent='2';
           $('libCount').textContent='4 items';$('libLayout').textContent='List view';
           $('pcOnline').textContent='Connected';$('pcOnline').dataset.online='true';$('pcWindowsState').querySelector('span').textContent='Windows connected';$('pcChromeState').querySelector('span').textContent='Chrome open';$('pcStatusText').textContent='Example companion connection';
-          $('pcResults').innerHTML='<section class="pc-card"><div class="pc-card-head"><h3>Windows volume</h3><small>Demo data</small></div><div class="pc-big-value">56%</div><input type="range" value="56" style="width:100%"><div class="pc-control-grid"><button class="secondary">Mute</button><button class="secondary">Audio device</button></div></section><section class="pc-card"><div class="pc-card-head"><h3>Chrome</h3></div><div class="pc-control-grid"><button class="secondary">Open Chrome</button><button class="secondary">Launch minimized</button><button class="secondary">Open YouTube Music</button><button class="secondary">Close Chrome</button></div></section>';
+          $('pcResults').innerHTML='<section class="pc-card" data-feature="shortcuts"><div class="pc-card-head"><h3>Quick access</h3><small>Ready</small></div><div class="pc-control-grid">'+['Browser tools','Extension settings','Update center','Diagnostics'].map((label,i)=>'<button class="secondary"><svg class="i"><use href="#i-'+['browser','sliders','refresh','pulse'][i]+'"/></svg><span>'+label+'</span></button>').join('')+'</div></section><section class="pc-card" data-feature="audio"><div class="pc-card-head"><h3>Windows volume</h3><small>Demo data</small></div><div class="pc-big-value">56%</div><input type="range" value="56" style="width:100%"><div class="pc-control-grid"><button class="secondary">Mute</button><button class="secondary">Audio device</button></div></section><section class="pc-card"><div class="pc-card-head"><h3>Chrome</h3></div><div class="pc-control-grid"><button class="secondary">Open Chrome</button><button class="secondary">Launch minimized</button><button class="secondary">Open YouTube Music</button><button class="secondary">Close Chrome</button></div></section>';
           $('calendarMonthTitle').textContent='December 2026';$('calendarRange').textContent='November 30 – December 6';
           $('calendarViewLabel').textContent='Today';$('calendarStatus').textContent='Example calendar snapshot';
           $('calendarWeekLabels').innerHTML=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(x=>'<span>'+x+'</span>').join('');
@@ -115,5 +116,5 @@ function inspect(width){
         }
       }
     }
-  }finally{connection?.socket.close();child.kill();await new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);});fs.rmSync(profile,{recursive:true,force:true,maxRetries:12,retryDelay:150});}
+  }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
 })().catch(e=>{console.error(e);process.exitCode=1;});
