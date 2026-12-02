@@ -14,7 +14,7 @@ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-phone-'));
 const child=spawn(chrome,['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
 async function connect(){
   let port;
-  for(let i=0;i<100;i++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];break;}catch{await delay(100);}}
+  for(let i=0;i<300;i++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];break;}catch{await delay(100);}}
   assert(port,'Chrome did not start');
   const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   const socket=new WebSocket(targets.find(t=>t.type==='page').webSocketDebuggerUrl);
@@ -28,9 +28,9 @@ function inspect(width){
   const $=id=>document.getElementById(id), issues=[];
   const show=id=>{$(id).hidden=false;};
   const inside=(el,name)=>{const b=el.getBoundingClientRect();if(b.width&& (b.left < -2 || b.right>width+2))issues.push(name+' outside viewport: '+Math.round(b.left)+'..'+Math.round(b.right));};
-  const row=()=>'<li><div class="th"></div><div class="txt"><div class="t">A long track title in the music library</div><div class="s">Artist name and album</div></div><div class="acts3"><button class="act">+</button><button class="act">+</button><button class="act">…</button></div></li>';
+  const row=()=>'<li><div class="th"></div><div class="txt"><div class="t">A long track title in the music library</div><div class="s">Artist name and album</div></div><div class="acts3 song-actions"><button class="act" aria-label="Play next"><svg class="i"><use href="#i-queue"/></svg></button><button class="act" aria-label="More actions"><svg class="i"><use href="#i-more"/></svg></button></div></li>';
   const ids=['dashboard','playing','search','library','queue','pc'];
-  show('app');show('pcNav');show('calendarBtn');$('app').dataset.pc='on';
+  show('app');$('setup').hidden=true;show('pcNav');show('calendarBtn');$('app').dataset.pc='on';
   $('dashCards').innerHTML='<button class="dash-card" data-card="music" data-wide="true"><span class="dash-visual"></span><span class="dash-copy"><span class="dash-label">Now playing</span><strong class="dash-state">A long music title</strong></span></button>';
   $('results').innerHTML=row().repeat(3);$('searchEmpty').hidden=true;
   $('libList').innerHTML=row().repeat(4);$('libList').classList.add('grid-library');
@@ -42,6 +42,7 @@ function inspect(width){
     inside(view,name);inside($('tabs'),name+' navigation');
     for(const el of $('tabs').querySelectorAll('button:not([hidden])'))inside(el,name+' tab');
     if(!$('mini').hidden)inside($('miniCard'),name+' mini player');
+    if(name==='search'){const title=$('results').querySelector('.txt');if(title.getBoundingClientRect().width<100)issues.push('Search track text too narrow');}
     if(document.documentElement.scrollWidth>width+2)issues.push(name+' document scroll width '+document.documentElement.scrollWidth);
     for(const el of view.querySelectorAll('.controls button,.pc-switch button,#kinds button,.acts3 button,.phone-page-head button')){if(el.getClientRects().length)inside(el,name+' control');}
   }
@@ -54,6 +55,7 @@ function inspect(width){
     }
     dlg.showModal();inside(dlg,dlg.id);
     if(dlg.getBoundingClientRect().height>innerHeight+2)issues.push(dlg.id+' taller than viewport');
+    if(dlg.id==='settings'&&dlg.getBoundingClientRect().height<innerHeight-2)issues.push('Settings must fill phone viewport');
     dlg.close();
   }
   return {width,innerWidth,issues};
@@ -82,14 +84,18 @@ function inspect(width){
           $('playingIndicator').textContent='Playing';$('cur').textContent='1:24';$('dur').textContent='3:42';$('fill').style.width='38%';
           for(const id of ['art','miniArt','queueNowArt'])$(id).style.backgroundImage=sampleArt;
           document.querySelector('.player-atmosphere').style.backgroundImage=sampleArt;
+          $('searchResultCount').textContent='3 results';
           const music=$('dashCards').querySelector('.dash-card');music.dataset.art='true';music.style.setProperty('--dash-cover',sampleArt);music.querySelector('.dash-visual').style.backgroundImage=sampleArt;
           music.querySelector('.dash-state').textContent='Midnight Drive';
           music.querySelector('.dash-copy').insertAdjacentHTML('beforeend','<small>Afterglow · Playing</small>');
           $('dashCards').insertAdjacentHTML('beforeend',['Windows PC','Chrome','Calendar','Connection health'].map((name,i)=>'<button class="dash-card" data-card="'+['pc','chrome','calendar','health'][i]+'" data-good="true" data-wide="'+(i===2)+'"><span class="dash-visual"><svg class="i"><use href="#i-'+['monitor','browser','calendar','pulse'][i]+'"/></svg></span><span class="dash-copy"><span class="dash-label">'+name+'</span><strong class="dash-state">'+['Connected','Open','Next event','Connected'][i]+'</strong><small>Example status</small></span></button>').join(''));
-          $('dashSummary').textContent='Relay connected · Music connected';
+          $('dashSummary').textContent='Relay connected · Music connected';$('dashSummary').parentElement.dataset.ready='true';
           $('dashActions').innerHTML=['Play / pause','Next track','Calendar','PC controls'].map((label,i)=>'<button class="secondary dash-action"><svg class="i"><use href="#i-'+['play','next','calendar','monitor'][i]+'"/></svg><span>'+label+'</span></button>').join('');
           for(const el of document.querySelectorAll('.tracks .th'))el.style.backgroundImage=sampleArt;
           $('queueCount').textContent='3';$('autoCount').textContent='2';
+          $('libCount').textContent='4 items';$('libLayout').textContent='List view';
+          $('pcOnline').textContent='Connected';$('pcOnline').dataset.online='true';$('pcWindowsState').querySelector('span').textContent='Windows connected';$('pcChromeState').querySelector('span').textContent='Chrome open';$('pcStatusText').textContent='Example companion connection';
+          $('pcResults').innerHTML='<section class="pc-card"><div class="pc-card-head"><h3>Windows volume</h3><small>Demo data</small></div><div class="pc-big-value">56%</div><input type="range" value="56" style="width:100%"><div class="pc-control-grid"><button class="secondary">Mute</button><button class="secondary">Audio device</button></div></section><section class="pc-card"><div class="pc-card-head"><h3>Chrome</h3></div><div class="pc-control-grid"><button class="secondary">Open Chrome</button><button class="secondary">Launch minimized</button><button class="secondary">Open YouTube Music</button><button class="secondary">Close Chrome</button></div></section>';
           $('calendarMonthTitle').textContent='December 2026';$('calendarRange').textContent='November 30 – December 6';
           $('calendarViewLabel').textContent='Today';$('calendarStatus').textContent='Example calendar snapshot';
           $('calendarWeekLabels').innerHTML=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(x=>'<span>'+x+'</span>').join('');
@@ -100,8 +106,8 @@ function inspect(width){
           $('settings').querySelectorAll('.sheetBody > details').forEach(d=>d.hidden=true);
         };
         await send('Runtime.evaluate',{expression:'('+prepare.toString()+')()'});
-        for(const name of ['dashboard','playing','search','library','queue','pc','settings','calendarDlg']){
-          const expression='(()=>{const n='+JSON.stringify(name)+';document.querySelectorAll("dialog[open]").forEach(d=>d.close());const main=n==="settings"||n==="calendarDlg"?"playing":n;document.body.dataset.view=main;document.querySelectorAll(".view").forEach(v=>v.hidden=v.id!=="v-"+main);document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.view===main)));document.getElementById("mini").hidden=["playing","pc"].includes(main);if(n!==main)document.getElementById(n).showModal();window.scrollTo(0,0)})()';
+        for(const name of ['dashboard','playing','search','search-landing','library','queue','pc','settings','calendarDlg']){
+          const expression='(()=>{const n='+JSON.stringify(name)+';document.querySelectorAll("dialog[open]").forEach(d=>d.close());const main=n==="settings"||n==="calendarDlg"?"playing":n==="search-landing"?"search":n;if(n==="search-landing"){document.getElementById("results").textContent="";document.getElementById("searchEmpty").hidden=false;}document.body.dataset.view=main;document.querySelectorAll(".view").forEach(v=>v.hidden=v.id!=="v-"+main);document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.view===main)));document.getElementById("mini").hidden=["playing","pc"].includes(main);if(n==="settings"||n==="calendarDlg")document.getElementById(n).showModal();window.scrollTo(0,0)})()';
           await send('Runtime.evaluate',{expression});
           await delay(200);
           const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
