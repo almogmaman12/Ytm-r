@@ -115,5 +115,5 @@ function inspect(width){
         }
       }
     }
-  }finally{connection?.socket.close();child.kill();await new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);});fs.rmSync(profile,{recursive:true,force:true});}
+  }finally{connection?.socket.close();child.kill();await new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);});fs.rmSync(profile,{recursive:true,force:true,maxRetries:12,retryDelay:150});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
