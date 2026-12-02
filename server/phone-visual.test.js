@@ -71,6 +71,43 @@ function inspect(width){
       assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));
       const result=reply.result.value;assert.deepEqual(result.issues,[],JSON.stringify(result));
       console.log('PASS: phone shell and dialog layout at '+width+' × '+height);
+      if(width===390&&process.env.PHONE_SCREENSHOTS){
+        const dir=path.resolve(process.env.PHONE_SCREENSHOTS);fs.mkdirSync(dir,{recursive:true});
+        const prepare=()=>{
+          const $=id=>document.getElementById(id);
+          const sampleArt='url("data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300"><defs><linearGradient id="a" x2="1" y2="1"><stop stop-color="#29214a"/><stop offset="1" stop-color="#bd7152"/></linearGradient></defs><rect width="300" height="300" fill="url(#a)"/><circle cx="150" cy="125" r="83" fill="#e6b780" opacity=".8"/><path d="M0 220L110 90 180 210 230 150 300 240V300H0Z" fill="#1f1938"/><text x="150" y="270" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="21" letter-spacing="7">AFTERGLOW</text></svg>')+'")';
+          $('app').dataset.has='1';$('status').textContent='PC connected';
+          $('title').textContent=$('miniTitle').textContent=$('queueNowTitle').textContent='Midnight Drive';
+          $('artist').textContent=$('miniArtist').textContent=$('queueNowArtist').textContent='Afterglow • Demo artwork';
+          $('playingIndicator').textContent='Playing';$('cur').textContent='1:24';$('dur').textContent='3:42';$('fill').style.width='38%';
+          for(const id of ['art','miniArt','queueNowArt'])$(id).style.backgroundImage=sampleArt;
+          document.querySelector('.player-atmosphere').style.backgroundImage=sampleArt;
+          const music=$('dashCards').querySelector('.dash-card');music.dataset.art='true';music.style.setProperty('--dash-cover',sampleArt);music.querySelector('.dash-visual').style.backgroundImage=sampleArt;
+          music.querySelector('.dash-state').textContent='Midnight Drive';
+          music.querySelector('.dash-copy').insertAdjacentHTML('beforeend','<small>Afterglow · Playing</small>');
+          $('dashCards').insertAdjacentHTML('beforeend',['Windows PC','Chrome','Calendar','Connection health'].map((name,i)=>'<button class="dash-card" data-card="'+['pc','chrome','calendar','health'][i]+'" data-good="true" data-wide="'+(i===2)+'"><span class="dash-visual"><svg class="i"><use href="#i-'+['monitor','browser','calendar','pulse'][i]+'"/></svg></span><span class="dash-copy"><span class="dash-label">'+name+'</span><strong class="dash-state">'+['Connected','Open','Next event','Connected'][i]+'</strong><small>Example status</small></span></button>').join(''));
+          $('dashSummary').textContent='Relay connected · Music connected';
+          $('dashActions').innerHTML=['Play / pause','Next track','Calendar','PC controls'].map((label,i)=>'<button class="secondary dash-action"><svg class="i"><use href="#i-'+['play','next','calendar','monitor'][i]+'"/></svg><span>'+label+'</span></button>').join('');
+          for(const el of document.querySelectorAll('.tracks .th'))el.style.backgroundImage=sampleArt;
+          $('queueCount').textContent='3';$('autoCount').textContent='2';
+          $('calendarMonthTitle').textContent='December 2026';$('calendarRange').textContent='November 30 – December 6';
+          $('calendarViewLabel').textContent='Today';$('calendarStatus').textContent='Example calendar snapshot';
+          $('calendarWeekLabels').innerHTML=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(x=>'<span>'+x+'</span>').join('');
+          $('calendarOverview').hidden=false;$('calendarStatEvents').textContent='3';$('calendarStatDays').textContent='2';$('calendarStatAllDay').textContent='1';
+          $('calendarHero').hidden=false;$('calendarHeroTitle').textContent='Example event';$('calendarHeroTime').textContent='10:00 – 11:00';
+          $('settings').dataset.page='home';
+          $('settingsGroups').innerHTML=['Personalize','Music','Devices & access','Support & system'].map((name,i)=>'<section class="settings-group"><h3>'+name+'</h3><div class="settings-group-body"><button class="settings-nav-row"><span class="settings-section-icon"><svg class="i"><use href="#i-'+['sliders','bars','user','pulse'][i]+'"/></svg></span><span class="settings-section-copy"><strong>'+['Appearance & feel','Do-not-play list','Phones','System Center'][i]+'</strong><small>Example settings</small></span><span class="settings-section-arrow">›</span></button></div></section>').join('');
+          $('settings').querySelectorAll('.sheetBody > details').forEach(d=>d.hidden=true);
+        };
+        await send('Runtime.evaluate',{expression:'('+prepare.toString()+')()'});
+        for(const name of ['dashboard','playing','search','library','queue','pc','settings','calendarDlg']){
+          const expression='(()=>{const n='+JSON.stringify(name)+';document.querySelectorAll("dialog[open]").forEach(d=>d.close());const main=n==="settings"||n==="calendarDlg"?"playing":n;document.body.dataset.view=main;document.querySelectorAll(".view").forEach(v=>v.hidden=v.id!=="v-"+main);document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.view===main)));document.getElementById("mini").hidden=["playing","pc"].includes(main);if(n!==main)document.getElementById(n).showModal();window.scrollTo(0,0)})()';
+          await send('Runtime.evaluate',{expression});
+          await delay(200);
+          const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+          fs.writeFileSync(path.join(dir,name+'.png'),Buffer.from(shot.data,'base64'));
+        }
+      }
     }
   }finally{connection?.socket.close();child.kill();await new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);});fs.rmSync(profile,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
