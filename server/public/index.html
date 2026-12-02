@@ -2244,6 +2244,21 @@
   #dashActions .dash-action{flex:0 0 calc((100% - 21px) / 4);min-width:72px;min-height:65px;scroll-snap-align:start}
   #dashActions .dash-action span{overflow-wrap:anywhere;font-size:10px;line-height:1.15}
   @media(max-width:380px){#dashActions .dash-action{flex-basis:calc((100% - 14px) / 3)}}
+
+  #onboardDlg,#migrationDlg{width:min(94vw,470px);max-height:94dvh;padding:0;border-radius:24px;background:var(--bg);border:1px solid var(--line)}
+  #onboardDlg[open],#migrationDlg[open]{display:flex;flex-direction:column}
+  #onboardDlg .sheetBody,#migrationDlg .sheetBody{overflow:auto;padding:16px 20px}
+  #onboardDlg select,#migrationDlg input[type=url]{width:100%;min-height:46px;padding:10px 12px;border-radius:12px;color:var(--ink);background:var(--surface);border:1px solid var(--line)}
+  #onboardDlg h3{font-size:20px;margin:14px 0 8px}
+  #onboardDlg .onboard-preview{--p-bg:#1c1c25;--p-accent:#b0a5fa;display:grid;grid-template-columns:58px minmax(0,1fr) 44px;align-items:center;gap:12px;background:var(--p-bg);color:#f7f6fa;padding:15px;border-radius:18px}
+  #onboardDlg[data-preview-theme=black] .onboard-preview{--p-bg:#000}#onboardDlg[data-preview-theme=midnight] .onboard-preview{--p-bg:#142237}#onboardDlg[data-preview-theme=forest] .onboard-preview{--p-bg:#172a20}#onboardDlg[data-preview-theme=plum] .onboard-preview{--p-bg:#291c35}#onboardDlg[data-preview-theme=warm] .onboard-preview{--p-bg:#30231f}
+  #onboardDlg[data-preview-accent=purple] .onboard-preview{--p-accent:#b8a5ff}#onboardDlg[data-preview-accent=blue] .onboard-preview{--p-accent:#91c8ff}#onboardDlg[data-preview-accent=green] .onboard-preview{--p-accent:#92e7b1}#onboardDlg[data-preview-accent=rose] .onboard-preview{--p-accent:#ffa9c4}#onboardDlg[data-preview-accent=amber] .onboard-preview{--p-accent:#f7cb88}#onboardDlg[data-preview-accent=teal] .onboard-preview{--p-accent:#80e1dc}
+  .onboard-art,.onboard-play{display:grid;place-items:center;aspect-ratio:1;background:var(--p-accent);color:#16121c;border-radius:13px}.onboard-art .i{width:28px;height:28px}.onboard-play{border-radius:50%}
+  .onboard-preview strong,.onboard-preview small{display:block}.onboard-preview small{font-size:11px;color:#c7c7d0;margin-top:4px}
+  .onboard-progress{grid-column:1/-1;height:4px;border-radius:6px;background:#ffffff25}.onboard-progress i{display:block;width:45%;height:100%;border-radius:6px;background:var(--p-accent)}
+  #onboardLayoutPreview{margin-top:14px;padding:14px;background:var(--phone-panel);border-radius:12px;color:var(--ink)}
+  .migration-steps{display:grid;gap:8px;margin:15px 0}.migration-steps .optrow{align-items:flex-start}
+  #migrationOpenNew{width:100%;margin-bottom:10px}
 </style>
 </head>
 <body data-view="playing">
@@ -2297,7 +2312,7 @@
   <div class="setup-brand"><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-bars"/></svg></span><span>YTM Remote</span></div><h1>Connect to your PC</h1>
   <p>Paste the secret token from the extension's settings.</p>
   <div class="field"><input id="tokenInput" type="text" placeholder="Secret token" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Secret token"></div>
-  <button id="saveToken" class="primary">Connect</button>
+  <button id="saveToken" class="primary">Connect</button><button id="setupPreview" class="secondary" style="width:100%;margin-top:10px">Preview &amp; personalize</button><button id="setupImport" class="secondary" style="width:100%;margin-top:10px">Import phone preferences</button>
   <button id="pairToggle" class="secondary" style="margin-top:12px;width:100%">I have a pairing code</button>
   <div id="pairBox" hidden>
     <p style="margin-bottom:10px">On a phone that is already connected, open Settings, then Phones, then Pair another phone. Type the code it shows.</p>
@@ -2461,6 +2476,14 @@
   </nav>
 </div>
 
+
+<dialog id="onboardDlg" aria-labelledby="onboardHeading"><header class="settings-top"><div class="settings-title"><span class="page-eyebrow" id="onboardStep">Step 1 of 3</span><h2 id="onboardHeading">Make it yours</h2></div><button id="onboardClose" class="icon-btn" aria-label="Cancel preview"><svg class="i"><use href="#i-x"/></svg></button></header><div class="sheetBody"><div class="onboard-preview"><div class="onboard-art"><svg class="i"><use href="#i-bars"/></svg></div><div><strong>Midnight Drive</strong><small>Appearance preview</small></div><span class="onboard-play"><svg class="i"><use href="#i-play"/></svg></span><div class="onboard-progress"><i></i></div></div><p class="small">Preview changes here. Nothing is saved until you apply.</p>
+<section data-onboard-step="0"><h3>Choose your look</h3><label class="lbl" for="onboardTheme">Theme</label><select id="onboardTheme"><option value="dark">Dark</option><option value="black">AMOLED</option><option value="midnight">Midnight</option><option value="forest">Forest</option><option value="plum">Plum</option><option value="warm">Warm dusk</option></select><label class="lbl" for="onboardAccent">Accent</label><select id="onboardAccent"><option value="auto">Album art</option><option value="purple">Purple</option><option value="blue">Blue</option><option value="green">Green</option><option value="rose">Rose</option><option value="amber">Amber</option><option value="teal">Teal</option></select></section>
+<section data-onboard-step="1" hidden><h3>Choose your layout</h3><label class="lbl" for="onboardLanding">Start screen</label><select id="onboardLanding"><option value="playing">Now playing</option><option value="dashboard">Home</option></select><label class="lbl" for="onboardDensity">List density</label><select id="onboardDensity"><option value="normal">Comfortable</option><option value="compact">Compact</option></select><div id="onboardLayoutPreview"></div></section>
+<section data-onboard-step="2" hidden><h3>Make it work for you</h3><label class="optrow"><input type="checkbox" id="onboardHaptics"><span>Haptic feedback</span></label><label class="optrow"><input type="checkbox" id="onboardGestures"><span>Swipe gestures</span></label><label class="lbl" for="onboardPolling">Refresh policy</label><select id="onboardPolling"><option value="adaptive">Adaptive</option><option value="standard">Standard</option><option value="economy">Economy</option></select><p id="onboardReview" class="small"></p></section></div><div class="sheetFoot"><div class="row two"><button id="onboardBack" class="secondary">Cancel</button><button id="onboardNext">Next</button></div></div></dialog>
+<dialog id="migrationDlg" aria-labelledby="migrationHeading"><header class="settings-top"><div class="settings-title"><span class="page-eyebrow">Connection tools</span><h2 id="migrationHeading">Relay migration</h2></div><button id="migrationClose" class="icon-btn" aria-label="Close migration"><svg class="i"><use href="#i-x"/></svg></button></header><div class="sheetBody"><p>Move to a relay you own without deleting the existing connection. This assistant does not remotely change Chrome or Windows credentials.</p><label class="lbl" for="migrationUrl">New HTTPS relay address</label><input id="migrationUrl" type="url" placeholder="https://your-relay.example" autocomplete="off" spellcheck="false"><p id="migrationStatus" class="small" role="status"></p><div class="migration-steps"><label class="optrow"><input type="checkbox" id="migrationDeploy"><span>Deploy the new relay<small>Configure its access codes, PC code and database. Back up data first; confirm the new server is under your control.</small></span></label><label class="optrow"><input type="checkbox" id="migrationBackup"><span>Export phone preferences<small>Save a local copy. It contains appearance and dashboard settings only, not passwords, tokens or media history.</small></span></label><button id="migrationExport" class="secondary" type="button">Export preferences</button><label class="optrow"><input type="checkbox" id="migrationConfigured"><span>Configure Chrome and Windows locally<small>Keep the old relay URL and settings available for rollback. Use the same intended room on the new relay.</small></span></label><label class="optrow"><input type="checkbox" id="migrationVerify"><span>Verify playback, calendar and PC controls<small>Open the new relay, authenticate manually, import preferences and re-pair guest phones as needed. Do not shut down the old relay until everything works.</small></span></label></div><button id="migrationOpenNew" class="primary" type="button" disabled>Open trusted new relay</button><p class="small">No secrets are sent to the destination by this assistant. To roll back, restore the previous relay on Chrome and Windows and reopen the original phone app.</p></div></dialog>
+<input id="phonePrefsFile" type="file" accept="application/json,.json" hidden>
+
 <div id="toast" role="status" aria-live="polite"></div>
 
 <div id="selBar" role="toolbar" aria-label="Selected songs">
@@ -2597,7 +2620,7 @@
       <div class="appearance-row" id="phoneThemes" role="group" aria-label="Theme"><button data-theme="dark">Dark</button><button data-theme="black">AMOLED</button><button data-theme="midnight">Midnight</button><button data-theme="forest">Forest</button><button data-theme="plum">Plum</button><button data-theme="warm">Warm dusk</button></div>
       <label class="lbl">Accent</label>
       <div class="appearance-row" id="phoneAccents" role="group" aria-label="Accent"><button data-accent="auto">Album art</button><button data-accent="purple">Purple</button><button data-accent="blue">Blue</button><button data-accent="green">Green</button><button data-accent="rose">Rose</button><button data-accent="amber">Amber</button><button data-accent="teal">Teal</button></div>
-      <button id="dashSettingsLink" type="button" class="secondary">Dashboard &amp; navigation</button>
+      <button id="dashSettingsLink" type="button" class="secondary">Dashboard &amp; navigation</button><button id="appearanceWizard" type="button" class="secondary" style="margin-top:8px">Interactive setup &amp; preview</button>
       <label class="lbl">List density</label>
       <div class="appearance-row" id="phoneDensities" role="group" aria-label="List density"><button data-density="normal">Comfortable</button><button data-density="compact">Compact</button></div>
       <label class="optrow"><input type="checkbox" id="phoneHaptics"><span>Haptic feedback<small>When supported by this phone.</small></span></label>
@@ -2620,7 +2643,7 @@
 
     <details id="maint">
       <summary>Fix and check</summary>
-      <section id="chromeProfilePanel" class="relay-health-card" hidden>
+      <section class="relay-health-card"><div class="relay-health-head"><h3>Refresh policy</h3></div><label class="lbl" for="pollMode">Automatic status checks</label><select id="pollMode" class="pc-version-input" style="width:100%"><option value="adaptive">Adaptive (recommended)</option><option value="standard">Standard</option><option value="economy">Economy</option></select><p id="pollNote" class="small" role="status"></p></section><section class="relay-health-card"><div class="relay-health-head"><h3>Relay migration</h3></div><p class="small">Prepare a trusted new relay and carry over non-secret phone preferences. Your current connection is not changed.</p><button id="relayMigrationOpen" type="button" class="secondary" style="width:100%;margin-top:10px">Migration assistant</button><button id="relayImport" type="button" class="secondary" style="width:100%;margin-top:8px">Import phone preferences</button></section><section id="chromeProfilePanel" class="relay-health-card" hidden>
         <div class="relay-health-head"><h3>Chrome profile</h3><button id="chromeProfileRefresh" type="button">Refresh</button></div>
         <label class="lbl" for="chromeProfileChoice">Launch Chrome using</label>
         <select id="chromeProfileChoice" class="pc-version-input" style="width:100%" disabled><option value="">Chrome default (automatic)</option></select>
@@ -4741,10 +4764,11 @@ $('forget').onclick = () => {
 function phoneRead(k,d){try{return localStorage.getItem('phone_'+k)??d;}catch{return d;}}
 function phoneWrite(k,v){try{localStorage.setItem('phone_'+k,String(v));}catch{}}
 function phoneVolume(){const el=$('vol'),n=Number(el.value)||0;$('volumeValue').textContent=n+'%';el.style.setProperty('--vol-pct',100*n/(Number(el.max)||100)+'%');}
+const phoneAppearanceAppliers={};
 function phoneAppearance(key,selector,allowed,fallback){
   const buttons=Array.from(document.querySelectorAll(selector+' button'));
   const apply=v=>{if(!allowed.includes(v))v=fallback;root.dataset['phone'+key[0].toUpperCase()+key.slice(1)]=v;buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset[key]===v)));};
-  apply(phoneRead(key,fallback));buttons.forEach(b=>b.onclick=()=>{phoneWrite(key,b.dataset[key]);apply(b.dataset[key]);buzz();});
+  phoneAppearanceAppliers[key]=apply;apply(phoneRead(key,fallback));buttons.forEach(b=>b.onclick=()=>{phoneWrite(key,b.dataset[key]);apply(b.dataset[key]);buzz();});
 }
 phoneAppearance('theme','#phoneThemes',['dark','black','midnight','forest','plum','warm'],'dark');
 phoneAppearance('accent','#phoneAccents',['auto','purple','blue','green','rose','amber','teal'],'auto');
@@ -5020,7 +5044,7 @@ function releaseNote(data){return Array.isArray(data.notes)?data.notes.filter(n=
 async function checkAppUpdate(manual=false){
   if(appCheckInFlight)return;
   if(!ws||ws.readyState!==1||phonePaused||document.hidden){if(manual)$('systemUpdateState').textContent='Connect to the relay before checking.';return;}
-  if(!manual&&Date.now()-lastUpdateCheck<60000)return;
+  if(!manual&&Date.now()-lastUpdateCheck<pollInterval('update'))return;
   appCheckInFlight=true;lastUpdateCheck=Date.now();if(manual)$('systemUpdateState').textContent='Checking…';
   try{
     const r=await fetch('/app-version.json',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('Unavailable');
@@ -5048,7 +5072,7 @@ $('appUpdateLater').onclick=()=>{dismissedRelease=nextRelease?.version||'';$('ap
 $('appUpdateNow').onclick=$('systemApplyUpdate').onclick=applyAppUpdate;
 $('systemCheckUpdate').onclick=()=>checkAppUpdate(true);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkAppUpdate(false);});
-setInterval(()=>checkAppUpdate(false),180000);
+setInterval(()=>checkAppUpdate(false),60000);
 function systemDisconnected(){
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;$('systemRefresh').disabled=false;$('systemResults').textContent='';$('systemStatus').textContent='Disconnected. Refresh after reconnecting.';
 }
@@ -5097,7 +5121,7 @@ function nativeAction(action,value=null){
   clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent='No confirmation. Refresh before trying again.';},/^(extension|companion)_/.test(action)?340000:12000);
 }
 function nativeReceive(m){
-  if(pcId&&m.request===pcId){clearTimeout(pcTimer);pcId='';$('pcRefresh').disabled=false;pcNextPollAt=Date.now()+(pcPendingAction==='connection_restart'||pcPendingAction==='companion_update'?5000:m.data?.online&&m.data?.state?60000:5000);pcPendingAction='';if(view==='pc'&&getToken()&&getCode()){drawPcDashboard(m);if(pcCheckQueue.length&&!m.error)pcRequest(pcCheckQueue.shift());else pcCheckQueue=[];}return;}
+  if(pcId&&m.request===pcId){clearTimeout(pcTimer);pcId='';$('pcRefresh').disabled=false;pcNextPollAt=Date.now()+pcPollDelay(m.data?.online&&!!m.data?.state&&!m.error,!!pcPendingAction);pcPendingAction='';if(view==='pc'&&getToken()&&getCode()){drawPcDashboard(m);if(pcCheckQueue.length&&!m.error)pcRequest(pcCheckQueue.shift());else pcCheckQueue=[];}return;}
   if(systemTab!=='native'||!systemId||m.request!==systemId||!getToken()||!getCode())return;
   clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
   drawNative(m,$('systemResults'),$('systemStatus'),nativeAction);
@@ -5349,7 +5373,7 @@ function drawPcDashboard(m){
 }
 function pcClear(){
   clearTimeout(pcPreferenceTimer);pcPreferenceId='';$('pcPreferenceList').textContent='';$('pcPreferenceRestore').dataset.available='false';pcPreferenceBusy(false);$('pcPreferenceStatus').textContent='Refresh settings when Chrome is connected.';
-  clearTimeout(pcTimer);clearTimeout(pcTabsTimer);pcId='';pcTabsId='';pcPendingAction='';pcNextPollAt=0;pcLastData=null;pcCheckQueue=[];clearTimeout(pcServiceTimer);pcServiceId='';pcServiceResult=null;pcConnection('pcWindowsState',false,'Windows unavailable');pcConnection('pcChromeState',false,'Chrome unavailable');$('pcBrowserTabs').hidden=true;
+  clearTimeout(pcTimer);clearTimeout(pcTabsTimer);pcId='';pcTabsId='';pcPendingAction='';pcNextPollAt=0;pcPollFailures=0;pcLastData=null;pcCheckQueue=[];clearTimeout(pcServiceTimer);pcServiceId='';pcServiceResult=null;pcConnection('pcWindowsState',false,'Windows unavailable');pcConnection('pcChromeState',false,'Chrome unavailable');$('pcBrowserTabs').hidden=true;
   $('pcRefresh').disabled=false;pcBrowserBusy(false);$('pcResults').textContent='';$('pcTabsList').textContent='';
   $('pcOnline').dataset.online='false';$('pcOnline').textContent='Not connected';$('pcStatusText').textContent='Refresh to connect.';$('pcTabsStatus').textContent='Load tabs to view ordinary web tabs.';
 }
@@ -5357,7 +5381,7 @@ function pcRequest(action=null,value=null){
   if(view!=='pc'||pcId||!getToken()||!getCode()||ws?.readyState!==1)return;
   pcPendingAction=action||'';pcNextPollAt=Date.now()+5000;pcId=reqId();$('pcRefresh').disabled=true;$('pcStatusText').textContent=action?'Sending Windows action…':'Loading PC status…';
   if(!rawCmd(action?'native_action':'native_status',{request:pcId,...(action?{action,value}:{})})){pcClear();return;}
-  pcTimer=setTimeout(()=>{pcId='';pcPendingAction='';pcCheckQueue=[];pcNextPollAt=Date.now()+5000;$('pcRefresh').disabled=false;$('pcStatusText').textContent='No response. Checking connection again…';},/^(extension|companion)_/.test(action||'')?340000:15000);
+  pcTimer=setTimeout(()=>{pcId='';pcPendingAction='';pcCheckQueue=[];pcNextPollAt=Date.now()+pcPollDelay(false,false);$('pcRefresh').disabled=false;$('pcStatusText').textContent='No response. Checking connection again…';},/^(extension|companion)_/.test(action||'')?340000:15000);
 }
 function pcAction(action,value=null){if(action==='extension_rollback'&&!confirm('Restore this older signed extension? Automatic extension updates will be paused. Chrome will close and reopen if possible.'))return;if(action==='companion_update'&&!confirm('Update the Windows companion? It will temporarily disconnect. Chrome will stay open.'))return;if(action==='chrome_close'&&!confirm('Close all visible Chrome windows?'))return;if(action==='extension_update'&&!confirm('Install this exact signed update? Chrome will close gracefully and reopen if it was open. Review the permissions above first.'))return;pcRequest(action,value);}
 function pcBrowserBusy(busy){for(const id of ['pcTabRefresh','pcRecent','pcExtensions','pcNavigate'])$(id).disabled=busy;}
@@ -5428,7 +5452,8 @@ function pcTabsReceive(m){
   for(const t of tabs){const row=sysEl('div','system-metric');row.append(sysEl('strong','',t.title||'Web tab'),sysEl('small','',(t.active?'Active · ':'')+(t.muted?'Muted':t.audible?'Playing audio':'Window '+t.windowId)));const actions=sysEl('div','ops-actions');opsButton(actions,'Switch to',()=>pcTabsRequest('activate',t.id));if(m.advanced)opsButton(actions,t.muted?'Unmute':'Mute',()=>pcTabsRequest(t.muted?'unmute':'mute',t.id));opsButton(actions,'Close',()=>pcTabsRequest('close',t.id));row.append(actions);list.append(row);}
 }
 $('pcRefresh').onclick=()=>pcRequest();$('pcTabRefresh').onclick=()=>pcTabsRequest();$('pcRecent').onclick=()=>pcTabsRequest('recent');$('pcExtensions').onclick=()=>pcTabsRequest('extensions');$('pcNavigate').onclick=()=>pcTabsRequest('navigate',$('pcNavigateUrl').value.trim());
-setInterval(()=>{if(view==='pc'&&!document.hidden&&!pcId&&Date.now()>=pcNextPollAt&&getToken()&&getCode()&&!document.activeElement?.matches('#pcResults input,#pcResults select,#pcBrowserTabs input'))pcRequest();},5000);
+setInterval(()=>{if(view==='pc'&&!document.hidden&&!phonePaused&&!pcId&&Date.now()>=pcNextPollAt&&getToken()&&getCode()&&!document.activeElement?.matches('#pcResults input,#pcResults select,#pcBrowserTabs input'))pcRequest();},5000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view==='pc'&&!phonePaused&&!pcId&&Date.now()>=pcNextPollAt)pcRequest();});
 function systemReceive(m){
   if(m.request!==systemId||m.type!=='system_'+systemTab||!getToken())return;
   clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
@@ -5667,7 +5692,7 @@ const dashboardReady=()=>!!ws?.phoneAuthed&&ws.readyState===1&&!phonePaused;
 const dashboardCalendar=()=>!phonePaused&&calendarAllowed&&!!calendarOwnerToken&&calendarOwnerToken===calendarIdentity();
 function dashboardResetConnection(){clearTimeout(dashboardTimer);dashboardId='';dashboardNative=null;dashboardSocket=null;dashboardLastRequest=0;dashboardNotice='';dashboardCloudReset();}
 function dashboardRequest(){
-  if(view!=='dashboard'||document.hidden||!dashboardOwner()||!dashboardReady()||dashboardId||Date.now()-dashboardLastRequest<30000)return;
+  if(view!=='dashboard'||document.hidden||!dashboardOwner()||!dashboardReady()||dashboardId||Date.now()-dashboardLastRequest<pollInterval('dashboard'))return;
   dashboardLastRequest=Date.now();dashboardSocket=ws;dashboardId=reqId();
   if(!rawCmd('native_status',{request:dashboardId})){dashboardId='';return;}
   dashboardTimer=setTimeout(()=>{dashboardId='';dashboardNative=null;dashboardNotice='Windows status did not respond.';dashboardDraw();},12000);
@@ -5776,6 +5801,63 @@ setInterval(()=>{if(view==='dashboard'&&!document.hidden&&!phonePaused){dashboar
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view==='dashboard'){dashboardDraw();dashboardRequest();}});
 dashboardApply();
 /* End dashboard preferences */
+
+/* Portable, non-secret phone preferences and transactional onboarding. */
+const phonePrefAllowed={theme:['dark','black','midnight','forest','plum','warm'],accent:['auto','purple','blue','green','rose','amber','teal'],density:['normal','compact'],polling:['adaptive','standard','economy'],haptics:['0','1'],gestures:['0','1'],grid:['0','1']};
+const phonePrefDefaults={theme:'dark',accent:'auto',density:'normal',polling:'adaptive',haptics:'1',gestures:'1',grid:'0'};
+function portablePhonePrefs(){const out={};for(const k of Object.keys(phonePrefAllowed)){const v=phoneRead(k,phonePrefDefaults[k]);out[k]=phonePrefAllowed[k].includes(v)?v:phonePrefDefaults[k];}return {version:1,preferences:out,layout:dashboardNormalize(dashboardPrefs)};}
+function normalizePortablePhonePrefs(data){
+  if(!data||data.version!==1||!data.preferences||typeof data.preferences!=='object'||Array.isArray(data.preferences)||!data.layout||typeof data.layout!=='object'||Array.isArray(data.layout))throw Error('Unsupported phone preferences file.');
+  const preferences={};for(const k of Object.keys(phonePrefAllowed)){const v=data.preferences[k];if(!phonePrefAllowed[k].includes(v))throw Error('Invalid preference: '+k);preferences[k]=v;}
+  return {version:1,preferences,layout:dashboardNormalize(data.layout)};
+}
+function applyPortablePhonePrefs(data){
+  const clean=normalizePortablePhonePrefs(data);
+  for(const [k,v] of Object.entries(clean.preferences)){phoneWrite(k,v);phoneAppearanceAppliers[k]?.(v);}
+  $('phoneHaptics').checked=clean.preferences.haptics==='1';$('phoneGestures').checked=clean.preferences.gestures==='1';phoneLibraryGrid=clean.preferences.grid==='1';phoneLayout();
+  dashboardPrefs=clean.layout;dashboardSave();pollPolicyRefresh();
+}
+let onboardPage=0,onboardOriginal=null;
+function openOnboarding(){
+  if($('settings').open)$('settings').close();
+  onboardOriginal=portablePhonePrefs();const p=onboardOriginal.preferences;
+  $('onboardTheme').value=p.theme;$('onboardAccent').value=p.accent;$('onboardDensity').value=p.density;$('onboardLanding').value=onboardOriginal.layout.landing;$('onboardHaptics').checked=p.haptics==='1';$('onboardGestures').checked=p.gestures==='1';$('onboardPolling').value=p.polling;
+  onboardPage=0;drawOnboarding();$('onboardDlg').showModal();
+}
+function drawOnboarding(){
+  const d=$('onboardDlg');d.dataset.previewTheme=$('onboardTheme').value;d.dataset.previewAccent=$('onboardAccent').value;
+  $('onboardStep').textContent='Step '+(onboardPage+1)+' of 3';$('onboardHeading').textContent=['Make it yours','Choose your layout','Review & apply'][onboardPage];
+  d.querySelectorAll('[data-onboard-step]').forEach(el=>el.hidden=Number(el.dataset.onboardStep)!==onboardPage);
+  $('onboardBack').textContent=onboardPage?'Back':'Cancel';$('onboardNext').textContent=onboardPage===2?'Apply preferences':'Next';
+  $('onboardLayoutPreview').textContent=($('onboardLanding').value==='dashboard'?'Home dashboard':'Now playing')+' · '+$('onboardDensity').selectedOptions[0].textContent;
+  $('onboardReview').textContent='Theme: '+$('onboardTheme').selectedOptions[0].textContent+' · Accent: '+$('onboardAccent').selectedOptions[0].textContent+' · '+$('onboardLayoutPreview').textContent+' · '+$('onboardPolling').selectedOptions[0].textContent+' polling.';
+}
+for(const id of ['onboardTheme','onboardAccent','onboardDensity','onboardLanding','onboardHaptics','onboardGestures','onboardPolling'])$(id).onchange=drawOnboarding;
+$('onboardBack').onclick=()=>{if(onboardPage){onboardPage--;drawOnboarding();}else $('onboardDlg').close();};
+$('onboardClose').onclick=()=>$('onboardDlg').close();
+$('onboardNext').onclick=()=>{if(onboardPage<2){onboardPage++;drawOnboarding();return;}const draft=portablePhonePrefs();Object.assign(draft.preferences,{theme:$('onboardTheme').value,accent:$('onboardAccent').value,density:$('onboardDensity').value,polling:$('onboardPolling').value,haptics:$('onboardHaptics').checked?'1':'0',gestures:$('onboardGestures').checked?'1':'0'});draft.layout.landing=$('onboardLanding').value;applyPortablePhonePrefs(draft);$('onboardDlg').close();toast('Preferences applied.');};
+$('setupPreview').onclick=$('appearanceWizard').onclick=openOnboarding;
+function trustedRelayOrigin(value){try{const u=new URL(String(value).trim());if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||u.pathname!=='/'||u.origin===location.origin)return '';return u.origin;}catch{return '';}}
+function migrationDraw(){const origin=trustedRelayOrigin($('migrationUrl').value);$('migrationStatus').textContent=origin?'Destination: '+origin:'Enter a different HTTPS relay origin without a path or credentials.';$('migrationOpenNew').disabled=!origin||!$('migrationDeploy').checked||!$('migrationBackup').checked||!$('migrationConfigured').checked;}
+$('relayMigrationOpen').onclick=()=>{if(!getToken()||!getCode()){toast('Owner access required.');return;}$('settings').close();$('migrationUrl').value='';for(const id of ['migrationDeploy','migrationBackup','migrationConfigured','migrationVerify'])$(id).checked=false;migrationDraw();$('migrationDlg').showModal();};
+$('migrationClose').onclick=()=>$('migrationDlg').close();$('migrationUrl').oninput=migrationDraw;for(const id of ['migrationDeploy','migrationBackup','migrationConfigured','migrationVerify'])$(id).onchange=migrationDraw;
+$('migrationExport').onclick=()=>{const blob=new Blob([JSON.stringify(portablePhonePrefs(),null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ytm-remote-preferences.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Preferences export requested. Confirm the file was saved.');};
+$('migrationOpenNew').onclick=()=>{const origin=trustedRelayOrigin($('migrationUrl').value);if(!origin||$('migrationOpenNew').disabled)return;if(confirm('Open '+origin+'? Verify that you own and trust this relay before entering any credentials.'))window.open(origin,'_blank','noopener,noreferrer');};
+$('relayImport').onclick=$('setupImport').onclick=()=>$('phonePrefsFile').click();
+$('phonePrefsFile').onchange=async()=>{const input=$('phonePrefsFile'),file=input.files?.[0];input.value='';if(!file)return;try{if(file.size>65536)throw Error('File too large.');const data=normalizePortablePhonePrefs(JSON.parse(await file.text()));if(!confirm('Apply appearance, interaction, refresh and dashboard preferences from this file? Connection credentials will not change.'))return;applyPortablePhonePrefs(data);toast('Phone preferences imported.');}catch(e){toast(e.message||'Invalid preferences file.');}};
+/* Adapt optional status polling without changing WebSocket keepalive or command timing. */
+let pcPollFailures=0;
+function pollMode(){const v=phoneRead('polling','adaptive');return phonePrefAllowed.polling.includes(v)?v:'adaptive';}
+function pollInterval(kind){
+  const mode=pollMode();
+  if(kind==='update')return mode==='standard'?180000:mode==='economy'?900000:600000;
+  if(kind==='dashboard')return mode==='standard'?30000:mode==='economy'?60000:dashboardNative?.online&&dashboardNative?.state?45000:30000;
+  return mode==='economy'?90000:60000;
+}
+function pcPollDelay(ready,action){if(ready)pcPollFailures=0;else pcPollFailures=Math.min(4,pcPollFailures+1);if(action)return 5000;if(ready)return pollInterval('pc');if(pollMode()==='standard')return 5000;return Math.min(pollMode()==='economy'?60000:30000,5000*Math.pow(2,Math.max(0,pcPollFailures-1)));}
+function pollPolicyRefresh(){$('pollMode').value=pollMode();$('pollNote').textContent=({adaptive:'Stable dashboards refresh less often. Offline PC checks back off from 5 to 30 seconds.',standard:'Standard status intervals; offline PC checks every 5 seconds.',economy:'Fewer automatic status and update checks. Offline PC checks back off up to 60 seconds.'})[pollMode()]+' Manual refresh and heartbeat are unchanged.';pcNextPollAt=0;dashboardLastRequest=0;}
+$('pollMode').onchange=()=>{phoneWrite('polling',$('pollMode').value);pollPolicyRefresh();};
+pollPolicyRefresh();
 
 resetColour();
 show();
