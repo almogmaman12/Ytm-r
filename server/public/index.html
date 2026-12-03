@@ -2318,6 +2318,46 @@
   .listening-dates{display:grid;grid-template-columns:1fr 1fr;gap:8px}.listening-dates label{display:grid;gap:5px;font-size:12px}
   #listeningDlg h3{margin:0 0 8px;font-size:16px}
   #dashListening,#libListening{min-height:44px}
+
+  /* Listening insights and mini-player: opaque theme-aware surfaces */
+  .listening-entry{display:flex;align-items:center;text-align:left;gap:12px;width:100%;padding:12px 14px;margin:6px 0 15px;min-height:70px;background:linear-gradient(115deg,color-mix(in srgb,var(--accent) 13%,var(--phone-panel)),var(--phone-panel) 80%);border:1px solid color-mix(in srgb,var(--accent) 23%,var(--line));border-radius:19px;color:var(--ink)}
+  .listening-entry-icon,.listening-panel-icon{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:14px;background:color-mix(in srgb,var(--accent) 18%,var(--phone-panel));color:var(--accent)}
+  .listening-entry-copy{display:grid;gap:4px;flex:1;min-width:0}.listening-entry-copy strong{font-size:15px;letter-spacing:-.025em}.listening-entry-copy small{font-size:11px;color:var(--muted)}.listening-entry-arrow{font-size:27px;color:var(--accent)}
+  #miniExpanded{width:min(calc(100% - 16px),520px);max-width:calc(100% - 16px);max-height:calc(100dvh - 12px);margin:0 auto 8px;padding:8px 18px calc(16px + env(safe-area-inset-bottom));border-radius:30px;background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 13%,var(--phone-panel)),var(--phone-panel) 43%,var(--bg));border:1px solid color-mix(in srgb,var(--accent) 18%,var(--line));overscroll-behavior:contain;box-shadow:0 -12px 70px #0009}
+  #miniExpanded::backdrop{background:#0009;backdrop-filter:blur(5px)}
+  .mini-sheet-handle{height:24px;background:transparent;border:0}.mini-sheet-handle::before{width:38px;height:4px;opacity:.65}
+  .mini-sheet-kicker{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--muted);font-size:11px;font-weight:650;margin:4px 0 12px}
+  .mini-sheet-kicker span{display:flex;align-items:center;gap:6px}.mini-sheet-kicker .i{width:15px;height:15px;color:var(--accent)}#expandedState i{width:7px;height:7px;border-radius:50%;background:var(--muted)}#expandedState[data-playing=true]{color:var(--accent)}#expandedState[data-playing=true] i{background:var(--accent)}
+  .mini-sheet-head{margin:0 0 15px;gap:13px}#expandedArt{width:clamp(70px,23vw,96px);height:clamp(70px,23vw,96px);border-radius:18px;box-shadow:0 8px 22px #0005}
+  .mini-sheet-head .t{font-size:clamp(18px,5vw,24px);font-weight:800;letter-spacing:-.04em;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.12;overflow-wrap:anywhere}.mini-sheet-head .s{margin-top:6px}
+  #expandedLike{width:42px;height:42px;flex:none;background:var(--surface);border-radius:50%}#expandedLike[aria-pressed=true] .i{fill:currentColor}
+  #miniExpanded .phone-range{min-height:36px}#miniExpanded input[type=range]{height:36px}
+  #miniExpanded input[type=range]::-webkit-slider-runnable-track{height:5px;background:linear-gradient(to right,var(--accent) 0%,var(--accent) var(--mini-pct,0%),var(--surface-2) var(--mini-pct,0%),var(--surface-2) 100%);border-radius:20px}
+  #miniExpanded input[type=range]::-webkit-slider-thumb{width:16px;height:16px;margin-top:-5.5px;background:var(--ink);border:0}
+  .mini-sheet-time{font-size:11px;font-variant-numeric:tabular-nums;margin-top:-4px}
+  .mini-sheet-controls{margin:10px 0 16px;gap:5px}.mini-sheet-controls button{background:transparent;border:0;border-radius:50%;flex:none;min-width:42px;min-height:44px}.mini-sheet-controls #expandedToggle{width:66px;height:66px;color:var(--accent-ink);box-shadow:0 7px 24px color-mix(in srgb,var(--accent) 28%,transparent)}.mini-sheet-controls #expandedToggle .i{width:29px;height:29px;fill:currentColor}.mini-sheet-controls #expandedPrev .i,.mini-sheet-controls #expandedNext .i{width:28px;height:28px}.mini-sheet-controls button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+  .mini-volume{padding:10px 13px 3px;border-radius:17px;background:var(--surface);border:1px solid var(--line)}.mini-volume-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:650}.mini-volume-head span{display:flex;align-items:center;gap:8px}.mini-volume-head .i{width:17px;height:17px;color:var(--muted)}.mini-volume-head output{color:var(--accent);font-variant-numeric:tabular-nums}
+  .mini-sheet-next{display:flex;align-items:center;gap:10px;margin:10px 0;padding:10px 12px;background:var(--surface);border-radius:17px}.mini-next-icon{width:39px;height:39px;display:grid;place-items:center;border-radius:12px;background:var(--surface-2);color:var(--accent);flex:none}.mini-next-copy{display:grid;gap:4px;min-width:0;flex:1}.mini-next-copy small{font-size:9px;letter-spacing:.12em;color:var(--muted);font-weight:800}.mini-next-copy strong{font-size:14px}.mini-next-copy .hint{font-size:11px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#expandedFull{display:flex;align-items:center;justify-content:center;gap:9px;background:transparent;color:var(--accent);border:1px solid var(--line);border-radius:15px;font-size:13px;font-weight:700}
+  #listeningDlg{background:var(--bg);width:min(100%,570px);max-width:100%;max-height:94dvh;border-radius:28px;overscroll-behavior:contain;color:var(--ink);box-shadow:0 15px 80px #0008}
+  #listeningDlg::backdrop{background:#0009;backdrop-filter:blur(4px)}
+  .listening-header{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 17px;background:var(--bg);border-bottom:1px solid var(--line)}
+  .listening-round{display:grid;place-items:center;width:42px;height:42px;flex:none;border-radius:50%;background:var(--surface);color:var(--ink);border:1px solid var(--line)}.listening-round .i{width:19px;height:19px}.listening-header-label{font-size:10px;font-weight:800;letter-spacing:.1em;color:var(--muted);text-align:center}
+  .listening-body{padding:14px 16px calc(26px + env(safe-area-inset-bottom));gap:14px}
+  .listening-intro{position:relative;padding:8px 0 6px;min-height:114px;overflow:hidden}.listening-intro .page-eyebrow{color:var(--accent);font-size:10px;letter-spacing:.12em}.listening-intro h2{font-size:clamp(35px,10vw,48px);line-height:.95;letter-spacing:-.07em;margin:10px 0 4px;font-weight:850}.listening-intro-icon{position:absolute;right:8px;bottom:7px;width:82px;height:82px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent) 25%,var(--line));border-radius:26px;transform:rotate(-9deg);background:color-mix(in srgb,var(--accent) 13%,var(--phone-panel));color:var(--accent)}.listening-intro-icon .i{width:43px;height:43px}
+  .listening-status{display:flex;gap:8px;align-items:center;min-height:35px;padding:9px 11px;font-size:11px;line-height:1.4;color:var(--muted);border:1px solid var(--line);border-radius:12px;background:var(--surface)}.listening-status:before{content:'';width:7px;height:7px;flex:none;border-radius:50%;background:var(--muted)}.listening-status[data-active=true]:before{background:var(--accent);box-shadow:0 0 10px var(--accent)}
+  .listening-privacy-jump{display:flex;align-items:center;gap:9px;min-height:45px;padding:10px 12px;border:0;border-radius:13px;background:var(--accent);color:var(--accent-ink);font-weight:750;font-size:13px}.listening-privacy-jump span{margin-left:auto}
+  .listening-periods{padding:4px;gap:3px;background:var(--phone-panel);border-radius:15px;border:1px solid var(--line);scrollbar-width:none}.listening-periods button{flex:1;min-height:38px;padding:7px 10px;background:transparent;border:0;font-size:12px;font-weight:700;color:var(--muted);border-radius:11px}.listening-periods button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink)}
+  .listening-grid{gap:8px}.listening-metric{position:relative;padding:13px 12px;min-height:87px;border-radius:17px;background:var(--phone-panel);border:1px solid var(--line);gap:7px;align-content:center}.listening-metric small{font-size:11px;line-height:1.2}.listening-metric strong{font-size:clamp(23px,6vw,31px);letter-spacing:-.05em;font-variant-numeric:tabular-nums;line-height:1.05}.listening-metric .listening-metric-icon{position:absolute;right:10px;top:10px;color:var(--accent);font-size:12px;font-weight:800;opacity:.7}
+  .listening-metric:first-child{grid-column:1/-1;min-height:136px;padding:19px;background:linear-gradient(120deg,color-mix(in srgb,var(--accent) 27%,var(--phone-panel)),var(--phone-panel) 78%);border-color:color-mix(in srgb,var(--accent) 34%,var(--line));overflow:hidden}.listening-metric:first-child strong{font-size:clamp(34px,11vw,52px);letter-spacing:-.065em}.listening-metric:first-child small{font-size:12px;font-weight:750;color:var(--ink)}.listening-metric:first-child .listening-metric-icon{font-size:10px;right:16px;top:17px;letter-spacing:.08em}
+  .listening-metric:first-child:after{content:'';position:absolute;right:-34px;bottom:-58px;width:148px;height:148px;border-radius:50%;border:16px solid color-mix(in srgb,var(--accent) 10%,transparent);pointer-events:none}
+  .listening-panel{padding:15px;background:var(--phone-panel);border:1px solid var(--line);border-radius:21px;min-width:0}.listening-panel-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:11px}.listening-panel-head .page-eyebrow{font-size:9px;letter-spacing:.11em;color:var(--muted)}#listeningDlg h3{font-size:20px;letter-spacing:-.04em;margin:3px 0 0;font-weight:800}.listening-panel-icon{width:36px;height:36px;border-radius:12px}.listening-panel-icon .i{width:18px;height:18px}
+  .listening-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:10px;padding:10px 0;align-items:center}.listening-row:last-child{border-bottom:0}.listening-rank{display:grid;place-items:center;width:32px;height:32px;border-radius:10px;background:var(--surface);font-size:12px;font-weight:800;color:var(--accent)}.listening-row strong{font-size:13px;font-weight:750;line-height:1.25}.listening-row small{font-size:11px;line-height:1.3}.listening-row>span:last-child{font-size:12px;color:var(--accent);font-weight:750}.listening-row-progress{height:3px;border-radius:5px;background:var(--surface);overflow:hidden;margin-top:3px}.listening-row-progress i{display:block;height:100%;background:var(--accent);border-radius:5px}
+  .listening-chart{display:flex;gap:5px;overflow-x:auto;align-items:flex-end;min-width:0;padding:3px 1px 6px;scrollbar-width:thin}.listening-bar-row{display:flex;flex:1 0 33px;min-width:0;flex-direction:column;align-items:center;gap:5px;font-size:9px;color:var(--muted)}.listening-bar-track{height:102px;width:clamp(10px,4vw,22px);background:var(--surface);display:flex;align-items:flex-end;border-radius:6px;overflow:hidden}.listening-bar-fill{width:100%;height:0;background:linear-gradient(to top,color-mix(in srgb,var(--accent) 55%,var(--phone-panel)),var(--accent));border-radius:6px}.listening-bar-value{font-size:9px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .listening-empty{padding:16px 8px;text-align:center;color:var(--muted);font-size:12px;line-height:1.5;width:100%;margin:0}
+  .listening-settings{padding:12px 14px;background:var(--phone-panel);border-radius:20px}.listening-settings summary{display:flex;align-items:center;gap:10px;list-style:none;padding:4px 0}.listening-settings summary::-webkit-details-marker{display:none}.listening-settings summary>span:nth-child(2){flex:1;display:grid;gap:3px}.listening-settings summary strong{font-size:14px}.listening-settings summary small{font-size:11px;color:var(--muted);font-weight:400}.listening-settings-arrow{font-size:24px;color:var(--muted)}.listening-settings[open] .listening-settings-arrow{transform:rotate(90deg)}.listening-settings label{min-height:45px;border-top:1px solid var(--line);font-size:13px}.listening-settings input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent);flex:none}.listening-settings .ops-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}.listening-settings .ops-actions button{min-height:42px;font-size:12px;border-radius:12px}.listening-settings #listeningSave{grid-column:1/-1;background:var(--accent);color:var(--accent-ink)}.listening-settings #listeningClear{grid-column:1/-1;color:#ffaaa9;background:transparent;border:1px solid #ffaaa933}
+  @media(max-width:600px){#listeningDlg{width:100%;max-width:100%;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0}.listening-header{padding-top:max(12px,env(safe-area-inset-top))}}
+  @media(max-width:350px){#miniExpanded{padding-inline:12px}.mini-sheet-controls #expandedToggle{width:56px;height:56px}.mini-sheet-controls{gap:1px}.listening-intro-icon{width:64px;height:64px}.listening-body{padding-inline:12px}}
+
 </style>
 </head>
 <body data-view="playing">
@@ -2393,7 +2433,7 @@
   <section id="v-dashboard" class="view" aria-label="Dashboard" hidden>
     <div class="dash-head"><div><span class="page-eyebrow">Your remote</span><h2>Home<span class="headline-dot">.</span></h2></div><button id="dashEdit" type="button" class="secondary"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Customize</button></div><div class="dash-connection"><span class="dash-connection-dot" aria-hidden="true"></span><p id="dashSummary">Waiting for connection</p></div>
     <div class="dash-actions-section"><div class="dash-shortcut-head"><h3 class="dash-section-title">Remote shortcuts</h3><span>Swipe for more</span></div><div id="dashActions" class="dash-actions"></div></div>
-    <button id="dashListening" type="button" class="secondary">Listening statistics ›</button><div class="dash-editorial-label"><span>AT A GLANCE</span><span>Live overview</span></div><div id="dashCards" class="dash-grid"></div>
+    <button id="dashListening" type="button" class="listening-entry"><span class="listening-entry-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span><span class="listening-entry-copy"><strong>Listening insights</strong><small>Your time, top tracks &amp; artists</small></span><span class="listening-entry-arrow" aria-hidden="true">›</span></button><div class="dash-editorial-label"><span>AT A GLANCE</span><span>Live overview</span></div><div id="dashCards" class="dash-grid"></div>
     <p id="dashUpdated" class="small" role="status"></p>
   </section>
   <section id="v-playing" class="view" aria-label="Now playing">
@@ -2482,7 +2522,7 @@
 
   <section id="v-library" class="view" aria-label="Library" hidden>
     <div class="head phone-page-head"><div><span class="page-eyebrow">Your collection</span><h2 class="section">Your library<span class="headline-dot">.</span></h2></div><div class="pills library-head-actions"><button id="libMix" class="pill"><span class="mix-hero-icon"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg></span><span class="mix-hero-copy"><strong>Quick Mix</strong><small>Make a queue from your music</small></span><span class="mix-hero-arrow" aria-hidden="true">›</span></button><button id="libRefresh" class="pill" aria-label="Refresh library"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg><span>Refresh</span></button></div></div>
-    <button id="libListening" type="button" class="secondary">Listening statistics ›</button><div id="libTabs" class="chips" role="group" aria-label="Library section">
+    <button id="libListening" type="button" class="listening-entry"><span class="listening-entry-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span><span class="listening-entry-copy"><strong>Listening insights</strong><small>Your time, top tracks &amp; artists</small></span><span class="listening-entry-arrow" aria-hidden="true">›</span></button><div id="libTabs" class="chips" role="group" aria-label="Library section">
       <button class="chip" data-section="home" aria-pressed="true">Home</button>
       <button class="chip" data-section="playlists" aria-pressed="false">Playlists</button>
       <button class="chip" data-section="albums" aria-pressed="false">Albums</button>
@@ -2655,26 +2695,26 @@
 </dialog>
 <dialog id="miniExpanded" aria-label="Expanded mini player">
   <button id="expandedHandle" class="mini-sheet-handle" type="button" aria-label="Collapse mini player"></button>
-  <div class="mini-sheet-head"><div id="expandedArt"></div><div class="txt"><div id="expandedTitle" class="t">Nothing playing</div><div id="expandedArtist" class="s"></div></div><button id="expandedLike" class="icon-btn" aria-label="Like song" aria-pressed="false"><svg class="i"><use href="#i-heart"/></svg></button></div>
+  <div class="mini-sheet-kicker"><span id="expandedSource"><svg class="i" aria-hidden="true"><use href="#i-srcytm"/></svg> YouTube Music</span><span id="expandedState"><i></i> Ready</span></div><div class="mini-sheet-head"><div id="expandedArt"></div><div class="txt"><div id="expandedTitle" class="t">Nothing playing</div><div id="expandedArtist" class="s"></div></div><button id="expandedLike" class="icon-btn" aria-label="Like song" aria-pressed="false"><svg class="i"><use href="#i-heart"/></svg></button></div>
   <input id="expandedSeek" type="range" min="0" max="100" value="0" aria-label="Playback position">
   <div class="mini-sheet-time"><span id="expandedCurrent">0:00</span><span id="expandedDuration">0:00</span></div>
   <div class="mini-sheet-controls"><button id="expandedShuffle" aria-label="Shuffle" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg></button><button id="expandedPrev" aria-label="Previous"><svg class="i"><use href="#i-prev"/></svg></button><button id="expandedToggle" aria-label="Play or pause"><svg class="i"><use id="expandedToggleIcon" href="#i-play"/></svg></button><button id="expandedNext" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button><button id="expandedRepeat" aria-label="Repeat"><svg class="i"><use href="#i-repeat"/></svg></button></div>
-  <div class="vol"><svg class="i"><use href="#i-vol-lo"/></svg><input id="expandedVolume" type="range" min="0" max="100" value="50" aria-label="Volume"><output id="expandedVolumeLabel">50%</output></div>
-  <div class="mini-sheet-next"><small class="hint">UP NEXT</small><strong id="expandedNextTitle">Queue is empty</strong><span id="expandedNextArtist" class="hint"></span></div>
-  <button id="expandedFull" class="secondary" type="button">Open full player</button>
+  <div class="mini-volume"><div class="mini-volume-head"><span><svg class="i" aria-hidden="true"><use href="#i-vol-lo"/></svg> Volume</span><output id="expandedVolumeLabel">50%</output></div><input id="expandedVolume" type="range" min="0" max="100" value="50" aria-label="Volume"></div>
+  <div class="mini-sheet-next"><div class="mini-next-icon"><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg></div><div class="mini-next-copy"><small>UP NEXT</small><strong id="expandedNextTitle">Queue is empty</strong><span id="expandedNextArtist" class="hint"></span></div></div>
+  <button id="expandedFull" class="secondary" type="button">Open full player <span aria-hidden="true">↗</span></button>
 </dialog>
 <dialog id="listeningDlg" aria-labelledby="listeningTitle">
-  <header class="settings-top"><div class="settings-title"><span class="page-eyebrow">Your music</span><h2 id="listeningTitle">Listening statistics</h2></div><button id="listeningClose" type="button" class="secondary">Done</button></header>
+  <header class="listening-header"><button id="listeningClose" class="listening-round" type="button" aria-label="Close listening statistics"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button><span class="listening-header-label">YOUR MUSIC / INSIGHTS</span><button id="listeningRefreshBtn" class="listening-round" type="button" aria-label="Refresh statistics"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button></header>
   <div class="listening-body">
-    <p class="hint" id="listeningStatus" role="status">Loading…</p>
+    <div class="listening-intro"><span class="page-eyebrow">THE SOUND OF YOUR DAYS</span><h2 id="listeningTitle">Listening<br>insights<span class="headline-dot">.</span></h2><span class="listening-intro-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span></div><div id="listeningStatus" class="listening-status" role="status">Loading…</div><button id="listeningPrivacyJump" class="listening-privacy-jump" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Set up listening history <span aria-hidden="true">›</span></button>
     <div class="listening-periods" id="listeningPeriods" role="group" aria-label="Date range"><button class="chip" data-period="1" aria-pressed="false">Today</button><button class="chip" data-period="7" aria-pressed="true">Week</button><button class="chip" data-period="30" aria-pressed="false">Month</button><button class="chip" data-period="365" aria-pressed="false">Year</button><button class="chip" data-period="all" aria-pressed="false">All time</button><button class="chip" data-period="custom" aria-pressed="false">Custom</button></div>
     <div class="listening-dates" id="listeningDates" hidden><label>From (UTC)<input id="listeningFrom" type="date"></label><label>To (UTC)<input id="listeningTo" type="date"></label><button id="listeningApplyDates" class="secondary" type="button">Apply dates</button></div>
     <div id="listeningMetrics" class="listening-grid"></div>
-    <section><h3>Daily listening</h3><div id="listeningDaily" class="listening-chart"></div></section>
-    <section><h3>Top songs</h3><div id="listeningTracks" class="listening-list"></div></section>
-    <section><h3>Top artists</h3><div id="listeningArtists" class="listening-list"></div></section>
-    <section><h3>Recent listening</h3><div id="listeningHistory" class="listening-list"></div></section>
-    <details id="listeningSettings" class="listening-settings" hidden><summary>Tracking &amp; privacy</summary>
+    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">YOUR RHYTHM</span><h3>Daily listening</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg></span></div><div id="listeningDaily" class="listening-chart"></div></section>
+    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">ON REPEAT</span><h3>Top songs</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span></div><div id="listeningTracks" class="listening-list"></div></section>
+    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">YOUR FAVORITES</span><h3>Top artists</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg></span></div><div id="listeningArtists" class="listening-list"></div></section>
+    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">TIMELINE</span><h3>Recent listening</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></span></div><div id="listeningHistory" class="listening-list"></div></section>
+    <details id="listeningSettings" class="listening-settings" hidden><summary><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg></span><span><strong>Tracking &amp; privacy</strong><small>Control your listening data</small></span><span aria-hidden="true" class="listening-settings-arrow">›</span></summary>
       <p class="small">Saved privately in Neon. Tracking starts only when enabled and works even when your phone is closed. Dates are UTC. Ads and unobserved playback are excluded.</p>
       <label>Enable listening history <input id="listeningEnabled" type="checkbox"></label>
       <label>Include regular YouTube <input id="listeningYoutube" type="checkbox"></label>
@@ -4941,7 +4981,7 @@ $('forget').onclick = () => {
 /* ---------- phone-only presentation and interactions ---------- */
 function phoneRead(k,d){try{return localStorage.getItem('phone_'+k)??d;}catch{return d;}}
 function phoneWrite(k,v){try{localStorage.setItem('phone_'+k,String(v));}catch{}}
-function phoneVolume(){const el=$('vol'),n=Number(el.value)||0;$('volumeValue').textContent=n+'%';el.style.setProperty('--vol-pct',100*n/(Number(el.max)||100)+'%');const mini=$('expandedVolume');mini.max=el.max;if(!mini.closest('.phone-range')?.querySelector('[data-slider-active]'))mini.value=el.value;$('expandedVolumeLabel').textContent=n+'%';}
+function phoneVolume(){const el=$('vol'),n=Number(el.value)||0;$('volumeValue').textContent=n+'%';el.style.setProperty('--vol-pct',100*n/(Number(el.max)||100)+'%');const mini=$('expandedVolume');mini.max=el.max;if(!mini.closest('.phone-range')?.querySelector('[data-slider-active]'))mini.value=el.value;$('expandedVolumeLabel').textContent=n+'%';mini.style.setProperty('--mini-pct',100*Number(mini.value)/Math.max(1,Number(mini.max))+'%');}
 const phoneAppearanceAppliers={};
 function phoneAppearance(key,selector,allowed,fallback){
   const buttons=Array.from(document.querySelectorAll(selector+' button'));
@@ -6161,6 +6201,7 @@ function miniExpandedDraw(){
   const s=last||{};
   $('expandedTitle').textContent=s.title||'Nothing playing';$('expandedArtist').textContent=s.artist||'';
   $('expandedArt').style.backgroundImage=s.art?cssUrl(s.art):'';
+  $('expandedSource').querySelector('use').setAttribute('href',s.site==='yt'?'#i-srcyt':'#i-srcytm');$('expandedSource').lastChild.textContent=s.site==='yt'?' YouTube':' YouTube Music';$('expandedState').dataset.playing=String(!!s.playing);$('expandedState').lastChild.textContent=s.playing?' Playing':s.title?' Paused':' Ready';
   $('expandedToggleIcon').setAttribute('href',s.playing?'#i-pause':'#i-play');
   $('expandedToggle').setAttribute('aria-label',s.playing?'Pause':'Play');
   $('expandedLike').setAttribute('aria-pressed',String(s.like==='like'));
@@ -6173,7 +6214,7 @@ function miniExpandedTick(pos,duration){
   const el=$('expandedSeek');
   if(expandedSeeking&&expandedTrack!==phoneTrackKey())expandedSeeking=false;
   if(!expandedSeeking){el.max=String(Math.max(1,Math.floor(duration)));el.value=String(Math.floor(pos));$('expandedCurrent').textContent=fmt(pos);}
-  $('expandedDuration').textContent=fmt(duration);el.disabled=!duration||$('app').dataset.pc!=='on';
+  el.style.setProperty('--mini-pct',100*Number(el.value)/Math.max(1,Number(el.max))+'%');$('expandedDuration').textContent=fmt(duration);el.disabled=!duration||$('app').dataset.pc!=='on';
   $('expandedVolume').disabled=$('app').dataset.pc!=='on';
 }
 function miniExpandedNext(){
@@ -6190,7 +6231,7 @@ $('expandedShuffle').onclick=()=>$('shuffleBtn').click();
 $('expandedRepeat').onclick=()=>$('repeatBtn').click();
 $('expandedVolume').oninput=()=>{const el=$('vol');el.value=$('expandedVolume').value;$('expandedVolumeLabel').textContent=el.value+'%';el.dispatchEvent(new Event('input',{bubbles:true}));};
 $('expandedSeek').closest('.phone-range').addEventListener('pointerdown',()=>{expandedGestureTrack=phoneTrackKey();},true);
-$('expandedSeek').oninput=()=>{if(!expandedSeeking){expandedTrack=expandedGestureTrack||phoneTrackKey();expandedSeeking=true;}$('expandedCurrent').textContent=fmt(Number($('expandedSeek').value));};
+$('expandedSeek').oninput=()=>{if(!expandedSeeking){expandedTrack=expandedGestureTrack||phoneTrackKey();expandedSeeking=true;}$('expandedCurrent').textContent=fmt(Number($('expandedSeek').value));$('expandedSeek').style.setProperty('--mini-pct',100*Number($('expandedSeek').value)/Math.max(1,Number($('expandedSeek').max))+'%');};
 $('expandedSeek').onchange=()=>{if(expandedSeeking&&expandedTrack===phoneTrackKey()&&cmd('seek',Number($('expandedSeek').value))&&last){last.position=Number($('expandedSeek').value);lastAt=Date.now();}expandedSeeking=false;tick();};
 for(const event of ['pointerup','pointercancel','lostpointercapture'])$('expandedSeek').closest('.phone-range').addEventListener(event,()=>{expandedSeeking=false;expandedGestureTrack='';tick();});
 $('miniExpanded').addEventListener('close',()=>{expandedSeeking=false;tick();});
@@ -6218,7 +6259,7 @@ function listeningRequest(action,extra={}){
 function listeningRefresh(){return listeningRequest('read',listeningRange());}
 function openListening(){
   if(!$('listeningDlg').open)$('listeningDlg').showModal();
-  $('listeningSettings').hidden=!getToken()||!getCode();
+  $('listeningSettings').hidden=!getToken()||!getCode();$('listeningPrivacyJump').hidden=true;$('listeningStatus').dataset.active='false';$('listeningDlg').scrollTop=0;
   if(!$('listeningFrom').value)$('listeningFrom').value=listeningDate(Date.now()-6*86400000);if(!$('listeningTo').value)$('listeningTo').value=listeningDate(Date.now());
   for(const id of ['listeningMetrics','listeningDaily','listeningTracks','listeningArtists','listeningHistory'])$(id).replaceChildren();
   listeningRefresh();
@@ -6233,23 +6274,24 @@ function listeningDraw(d){
   const range=listeningRange(),days=Math.max(1,Math.round((Date.parse(range.to)-Date.parse(range.from))/86400000)+1);
   const avg=Number(d.ms||0)/(listeningPeriod==='all'?Math.max(1,Number(d.days||0)):days);
   for(const [label,value] of [['Listening time',listeningTime(d.ms)],['Qualified plays',d.plays],['Unique songs',d.tracks],['Unique artists',d.artists],['Daily average',listeningTime(avg)],['Short listens',d.short]]){
-    const card=sysEl('div','listening-metric');card.append(sysEl('small','',label),sysEl('strong','',String(value||0)));metrics.append(card);
+    const card=sysEl('div','listening-metric');card.append(sysEl('small','',label),sysEl('strong','',String(value||0)));if(label==='Listening time')card.append(sysEl('span','listening-metric-icon','TOTAL TIME'));metrics.append(card);
   }
   const list=(id,rows,kind)=>{
     const root=$(id);root.replaceChildren();
-    if(!rows?.length){root.append(sysEl('p','hint','Nothing recorded yet.'));return;}
+    if(!rows?.length){root.append(sysEl('p','listening-empty','No listening activity recorded for this period yet.'));return;}
+    const max=Math.max(1,...rows.map(r=>Number(r.ms)||0));
     for(const [i,r] of rows.entries()){
       const row=sysEl('div','listening-row'),left=sysEl('div');
       left.append(sysEl('strong','',kind==='artist'?r.artist||'Unknown artist':r.title||'Unknown song'));
       if(kind!=='artist')left.append(sysEl('small','',r.artist||'Unknown artist'));
       if(kind==='history')left.append(sysEl('small','',new Date(Number(r.started)).toLocaleString()));
-      row.append(left,sysEl('span','',listeningTime(r.ms)));root.append(row);
+      if(kind!=='history'){const progress=sysEl('div','listening-row-progress'),fill=sysEl('i');fill.style.width=100*Math.max(0,Number(r.ms)||0)/max+'%';progress.append(fill);left.append(progress);}row.append(sysEl('span','listening-rank',kind==='history'?'♪':String(i+1).padStart(2,'0')),left,sysEl('span','',listeningTime(r.ms)));root.append(row);
     }
   };
   list('listeningTracks',d.topTracks,'track');list('listeningArtists',d.topArtists,'artist');list('listeningHistory',d.history,'history');
   const chart=$('listeningDaily');chart.replaceChildren();const rows=(d.daily||[]).slice(-31),max=Math.max(1,...rows.map(x=>Number(x.ms)||0));
-  if(!rows.length)chart.append(sysEl('p','hint','No listening data in this period.'));
-  for(const r of rows){const row=sysEl('div','listening-bar-row'),track=sysEl('div','listening-bar-track'),fill=sysEl('div','listening-bar-fill');fill.style.width=100*Number(r.ms)/max+'%';track.append(fill);row.append(sysEl('span','',String(r.day).slice(5,10)),track,sysEl('span','',listeningTime(r.ms)));chart.append(row);}
+  if(!rows.length)chart.append(sysEl('p','listening-empty','Your daily listening chart will appear here.'));
+  for(const r of rows){const row=sysEl('div','listening-bar-row'),track=sysEl('div','listening-bar-track'),fill=sysEl('div','listening-bar-fill');fill.style.height=100*Number(r.ms)/max+'%';track.append(fill);row.title=String(r.day)+' · '+listeningTime(r.ms);row.append(sysEl('span','listening-bar-value',listeningTime(r.ms)),track,sysEl('span','',String(r.day).slice(5,10)));chart.append(row);}
 }
 function listeningDownload(rows,format){
   const keys=['day','title','artist','site','video_id','duration','started','ended','listened','plays','short'];
@@ -6269,11 +6311,11 @@ function listeningReceive(m){
     if(m.next){listeningExport=null;$('listeningStatus').textContent='Export too large. Select a shorter date range.';return;}
     listeningDownload(listeningExport.rows,listeningExport.format);listeningExport=null;$('listeningStatus').textContent='Export ready.';return;
   }
-  if(m.stats){listeningDraw(m.stats);$('listeningStatus').textContent=m.settings?.enabled?'Tracking enabled · UTC dates · recent 31 active days shown':'Tracking disabled. Enable it under Tracking & privacy to start recording.';}
+  if(m.stats){listeningDraw(m.stats);$('listeningStatus').dataset.active=String(!!m.settings?.enabled);$('listeningPrivacyJump').hidden=!!m.settings?.enabled||$('listeningSettings').hidden;$('listeningStatus').textContent=m.settings?.enabled?'Tracking enabled · UTC dates · recent 31 active days shown':'Tracking is off. Enable it to begin your listening history.';}
   else{$('listeningStatus').textContent=m.cleared?'History cleared.':'Settings saved.';setTimeout(()=>{if($('listeningDlg').open)listeningRefresh();},550);}
 }
 $('dashListening').onclick=openListening;$('libListening').onclick=openListening;
-$('listeningClose').onclick=()=>$('listeningDlg').close();
+$('listeningClose').onclick=()=>$('listeningDlg').close();$('listeningRefreshBtn').onclick=listeningRefresh;$('listeningPrivacyJump').onclick=()=>{$('listeningSettings').open=true;$('listeningSettings').scrollIntoView({block:'start'});};
 $('listeningDlg').addEventListener('close',()=>{listeningPending=null;listeningExport=null;clearTimeout(listeningTimer);});
 $('listeningPeriods').onclick=e=>{const b=e.target.closest('[data-period]');if(!b||listeningPending)return;listeningPeriod=b.dataset.period;$('listeningDates').hidden=listeningPeriod!=='custom';for(const x of $('listeningPeriods').querySelectorAll('button'))x.setAttribute('aria-pressed',String(x===b));if(listeningPeriod!=='custom')listeningRefresh();};
 $('listeningApplyDates').onclick=()=>{const r=listeningRange();if(!r.from||!r.to||r.from>r.to){$('listeningStatus').textContent='Choose a valid date range.';return;}listeningRefresh();};
