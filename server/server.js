@@ -24,6 +24,7 @@ const PUBLIC_DIR = path.resolve(__dirname, 'public');
 const {readPhoneShell,phoneBuild}=require('./phone-shell');
 const PHONE_SHELL=readPhoneShell();
 const APP_VERSION=phoneBuild(PHONE_SHELL);
+const BASIC_ZIP=require('./basic-package').buildBasicZip();
 const RELEASE_NOTES=require('./release-notes.json');
 const APP_RELEASE={version:APP_VERSION,notes:RELEASE_NOTES.phone.changes.map(([,summary])=>summary)};
 const MIN_TOKEN_LEN = 20;
@@ -444,6 +445,7 @@ function handleHttp(req, res) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return plain(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
 
   const pathname = String(req.url || '/').split('?')[0];
+  if(pathname==='/downloads/basic-extension.zip'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/zip','Content-Disposition':'attachment; filename="YTM-Remote-Basic.zip"','Cache-Control':'no-cache','Content-Length':BASIC_ZIP.length});return res.end(req.method==='HEAD'?undefined:BASIC_ZIP);}
   if (pathname === '/healthz') return plain(res, 200, 'ok');
   if(pathname==='/release-notes.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify({companion:RELEASE_NOTES.companion,extension:RELEASE_NOTES.extension,phone:{version:APP_VERSION,...RELEASE_NOTES.phone}}));}
   if(pathname==='/app-version.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify(APP_RELEASE));}
@@ -776,7 +778,7 @@ wss.on('connection', async (ws, info) => {
       }
       if (msg.type === 'caps' && room.agent===ws && !overLimit(12)) {
         const yt=!!msg.yt;if(yt!==room.agentYt){room.agentYt=yt;tellPhones(room);}
-        if(calendarSecure())room.browserUpdate={shellBuild:typeof msg.shellBuild==='string'&&/^\d{1,5}(\.\d{1,5}){1,3}$/.test(msg.shellBuild)?msg.shellBuild:null,shellApi:Number.isSafeInteger(msg.shellApi)&&msg.shellApi>=1&&msg.shellApi<=100?msg.shellApi:null,otaVersion:typeof msg.otaVersion==='string'&&/^[a-f0-9]{6,64}$/.test(msg.otaVersion)?msg.otaVersion:null,otaState:['ok','offline','rejected','restored','needs-shell','not-configured','userscripts-disabled','bad-relay','fetch-failed'].includes(msg.otaState)?msg.otaState:'unknown',reloadNeeded:msg.reloadNeeded===true,userScriptsReady:msg.userScriptsReady===true};
+        if(calendarSecure())room.browserUpdate={mode:msg.mode==='basic'?'basic':'ota',shellBuild:typeof msg.shellBuild==='string'&&/^\d{1,5}(\.\d{1,5}){1,3}$/.test(msg.shellBuild)?msg.shellBuild:null,shellApi:Number.isSafeInteger(msg.shellApi)&&msg.shellApi>=1&&msg.shellApi<=100?msg.shellApi:null,otaVersion:typeof msg.otaVersion==='string'&&/^[a-f0-9]{6,64}$/.test(msg.otaVersion)?msg.otaVersion:null,otaState:['ok','offline','rejected','restored','needs-shell','not-configured','userscripts-disabled','bad-relay','fetch-failed'].includes(msg.otaState)?msg.otaState:'unknown',reloadNeeded:msg.reloadNeeded===true,userScriptsReady:msg.userScriptsReady===true};
       }
       return;
     }

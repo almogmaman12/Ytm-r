@@ -198,6 +198,13 @@ let port;
     assert.equal(decoded.length,size*(size+1),'valid indexed PNG pixels');
     if(name.includes('maskable')||name.includes('apple'))assert(alpha.every(x=>x===255),'opaque maskable / iOS background');
   }
+  const basicRes=await fetch(`http://localhost:${port}/downloads/basic-extension.zip`);
+  assert.equal(basicRes.status,200);assert.equal(basicRes.headers.get('content-type'),'application/zip');
+  const basicZip=Buffer.from(await basicRes.arrayBuffer()),basicFiles={};
+  for(let i=0;basicZip.readUInt32LE(i)===0x04034b50;){const size=basicZip.readUInt32LE(i+18),n=basicZip.readUInt16LE(i+26),extra=basicZip.readUInt16LE(i+28),name=basicZip.toString('utf8',i+30,i+30+n),start=i+30+n+extra;basicFiles[name]=basicZip.toString('utf8',start,start+size);i=start+size;}
+  const bm=JSON.parse(basicFiles['manifest.json']);assert(bm.permissions.includes('scripting'));assert(!bm.permissions.includes('userScripts'));
+  assert(!basicFiles['background.js'].includes('/ota/manifest.json'),'Basic cannot download relay code');assert(!basicFiles['background.js'].includes('chrome.userScripts'));
+  for(const [name,code] of Object.entries(basicFiles))if(name.endsWith('.js'))new (require('node:vm').Script)(code);
   const noteResponse=await fetch(`http://localhost:${port}/release-notes.json`);
   assert.equal(noteResponse.status,200);
   assert.equal(noteResponse.headers.get('cache-control'),'no-store');

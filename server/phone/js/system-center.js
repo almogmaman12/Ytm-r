@@ -167,7 +167,8 @@ function connectionCheckReceive(m){
     connectionRow(2,m.helper?'ok':m.pc?'unknown':'failed',m.helper?'Chrome background helper connected.':m.pc?'Playback connected; background helper unavailable.':'Chrome extension helper is offline.');
     connectionRow(3,m.pc?'checking':'failed',m.pc?'Checking the live music tab.':'No connected YouTube Music or YouTube tab.');
     connectionRow(4,m.companion===null?'unknown':m.companionFresh?'ok':m.companion?'unknown':'failed',m.companion===null?'Owner access required.':m.companionFresh?'Fresh Windows status received.':m.companion?'Connected; no fresh Windows snapshot.':'Windows companion is offline.');
-    if(m.ota&&m.browserUpdate?.otaVersion)connectionUpdate('OTA payload',m.ota.version===m.browserUpdate.otaVersion?'Up to date.':'Available relay version: '+m.ota.version,m.ota.version===m.browserUpdate.otaVersion?'good':'warn');
+    if(m.browserUpdate?.mode==='basic')connectionUpdate('Local bundled code','Manual updates only.','good');
+    else if(m.ota&&m.browserUpdate?.otaVersion)connectionUpdate('OTA payload',m.ota.version===m.browserUpdate.otaVersion?'Up to date.':'Available relay version: '+m.ota.version,m.ota.version===m.browserUpdate.otaVersion?'good':'warn');
     else connectionUpdate('OTA payload','Could not verify the installed payload.','warn');
     if(m.browserUpdate&&m.browserUpdate.otaState!=='ok')connectionUpdate('Chrome extension','OTA status: '+m.browserUpdate.otaState,'warn');
     run.queue=[];if(m.windows?.companionUpdate?.enabled)run.queue.push('companion_check');if(m.windows?.extensionUpdate?.enabled)run.queue.push('extension_check');
@@ -427,10 +428,10 @@ function drawPcDashboard(m){
   note(update,'Check versions and review signed updates here. Nothing is installed by Check all.');
   actions(update,[['Check all',()=>{if(pcId)return;pcCheckQueue=[];if(cu?.enabled)pcCheckQueue.push('companion_check');if(u?.enabled)pcCheckQueue.push('extension_check');void checkAppUpdate(true);if(pcCheckQueue.length)pcRequest(pcCheckQueue.shift());else pcRequest();}]]);
   const compatible=card('updates','Compatibility');
-  const api=bu?.shellApi,required=ota?.requiresShell;
+  const api=bu?.mode==='basic'?null:bu?.shellApi,required=bu?.mode==='basic'?null:ota?.requiresShell;
   const check=Number.isInteger(api)&&Number.isInteger(required)?api>=required?['Compatible','Live shell API meets payload requirement.']:['Update required','The running shell cannot install the current payload.']:['Unknown','Live shell API or relay manifest not reported. Update to shell 2.4.8+ and connect Chrome.'];
   rows(compatible,[['Shell ↔ OTA',check[0]],['Shell API',api??'Unknown'],['Required API',required??'Unknown'],['Phone ↔ relay',data.phoneBuild?data.phoneBuild===APP_BUILD?'Same build':'Phone update available':'Unknown'],['Installed vs running shell',u?.current&&bu?.shellBuild?u.current===bu.shellBuild?'Match':'Reload / different profile':'Unknown']]);note(compatible,check[1]);
-  if(bu&&bu.userScriptsReady===false)note(compatible,'Chrome userScripts access is disabled. Review the local extension settings.');
+  if(bu&&bu.mode!=='basic'&&bu.userScriptsReady===false)note(compatible,'Chrome userScripts access is disabled. Review the local extension settings.');
   if(bu?.reloadNeeded)note(compatible,'Some tabs need reloading to apply the cached payload.');
   const native=card('updates','Windows companion','Signed MSIX');
   tiles(native,[['Installed',cu?.current||s?.version||'Unknown'],['Latest',cu?.latest||'Not checked']],'pc-version-pair');
@@ -445,10 +446,12 @@ function drawPcDashboard(m){
     actions(shell,[['Check / review',()=>pcAction('extension_check')]]);
     if(u.review){const r=u.review;rows(shell,[['Review',r.installed+' → '+r.version]]);const details=sysEl('pre','',r.details||'No permission changes.');shell.append(details);actions(shell,[[r.rollback?'Approve rollback':'Approve update',()=>pcAction(r.rollback?'extension_rollback':'extension_update',r.hash)]]);}
   }else note(shell,'Remote extension updates must be enabled on the PC.');
-  const payload=card('updates','OTA payload','Automatic');
+  const payload=card('updates',bu?.mode==='basic'?'Local bundled code':'OTA payload',bu?.mode==='basic'?'Manual':'Automatic');
+  if(bu?.mode==='basic'){note(payload,'Manual updates only.');rows(payload,[['Running music payload',data.payload||'No live music tab']]);}else{
   tiles(payload,[['Cached',bu?.otaVersion||'Not reported'],['Relay',ota?.version||'Unknown']],'pc-version-pair');
   rows(payload,[['Status',bu?.otaState||'Unknown'],['Running music payload',data.payload||'No live music tab']]);note(payload,'The shell checks and verifies OTA files automatically; a failed registration attempts to restore the previous verified cache.');
   pcRenderReleaseNotes(payload,'ota',bu?.otaVersion,ota?.version);
+  }
   const phone=card('updates','Phone app','Web build');
   tiles(phone,[['Installed',APP_BUILD],['Relay',data.phoneBuild||'Unknown']],'pc-version-pair');
   pcRenderReleaseNotes(phone,'phone',APP_BUILD,data.phoneBuild);

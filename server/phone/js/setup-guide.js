@@ -2,7 +2,7 @@
 // New-user guide: entirely optional, no credentials persisted or sent by this wizard.
 // Reuse the existing owner/guest connection flows and their authentication checks.
 let setupGuidePage=0,setupGuideGeneration=0;
-const setupGuideRoutes={owner:['choose','relay','chrome','windows','connect'],existing:['choose','connect'],guest:['choose','connect']};
+const setupGuideRoutes={owner:['choose','relay','chrome','windows','connect'],basic:['choose','relay','chrome','connect'],ota:['choose','relay','chrome','connect'],existing:['choose','connect'],guest:['choose','connect']};
 function setupGuideMode(){return $('setupGuideDlg').querySelector('input[name=setupGuideMode]:checked')?.value||'owner';}
 function setupGuideDraw(){
   const mode=setupGuideMode(),route=setupGuideRoutes[mode],step=route[setupGuidePage]||'choose',configured=!!(getToken()||getDevice());
@@ -13,6 +13,10 @@ function setupGuideDraw(){
   $('setupGuideBack').textContent=phoneT(setupGuidePage?'Back':'Cancel');
   $('setupGuideNext').textContent=phoneT(step==='connect'?(configured?'Finish':'Continue to connection'):step==='windows'?'Continue / skip':'Next');
   $('setupGuideOrigin').textContent=location.origin;
+  $('setupGuideBasicDownload').hidden=mode!=='basic';
+  $('setupGuideOtaDownload').hidden=mode==='basic';
+  $('setupGuideScriptPermission').textContent=phoneT(mode==='basic'?'Open the extension options and set a local settings password. No User Scripts permission is needed.':'Enable Allow User Scripts where required by Chrome. Open the extension options and set a local settings password.');
+
   $('setupGuideConnectTitle').textContent=phoneT(mode==='guest'?'Pair your phone':'Connect your phone');
   $('setupGuideConnectText').textContent=phoneT(mode==='guest'?'Ask the owner to open Settings → Phones → Pair another phone. Enter the one-time code on the next screen.':'On the next screen, paste the room token from the Chrome extension. If the relay asks for an access code, use ACCESS_CODE, not PC_CODE.');
   $('setupGuideExistingNote').hidden=!configured;
