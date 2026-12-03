@@ -42,7 +42,7 @@ function readPhoneShell(){
 }
 function phoneBuild(shell=readPhoneShell()){
   const hash=crypto.createHash('sha256').update(shell);
-  for(const name of ['sw.js','manifest.json','icon.svg']){
+  for(const name of ['sw.js','manifest.json','icon.svg','icon-192.png','icon-512.png','icon-maskable-512.png','apple-touch-icon.png']){
     hash.update('\0'+name+'\0').update(fs.readFileSync(path.join(publicDir,name)));
   }
   return hash.digest('hex').slice(0,16);

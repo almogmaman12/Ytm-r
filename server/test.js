@@ -178,6 +178,26 @@ let port;
   const trav = await fetch(`http://localhost:${port}/..%2f..%2fserver.js`);
   assert.notStrictEqual(trav.status, 200, 'path traversal blocked');
   assert.strictEqual((await fetch(`http://localhost:${port}/`)).status, 200, 'index served');
+  // Check the actual served shell, every install icon and the complete build fingerprint.
+  const shellResponse=await fetch(`http://localhost:${port}/`);
+  const shell=await shellResponse.text();
+  assert(!shell.includes('<!-- PHONE_STYLES -->')&&!shell.includes('<!-- PHONE_SCRIPTS -->'),'shell assembled');
+  assert(shell.includes('function phoneLocaleStart()')&&shell.includes('function cmd(c,value)'),'feature scripts included');
+  const script=shell.match(/<script>([\s\S]*?)<\/script>/)[1];
+  new (require('node:vm').Script)(script);
+  const {phoneBuild,readPhoneShell}=require('./phone-shell');
+  assert.notEqual(phoneBuild(),phoneBuild(readPhoneShell()+' '),'every shell change affects build');
+  for(const [name,size] of [['icon-192.png',192],['icon-512.png',512],['icon-maskable-512.png',512],['apple-touch-icon.png',180]]){
+    const response=await fetch(`http://localhost:${port}/${name}`);
+    assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'image/png');
+    const png=Buffer.from(await response.arrayBuffer());
+    assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+    assert.equal(png.readUInt32BE(16),size);assert.equal(png.readUInt32BE(20),size);
+    let idat=[],alpha;for(let i=8;i<png.length;){const n=png.readUInt32BE(i),type=png.toString('ascii',i+4,i+8),data=png.subarray(i+8,i+8+n);if(type==='IDAT')idat.push(data);if(type==='tRNS')alpha=data;i+=12+n;}
+    const decoded=require('node:zlib').inflateSync(Buffer.concat(idat));
+    assert.equal(decoded.length,size*(size+1),'valid indexed PNG pixels');
+    if(name.includes('maskable')||name.includes('apple'))assert(alpha.every(x=>x===255),'opaque maskable / iOS background');
+  }
   const noteResponse=await fetch(`http://localhost:${port}/release-notes.json`);
   assert.equal(noteResponse.status,200);
   assert.equal(noteResponse.headers.get('cache-control'),'no-store');
