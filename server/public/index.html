@@ -2275,6 +2275,48 @@
   #secureMigrationDlg textarea{resize:vertical;overflow-wrap:anywhere}
   .heal-log{list-style:none;padding:0;margin:10px 0;font-size:11px;color:var(--muted)}
   .heal-log li{padding:8px 0;border-bottom:1px solid var(--line)}
+
+  #miniExpanded{position:fixed;inset:auto 0 0;margin:0 auto;width:min(100%,540px);max-width:100%;max-height:min(88dvh,680px);overflow:auto;box-sizing:border-box;padding:16px 20px calc(22px + env(safe-area-inset-bottom));background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:27px 27px 0 0;box-shadow:0 -20px 80px #0008}
+  #miniExpanded::backdrop{background:#0008}
+  #miniExpanded[open]{animation:miniSlide .22s ease-out}
+  @keyframes miniSlide{from{transform:translateY(60px);opacity:.4}to{transform:translateY(0);opacity:1}}
+  @media(prefers-reduced-motion:reduce){#miniExpanded[open]{animation:none}}
+  .mini-sheet-handle{display:flex;align-items:center;justify-content:center;width:100%;height:28px;touch-action:none}
+  .mini-sheet-handle::before{content:'';width:42px;height:4px;background:var(--muted);border-radius:4px}
+  .mini-sheet-head{display:flex;gap:13px;align-items:center;margin:8px 0 14px;min-width:0}
+  #expandedArt{width:78px;height:78px;flex:none;border-radius:17px;background:var(--surface-2) center/cover}
+  .mini-sheet-head .txt{flex:1;min-width:0}.mini-sheet-head .t{font-size:19px;font-weight:750;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mini-sheet-head .s{color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mini-sheet-controls{display:flex;align-items:center;justify-content:space-around;margin:12px 0 16px}
+  .mini-sheet-controls button{display:grid;place-items:center;min-width:44px;min-height:44px;color:var(--ink)}
+  .mini-sheet-controls #expandedToggle{width:62px;height:62px;border-radius:50%;background:var(--accent);color:var(--on-accent,#141418)}
+  .mini-sheet-controls .i{width:23px;height:23px}
+  .mini-sheet-time{display:flex;justify-content:space-between;color:var(--muted);font-size:12px}
+  #miniExpanded .phone-range{width:100%}
+  .mini-sheet-next{padding:12px 14px;margin:15px 0;border:1px solid var(--line);border-radius:16px;display:grid;gap:4px}
+  .mini-sheet-next strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #expandedFull{width:100%;min-height:44px}
+  #listeningDlg{width:min(100%,540px);max-width:100%;max-height:100dvh;padding:0;overflow:auto;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:20px}
+  #listeningDlg::backdrop{background:#0009}
+  .listening-body{padding:16px;display:grid;gap:17px}
+  .listening-periods{display:flex;gap:6px;overflow-x:auto;padding:3px 0}
+  .listening-periods button{white-space:nowrap;min-height:36px}
+  .listening-periods button[aria-pressed=true]{background:var(--accent);color:var(--on-accent,#141418)}
+  .listening-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .listening-metric{padding:14px;border:1px solid var(--line);border-radius:16px;background:var(--surface-2);display:grid;gap:5px;min-width:0}
+  .listening-metric strong{font-size:clamp(17px,5vw,25px);font-weight:750;overflow-wrap:anywhere}
+  .listening-metric small,.listening-row small{color:var(--muted)}
+  .listening-list{display:grid;gap:6px}.listening-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .listening-row>div{min-width:0;display:grid;gap:3px}.listening-row strong{overflow-wrap:anywhere}.listening-row>span{flex:none;font-variant-numeric:tabular-nums}
+  .listening-chart{display:grid;gap:6px}.listening-bar-row{display:grid;grid-template-columns:58px 1fr 55px;align-items:center;gap:8px;font-size:12px}
+  .listening-bar-track{height:8px;background:var(--surface-2);border-radius:10px;overflow:hidden}.listening-bar-fill{height:100%;background:var(--accent);border-radius:10px}
+  .listening-settings{border:1px solid var(--line);padding:12px;border-radius:15px}
+  .listening-settings summary{cursor:pointer;font-weight:700;padding:6px}
+  .listening-settings label{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 3px}
+  .listening-settings select,.listening-dates input{max-width:100%;min-width:0;background:var(--surface-2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px}
+  .listening-dates{display:grid;grid-template-columns:1fr 1fr;gap:8px}.listening-dates label{display:grid;gap:5px;font-size:12px}
+  #listeningDlg h3{margin:0 0 8px;font-size:16px}
+  #dashListening,#libListening{min-height:44px}
 </style>
 </head>
 <body data-view="playing">
@@ -2350,7 +2392,7 @@
   <section id="v-dashboard" class="view" aria-label="Dashboard" hidden>
     <div class="dash-head"><div><span class="page-eyebrow">Your remote</span><h2>Home<span class="headline-dot">.</span></h2></div><button id="dashEdit" type="button" class="secondary"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Customize</button></div><div class="dash-connection"><span class="dash-connection-dot" aria-hidden="true"></span><p id="dashSummary">Waiting for connection</p></div>
     <div class="dash-actions-section"><div class="dash-shortcut-head"><h3 class="dash-section-title">Remote shortcuts</h3><span>Swipe for more</span></div><div id="dashActions" class="dash-actions"></div></div>
-    <div class="dash-editorial-label"><span>AT A GLANCE</span><span>Live overview</span></div><div id="dashCards" class="dash-grid"></div>
+    <button id="dashListening" type="button" class="secondary">Listening statistics ›</button><div class="dash-editorial-label"><span>AT A GLANCE</span><span>Live overview</span></div><div id="dashCards" class="dash-grid"></div>
     <p id="dashUpdated" class="small" role="status"></p>
   </section>
   <section id="v-playing" class="view" aria-label="Now playing">
@@ -2439,7 +2481,7 @@
 
   <section id="v-library" class="view" aria-label="Library" hidden>
     <div class="head phone-page-head"><div><span class="page-eyebrow">Your collection</span><h2 class="section">Your library<span class="headline-dot">.</span></h2></div><div class="pills library-head-actions"><button id="libMix" class="pill"><span class="mix-hero-icon"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg></span><span class="mix-hero-copy"><strong>Quick Mix</strong><small>Make a queue from your music</small></span><span class="mix-hero-arrow" aria-hidden="true">›</span></button><button id="libRefresh" class="pill" aria-label="Refresh library"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg><span>Refresh</span></button></div></div>
-    <div id="libTabs" class="chips" role="group" aria-label="Library section">
+    <button id="libListening" type="button" class="secondary">Listening statistics ›</button><div id="libTabs" class="chips" role="group" aria-label="Library section">
       <button class="chip" data-section="home" aria-pressed="true">Home</button>
       <button class="chip" data-section="playlists" aria-pressed="false">Playlists</button>
       <button class="chip" data-section="albums" aria-pressed="false">Albums</button>
@@ -2608,6 +2650,37 @@
       </div>
     </details>
     <footer class="cal-footer">Read-only · Events cached on your relay server</footer>
+  </div>
+</dialog>
+<dialog id="miniExpanded" aria-label="Expanded mini player">
+  <button id="expandedHandle" class="mini-sheet-handle" type="button" aria-label="Collapse mini player"></button>
+  <div class="mini-sheet-head"><div id="expandedArt"></div><div class="txt"><div id="expandedTitle" class="t">Nothing playing</div><div id="expandedArtist" class="s"></div></div><button id="expandedLike" class="icon-btn" aria-label="Like song" aria-pressed="false"><svg class="i"><use href="#i-like"/></svg></button></div>
+  <input id="expandedSeek" type="range" min="0" max="100" value="0" aria-label="Playback position">
+  <div class="mini-sheet-time"><span id="expandedCurrent">0:00</span><span id="expandedDuration">0:00</span></div>
+  <div class="mini-sheet-controls"><button id="expandedShuffle" aria-label="Shuffle" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg></button><button id="expandedPrev" aria-label="Previous"><svg class="i"><use href="#i-prev"/></svg></button><button id="expandedToggle" aria-label="Play or pause"><svg class="i"><use id="expandedToggleIcon" href="#i-play"/></svg></button><button id="expandedNext" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button><button id="expandedRepeat" aria-label="Repeat"><svg class="i"><use href="#i-repeat"/></svg></button></div>
+  <div class="vol"><svg class="i"><use href="#i-vol-lo"/></svg><input id="expandedVolume" type="range" min="0" max="100" value="50" aria-label="Volume"><output id="expandedVolumeLabel">50%</output></div>
+  <div class="mini-sheet-next"><small class="hint">UP NEXT</small><strong id="expandedNextTitle">Queue is empty</strong><span id="expandedNextArtist" class="hint"></span></div>
+  <button id="expandedFull" class="secondary" type="button">Open full player</button>
+</dialog>
+<dialog id="listeningDlg" aria-labelledby="listeningTitle">
+  <header class="settings-top"><div class="settings-title"><span class="page-eyebrow">Your music</span><h2 id="listeningTitle">Listening statistics</h2></div><button id="listeningClose" type="button" class="secondary">Done</button></header>
+  <div class="listening-body">
+    <p class="hint" id="listeningStatus" role="status">Loading…</p>
+    <div class="listening-periods" id="listeningPeriods" role="group" aria-label="Date range"><button class="chip" data-period="1" aria-pressed="false">Today</button><button class="chip" data-period="7" aria-pressed="true">Week</button><button class="chip" data-period="30" aria-pressed="false">Month</button><button class="chip" data-period="365" aria-pressed="false">Year</button><button class="chip" data-period="all" aria-pressed="false">All time</button><button class="chip" data-period="custom" aria-pressed="false">Custom</button></div>
+    <div class="listening-dates" id="listeningDates" hidden><label>From (UTC)<input id="listeningFrom" type="date"></label><label>To (UTC)<input id="listeningTo" type="date"></label><button id="listeningApplyDates" class="secondary" type="button">Apply dates</button></div>
+    <div id="listeningMetrics" class="listening-grid"></div>
+    <section><h3>Daily listening</h3><div id="listeningDaily" class="listening-chart"></div></section>
+    <section><h3>Top songs</h3><div id="listeningTracks" class="listening-list"></div></section>
+    <section><h3>Top artists</h3><div id="listeningArtists" class="listening-list"></div></section>
+    <section><h3>Recent listening</h3><div id="listeningHistory" class="listening-list"></div></section>
+    <details id="listeningSettings" class="listening-settings" hidden><summary>Tracking &amp; privacy</summary>
+      <p class="small">Saved privately in Neon. Tracking starts only when enabled and works even when your phone is closed. Dates are UTC. Ads and unobserved playback are excluded.</p>
+      <label>Enable listening history <input id="listeningEnabled" type="checkbox"></label>
+      <label>Include regular YouTube <input id="listeningYoutube" type="checkbox"></label>
+      <label>Allow paired phones to view <input id="listeningPaired" type="checkbox"></label>
+      <label>Retention <select id="listeningRetention"><option value="0">Forever</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">365 days</option></select></label>
+      <div class="ops-actions"><button id="listeningSave" type="button" class="secondary">Save settings</button><button id="listeningCsv" type="button" class="secondary">Export CSV</button><button id="listeningJson" type="button" class="secondary">Export JSON</button><button id="listeningClear" type="button" class="secondary">Clear all history</button></div>
+    </details>
   </div>
 </dialog>
 <dialog id="dashboardEditor" aria-labelledby="dashboardEditorTitle">
@@ -2842,7 +2915,7 @@ function setView(name) {
   if(name==='search'){$('musicSearchClear').hidden=!$('q').value;if(!phoneBrowse&&!$('q').value&&!$('results').children.length)drawSuggest();}
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { buzz(); setView(b.dataset.view); }; });
-$('miniCard').onclick = (e) => { if (!e.target.closest('button')) setView('playing'); };
+$('miniCard').onclick = (e) => { if (!e.target.closest('button')) openMiniExpanded(); };
 
 function show() {
   token = getToken() || (getDevice() ? 'paired' : null);
@@ -3005,6 +3078,7 @@ function connect() {
     else if (m.type === 'pair_code') showPairCode(m);
     else if (m.type === 'devices') renderDevices(m.list);
     else if(m.type==='phone_layout')dashboardCloudReceive(m);
+    else if(m.type==='listening_stats')listeningReceive(m);
     else if(m.type==='relay_health')relayHealthReceive(m);
     else if(m.type==='native_status'){if(!dashboardReceive(m)&&!calendarSyncReceive(m)&&!chromeProfileReceive(m))nativeReceive(m);}
     else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
@@ -3151,6 +3225,7 @@ function render(s) {
   if (s.volume != null && !volDragging) $('vol').value = Math.min(s.volume, Number($('vol').max) || 100);
   phoneVolume();
   renderExtras(s);
+  miniExpandedDraw();
   $('adBar').classList.toggle('on', s.ad === 'ad' || s.ad === 'skip');
   $('adSkip').hidden = s.ad !== 'skip';
   syncMedia();
@@ -3289,7 +3364,7 @@ $('back10').onclick = () => skipBy(-10);
 $('fwd10').onclick = () => skipBy(10);
 
 function tick() {
-  if (!last || !last.duration) { $('fill').style.width='0%';$('miniProgressFill').style.width='0%';$('cur').textContent='0:00';$('dur').textContent='0:00';$('queueEta').hidden=true;return; }
+  if (!last || !last.duration) { miniExpandedTick(0,0); $('fill').style.width='0%';$('miniProgressFill').style.width='0%';$('cur').textContent='0:00';$('dur').textContent='0:00';$('queueEta').hidden=true;return; }
   let pos = last.position || 0;
   // Glide between updates, but not while the PC is offline.
   if (last.playing && $('app').dataset.pc === 'on') pos += (Date.now() - lastAt) / 1000*(Number(last.speed)||1);
@@ -3300,6 +3375,7 @@ function tick() {
   $('cur').textContent = fmt(pos);
   $('dur').textContent = fmt(last.duration);
   $('seek').setAttribute('aria-valuenow', Math.round(pos / last.duration * 100));
+  miniExpandedTick(pos,last.duration);
 }
 setInterval(()=>{if(!document.hidden)tick();},500);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick();});
@@ -3385,7 +3461,7 @@ function phoneProtectRange(range){
   return wrap;
 }
 // END phone slider gestures
-for(const id of ['vol','volMax','studioSlider'])phoneProtectRange($(id));
+for(const id of ['vol','volMax','studioSlider','expandedVolume','expandedSeek'])phoneProtectRange($(id));
 let phoneSeekGestureTrack='';
 phoneSliderGesture($('seek'),{
   enabled:()=>!!(last&&last.duration&&$('app').dataset.pc==='on'),
@@ -3494,6 +3570,7 @@ function renderYtQueue(items) {
   siteItems = real; drawQueue();
 }
 function drawQueue() {
+  miniExpandedNext();
   const site = $('ytqueue'), list = $('queue');
   site.textContent = '';
   list.textContent = '';
@@ -4862,7 +4939,7 @@ $('forget').onclick = () => {
 /* ---------- phone-only presentation and interactions ---------- */
 function phoneRead(k,d){try{return localStorage.getItem('phone_'+k)??d;}catch{return d;}}
 function phoneWrite(k,v){try{localStorage.setItem('phone_'+k,String(v));}catch{}}
-function phoneVolume(){const el=$('vol'),n=Number(el.value)||0;$('volumeValue').textContent=n+'%';el.style.setProperty('--vol-pct',100*n/(Number(el.max)||100)+'%');}
+function phoneVolume(){const el=$('vol'),n=Number(el.value)||0;$('volumeValue').textContent=n+'%';el.style.setProperty('--vol-pct',100*n/(Number(el.max)||100)+'%');const mini=$('expandedVolume');mini.max=el.max;if(!mini.closest('.phone-range')?.querySelector('[data-slider-active]'))mini.value=el.value;$('expandedVolumeLabel').textContent=n+'%';}
 const phoneAppearanceAppliers={};
 function phoneAppearance(key,selector,allowed,fallback){
   const buttons=Array.from(document.querySelectorAll(selector+' button'));
@@ -4882,7 +4959,7 @@ function attachPhoneSwipe(el,action,queue=false){
   el.addEventListener('click',e=>{if(Date.now()<suppress){e.preventDefault();e.stopImmediatePropagation();}},true);
 }
 attachPhoneSwipe($('art'),dir=>{if(dir!=='up'){buzz();cmd(dir==='left'?'next':'previous');}});
-attachPhoneSwipe($('miniCard'),dir=>{if(dir==='up')setView('playing');else{buzz();cmd(dir==='left'?'next':'previous');}});
+attachPhoneSwipe($('miniCard'),dir=>{if(dir==='up')openMiniExpanded();else{buzz();cmd(dir==='left'?'next':'previous');}});
 $('queueNowOpen').onclick=()=>setView('playing');
 $('seek').addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();skipBy(e.key==='ArrowLeft'?-5:5);}});
 $('musicSearchClear').onclick=()=>{$('q').value='';$('q').dispatchEvent(new Event('input',{bubbles:true}));$('q').focus();};
@@ -6068,6 +6145,136 @@ $('healEnabled').onchange=()=>{phoneWrite('healEnabled',$('healEnabled').checked
 $('healWake').onchange=()=>{if($('healWake').checked&&!confirm('Allow automatic reopening of a missing YouTube Music tab after a sustained outage?'))$('healWake').checked=false;phoneWrite('healWake',$('healWake').checked?'1':'0');healDraw();};
 $('healCheck').onclick=()=>healTick(true);$('healClear').onclick=()=>{healHistory=[];healDraw();};
 setInterval(()=>healTick(),15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)healTick();});healDraw();
+
+
+/* ---------- expandable mini player ---------- */
+let expandedSeeking=false,expandedTrack='';
+function openMiniExpanded(){
+  const dlg=$('miniExpanded');if(dlg.open)return;
+  miniExpandedDraw();miniExpandedNext();dlg.showModal();tick();
+}
+function closeMiniExpanded(){if($('miniExpanded').open)$('miniExpanded').close();}
+function miniExpandedDraw(){
+  const s=last||{};
+  $('expandedTitle').textContent=s.title||'Nothing playing';$('expandedArtist').textContent=s.artist||'';
+  $('expandedArt').style.backgroundImage=s.art?cssUrl(s.art):'';
+  $('expandedToggleIcon').setAttribute('href',s.playing?'#i-pause':'#i-play');
+  $('expandedToggle').setAttribute('aria-label',s.playing?'Pause':'Play');
+  $('expandedLike').setAttribute('aria-pressed',String(s.like==='like'));
+  $('expandedShuffle').setAttribute('aria-pressed',String(s.shuffle===true));
+  $('expandedRepeat').setAttribute('aria-pressed',String(s.repeat==='one'||s.repeat==='all'));
+  $('expandedRepeat').setAttribute('aria-label','Repeat: '+(s.repeat||'off'));
+  phoneVolume();
+}
+function miniExpandedTick(pos,duration){
+  const el=$('expandedSeek');
+  if(expandedSeeking&&expandedTrack!==phoneTrackKey())expandedSeeking=false;
+  if(!expandedSeeking){el.max=String(Math.max(1,Math.floor(duration)));el.value=String(Math.floor(pos));$('expandedCurrent').textContent=fmt(pos);}
+  $('expandedDuration').textContent=fmt(duration);el.disabled=!duration||$('app').dataset.pc!=='on';
+  $('expandedVolume').disabled=$('app').dataset.pc!=='on';
+}
+function miniExpandedNext(){
+  const next=siteItems[0]||waitingItems[0]||autoItems[0];
+  $('expandedNextTitle').textContent=next?.title||'Queue is empty';$('expandedNextArtist').textContent=next?.subtitle||'';
+}
+$('expandedHandle').onclick=closeMiniExpanded;
+$('expandedFull').onclick=()=>{closeMiniExpanded();setView('playing');};
+$('expandedToggle').onclick=togglePlay;
+$('expandedPrev').onclick=()=>$('prev').click();
+$('expandedNext').onclick=()=>$('next').click();
+$('expandedLike').onclick=()=>$('likeBtn').click();
+$('expandedShuffle').onclick=()=>$('shuffleBtn').click();
+$('expandedRepeat').onclick=()=>$('repeatBtn').click();
+$('expandedVolume').oninput=()=>{const el=$('vol');el.value=$('expandedVolume').value;$('expandedVolumeLabel').textContent=el.value+'%';el.dispatchEvent(new Event('input',{bubbles:true}));};
+$('expandedSeek').oninput=()=>{if(!expandedSeeking){expandedTrack=phoneTrackKey();expandedSeeking=true;}$('expandedCurrent').textContent=fmt(Number($('expandedSeek').value));};
+$('expandedSeek').onchange=()=>{if(expandedSeeking&&expandedTrack===phoneTrackKey()&&cmd('seek',Number($('expandedSeek').value))&&last){last.position=Number($('expandedSeek').value);lastAt=Date.now();}expandedSeeking=false;tick();};
+$('expandedSeek').closest('.phone-range').addEventListener('pointercancel',()=>{expandedSeeking=false;tick();});
+$('miniExpanded').addEventListener('close',()=>{expandedSeeking=false;tick();});
+$('miniExpanded').addEventListener('click',e=>{if(e.target!==$('miniExpanded'))return;const r=e.target.getBoundingClientRect();if(e.clientY<r.top||e.clientX<r.left||e.clientX>r.right)closeMiniExpanded();});
+let miniDown=null;
+$('expandedHandle').addEventListener('pointerdown',e=>{miniDown={id:e.pointerId,y:e.clientY};try{e.target.setPointerCapture(e.pointerId);}catch{}});
+$('expandedHandle').addEventListener('pointerup',e=>{if(miniDown?.id===e.pointerId&&e.clientY-miniDown.y>30)closeMiniExpanded();miniDown=null;});
+$('expandedHandle').addEventListener('pointercancel',()=>miniDown=null);
+/* ---------- listening statistics ---------- */
+let listeningPeriod='7',listeningPending=null,listeningTimer=null,listeningExport=null;
+function listeningDate(ms){return new Date(ms).toISOString().slice(0,10);}
+function listeningRange(){
+  const to=listeningDate(Date.now());
+  if(listeningPeriod==='custom')return {from:$('listeningFrom').value,to:$('listeningTo').value};
+  return {from:listeningPeriod==='all'?'2000-01-01':listeningDate(Date.now()-(Number(listeningPeriod)-1)*86400000),to};
+}
+function listeningRequest(action,extra={}){
+  if(listeningPending)return false;
+  const request=reqId();
+  if(!rawCmd('listening_stats',{request,action,...extra}))return false;
+  listeningPending={request,action};$('listeningStatus').textContent=action==='export'?'Preparing export…':'Loading…';
+  clearTimeout(listeningTimer);listeningTimer=setTimeout(()=>{listeningPending=null;listeningExport=null;$('listeningStatus').textContent='Request timed out. Try again.';},25000);
+  return true;
+}
+function listeningRefresh(){return listeningRequest('read',listeningRange());}
+function openListening(){
+  if(!$('listeningDlg').open)$('listeningDlg').showModal();
+  $('listeningSettings').hidden=!getToken()||!getCode();
+  $('listeningFrom').value=listeningDate(Date.now()-6*86400000);$('listeningTo').value=listeningDate(Date.now());
+  for(const id of ['listeningMetrics','listeningDaily','listeningTracks','listeningArtists','listeningHistory'])$(id).replaceChildren();
+  listeningRefresh();
+}
+function listeningTime(ms){const m=Math.floor((Number(ms)||0)/60000);return m>=60?Math.floor(m/60)+'h '+m%60+'m':m+'m';}
+function listeningSettingsDraw(p){
+  if(!p||!getToken())return;
+  $('listeningEnabled').checked=!!p.enabled;$('listeningYoutube').checked=!!p.includeYoutube;$('listeningPaired').checked=!!p.allowPaired;$('listeningRetention').value=String(p.retentionDays||0);
+}
+function listeningDraw(d){
+  const metrics=$('listeningMetrics');metrics.replaceChildren();
+  const range=listeningRange(),days=Math.max(1,Math.round((Date.parse(range.to)-Date.parse(range.from))/86400000)+1);
+  const avg=Number(d.ms||0)/(listeningPeriod==='all'?Math.max(1,Number(d.days||0)):days);
+  for(const [label,value] of [['Listening time',listeningTime(d.ms)],['Qualified plays',d.plays],['Unique songs',d.tracks],['Unique artists',d.artists],['Daily average',listeningTime(avg)],['Short listens',d.short]]){
+    const card=sysEl('div','listening-metric');card.append(sysEl('small','',label),sysEl('strong','',String(value||0)));metrics.append(card);
+  }
+  const list=(id,rows,kind)=>{
+    const root=$(id);root.replaceChildren();
+    if(!rows?.length){root.append(sysEl('p','hint','Nothing recorded yet.'));return;}
+    for(const [i,r] of rows.entries()){
+      const row=sysEl('div','listening-row'),left=sysEl('div');
+      left.append(sysEl('strong','',kind==='artist'?r.artist||'Unknown artist':r.title||'Unknown song'));
+      if(kind!=='artist')left.append(sysEl('small','',r.artist||'Unknown artist'));
+      if(kind==='history')left.append(sysEl('small','',new Date(Number(r.started)).toLocaleString()));
+      row.append(left,sysEl('span','',listeningTime(r.ms)));root.append(row);
+    }
+  };
+  list('listeningTracks',d.topTracks,'track');list('listeningArtists',d.topArtists,'artist');list('listeningHistory',d.history,'history');
+  const chart=$('listeningDaily');chart.replaceChildren();const rows=(d.daily||[]).slice(-31),max=Math.max(1,...rows.map(x=>Number(x.ms)||0));
+  if(!rows.length)chart.append(sysEl('p','hint','No listening data in this period.'));
+  for(const r of rows){const row=sysEl('div','listening-bar-row'),track=sysEl('div','listening-bar-track'),fill=sysEl('div','listening-bar-fill');fill.style.width=100*Number(r.ms)/max+'%';track.append(fill);row.append(sysEl('span','',String(r.day).slice(5,10)),track,sysEl('span','',listeningTime(r.ms)));chart.append(row);}
+}
+function listeningDownload(rows,format){
+  const keys=['day','title','artist','site','video_id','duration','started','ended','listened','plays','short'];
+  const cell=v=>{let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+  const content=format==='json'?JSON.stringify(rows,null,2):[keys.join(','),...rows.map(r=>keys.map(k=>cell(r[k])).join(','))].join('\r\n');
+  const url=URL.createObjectURL(new Blob([content],{type:format==='json'?'application/json':'text/csv;charset=utf-8'})),a=document.createElement('a');
+  a.href=url;a.download='ytmr-listening-'+listeningDate(Date.now())+'.'+format;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function listeningReceive(m){
+  if(!listeningPending||m.request!==listeningPending.request)return;
+  const action=listeningPending.action;listeningPending=null;clearTimeout(listeningTimer);
+  if(m.error){listeningExport=null;$('listeningStatus').textContent=m.error;return;}
+  if(m.settings)listeningSettingsDraw(m.settings);
+  if(action==='export'){
+    if(!listeningExport)return;listeningExport.rows.push(...(m.rows||[]));
+    if(m.next&&listeningExport.rows.length<100000){const job=listeningExport;setTimeout(()=>{if(listeningExport===job)listeningRequest('export',{...job.range,cursor:m.next});},550);return;}
+    if(m.next){listeningExport=null;$('listeningStatus').textContent='Export too large. Select a shorter date range.';return;}
+    listeningDownload(listeningExport.rows,listeningExport.format);listeningExport=null;$('listeningStatus').textContent='Export ready.';return;
+  }
+  if(m.stats){listeningDraw(m.stats);$('listeningStatus').textContent=m.settings?.enabled?'Tracking enabled · UTC dates · recent 31 active days shown':'Tracking disabled. Enable it under Tracking & privacy to start recording.';}
+  else{$('listeningStatus').textContent=m.cleared?'History cleared.':'Settings saved.';setTimeout(()=>{if($('listeningDlg').open)listeningRefresh();},550);}
+}
+$('dashListening').onclick=openListening;$('libListening').onclick=openListening;
+$('listeningClose').onclick=()=>$('listeningDlg').close();
+$('listeningPeriods').onclick=e=>{const b=e.target.closest('[data-period]');if(!b||listeningPending)return;listeningPeriod=b.dataset.period;$('listeningDates').hidden=listeningPeriod!=='custom';for(const x of $('listeningPeriods').querySelectorAll('button'))x.setAttribute('aria-pressed',String(x===b));if(listeningPeriod!=='custom')listeningRefresh();};
+$('listeningApplyDates').onclick=()=>{const r=listeningRange();if(!r.from||!r.to||r.from>r.to){$('listeningStatus').textContent='Choose a valid date range.';return;}listeningRefresh();};
+$('listeningSave').onclick=()=>listeningRequest('configure',{settings:{enabled:$('listeningEnabled').checked,includeYoutube:$('listeningYoutube').checked,allowPaired:$('listeningPaired').checked,retentionDays:Number($('listeningRetention').value)}});
+$('listeningClear').onclick=()=>{if(confirm('Permanently delete all listening history for this room?'))listeningRequest('clear',{confirm:true});};
+for(const [id,format] of [['listeningCsv','csv'],['listeningJson','json']])$(id).onclick=()=>{if(listeningPending||listeningExport)return;listeningExport={format,range:listeningRange(),rows:[]};if(!listeningRequest('export',listeningExport.range))listeningExport=null;};
 
 resetColour();
 show();
