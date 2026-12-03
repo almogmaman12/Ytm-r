@@ -122,12 +122,12 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg && msg.type === 'challenge') { answerChallenge(s, msg.nonce); return; }
-      if (msg && msg.type === 'authed') { report(true); sendWs({ type: 'version', version: String(CFG.version || '') }); toPage('get_state'); return; }  // the relay accepted our code
+      if (msg && msg.type === 'authed') { s.serverOffset=Number.isFinite(msg.serverTime)?msg.serverTime-Date.now():0;report(true); sendWs({ type: 'version', version: String(CFG.version || '') }); toPage('get_state'); return; }  // the relay accepted our code
       if(msg?.type==='connection_probe'&&/^[a-f0-9]{32}$/.test(msg.id||'')){
-        pageReady().then(ready=>{if(sock===s)sendWs({type:'connection_probe_result',id:msg.id,pageReady:ready,site:IS_YT?'yt':'ytm',player:!!video()});}).catch(()=>{});return;
+        pageIsReady=false;pageReady().then(ready=>{if(sock===s)sendWs({type:'connection_probe_result',id:msg.id,pageReady:ready,site:IS_YT?'yt':'ytm',player:!!video()});}).catch(()=>{});return;
       }
       if (msg && msg.type === 'cmd') {
-        if(/^[a-f0-9]{32}$/.test(msg.receipt||''))sendWs({type:'command_receipt',id:msg.receipt});
+        if(/^[a-f0-9]{32}$/.test(msg.receipt||'')){const expired=Number.isFinite(msg.expiresAt)&&msg.expiresAt<Date.now()+(s.serverOffset||0);sendWs({type:'command_receipt',id:msg.receipt,expired});if(expired)return;}
         run(msg.cmd, msg.value, msg.by).catch(() => {});
       }
     };

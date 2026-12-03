@@ -785,6 +785,7 @@ wss.on('connection', async (ws, info) => {
       const receiptReply=status=>{if(receipt)send(ws,{type:'command_receipt',request:receipt,status});};
       if(receipt&&(!Number.isFinite(msg.expiresAt)||msg.expiresAt<Date.now()||msg.expiresAt>Date.now()+20000))return receiptReply('expired');
       if (overLimit(MAX_CMDS_PER_SEC)) return receiptReply('not_sent');
+      if(!receipt&&msg.expiresAt!==undefined&&['native_action','chrome_tabs'].includes(msg.cmd)&&(!Number.isFinite(msg.expiresAt)||msg.expiresAt<Date.now()||msg.expiresAt>Date.now()+20000)){const request=msg.value?.request;if(typeof request==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(request))return send(ws,{type:msg.cmd==='native_action'?'native_status':msg.cmd,request,error:'Command expired before delivery. Try again.'});return;}
       if(msg.cmd==='connection_check'){
         const request=String(msg.value?.request||'');
         if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
@@ -1133,7 +1134,7 @@ wss.on('connection', async (ws, info) => {
         const kind=['play','pause','toggle','next','previous','play_video','play_collection','yt_jump','radio','artist_radio','seek','skip'].includes(out.cmd)?'playback':['play_next','queue_end','queue_remove','yt_remove','yt_reorder','yt_remove_many','yt_move_many','queue_clear','queue_restore','collection_next','collection_end'].includes(out.cmd)?'queue':['volume','boost'].includes(out.cmd)?'volume':['save_playlist','add_to_playlist'].includes(out.cmd)?'playlist':'';
         if(kind&&Date.now()-(actionLogged.get(kind)||0)>=30000){actionLogged.set(kind,Date.now());activity.record(token,viaDevice,kind);}
       }
-      if(receipt)return remoteProbe(room,ws,receipt,'command',out);
+      if(receipt)return remoteProbe(room,ws,receipt,'command',{...out,expiresAt:msg.expiresAt});
       send(room.pc, out);
       return;
     }
@@ -1143,7 +1144,7 @@ wss.on('connection', async (ws, info) => {
     if(msg.type==='command_receipt'||msg.type==='connection_probe_result'){
       const p=remoteReceipts.get(msg.id);
       if(!p||p.pc!==ws||p.room!==room||room.pc!==ws)return;
-      if(msg.type==='command_receipt'&&p.kind==='command')p.finish({status:'received'});
+      if(msg.type==='command_receipt'&&p.kind==='command')p.finish({status:msg.expired===true?'expired':'received'});
       if(msg.type==='connection_probe_result'&&p.kind==='diagnostic')p.finish({tab:msg.pageReady===true?'ready':'page_unavailable',site:msg.site==='yt'?'yt':'ytm',player:msg.player===true});
       return;
     }

@@ -164,6 +164,15 @@ async function inspectSliderGestures(send){
   console.log('PASS: vertical scroll, tap, horizontal drag, cancellation, disabled slider, seek and keyboard');
 }
 
+async function inspectCommandFeedback(send){
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  const tree=await send('Page.getFrameTree');await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+  const code=rawPhone.slice(rawPhone.indexOf('// Never replay on reconnect.'),rawPhone.indexOf('/* ---------- views ---------- */'));
+  assert(code.includes('function cmd('));
+  const evaluate=async expression=>{const reply=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));return reply.result.value;};
+  const result=await evaluate('(()=>{const $=id=>document.getElementById(id),phoneT=x=>x,getToken=()=> "room",getDevice=()=>"",getCode=()=>"",phoneTrackKey=()=>"song",toast=()=>{},reqId=()=>"request1";let phonePaused=false,ws=null,helperOn=true,sent=[];'+code+';cmd("next");const offline=!$("commandFeedback").hidden&&!$("commandRetry").hidden;ws={readyState:1,phoneAuthed:true,bufferedAmount:0,send:x=>sent.push(JSON.parse(x))};$("app").dataset.pc="on";const noReplay=sent.length===0;$("commandRetry").click();const once=sent.length===1;commandReceive({request:"request1",status:"received"});cmd("next");commandDisconnect();const unknown=!$("commandFeedback").hidden&&$("commandRetry").hidden;commandClearFeedback();return {offline,noReplay,once,unknown};})()');
+  assert.deepEqual(result,{offline:true,noReplay:true,once:true,unknown:true});console.log('PASS: offline feedback, explicit retry only, no replay and unknown delivery safety');
+}
 async function inspectHebrew(send){
   const source=fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8');
   const locale=source.split('// BEGIN phone localization')[1]?.split('// END phone localization')[0];
@@ -242,6 +251,7 @@ async function inspectHebrew(send){
       }
     }
     await inspectMiniMotion(send);
+    await inspectCommandFeedback(send);
     await inspectHebrew(send);
     await inspectSliderGestures(send);
   }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}

@@ -971,6 +971,18 @@ let port;
   await closed;
   assert.strictEqual((await rawGet('/healthz')).body, 'ok', 'server survived oversized message');
 
+  // Offline commands fail immediately and must never replay on reconnect.
+  const offlineToken='offline_receipts_room_12345';
+  const offlinePhone=await open('phone',offlineToken);await wait(80);
+  offlinePhone.send(JSON.stringify({type:'cmd',cmd:'next',receipt:'offline1',expiresAt:Date.now()+10000}));
+  offlinePhone.send(JSON.stringify({type:'cmd',cmd:'connection_check',value:{request:'offlineCheck'}}));
+  await wait(100);
+  assert(offlinePhone.msgs.some(m=>m.type==='command_receipt'&&m.request==='offline1'&&m.status==='not_sent'));
+  assert(offlinePhone.msgs.some(m=>m.type==='connection_check'&&m.request==='offlineCheck'&&m.tab==='offline'));
+  const laterPc=await open('pc',offlineToken);await wait(100);
+  assert(!laterPc.msgs.some(m=>m.cmd==='next'),'offline command never replayed');
+  offlinePhone.close();laterPc.close();
+
   // A second PC with the same token replaces the first one (close code 4000)
   const pcA = await open('pc', 'replaceme_replaceme_1234');
   const closeCode = new Promise((r) => pcA.on('close', (c) => r(c)));
