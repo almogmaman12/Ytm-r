@@ -1,7 +1,7 @@
 name: Windows companion build
 on:
   push:
-    branches: [feature/windows-companion]
+    branches: [main]
     paths: ['companion/build-request.json']
   workflow_dispatch:
 concurrency:

@@ -72,7 +72,7 @@ Phone web app <---- HTTPS / WSS ----> Node relay <---- WSS ----> Chrome extensio
 
 In Render, edit the existing service's connected branch from `feature/windows-companion` to `main`. Keep the same service, URL, root directory `server`, build/start commands, environment variables, database and auto-deploy settings. No PC reinstallation, new permissions, certificate import, token rotation or new companion release is required. The phone will discover the new app build; the installed extension keeps its existing folder and relay address. Verify playback, Windows status and System Center after redeploying. Roll back by selecting the previous branch if needed.
 
-The previous branches remain available as rollback/history and protected signing inputs; do not delete them until the deployment and signing setup have been validated. Signed releases continue through the existing protected release branch, not an ordinary merge to main.
+The previous branches remain available for rollback until live deployment and signing verification. Release workflows now target `main`; repository administrators must authorize that exact branch in both existing signing environments and pass both non-publishing self-tests before archiving the older branches. Ordinary main commits do not publish signed updates.
 
 ## How updates differ
 

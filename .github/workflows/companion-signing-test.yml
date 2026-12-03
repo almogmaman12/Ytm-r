@@ -1,0 +1,60 @@
+name: Companion signing self-test
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/companion-signing-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-certificate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    environment: companion-signing
+    timeout-minutes: 5
+    steps:
+      - name: Verify existing publisher certificate and key without releasing
+        shell: pwsh
+        env:
+          YTM_MSIX_PFX_BASE64: ${{ secrets.YTM_MSIX_PFX_BASE64 }}
+          YTM_MSIX_PFX_PASSWORD: ${{ secrets.YTM_MSIX_PFX_PASSWORD }}
+          YTM_MSIX_CERT_SHA256: ${{ vars.YTM_MSIX_CERT_SHA256 }}
+          YTM_EXTENSION_PUBLIC_KEY_PEM: ${{ vars.YTM_EXTENSION_PUBLIC_KEY_PEM }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = $null
+          $private = $null
+          $public = $null
+          $pfx = $null
+          try {
+            if (!$env:YTM_MSIX_PFX_BASE64 -or !$env:YTM_MSIX_PFX_PASSWORD -or $env:YTM_MSIX_CERT_SHA256 -notmatch '^[A-Fa-f0-9]{64}$' -or !$env:YTM_EXTENSION_PUBLIC_KEY_PEM) { throw 'Missing configuration' }
+            $pfx = [Convert]::FromBase64String($env:YTM_MSIX_PFX_BASE64)
+            $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx,$env:YTM_MSIX_PFX_PASSWORD,[System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
+            Remove-Item Env:\YTM_MSIX_PFX_BASE64, Env:\YTM_MSIX_PFX_PASSWORD
+            $hash = $cert.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+            if ($hash -ne $env:YTM_MSIX_CERT_SHA256 -or $cert.Subject -ne 'CN=YTM Remote Companion' -or !$cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date) -or $cert.NotBefore -gt (Get-Date)) { throw 'Publisher mismatch' }
+            $data = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+            $private = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+            if ($private) {
+              $public = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+              $sig = $private.SignData($data,[System.Security.Cryptography.HashAlgorithmName]::SHA256,[System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+              if (!$public.VerifyData($data,$sig,[System.Security.Cryptography.HashAlgorithmName]::SHA256,[System.Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'Verification failed' }
+            } else {
+              $private = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($cert)
+              $public = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($cert)
+              if (!$private -or !$public) { throw 'Unsupported key type' }
+              $sig = $private.SignData($data,[System.Security.Cryptography.HashAlgorithmName]::SHA256)
+              if (!$public.VerifyData($data,$sig,[System.Security.Cryptography.HashAlgorithmName]::SHA256)) { throw 'Verification failed' }
+            }
+            node -e "const k=require('node:crypto').createPublicKey(process.env.YTM_EXTENSION_PUBLIC_KEY_PEM);if(k.asymmetricKeyType!=='ec'||k.asymmetricKeyDetails.namedCurve!=='prime256v1')process.exit(1)"
+            if ($LASTEXITCODE -ne 0) { throw 'Invalid extension public key' }
+            Write-Host 'PASS: existing pinned publisher certificate and private key verified. No package or release created.'
+          } catch {
+            Write-Error 'FAIL: missing, invalid or mismatched signing configuration.'
+            exit 1
+          } finally {
+            if ($private) { $private.Dispose() }
+            if ($public) { $public.Dispose() }
+            if ($cert) { $cert.Dispose() }
+            if ($pfx) { [Array]::Clear($pfx,0,$pfx.Length) }
+          }

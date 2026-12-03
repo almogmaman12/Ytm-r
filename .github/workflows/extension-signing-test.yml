@@ -1,12 +1,14 @@
 name: Extension signing self-test
 on:
   push:
-    branches: [feature/windows-companion]
+    branches: [main]
     paths: ['.github/workflows/extension-signing-test.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   verify-key:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: extension-signing
     timeout-minutes: 5

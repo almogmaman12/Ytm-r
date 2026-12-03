@@ -12,7 +12,7 @@
 3. Wait for deployment, then check /healthz, playback, Chrome helper, native status and System Center. Existing phone/PC clients reconnect automatically. The usual phone update banner may appear.
 4. Roll back the deployment branch to feature/windows-companion if necessary. Do not rotate credentials or reinstall the extension.
 
-The earlier branches are intentionally retained until live verification. Signed releases remain on the existing protected release branch. No PC-side change is required for the branch migration itself.
+The earlier branches are intentionally retained until live verification. Signed release workflows now target `main`; complete both existing environment branch-rule changes and signing self-tests before archiving. No PC-side change is required for the branch migration itself.
 
 ## New installations
 

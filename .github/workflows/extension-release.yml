@@ -1,7 +1,7 @@
 name: Signed extension release
 on:
   push:
-    branches: [feature/windows-companion]
+    branches: [main]
     paths: ['companion/release/request.json']
 permissions:
   contents: read
@@ -33,9 +33,11 @@ jobs:
           JS
           SOURCE=$(node -p "JSON.parse(require('fs').readFileSync('companion/release/request.json')).source")
           VERSION=$(node -p "JSON.parse(require('fs').readFileSync('companion/release/request.json')).version")
-          # Only this explicitly reviewed experimental source is exempt from the OTA ancestry rule.
+          # Every source must be in the exact triggering main history, not merely a reachable object.
+          git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
+          # Preserve historical, narrowly reviewed manifest exceptions.
           if [ "$SOURCE" = "dd54daf7c6a4a8c77409eddad13b9c4bfe12576d" ] && [ "$VERSION" = "2.4.4" ]; then
-            git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/windows-companion
+            git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
             git diff --name-only 00daa123049cb7ea8b3fdd36f420fb6fa7e31eb3 "$SOURCE" -- extension/ | LC_ALL=C sort > actual-extension-files
             printf '%s\n' extension/background.js extension/manifest.json extension/options.html extension/options.js > expected-extension-files
             diff -u expected-extension-files actual-extension-files
@@ -43,7 +45,7 @@ jobs:
             git show "$SOURCE:extension/manifest.json" > candidate-manifest.json
             node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const a=JSON.parse(fs.readFileSync("baseline-manifest.json")),b=JSON.parse(fs.readFileSync("candidate-manifest.json"));a.version=b.version;assert.deepEqual(a,b)'
           elif [ "$SOURCE" = "3239023ef7b4b2fff0e8ec7cc04d8194edc37749" ] && [ "$VERSION" = "2.4.5" ]; then
-            git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/windows-companion
+            git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
             git diff --name-only dd54daf7c6a4a8c77409eddad13b9c4bfe12576d "$SOURCE" -- extension/ | LC_ALL=C sort > actual-extension-files
             printf '%s\n' extension/background.js extension/manifest.json extension/options.html extension/options.js > expected-extension-files
             diff -u expected-extension-files actual-extension-files
@@ -53,7 +55,7 @@ jobs:
             git show "$SOURCE:extension/background.js" | node --check
             git show "$SOURCE:extension/options.js" | node --check
           elif [ "$SOURCE" = "56f652f4dbb7c2b9803bd0438fe18805cd633694" ] && [ "$VERSION" = "2.4.6" ]; then
-            git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/windows-companion
+            git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
             git diff --name-only 3239023ef7b4b2fff0e8ec7cc04d8194edc37749 "$SOURCE" -- extension/ | LC_ALL=C sort > actual-extension-files
             printf '%s\n' extension/README.md extension/background.js extension/manifest.json extension/options.html extension/options.js | LC_ALL=C sort > expected-extension-files
             diff -u expected-extension-files actual-extension-files
@@ -63,7 +65,7 @@ jobs:
             git show "$SOURCE:extension/background.js" | node --check
             git show "$SOURCE:extension/options.js" | node --check
           elif [ "$SOURCE" = "ee08ad6839c570237b238e89d50defc6e387610c" ] && [ "$VERSION" = "2.4.7" ]; then
-            git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/windows-companion
+            git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
             git diff --name-only 56f652f4dbb7c2b9803bd0438fe18805cd633694 "$SOURCE" -- extension/ | LC_ALL=C sort > actual-extension-files
             printf '%s\n' extension/README.md extension/background.js extension/manifest.json extension/options.html extension/options.js | LC_ALL=C sort > expected-extension-files
             diff -u expected-extension-files actual-extension-files
@@ -74,7 +76,7 @@ jobs:
             git show "$SOURCE:extension/options.js" | node --check
             node server/browser-tools.test.js
           elif [ "$SOURCE" = "f8d6828eb971cef5a18bf4edd369be7d89b493f4" ] && [ "$VERSION" = "2.4.8" ]; then
-            git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/windows-companion
+            git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
             git diff --name-only ee08ad6839c570237b238e89d50defc6e387610c "$SOURCE" -- extension/ | LC_ALL=C sort > actual-extension-files
             printf '%s\n' extension/README.md extension/background.js extension/manifest.json | LC_ALL=C sort > expected-extension-files
             diff -u expected-extension-files actual-extension-files
@@ -84,7 +86,7 @@ jobs:
             git show "$SOURCE:extension/background.js" | node --check
             node server/browser-tools.test.js
           elif [ "$SOURCE" = "9cbb450d8b29775325f68ac221a42d006bed949e" ] && [ "$VERSION" = "2.4.9" ]; then
-            git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/windows-companion
+            git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
             git diff --name-only f8d6828eb971cef5a18bf4edd369be7d89b493f4 "$SOURCE" -- extension/ | LC_ALL=C sort > actual-extension-files
             printf '%s\n' extension/background.js extension/manifest.json extension/options.html extension/options.js | LC_ALL=C sort > expected-extension-files
             diff -u expected-extension-files actual-extension-files
@@ -96,7 +98,7 @@ jobs:
             node server/browser-tools.test.js
             node server/extension-settings.test.js
           elif [ "$SOURCE" = "ac9fb761640a0aa6b3ba3c9114cdacbd7e0b8678" ] && [ "$VERSION" = "2.4.10" ]; then
-            git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/windows-companion
+            git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
             git diff --name-only 9cbb450d8b29775325f68ac221a42d006bed949e "$SOURCE" -- extension/ | LC_ALL=C sort > actual-extension-files
             printf '%s\n' extension/background.js extension/manifest.json | LC_ALL=C sort > expected-extension-files
             diff -u expected-extension-files actual-extension-files
@@ -108,7 +110,18 @@ jobs:
             npm install --prefix server --ignore-scripts
             npm test --prefix server
           else
-            git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/feature/ota-remote-loader
+            # Future releases build from main after the last reviewed 2.4.10 shell.
+            # Manifest changes other than version require an explicit new review in this workflow.
+            git merge-base --is-ancestor ac9fb761640a0aa6b3ba3c9114cdacbd7e0b8678 "$SOURCE"
+            test "$(git rev-parse "$SOURCE:extension")" = "$(git rev-parse "$GITHUB_SHA:extension")"
+            git show "ac9fb761640a0aa6b3ba3c9114cdacbd7e0b8678:extension/manifest.json" > baseline-manifest.json
+            git show "$SOURCE:extension/manifest.json" > candidate-manifest.json
+            node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const a=JSON.parse(fs.readFileSync("baseline-manifest.json")),b=JSON.parse(fs.readFileSync("candidate-manifest.json"));a.version=b.version;assert.deepEqual(a,b)'
+            git show "$SOURCE:extension/background.js" | node --check
+            git show "$SOURCE:extension/options.js" | node --check
+            npm ci --prefix server --ignore-scripts
+            node scripts/build-basic.js --check
+            npm test --prefix server
           fi
           git show "$SOURCE:extension/manifest.json" | node -e 'const m=JSON.parse(require("fs").readFileSync(0,"utf8"));if(m.manifest_version!==3||m.name!=="Tab Helper"||m.version!==process.argv[1])process.exit(1)' "$VERSION"
           # The Actions token can create a tag at the triggering commit. Use that

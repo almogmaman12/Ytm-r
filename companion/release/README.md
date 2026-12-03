@@ -12,7 +12,7 @@ Build from this folder on Windows with .NET 8:
 dotnet publish YtmCompanion.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o out
 ```
 
-A Windows CI workflow is provided in `.github/workflows/companion-build.yml`. Ordinary commits do not trigger it. When a development batch is complete, commit or update `companion/build-request.json` on `feature/windows-companion` to request a single build of the finished source. A newer explicit build request cancels an older in-progress build for that branch. Manual workflow dispatch also works where GitHub exposes it. Test artifacts are unsigned
+A Windows CI workflow is provided in `.github/workflows/companion-build.yml`. Ordinary commits do not trigger it. When a development batch is complete, commit or update `companion/build-request.json` on `main` to request a single build of the finished source. A newer explicit build request cancels an older in-progress build for that branch. Manual workflow dispatch also works where GitHub exposes it. Test artifacts are unsigned
 development builds, not production installers. CI tests password and settings persistence across two separate Windows processes, and tests signed extension archives against isolated temporary fixtures (successful replacement, backup, invalid signature/hash, archive traversal, version checks, permissions, Chrome-open deferral). The tests never access the user's actual Chrome profile or publish releases. Do not enable automatic updates until the signer and
 the initial signed release have been verified.
 
@@ -47,7 +47,7 @@ openssl ec -in extension-signing-private.pem -pubout -out extension-signing-publ
 ### Automated signing and publishing (recommended for convenience)
 
 Create a GitHub Actions environment named `extension-signing` under repository Settings > Environments.
-Restrict its deployment branches to the exact branch `feature/windows-companion` (selected branches
+Restrict its deployment branches to the exact branch `main` (selected branches
 and tags, branch rule). Add an **environment secret**, not a variable, called
 `YTM_EXTENSION_PRIVATE_KEY_PEM` containing the entire existing private PEM file. Keep the existing
 repository Actions variable `YTM_EXTENSION_PUBLIC_KEY_PEM` unchanged. Protect write access to the
@@ -57,7 +57,7 @@ each release. Never paste the private key into chat, repository files, command a
 Using an Actions secret is a convenience/security tradeoff compared with offline signing.
 
 The new `.github/workflows/extension-release.yml` runs only when a release maintainer commits
-`companion/release/request.json` on `feature/windows-companion`. The file must contain the exact
+`companion/release/request.json` on `main`. The file must contain the exact
 reviewed source commit SHA and its existing extension manifest version, for example:
 
 ```json
@@ -65,11 +65,11 @@ reviewed source commit SHA and its existing extension manifest version, for exam
 ```
 
 Replace the example with actual reviewed values. A phone-only change or an ordinary companion build
-does not create a release. The workflow normally verifies the commit belongs to the OTA branch history. The explicitly reviewed 2.4.4 and 2.4.5 shell commits have narrow exceptions that check branch ancestry, exact changed files and the allowed manifest differences (2.4.5 adds optional tabs permission). The workflow checks its extension version, archives only the extension directory without executing its contents,
+does not create a release. The workflow verifies the exact reviewed source is an ancestor of the triggering main commit. New releases must descend from the reviewed 2.4.10 source, match the triggering extension tree and retain its manifest apart from version, unless a new explicit manifest review is added. The explicitly reviewed 2.4.4 and 2.4.5 shell commits have narrow exceptions that check branch ancestry, exact changed files and the allowed manifest differences (2.4.5 adds optional tabs permission). The workflow checks its extension version, archives only the extension directory without executing its contents,
 verifies the signing key matches the public key, signs the archive, verifies its signature and hash
 again, and publishes a new GitHub Release. It refuses to overwrite existing release tags with
 published releases. The signing job has read-only repository access and the publish job has no
-private key. No Render/Neon calls or changes to main/OTA branches are needed for signing.
+private key. No Render/Neon calls or PC changes are needed for signing.
 To avoid GitHub's restriction on creating tags for some older commits, the release workflow uses the triggering commit as the tag target only when its complete extension tree is identical to the reviewed source tree. Release notes record both commits; the signed archive is still built from the reviewed source.
 
 This workflow does not sign the companion's MSIX package; that requires a separate Windows
@@ -101,7 +101,7 @@ updates is made.
 
 The Windows build workflow smoke-tests packaging with a disposable CI-only code-signing certificate. It verifies the package signature and the App Installer descriptor without installing the app or distributing that test package.
 
-A separate `.github/workflows/companion-release.yml` is reserved for explicit signed Windows releases. It is triggered only by `companion/release/companion-request.json` on `feature/windows-companion`, with a four-part increasing package version. Before requesting a release, the maintainer must configure the separate GitHub environment `companion-signing`, restricted to this exact branch, with secrets `YTM_MSIX_PFX_BASE64` and `YTM_MSIX_PFX_PASSWORD`, and a pinned SHA-256 certificate fingerprint in the environment variable `YTM_MSIX_CERT_SHA256`. The signing certificate must have the subject `CN=YTM Remote Companion` and be trusted by the intended Windows computer. Keep the original certificate and private key securely backed up. Never upload the PFX as a build artifact or commit it. The existing extension PEM keys remain separate and unchanged.
+A separate `.github/workflows/companion-release.yml` is reserved for explicit signed Windows releases. It is triggered only by `companion/release/companion-request.json` on `main`, with a four-part increasing package version. Before requesting a release, the maintainer must configure the separate GitHub environment `companion-signing`, restricted to this exact branch, with secrets `YTM_MSIX_PFX_BASE64` and `YTM_MSIX_PFX_PASSWORD`, and a pinned SHA-256 certificate fingerprint in the environment variable `YTM_MSIX_CERT_SHA256`. The signing certificate must have the subject `CN=YTM Remote Companion` and be trusted by the intended Windows computer. Keep the original certificate and private key securely backed up. Never upload the PFX as a build artifact or commit it. The existing extension PEM keys remain separate and unchanged.
 
 The release job tests the companion, checks the certificate fingerprint, signs and verifies a versioned MSIX, and publishes it before updating the App Installer descriptor. The private certificate is never passed to the publishing job. The companion channel remains non-latest so extension downloads continue to use the extension release.
 
@@ -138,7 +138,7 @@ https://learn.microsoft.com/en-us/windows/msix/app-installer/update-settings
 | `companion/release/request.json` | Signed extension release from the reviewed source and manifest version |
 | `companion/release/companion-request.json` | Signed Windows MSIX release, increasing four-part version |
 
-Use the exact branch `feature/windows-companion` for these workflows. An example companion request is:
+Use the exact branch `main` for these workflows. An example companion request is:
 
 ```json
 {"version":"0.1.0.9"}
@@ -152,6 +152,7 @@ For a remote companion update manager, keep the fixed package name `YtmRemote.Co
 
 The signed companion workflow now runs `companion/release/test-msix-upgrade.ps1` in a separate Windows job before production packaging. It builds two disposable test-signed versions with the same package family, installs the first, seeds legacy settings through a package-identity-checked test-only probe, upgrades in place without uninstalling, and verifies settings, DPAPI credentials, schema migration, backup and recovery in the second installed package. The probe is excluded from production builds; the test package uses a disposable certificate and no production signing secrets. A failed test blocks publication. This validates MSIX in-place data persistence, not the entire live App Installer feed/restart experience.
 
-## Unified repository and protected release channel
 
-`main` is the canonical source and relay deployment branch. Keep `feature/windows-companion` as the protected signing branch because the existing signing environments explicitly trust it. To request a future signed release, first bring the reviewed main source into the protected release branch without rewriting its history, then follow the existing explicit version/request and source-review process. The historical OTA branch is retained for ancestry checks. An ordinary main deployment does not publish an MSIX or extension ZIP, and no signing secret, certificate or update URL changes. For a future migration of the signing branch itself, review environment deployment-branch rules separately; do not broaden secret access merely to simplify deployment.
+## Finalize the signing branch migration
+
+The code and CI now target `main`. Until the repository administrator verifies both signing environments, retain the old feature branch and its existing workflow files as a fallback. In Settings → Environments, edit **extension-signing** and **companion-signing**. Keep Selected branches and tags and add the exact branch rule `main` (type Branch). Preserve all reviewers, existing secrets and variables; do not switch to All branches. Run or rerun Extension signing self-test and Companion signing self-test on main. Both must pass before removing the old branch rule and renaming the legacy branches. These checks sign only disposable challenges and publish nothing. Keep the repository ruleset that protects branches intact; use administrator rename through the GitHub UI. Confirm Render already deploys main before renaming its previous branch. No installed extension, MSIX identity, certificate, update URL, token or relay setting is changed by this signing migration.
