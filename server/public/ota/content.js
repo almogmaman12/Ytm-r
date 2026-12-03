@@ -468,7 +468,7 @@
     const title = qk('ytTitle')?.textContent?.trim() || document.title.replace(/\s*-\s*YouTube\s*$/, '').replace(/^\(\d+\)\s*/, '');
     const channel = qk('ytChannel')?.textContent?.trim() || '';
     return {
-      site: 'yt', title, artist: channel,
+      site: 'yt', videoId:id, title, artist: channel,
       ...extras(),
       playing: !v.paused,
       volume: pageVolume != null ? pageVolume : Math.round(v.volume * 100),
@@ -488,6 +488,7 @@
     const art = qk('ytmArt', b)?.src || '';
     return {
       site: 'ytm',
+      videoId: new URLSearchParams(location.search).get('v') || '',
       ...extras(),
       title,
       artist: byline.split('•')[0].trim(),
@@ -510,7 +511,7 @@
   function report(force) {
     const s = getState();
     if (!s) return;
-    const key = JSON.stringify([s.title, s.artist, s.playing, s.volume, s.duration, s.speed, s.like, s.repeat, s.shuffle, s.ad, s.sleep == null ? null : s.sleep < 0 ? -1 : Math.ceil(s.sleep / 60)]);
+    const key = JSON.stringify([s.videoId, s.title, s.artist, s.playing, s.volume, s.duration, s.speed, s.like, s.repeat, s.shuffle, s.ad, s.sleep == null ? null : s.sleep < 0 ? -1 : Math.ceil(s.sleep / 60)]);
     let jumped = false;
     if (lastPos !== null && s.position !== null) {
       const expected = lastPos + (lastPlaying ? (Date.now() - lastPosAt) / 1000 : 0);
