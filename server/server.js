@@ -595,7 +595,7 @@ wss.on('connection', async (ws, info) => {
       tellPhones(room);
     } else if (role === 'pc') {
       if (room.pc && room.pc !== ws) { log(rid, `PC replaced: ${room.pc.who} is out, ${who} is in`); room.pc.close(4000, 'replaced'); }
-      listening.end(roomKey(token));
+      listening.suspend(roomKey(token));
       room.pc = ws;
       system.transition(token,'pc',true);ops.conn(token,'pc',true);
       ws.who = who;
@@ -1202,7 +1202,7 @@ wss.on('connection', async (ws, info) => {
     } else if (role === 'pc') {
       if (room.pc === ws) {
         room.pc = null;
-        listening.end(roomKey(token));
+        listening.suspend(roomKey(token));
         if(!shuttingDown){system.transition(token,'pc',false);ops.conn(token,'pc',false);}
         room.lastSeen = Date.now();
         tellPhones(room);
