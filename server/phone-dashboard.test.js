@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const html=fs.readFileSync(__dirname+'/public/index.html','utf8');
+const html=require('./phone-shell').readPhoneShell();
 const scripts=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)];
 assert(scripts.length>0);for(const [,script] of scripts)new vm.Script(script);
 const source=html.slice(html.indexOf('const DASH_CARDS='),html.indexOf('let dashboardPrefs;'));

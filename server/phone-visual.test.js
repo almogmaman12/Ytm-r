@@ -9,7 +9,7 @@ const WebSocket=require('ws');
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const chrome=[process.env.CHROME_BIN,'/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser','/opt/google/chrome/chrome'].find(x=>x&&fs.existsSync(x));
 assert(chrome,'Chromium/Chrome is required for phone layout checks');
-const html=fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<link\b[^>]*>/gi,'');
+const html=require('./phone-shell').readPhoneShell().replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<link\b[^>]*>/gi,'');
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-phone-'));
 let chromeErrors='';
 const child=spawn(chrome,['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
@@ -26,7 +26,7 @@ async function connect(){
   const send=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject});socket.send(JSON.stringify({id:n,method,params}));});
   return {send,socket};
 }
-const rawPhone=fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8');
+const rawPhone=require('./phone-shell').readPhoneShell();
 const insightCode=rawPhone.slice(rawPhone.indexOf('function insightIcon(name)'),rawPhone.indexOf('function listeningDownload(rows,format)'));
 const motionCode=rawPhone.slice(rawPhone.indexOf('let expandedSeeking=false'),rawPhone.indexOf('function miniExpandedDraw(){'));
 const dragCode=rawPhone.split('// BEGIN mini player drag')[1]?.split('// END mini player drag')[0];
@@ -120,7 +120,7 @@ function inspect(width){
 }
 // Exercise the actual production gesture helpers with browser-generated touch events.
 async function inspectSliderGestures(send){
-  const source=fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8');
+  const source=require('./phone-shell').readPhoneShell();
   const gestures=source.split('// BEGIN phone slider gestures')[1]?.split('// END phone slider gestures')[0];
   const styles=source.match(/  \.phone-range \{[\s\S]*?@media \(any-pointer:coarse\) \{[\s\S]*?\n  \}/)?.[0];
   assert(gestures&&styles,'Production gesture helpers and touch styles must exist');
@@ -174,7 +174,7 @@ async function inspectCommandFeedback(send){
   assert.deepEqual(result,{offline:true,noReplay:true,once:true,unknown:true});console.log('PASS: offline feedback, explicit retry only, no replay and unknown delivery safety');
 }
 async function inspectHebrew(send){
-  const source=fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8');
+  const source=require('./phone-shell').readPhoneShell();
   const locale=source.split('// BEGIN phone localization')[1]?.split('// END phone localization')[0];
   assert(locale,'Production phone localization must exist');
   await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});

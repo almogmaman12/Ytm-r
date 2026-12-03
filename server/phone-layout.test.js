@@ -12,7 +12,7 @@ const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome'
   console.log('PASS: phone cloud layout validation, credential stripping, room isolation and round trip');
 
   // Exercise the actual phone implementation without loading the network or DOM.
-  const vm=require('node:vm'),html=require('node:fs').readFileSync(require('node:path').join(__dirname,'public/index.html'),'utf8');
+  const vm=require('node:vm'),html=require('./phone-shell').readPhoneShell();
   function part(start,end){const a=html.indexOf(start),b=html.indexOf(end,a);assert(a>=0&&b>a,'Missing phone source: '+start);return html.slice(a,b);}
   const storage={theme:'midnight',polling:'adaptive',token:'SECRET_DO_NOT_EXPORT',code:'SECRET_DO_NOT_EXPORT'};
   const ctx=vm.createContext({URL,location:{origin:'https://old.example'},phoneRead:(k,d)=>storage[k]??d,dashboardNative:null});

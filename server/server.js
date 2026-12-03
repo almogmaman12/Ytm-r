@@ -21,7 +21,9 @@ const {createServiceHealth}=require('./service-health');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
-const APP_VERSION=crypto.createHash('sha256').update(fs.readFileSync(path.join(PUBLIC_DIR,'index.html'))).update(fs.readFileSync(path.join(PUBLIC_DIR,'sw.js'))).digest('hex').slice(0,16);
+const {readPhoneShell,phoneBuild}=require('./phone-shell');
+const PHONE_SHELL=readPhoneShell();
+const APP_VERSION=phoneBuild(PHONE_SHELL);
 const RELEASE_NOTES=require('./release-notes.json');
 const APP_RELEASE={version:APP_VERSION,notes:RELEASE_NOTES.phone.changes.map(([,summary])=>summary)};
 const MIN_TOKEN_LEN = 20;
@@ -463,7 +465,7 @@ function handleHttp(req, res) {
       ...SECURITY_HEADERS,
       ...(filePath.startsWith(OTA_DIR + path.sep) ? OTA_CORS : {}),
     });
-    res.end(req.method === 'HEAD' ? undefined : urlPath==='/index.html'?data.toString('utf8').replace('__YTM_APP_VERSION__',APP_VERSION):data);
+    res.end(req.method === 'HEAD' ? undefined : urlPath==='/index.html'?PHONE_SHELL.replace('__YTM_APP_VERSION__',APP_VERSION):data);
   });
 }
 

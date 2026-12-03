@@ -94,3 +94,7 @@ Run server tests with `cd server && npm install && npm test`. Windows build inst
 ## License
 
 MIT
+
+## License
+
+Project-owned source and documentation are available under the [MIT License](LICENSE). Third-party dependencies and any upstream materials retain their own licenses. YouTube and Google names and trademarks are not licensed by this project.
