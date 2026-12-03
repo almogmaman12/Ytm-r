@@ -119,7 +119,7 @@ const connectionLabels=['Phone','Relay','Chrome extension','Music tab','Windows 
 function connectionRow(index,status,detail){
   const row=$('connectionCheckRows').children[index];if(!row)return;
   row.dataset.state=status;row.querySelector('i').className='relay-health-dot '+(status==='ok'?'good':status==='checking'?'':'warn');
-  row.querySelector('small').textContent=phoneT(detail);row.querySelector('span').textContent=phoneT(connectionLabels[index])+' · '+phoneT(status==='ok'?'Passed':status==='failed'?'Failed':status==='unknown'?'Unconfirmed':'Checking…');
+  row.querySelector('small').textContent=phoneT(detail);row.querySelector('span').textContent=phoneT(connectionLabels[index])+' · '+phoneT(status==='ok'?'Passed':status==='failed'?'Failed':status==='unknown'?'Unconfirmed':status==='skipped'?'Optional':'Checking…');
 }
 function connectionUpdate(title,detail,tone=''){
   sysEvent($('connectionCheckUpdates'),phoneT(title),phoneT(detail),tone);
@@ -166,7 +166,8 @@ function connectionCheckReceive(m){
     run.snapshot=m;connectionRow(1,'ok','Authenticated relay responded.');
     connectionRow(2,m.helper?'ok':m.pc?'unknown':'failed',m.helper?'Chrome background helper connected.':m.pc?'Playback connected; background helper unavailable.':'Chrome extension helper is offline.');
     connectionRow(3,m.pc?'checking':'failed',m.pc?'Checking the live music tab.':'No connected YouTube Music or YouTube tab.');
-    connectionRow(4,m.companion===null?'unknown':m.companionFresh?'ok':m.companion?'unknown':'failed',m.companion===null?'Owner access required.':m.companionFresh?'Fresh Windows status received.':m.companion?'Connected; no fresh Windows snapshot.':'Windows companion is offline.');
+    let optionalCompanion=m.browserUpdate?.mode==='basic';try{optionalCompanion=optionalCompanion||['basic','ota'].includes(localStorage.getItem('phone_setup_mode'));}catch{}
+    if(optionalCompanion&&!m.companion)connectionRow(4,'skipped','Optional companion not installed.');else connectionRow(4,m.companion===null?'unknown':m.companionFresh?'ok':m.companion?'unknown':'failed',m.companion===null?'Owner access required.':m.companionFresh?'Fresh Windows status received.':m.companion?'Connected; no fresh Windows snapshot.':'Windows companion is offline.');
     if(m.browserUpdate?.mode==='basic')connectionUpdate('Local bundled code','Manual updates only.','good');
     else if(m.ota&&m.browserUpdate?.otaVersion)connectionUpdate('OTA payload',m.ota.version===m.browserUpdate.otaVersion?'Up to date.':'Available relay version: '+m.ota.version,m.ota.version===m.browserUpdate.otaVersion?'good':'warn');
     else connectionUpdate('OTA payload','Could not verify the installed payload.','warn');
@@ -429,7 +430,7 @@ function drawPcDashboard(m){
   actions(update,[['Check all',()=>{if(pcId)return;pcCheckQueue=[];if(cu?.enabled)pcCheckQueue.push('companion_check');if(u?.enabled)pcCheckQueue.push('extension_check');void checkAppUpdate(true);if(pcCheckQueue.length)pcRequest(pcCheckQueue.shift());else pcRequest();}]]);
   const compatible=card('updates','Compatibility');
   const api=bu?.mode==='basic'?null:bu?.shellApi,required=bu?.mode==='basic'?null:ota?.requiresShell;
-  const check=Number.isInteger(api)&&Number.isInteger(required)?api>=required?['Compatible','Live shell API meets payload requirement.']:['Update required','The running shell cannot install the current payload.']:['Unknown','Live shell API or relay manifest not reported. Update to shell 2.4.8+ and connect Chrome.'];
+  const check=bu?.mode==='basic'?['Not required','Basic uses locally bundled scripts.']:Number.isInteger(api)&&Number.isInteger(required)?api>=required?['Compatible','Live shell API meets payload requirement.']:['Update required','The running shell cannot install the current payload.']:['Unknown','Live shell API or relay manifest not reported. Update to shell 2.4.8+ and connect Chrome.'];
   rows(compatible,[['Shell ↔ OTA',check[0]],['Shell API',api??'Unknown'],['Required API',required??'Unknown'],['Phone ↔ relay',data.phoneBuild?data.phoneBuild===APP_BUILD?'Same build':'Phone update available':'Unknown'],['Installed vs running shell',u?.current&&bu?.shellBuild?u.current===bu.shellBuild?'Match':'Reload / different profile':'Unknown']]);note(compatible,check[1]);
   if(bu&&bu.mode!=='basic'&&bu.userScriptsReady===false)note(compatible,'Chrome userScripts access is disabled. Review the local extension settings.');
   if(bu?.reloadNeeded)note(compatible,'Some tabs need reloading to apply the cached payload.');

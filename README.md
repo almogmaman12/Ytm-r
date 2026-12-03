@@ -6,25 +6,23 @@ Self-hosted remote for YouTube Music, YouTube and Windows. Use a phone web app t
 
 [![Windows companion](https://img.shields.io/badge/Windows-Companion-0078D4?logo=windows&logoColor=white)](https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel)
 [![Chrome extension](https://img.shields.io/badge/Chrome-Signed%20extension-4285F4?logo=googlechrome&logoColor=white)](https://github.com/almogmaman12/Ytm-r/releases/latest)
-[![Installation guide](https://img.shields.io/badge/Setup-Installation%20guide-555555)](https://github.com/almogmaman12/Ytm-r/blob/feature/windows-companion/companion/README.md)
+[![Installation guide](https://img.shields.io/badge/Setup-Installation%20guide-555555)](https://github.com/almogmaman12/Ytm-r/blob/main/companion/README.md)
 
 | Windows companion | Chrome extension |
 |---|---|
 | [Download App Installer](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/YtmCompanion.appinstaller) | [Download signed extension ZIP](https://github.com/almogmaman12/Ytm-r/releases/latest/download/extension.zip) |
-| [Publisher certificate (first install)](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/publisher.cer) | [Extension setup](https://github.com/almogmaman12/Ytm-r/blob/feature/windows-companion/extension/README.md) |
-| [Windows installation guide](https://github.com/almogmaman12/Ytm-r/blob/feature/windows-companion/companion/README.md) | [Update guide](https://github.com/almogmaman12/Ytm-r/blob/feature/windows-companion/docs/updates/README.md) |
+| [Publisher certificate (first install)](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/publisher.cer) | [Extension setup](https://github.com/almogmaman12/Ytm-r/blob/main/extension/README.md) |
+| [Windows installation guide](https://github.com/almogmaman12/Ytm-r/blob/main/companion/README.md) | [Update guide](https://github.com/almogmaman12/Ytm-r/blob/main/docs/updates/README.md) |
 
-These downloads are for the [unified OTA and Windows companion branch](https://github.com/almogmaman12/Ytm-r/tree/feature/windows-companion). The companion release channel intentionally is not marked Latest: Latest is reserved for signed Chrome extension updates.
+**One project, three installation options.** Deploy `main` and use the same phone app and relay for every setup. The companion release channel is intentionally not marked Latest: Latest remains reserved for signed OTA extension updates.
 
-**This branch: `feature/windows-companion`** · Chrome shell 2.4.6 in source · Node.js 18+ · optional Neon PostgreSQL
+| Setup | Install | Code updates |
+|---|---|---|
+| Basic | [Locally bundled extension](server/basic-extension/) (download ZIP from your deployed relay at `/downloads/basic-extension.zip`) | Manual, no User Scripts permission |
+| OTA | [Signed extension](https://github.com/almogmaman12/Ytm-r/releases/latest), existing `extension/` folder | Automatic payload updates from your trusted relay |
+| Full | Same OTA extension + optional [Windows companion](https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel) | OTA plus signed remote shell/companion updates |
 
-## Choose your setup
-
-| What you want | Branch / setup |
-|---|---|
-| Basic manually updated extension | [main](https://github.com/almogmaman12/Ytm-r/tree/main) |
-| Self-hosted remote with OTA updates | [feature/ota-remote-loader](https://github.com/almogmaman12/Ytm-r/tree/feature/ota-remote-loader) |
-| Windows companion, PC controls and signed remote updates | [feature/windows-companion](https://github.com/almogmaman12/Ytm-r/tree/feature/windows-companion) (this branch; experimental native features) |
+All setups share the current phone interface, music features and optional calendar/Neon features. Windows-specific actions require an enabled companion. Optional browser tools still require separate local permission. Do not install Basic over an existing OTA extension or change the installed extension path.
 
 The playback relay, Windows companion and remote Chrome tab controls support your own HTTPS relay. Configure the same URL, room token and PC code in Chrome and the companion. Remote tab management requires shell 2.4.6 and explicit opt-in for the saved relay. Never connect to a relay you do not control.
 
@@ -33,8 +31,8 @@ The playback relay, Windows companion and remote Chrome tab controls support you
 New phone users can open **First-time setup guide** on the relay's connection screen. The wizard walks through relay deployment, Chrome extension installation, optional signed Windows companion setup, and owner or guest pairing. Existing phones may open it from Settings → System Center without replacing saved credentials. The initial PC installation and security approvals are still performed by the new PC's owner.
 
 
-1. Fork the repository and deploy the chosen branch's `server/` directory to your HTTPS WebSocket host. Set strong, separate `ACCESS_CODE` and `PC_CODE`. Follow [relay setup](server/README.md).
-2. Load the `extension/` folder in Chrome developer mode. Enable Allow User Scripts, set your local settings password, enter your relay and PC code, generate a room token and save. Follow [extension setup](extension/README.md).
+1. Fork the repository and deploy the `main` branch's `server/` directory to your HTTPS WebSocket host. Set strong, separate `ACCESS_CODE` and `PC_CODE`. Follow [relay setup](server/README.md).
+2. Choose Basic (extract the relay's Basic ZIP) or OTA/Full (load the existing `extension/` folder). Enable Allow User Scripts only for OTA/Full, set your local settings password, enter your relay and PC code, generate a room token and save. Follow [extension setup](extension/README.md).
 3. Open YouTube Music on the PC. Open your relay on the phone and connect with the same token and phone access code. Install the web app if desired. Follow [phone setup](docs/phone/README.md).
 4. Optionally configure [Neon](docs/neon/README.md), [calendar and notifications](docs/calendar/README.md) and the [Windows companion](companion/README.md). Download the [public publisher certificate](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/publisher.cer) into Downloads. First-time MSIX installation requires [trusting the verified publisher certificate](companion/README.md#1-install-the-signed-windows-package) on the PC.
 
@@ -69,6 +67,12 @@ Phone web app <---- HTTPS / WSS ----> Node relay <---- WSS ----> Chrome extensio
 - Calendar: optional read-only website sync, cached events, customizable calendar layouts and colors, upcoming-event preview and live-data reminders.
 - Windows: uptime, memory, power, master volume, mute, output device, media controls, Chrome launch/close and ordinary tab management with explicit permissions.
 - Updates: review signed extension updates and request a companion MSIX update from the owner phone. The two update managers are independent.
+
+## Existing Full installations: switch your relay to main
+
+In Render, edit the existing service's connected branch from `feature/windows-companion` to `main`. Keep the same service, URL, root directory `server`, build/start commands, environment variables, database and auto-deploy settings. No PC reinstallation, new permissions, certificate import, token rotation or new companion release is required. The phone will discover the new app build; the installed extension keeps its existing folder and relay address. Verify playback, Windows status and System Center after redeploying. Roll back by selecting the previous branch if needed.
+
+The previous branches remain available as rollback/history and protected signing inputs; do not delete them until the deployment and signing setup have been validated. Signed releases continue through the existing protected release branch, not an ordinary merge to main.
 
 ## How updates differ
 

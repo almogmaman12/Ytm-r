@@ -4,7 +4,7 @@
 
 ## Installation
 
-Use Chrome 135 or newer. Download or clone the same trusted source branch as your relay. The Windows companion branch currently contains shell 2.4.6; the OTA branch can have a different version.
+Use Chrome 135 or newer. Use the unified `main` relay. For OTA or Full, keep the existing `extension/` folder and signed release channel. For Basic, download `/downloads/basic-extension.zip` from your trusted relay, extract to a permanent folder and load unpacked; no User Scripts permission is needed. Basic uses bundled scripts and manual updates. Never overwrite an existing OTA installation with Basic.
 
 1. Extract or clone the repo to a permanent local folder, not a temporary Downloads archive.
 2. Visit `chrome://extensions`, enable Developer mode and choose Load unpacked. Select the `extension/` folder (the one containing manifest.json).

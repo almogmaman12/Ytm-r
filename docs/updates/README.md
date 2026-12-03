@@ -62,3 +62,7 @@ PC > Updates shows the signed MSIX, signed extension shell, automatic OTA payloa
 ### Version-specific release notes
 
 Maintain `server/release-notes.json` when requesting a new signed companion or extension release. Each version has a title, categorized change list and optional important caveat. The phone Update Center loads this public, non-secret catalog from the relay, shows the target release and documented intermediate releases, and explicitly reports missing notes. The phone entry is bound to the actual deployed phone build by the relay. OTA notes may be added under `ota` using the exact manifest hash; undocumented OTA versions are shown as such. These notes are advisory and do not replace signed release verification or permission approval. No additional database or GitHub API requests are required.
+
+## Unified main migration (existing Full installs)
+
+Change only the connected branch of the existing relay service to `main`. The source preserves the existing OTA extension directory, shell API, OTA files, companion application, package identity, signing keys and release endpoints. No new PC release is requested. The Basic ZIP is a separate optional installation for new users; do not install it over the OTA folder. If deployment fails, switch the same service back to `feature/windows-companion`. Leave both signing environments and credentials unchanged; signing remains on the protected release branch.

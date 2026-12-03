@@ -34,6 +34,7 @@ function setupGuideFinish(){
   const mode=setupGuideMode(),configured=!!(getToken()||getDevice());
   $('setupGuideDlg').close();
   if(configured)return; // Never replace an existing connection or trigger a PC action.
+  if(['basic','ota','owner'].includes(mode)){try{localStorage.setItem('phone_setup_mode',mode);}catch{}}
   if(mode==='guest'){if($('pairBox').hidden)$('pairToggle').click();$('pairInput').focus();}
   else {$('pairBox').hidden=true;$('tokenInput').focus();}
 }

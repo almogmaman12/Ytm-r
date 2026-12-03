@@ -399,23 +399,23 @@
     }
   },
   "phone": {
-    "title": "Guided setup and improved phone installation",
+    "title": "Unified setup options",
     "changes": [
       [
         "New",
-        "Optional first-time setup guide for relay, Chrome, Windows and phone, with existing credentials preserved."
-      ],
-      [
-        "Improvement",
-        "Android, maskable and iOS installation icons based on the existing logo."
-      ],
-      [
-        "Improvement",
-        "Feature-organized phone source files; the offline shell and update flow remain compatible."
+        "Choose Basic manual updates, OTA, or Full with Windows companion from one relay."
       ],
       [
         "New",
-        "Guided connection diagnosis and explicit command retry feedback, with no automatic replay."
+        "Download the generated Basic extension from the relay; no User Scripts permission needed."
+      ],
+      [
+        "Improvement",
+        "Existing OTA and Windows installations keep their settings and update channels when migrating to main."
+      ],
+      [
+        "Improvement",
+        "Guided setup and diagnostics distinguish optional companion and bundled code."
       ]
     ]
   }
