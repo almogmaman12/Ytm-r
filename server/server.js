@@ -235,6 +235,7 @@ const cloudCalendar=cloudQuery?createCalendarCloud(cloudQuery):null;
 const activity=createActivity(cloudQuery);
 const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
 const phoneLayout=require('./phone-layout').createPhoneLayoutStore(cloudQuery);
+const listening=require('./listening-stats').createListeningStore(cloudQuery);
 const relayStarted=Date.now();
 const pendingPairs=new Map();
 const deviceAccessPending=new Set();
@@ -572,7 +573,7 @@ wss.on('connection', async (ws, info) => {
   let authed = false;
   let lastDiag=0,lastActivityRead=0,lastSystemRead=0,lastOpsRead=0;
   const actionLogged=new Map();
-  let lastPhoneLayout=0,phoneLayoutBusy=false;
+  let lastPhoneLayout=0,phoneLayoutBusy=false,lastListeningRequest=0,listeningBusy=false;
   const calendarOwner = () => role === 'phone' && !viaDevice && calendarSecure();
   const calendarReader = () => role === 'phone' && mayReadCalendar(viaDevice);
   let authTimer = null;
@@ -594,6 +595,7 @@ wss.on('connection', async (ws, info) => {
       tellPhones(room);
     } else if (role === 'pc') {
       if (room.pc && room.pc !== ws) { log(rid, `PC replaced: ${room.pc.who} is out, ${who} is in`); room.pc.close(4000, 'replaced'); }
+      listening.end(roomKey(token));
       room.pc = ws;
       system.transition(token,'pc',true);ops.conn(token,'pc',true);
       ws.who = who;
@@ -767,6 +769,19 @@ wss.on('connection', async (ws, info) => {
     if (role === 'phone') {
       if (raw.length > MAX_PHONE_MSG_BYTES || msg.type !== 'cmd') return;
       if (overLimit(MAX_CMDS_PER_SEC)) return;
+      if(msg.cmd==='listening_stats'){
+        const request=msg.value?.request,action=msg.value?.action;
+        if(!calendarSecure()||typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request)||!['settings','configure','read','clear','export'].includes(action))return;
+        const reply=data=>{if(ws.joined&&ws.readyState===1&&(!viaDevice||deviceActive(viaDevice)))send(ws,{type:'listening_stats',request,...data});};
+        if(viaDevice&&(!listening.prefs(roomKey(token)).allowPaired||!['read','settings'].includes(action)))return reply({error:'Listening statistics are private.'});
+        if(!cloudQuery)return reply({error:'Neon is not configured.'});
+        if(listeningBusy||Date.now()-lastListeningRequest<500)return reply({error:'Please wait before requesting statistics again.'});
+        listeningBusy=true;lastListeningRequest=Date.now();
+        try{const result=await listening.request(roomKey(token),action,msg.value,!!viaDevice);if(!viaDevice||listening.prefs(roomKey(token)).allowPaired)reply(result);}
+        catch{reply({error:'Listening statistics request failed. Check Neon and try again.'});}
+        finally{listeningBusy=false;}
+        return;
+      }
       if(viaDevice&&!profileAllows(viaDevice,msg.cmd))return send(ws,{type:'status',message:'Your phone permission profile does not allow this action.'});
       if(msg.cmd==='phone_layout'){
         if(!calendarOwner())return;
@@ -1102,8 +1117,10 @@ wss.on('connection', async (ws, info) => {
     // From here on the sender is the PC.
     if (overLimit(MAX_PC_MSGS_PER_SEC)) return;
     if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
+      if(room.pc!==ws)return;
       const s = msg.state;
       room.lastState = {
+        videoId: typeof s.videoId==='string'&&/^[A-Za-z0-9_-]{11}$/.test(s.videoId)?s.videoId:'',
         title: String(s.title || '').slice(0, 300),
         artist: String(s.artist || '').slice(0, 300),
         playing: !!s.playing,
@@ -1121,6 +1138,7 @@ wss.on('connection', async (ws, info) => {
         shuffle: typeof s.shuffle === 'boolean' ? s.shuffle : null,
         sleep: Number.isFinite(s.sleep) ? Math.max(-1, Math.min(43200, Math.round(s.sleep))) : null,   // seconds left, -1 = end of song
       };
+      if(calendarSecure())listening.observe(roomKey(token),room.lastState);
       room.phones.forEach((p) => send(p, { type: 'state', state: room.lastState }));
     } else if (msg.type === 'status' && typeof msg.message === 'string') {
       const out = { type: 'status', message: msg.message.slice(0, 300) };
@@ -1184,6 +1202,7 @@ wss.on('connection', async (ws, info) => {
     } else if (role === 'pc') {
       if (room.pc === ws) {
         room.pc = null;
+        listening.end(roomKey(token));
         if(!shuttingDown){system.transition(token,'pc',false);ops.conn(token,'pc',false);}
         room.lastSeen = Date.now();
         tellPhones(room);
@@ -1233,6 +1252,7 @@ function dispatchSystemAlerts(){
   for(const url of pushedAt.keys())if(!calendarSubscriptions.has(url))pushedAt.delete(url);
 }
 const systemTimer=setInterval(()=>{if(shuttingDown)return;system.observe([...rooms.values()].some(r=>r.pc||r.agent||r.phones.size));void system.flush();ops.tick();dispatchSystemAlerts();if(Date.now()-lastOpsFlush>=300000){lastOpsFlush=Date.now();void ops.flush();}},60000);systemTimer.unref();wss.on('close',()=>clearInterval(systemTimer));
+const listeningTimer=setInterval(()=>{void listening.flush();void listening.prune();},60000);listeningTimer.unref();wss.on('close',()=>clearInterval(listeningTimer));
 const activityTimer=setInterval(()=>{void activity.flush();},15000);activityTimer.unref();wss.on('close',()=>clearInterval(activityTimer));
 
 // Heartbeat: drop dead connections, keep proxies from idling us out.
@@ -1258,7 +1278,7 @@ if (require.main === module) {
   const shutdown = () => {
     if(shuttingDown)return;shuttingDown=true;clearInterval(systemTimer);
     wss.clients.forEach((c) => { try { c.close(1001, 'server restarting'); } catch { /* ignore */ } });
-    server.close(async()=>{await Promise.allSettled([calendarCache.flush(),subscriptionTail,activity.flush()]);await system.stop();ops.emit(null,'relay_stopped');await ops.flush();process.exit(0);});
+    server.close(async()=>{await Promise.allSettled([calendarCache.flush(),subscriptionTail,activity.flush(),listening.flush()]);await system.stop();ops.emit(null,'relay_stopped');await ops.flush();process.exit(0);});
     setTimeout(()=>process.exit(0),8000).unref();
   };
   process.on('SIGTERM', shutdown);
@@ -1280,6 +1300,7 @@ if (require.main === module) {
       }
       console.log('Neon calendar cache and notification persistence ready ('+calendarSubscriptions.size+' subscriptions).');
     }
+    try{await listening.init();}catch{console.warn('Listening statistics unavailable; playback will continue.');}
     await companionBackup.init();
     await activity.init();
     await system.init();
