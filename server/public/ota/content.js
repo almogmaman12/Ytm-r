@@ -478,6 +478,7 @@
     };
   }
 
+  let playingIdentity={videoId:'',title:''};
   function getState() {
     if (IS_YT) return getYtState();
     const b = bar();
@@ -485,10 +486,11 @@
     if (!b) return null;
     const title = qk('ytmTitle', b)?.textContent?.trim() || '';
     const byline = qk('ytmByline', b)?.textContent?.trim() || '';
-    const art = qk('ytmArt', b)?.src || '';
+    const img=qk('ytmArt', b);const art=img?.currentSrc||img?.src||'';
+    const currentId=playingIdentity.title.trim().toLowerCase()===title.trim().toLowerCase()?playingIdentity.videoId:'';
     return {
       site: 'ytm',
-      videoId: new URLSearchParams(location.search).get('v') || '',
+      videoId: currentId,
       ...extras(),
       title,
       artist: byline.split('•')[0].trim(),
@@ -511,7 +513,7 @@
   function report(force) {
     const s = getState();
     if (!s) return;
-    const key = JSON.stringify([s.videoId, s.title, s.artist, s.playing, s.volume, s.duration, s.speed, s.like, s.repeat, s.shuffle, s.ad, s.sleep == null ? null : s.sleep < 0 ? -1 : Math.ceil(s.sleep / 60)]);
+    const key = JSON.stringify([s.videoId, s.title, s.artist, s.art, s.playing, s.volume, s.duration, s.speed, s.like, s.repeat, s.shuffle, s.ad, s.sleep == null ? null : s.sleep < 0 ? -1 : Math.ceil(s.sleep / 60)]);
     let jumped = false;
     if (lastPos !== null && s.position !== null) {
       const expected = lastPos + (lastPlaying ? (Date.now() - lastPosAt) / 1000 : 0);
@@ -563,6 +565,7 @@
     if (ev.source !== window || !ev.data || ev.data.source !== 'ytmr-page') return;
     const d = ev.data;
     if (d.type === 'hello') pageIsReady = true;
+    else if(d.type==='playing_identity'){playingIdentity={videoId:/^[A-Za-z0-9_-]{11}$/.test(d.videoId||'')?d.videoId:'',title:typeof d.title==='string'?d.title.slice(0,300):''};reportSoon();}
     else if (d.type === 'volume') { if (isFinite(d.value)) { pageVolume = Number(d.value); reportSoon(); } }
     else if (d.type === 'queue') sendWs({ type: 'queue', items: Array.isArray(d.items) ? d.items : [] });
     else if (d.type === 'health') sendWs({ type: 'health', checks: Array.isArray(d.checks) ? d.checks : [] });
