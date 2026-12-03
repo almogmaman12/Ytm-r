@@ -53,7 +53,23 @@ function inspect(width){
       $('calendarDays').dataset.mode='month';
       $('calendarDays').innerHTML=Array.from({length:35},(_,i)=>'<button class="cal-day"><strong>'+(i%31+1)+'</strong></button>').join('');
     }
+    if(dlg.id==='miniExpanded'){
+      $('expandedTitle').textContent='A long song title that needs to fit on a narrow screen';
+      $('expandedArtist').textContent='Artist with an unusually long name';
+      $('expandedNextTitle').textContent='The next long title in the current queue';
+    }
+    if(dlg.id==='listeningDlg'){
+      $('listeningMetrics').innerHTML=['Listening time','Qualified plays','Unique songs','Unique artists','Daily average','Short listens'].map((label,i)=>'<div class="listening-metric"><small>'+label+'</small><strong>'+['24h 38m','347','126','48','3h 31m','12'][i]+'</strong></div>').join('');
+      $('listeningDaily').innerHTML=Array.from({length:31},(_,i)=>'<div class="listening-bar-row"><span class="listening-bar-value">2h 35m</span><div class="listening-bar-track"><div class="listening-bar-fill" style="height:'+((i*19)%90+10)+'%"></div></div><span>12-'+String(i+1).padStart(2,'0')+'</span></div>').join('');
+      for(const id of ['listeningTracks','listeningArtists','listeningHistory'])$(id).innerHTML=Array.from({length:3},(_,i)=>'<div class="listening-row"><span class="listening-rank">0'+(i+1)+'</span><div><strong>A very long track or artist name for a narrow display</strong><small>Example artist</small><div class="listening-row-progress"><i style="width:60%"></i></div></div><span>5h 12m</span></div>').join('');
+      $('listeningSettings').hidden=false;
+    }
     dlg.showModal();inside(dlg,dlg.id);
+    if(['miniExpanded','listeningDlg'].includes(dlg.id)){
+      if(dlg.scrollWidth>dlg.clientWidth+2)issues.push(dlg.id+' horizontal overflow');
+      if(dlg.id==='miniExpanded')for(const id of ['expandedHandle','expandedLike','expandedPrev','expandedToggle','expandedNext','expandedVolume','expandedSeek','expandedFull'])inside($(id),id);
+      if(dlg.id==='listeningDlg'){inside($('listeningMetrics'),'listening metric grid');inside($('listeningDaily'),'listening chart');if(dlg.getBoundingClientRect().height<innerHeight-2)issues.push('Listening insights must fill phone viewport');}
+    }
     if(dlg.getBoundingClientRect().height>innerHeight+2)issues.push(dlg.id+' taller than viewport');
     if(dlg.id==='settings'&&dlg.getBoundingClientRect().height<innerHeight-2)issues.push('Settings must fill phone viewport');
     if(dlg.id==='calendarDlg'&&width<=740&&$('calendarDays').getBoundingClientRect().bottom>dlg.querySelector('.cal-head').getBoundingClientRect().bottom+2)issues.push('Calendar dates are clipped by header');
@@ -127,8 +143,9 @@ async function inspectSliderGestures(send){
           $('app').dataset.has='1';$('status').textContent='PC connected';
           $('title').textContent=$('miniTitle').textContent=$('queueNowTitle').textContent='Midnight Drive';
           $('artist').textContent=$('miniArtist').textContent=$('queueNowArtist').textContent='Afterglow • Demo artwork';
+          $('expandedTitle').textContent='Midnight Drive';$('expandedArtist').textContent='Afterglow';$('expandedState').dataset.playing='true';$('expandedState').lastChild.textContent=' Playing';$('expandedToggleIcon').setAttribute('href','#i-pause');$('expandedCurrent').textContent='1:24';$('expandedDuration').textContent='3:42';$('expandedSeek').value='38';$('expandedSeek').style.setProperty('--mini-pct','38%');$('expandedVolume').value='65';$('expandedVolume').style.setProperty('--mini-pct','65%');$('expandedVolumeLabel').textContent='65%';$('expandedNextTitle').textContent='Night Lights';$('expandedNextArtist').textContent='Afterglow';$('listeningStatus').dataset.active='true';$('listeningStatus').textContent='Tracking enabled · Example statistics';
           $('playingIndicator').textContent='Playing';$('cur').textContent='1:24';$('dur').textContent='3:42';$('fill').style.width='38%';
-          for(const id of ['art','miniArt','queueNowArt'])$(id).style.backgroundImage=sampleArt;
+          for(const id of ['art','miniArt','queueNowArt','expandedArt'])$(id).style.backgroundImage=sampleArt;
           document.querySelector('.player-atmosphere').style.backgroundImage=sampleArt;
           $('searchResultCount').textContent='3 results';
           const music=$('dashCards').querySelector('.dash-card');music.dataset.art='true';music.style.setProperty('--dash-cover',sampleArt);music.querySelector('.dash-visual').style.backgroundImage=sampleArt;
@@ -152,8 +169,8 @@ async function inspectSliderGestures(send){
           $('settings').querySelectorAll('.sheetBody > details').forEach(d=>d.hidden=true);
         };
         await send('Runtime.evaluate',{expression:'('+prepare.toString()+')()'});
-        for(const name of ['dashboard','playing','search','search-landing','library','queue','pc','settings','calendarDlg']){
-          const expression='(()=>{const n='+JSON.stringify(name)+';document.querySelectorAll("dialog[open]").forEach(d=>d.close());const main=n==="settings"||n==="calendarDlg"?"playing":n==="search-landing"?"search":n;if(n==="search-landing"){document.getElementById("results").textContent="";document.getElementById("searchEmpty").hidden=false;}document.body.dataset.view=main;document.querySelectorAll(".view").forEach(v=>v.hidden=v.id!=="v-"+main);document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.view===main)));document.getElementById("mini").hidden=["playing","pc"].includes(main);if(n==="settings"||n==="calendarDlg")document.getElementById(n).showModal();window.scrollTo(0,0)})()';
+        for(const name of ['dashboard','playing','search','search-landing','library','queue','pc','settings','calendarDlg','miniExpanded','listeningDlg']){
+          const expression='(()=>{const n='+JSON.stringify(name)+';document.querySelectorAll("dialog[open]").forEach(d=>d.close());const main=["settings","calendarDlg","listeningDlg"].includes(n)?"playing":n==="miniExpanded"||n==="search-landing"?"search":n;if(n==="search-landing"){document.getElementById("results").textContent="";document.getElementById("searchEmpty").hidden=false;}document.body.dataset.view=main;document.querySelectorAll(".view").forEach(v=>v.hidden=v.id!=="v-"+main);document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.view===main)));document.getElementById("mini").hidden=["playing","pc"].includes(main);if(["settings","calendarDlg","miniExpanded","listeningDlg"].includes(n))document.getElementById(n).showModal();window.scrollTo(0,0)})()';
           await send('Runtime.evaluate',{expression});
           await delay(200);
           const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
