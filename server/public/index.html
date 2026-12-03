@@ -6,165 +6,23 @@
 <meta name="theme-color" content="#0f0e14">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png" sizes="180x180">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap">
 <title>YTM Remote</title>
-<style>
-  :root {
-    --bg: #0f0e14;
-    --ink: #f4f1fa;
-    --muted: #a29fb3;
-    --line: rgba(255,255,255,.09);
-    --surface: rgba(255,255,255,.07);
-    --surface-2: rgba(255,255,255,.12);
-    --accent: hsl(235 85% 72%);
-    --accent-ink: hsl(235 40% 10%);
-    --tint: hsl(235 50% 30%);
-    --ok: #5fd68a;
-    --nav-h: 64px;
-    --mini-h: 64px;
-    --safe-b: env(safe-area-inset-bottom, 0px);
-  }
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { margin: 0; background: var(--bg); color: var(--ink); }
-  body {
-    font-family: "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    font-size: 16px; line-height: 1.35; -webkit-font-smoothing: antialiased;
-    overscroll-behavior-y: contain;
-  }
-  button, input { font: inherit; color: inherit; }
-  button { background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
-  [hidden] { display: none !important; }
-  svg.i { width: 24px; height: 24px; display: block; fill: none; stroke: currentColor; stroke-width: 2;
-          stroke-linecap: round; stroke-linejoin: round; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-  /* Colour glow that follows the album art */
-  #glow {
-    position: fixed; left: -25%; right: -25%; top: -20%; height: 75dvh; z-index: 0; pointer-events: none;
-    background-color: var(--tint); filter: blur(90px); opacity: .6;
-    transition: background-color .9s ease;
-  }
-  #app { position: relative; z-index: 1; max-width: 480px; margin: 0 auto; }
-  .view { padding: 16px 20px calc(var(--nav-h) + var(--safe-b) + 28px); min-height: 100dvh; }
-  #v-search, #v-queue { padding-bottom: calc(var(--nav-h) + var(--mini-h) + var(--safe-b) + 28px); }
-
-  /* ---- Top row ---- */
-  .top { display: flex; align-items: center; justify-content: space-between; height: 44px; margin-bottom: 8px; }
-  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 10px; border-radius: 99px;
-          background: var(--surface); font-size: 13px; font-weight: 500; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #77748a; }
-  #app[data-pc="on"] .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(95,214,138,.22); }
-  .icon-btn { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; color: var(--muted); }
-  .icon-btn:active { background: var(--surface); }
-
-  /* ---- Now playing ---- */
-  #art { width: min(100%, 42dvh); aspect-ratio: 1; margin: 4px auto 0; border-radius: 22px;
-         background: var(--surface) center / cover no-repeat; box-shadow: 0 18px 48px rgba(0,0,0,.45); }
-  .meta { margin-top: 22px; }
-  #title { margin: 0; font-size: clamp(26px, 8vw, 34px); font-weight: 750; line-height: 1.05;
-           letter-spacing: -.02em; font-variation-settings: "opsz" 72;
-           display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  #artist { margin: 6px 0 0; color: var(--muted); font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.35em; }
-
-  #seek { position: relative; height: 28px; margin-top: 14px; cursor: pointer; touch-action: none; }
-  #seek .track { position: absolute; left: 0; right: 0; top: 11px; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
-  #fill { height: 100%; width: 0; background: var(--accent); border-radius: 3px; }
-  .times { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted);
-           font-variant-numeric: tabular-nums; margin-top: -2px; }
-
-  .controls { display: flex; align-items: center; justify-content: space-between; margin: 14px 4px 0; transition: opacity .2s; }
-  #app[data-pc="off"] .controls, #app[data-pc="off"] .vol { opacity: .4; }
-  .ctl { width: 64px; height: 64px; display: grid; place-items: center; border-radius: 22px; }
-  .ctl svg.i { width: 30px; height: 30px; }
-  .ctl:active { background: var(--surface); }
-  #toggle { display: grid; place-items: center; width: 92px; height: 84px; border-radius: 30px; background: var(--accent); color: var(--accent-ink); transition: transform .12s; }
-  #toggle svg.i { width: 36px; height: 36px; }
-  #toggle:active { transform: scale(.95); background: var(--accent); }
-
-  .vol { display: flex; align-items: center; gap: 12px; margin-top: 18px; color: var(--muted); }
-  .vol svg.i { width: 22px; height: 22px; flex: none; }
-  input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; height: 32px; background: transparent; margin: 0; }
-  input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--surface-2); }
-  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; margin-top: -8px;
-          border-radius: 50%; background: var(--ink); border: 0; }
-  input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--surface-2); }
-  input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: var(--ink); border: 0; }
-
-  /* ---- Search + lists ---- */
-  .searchbar { position: sticky; top: 0; z-index: 5; margin: -16px -20px 8px; padding: 16px 20px 10px;
-               background: linear-gradient(var(--bg) 70%, transparent); }
-  .field { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; border-radius: 16px;
-           background: var(--surface-2); }
-  .field svg.i { color: var(--muted); flex: none; }
-  .field input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: 0; font-size: 17px; }
-  .field input::placeholder { color: var(--muted); }
-  .hint { color: var(--muted); font-size: 15px; margin: 12px 4px; }
-  .hint:empty { display: none; }
-  .empty { margin: 48px 12px; text-align: center; color: var(--muted); font-size: 16px; line-height: 1.45; }
-  .empty strong { display: block; color: var(--ink); font-size: 19px; margin-bottom: 6px; font-weight: 650; }
-  h2.section { margin: 6px 4px 10px; font-size: 26px; font-weight: 750; letter-spacing: -.02em; }
-
-  ul.tracks { list-style: none; margin: 0; padding: 0; }
-  ul.tracks li { display: flex; align-items: center; gap: 14px; padding: 8px 4px 8px 8px; margin: 0 -8px; border-radius: 16px; }
-  ul.tracks li.tap { cursor: pointer; }
-  ul.tracks li.tap:active { background: var(--surface); }
-  ul.tracks .th { width: 56px; height: 56px; border-radius: 12px; background: var(--surface) center / cover; flex: none; }
-  ul.tracks .txt { flex: 1; min-width: 0; }
-  ul.tracks .t { font-weight: 600; font-size: 16.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  ul.tracks .s { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
-  ul.tracks .act { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%; color: var(--ink); flex: none; }
-  ul.tracks .act:active { background: var(--surface-2); }
-
-  /* ---- Mini player + tabs ---- */
-  #mini { position: fixed; left: 0; right: 0; bottom: calc(var(--nav-h) + var(--safe-b)); z-index: 8; max-width: 480px; margin: 0 auto; padding: 0 12px 8px; }
-  #mini .card { display: flex; align-items: center; gap: 12px; height: var(--mini-h); padding: 0 6px 0 8px; border-radius: 20px;
-                background: rgba(36,34,48,.92); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); cursor: pointer;
-                box-shadow: 0 8px 24px rgba(0,0,0,.35); }
-  #miniArt { width: 46px; height: 46px; border-radius: 10px; background: var(--surface) center / cover; flex: none; }
-  #mini .txt { flex: 1; min-width: 0; }
-  #miniTitle { font-weight: 600; font-size: 15.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #miniArtist { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #mini .icon-btn { color: var(--ink); }
-
-  #tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; max-width: 480px; margin: 0 auto; height: calc(var(--nav-h) + var(--safe-b));
-          padding-bottom: var(--safe-b); display: flex; background: rgba(15,14,20,.94); border-top: 1px solid var(--line);
-          backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
-  #tabs button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-                 font-size: 12px; font-weight: 550; color: var(--muted); position: relative; }
-  #tabs button[aria-selected="true"] { color: var(--accent); }
-  .badge { position: absolute; top: 6px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
-           background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; display: grid; place-items: center; }
-
-  #toast { position: fixed; left: 16px; right: 16px; bottom: calc(var(--nav-h) + var(--safe-b) + 16px); z-index: 20; max-width: 440px; margin: 0 auto;
-           padding: 12px 16px; border-radius: 14px; background: var(--ink); color: var(--bg); font-size: 15px; font-weight: 550;
-           opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .2s, transform .2s; }
-  #toast.show { opacity: 1; transform: none; }
-  body[data-view="search"] #toast, body[data-view="queue"] #toast { bottom: calc(var(--nav-h) + var(--mini-h) + var(--safe-b) + 24px); }
-
-  /* ---- Setup + settings ---- */
-  #setup { min-height: 100dvh; padding: 20vh 24px 24px; max-width: 480px; margin: 0 auto; position: relative; z-index: 1; }
-  #setup h1 { margin: 0 0 8px; font-size: 38px; line-height: 1.02; font-weight: 750; letter-spacing: -.025em; }
-  #setup p { color: var(--muted); margin: 0 0 24px; font-size: 17px; }
-  #setup .field { margin-bottom: 14px; }
-  .primary { width: 100%; height: 56px; border-radius: 18px; background: var(--accent); color: var(--accent-ink); font-size: 17px; font-weight: 650; }
-  .primary:active { transform: scale(.98); }
-  dialog { width: min(92vw, 400px); border: 0; border-radius: 24px; padding: 24px; background: #1c1a26; color: var(--ink); }
-  dialog::backdrop { background: rgba(0,0,0,.6); }
-  dialog h2 { margin: 0 0 6px; font-size: 22px; }
-  dialog p { margin: 0 0 20px; color: var(--muted); font-size: 15px; }
-  dialog .row { display: flex; flex-direction: column; gap: 10px; }
-  .secondary { height: 52px; border-radius: 16px; background: var(--surface-2); font-weight: 600; }
-  .danger { color: #ff8a8a; }
-
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
-</style>
+<style><!-- PHONE_STYLES --></style>
 </head>
 <body data-view="playing">
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="14" rx="3"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-browser" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18m-14-2h.01m3 0h.01"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="m16 3 5 5-4 2-2 6-3 1-5-5 1-3 6-2 2-4ZM7 17l-4 4"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M8 4.8v14.4L19.6 12z"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><rect fill="currentColor" stroke="none" x="6.5" y="4.5" width="3.8" height="15" rx="1.2"/><rect fill="currentColor" stroke="none" x="13.7" y="4.5" width="3.8" height="15" rx="1.2"/></symbol>
     <symbol id="i-next" viewBox="0 0 24 24"><path fill="currentColor" d="M6 5.5v13l9-6.5z"/><path d="M18 5.5v13"/></symbol>
@@ -173,31 +31,71 @@
     <symbol id="i-bars" viewBox="0 0 24 24"><path d="M6 14v5M12 5v14M18 10v9"/></symbol>
     <symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 6h12M4 12h8M4 18h6"/><path fill="currentColor" d="M15 13.5v7l5.5-3.5z"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 8h16M4 16h16"/><circle fill="currentColor" cx="9" cy="8" r="2.4"/><circle fill="currentColor" cx="15" cy="16" r="2.4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-srcytm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#ff1744" stroke="none"/><circle cx="12" cy="12" r="6.2" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M10.4 9.3v5.4l4.5-2.7z" fill="#fff" stroke="none"/></symbol>
+    <symbol id="i-srcyt" viewBox="0 0 24 24"><rect x="1.5" y="4.5" width="21" height="15" rx="4.5" fill="#ff1744" stroke="none"/><path d="M10 8.9v6.2l5.3-3.1z" fill="#fff" stroke="none"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2.5"/><path d="M8.5 20h7M12 16.5V20M9 9.5h6M12.5 7l2.5 2.5-2.5 2.5"/></symbol>
+    <symbol id="i-end" viewBox="0 0 24 24"><path d="M4 6h12M4 11h8M4 16h6"/><path d="M17.5 13.5v7M14 17h7"/></symbol>
+    <symbol id="i-lib" viewBox="0 0 24 24"><rect x="4" y="5" width="4" height="14" rx="1"/><rect x="10" y="5" width="4" height="14" rx="1"/><path d="M16.5 6.5l3.5 12.5"/></symbol>
+    <symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 000 8.4M16.2 7.8a6 6 0 010 8.4M5 5a10 10 0 000 14M19 5a10 10 0 010 14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 5.7M20 4v7h-7"/></symbol>
+    <symbol id="i-top" viewBox="0 0 24 24"><path d="M5 4h14M12 20V9M6 14l6-6 6 6"/></symbol>
+    <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M5 20h14M12 4v11M6 10l6 6 6-6"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5s-8-4.9-8-11a4.6 4.6 0 018-3 4.6 4.6 0 018 3c0 6.1-8 11-8 11z"/></symbol>
+    <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3 7h3.5c5 0 5 10 10 10H21M3 17h3.5c1.6 0 2.7-.8 3.6-2M13.9 9c.9-1.2 2-2 3.6-2H21M18.5 4.5L21 7l-2.5 2.5M18.5 14.5L21 17l-2.5 2.5"/></symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4 11V9a3 3 0 013-3h12M16.5 3L19.5 6l-3 3M20 13v2a3 3 0 01-3 3H5M7.5 21L4.5 18l3-3"/></symbol>
+    <symbol id="i-boost" viewBox="0 0 24 24"><path d="M13 3L5.5 13.5H11L10 21l7.5-10.5H12z"/></symbol>
+    <symbol id="i-speed" viewBox="0 0 24 24"><path d="M4.5 18a8.5 8.5 0 1115 0M12 13.5L16 8.5"/><circle cx="12" cy="14" r="1.2" fill="currentColor"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 019.5 4a8.5 8.5 0 1010.5 10.5z"/></symbol>
+    <symbol id="i-back10" viewBox="0 0 24 24"><path d="M5 12a7 7 0 107-7H8"/><path d="M10.5 2.5L8 5l2.5 2.5"/><text x="12" y="15.2" font-size="7" font-weight="700" fill="currentColor" stroke="none" text-anchor="middle">10</text></symbol>
+    <symbol id="i-fwd10" viewBox="0 0 24 24"><path d="M19 12a7 7 0 11-7-7h4"/><path d="M13.5 2.5L16 5l-2.5 2.5"/><text x="12" y="15.2" font-size="7" font-weight="700" fill="currentColor" stroke="none" text-anchor="middle">10</text></symbol>
+    <symbol id="i-block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><path d="M5 8h14M5 12h14M5 16h14"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
     <symbol id="i-vol-lo" viewBox="0 0 24 24"><path fill="currentColor" d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/></symbol>
     <symbol id="i-vol-hi" viewBox="0 0 24 24"><path fill="currentColor" d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11"/></symbol>
   </defs>
 </svg>
 
-<div id="setup" hidden>
-  <h1>Connect to your PC</h1>
+<div id="setup" hidden><div class="phone-language-row"><div><label for="setupLanguage">Interface language</label><small>Saved on this phone. Changing language reloads the interface without changing playback.</small></div><select id="setupLanguage" aria-label="Interface language"><option value="en" lang="en">English</option><option value="he" lang="he">עברית</option></select></div>
+  <div class="setup-brand"><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-bars"/></svg></span><span>YTM Remote</span></div><h1>Connect to your PC</h1>
   <p>Paste the secret token from the extension's settings.</p>
   <div class="field"><input id="tokenInput" type="text" placeholder="Secret token" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Secret token"></div>
-  <button id="saveToken" class="primary">Connect</button>
+  <button id="saveToken" class="primary">Connect</button><button id="setupGuideOpen" type="button" class="setup-guide-entry"><svg class="i" aria-hidden="true"><use href="#i-speed"/></svg><span><strong>First-time setup guide</strong><small>Relay, Chrome, Windows and phone, step by step</small></span><span aria-hidden="true">›</span></button><button id="setupPreview" class="secondary" style="width:100%;margin-top:10px">Preview &amp; personalize</button><button id="setupImport" class="secondary" style="width:100%;margin-top:10px">Import phone preferences</button><button id="setupCredentialImport" class="secondary" style="width:100%;margin-top:10px">Restore encrypted migration package</button>
+  <button id="pairToggle" class="secondary" style="margin-top:12px;width:100%">I have a pairing code</button>
+  <div id="pairBox" hidden>
+    <p style="margin-bottom:10px">On a phone that is already connected, open Settings, then Phones, then Pair another phone. Type the code it shows.</p>
+    <div class="field"><input id="pairInput" type="text" placeholder="ABCD-EFGH" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Pairing code"></div>
+    <button id="pairGo" class="primary">Pair this phone</button>
+  </div>
 </div>
 
 <div id="glow"></div>
 <div id="app" data-pc="off" hidden>
+    <header class="app-top">
+      <div class="app-identity"><span class="app-brand"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg> YTM Remote</span><span class="pill"><span class="dot"></span><span id="status">Connecting…</span></span></div>
+      <div class="app-actions"><button id="siteBtn" class="icon-btn" aria-label="Open or switch YouTube and YouTube Music on the PC" title="Open or switch site"><svg class="i"><use href="#i-swap"/></svg></button><button id="refreshBtn" class="icon-btn" aria-label="Force refresh" title="Force refresh"><svg class="i"><use href="#i-refresh"/></svg></button>
+      <button id="calendarBtn" class="icon-btn" aria-label="Calendar" title="Calendar" hidden><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2"/></svg></button><button id="settingsBtn" class="icon-btn" aria-label="Settings"><svg class="i"><use href="#i-sliders"/></svg></button></div>
+    </header>
+  <section id="appUpdateBanner" class="system-update" hidden aria-live="polite"><strong>App update available</strong><p id="appUpdateNote">A new version of YTM Remote is ready.</p><div class="system-update-actions"><button id="appUpdateLater" class="secondary">Later</button><button id="appUpdateNow">Update now</button></div></section>
 
+
+  <section id="v-dashboard" class="view" aria-label="Dashboard" hidden>
+    <div class="dash-head"><div><span class="page-eyebrow">Your remote</span><h2>Home<span class="headline-dot">.</span></h2></div><button id="dashEdit" type="button" class="secondary"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Customize</button></div><div class="dash-connection"><span class="dash-connection-dot" aria-hidden="true"></span><p id="dashSummary">Waiting for connection</p></div>
+    <div class="dash-actions-section"><div class="dash-shortcut-head"><h3 class="dash-section-title">Remote shortcuts</h3><span>Swipe for more</span></div><div id="dashActions" class="dash-actions"></div></div>
+    <button id="dashListening" type="button" class="listening-entry"><span class="listening-entry-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span><span class="listening-entry-copy"><strong>Listening insights</strong><small>Your time, top tracks &amp; artists</small></span><span class="listening-entry-arrow" aria-hidden="true">›</span></button><div class="dash-editorial-label"><span>AT A GLANCE</span><span>Live overview</span></div><div id="dashCards" class="dash-grid"></div>
+    <p id="dashUpdated" class="small" role="status"></p>
+  </section>
   <section id="v-playing" class="view" aria-label="Now playing">
-    <div class="top">
-      <span class="pill"><span class="dot"></span><span id="status">Connecting…</span></span>
-      <button id="settingsBtn" class="icon-btn" aria-label="Settings"><svg class="i"><use href="#i-sliders"/></svg></button>
-    </div>
-    <div id="art" role="img" aria-label="Album art"></div>
-    <div class="meta">
+    <div class="np-kicker"><span>Now playing</span><span id="playingIndicator">Ready</span></div>
+    <div class="player-stage"><div class="player-art-zone"><div class="player-atmosphere" aria-hidden="true"></div><div id="art" role="img" aria-label="Album art"><button id="srcChip" type="button" aria-label="Open or switch site"><svg class="i"><use id="srcIcon" href="#i-srcytm"/></svg><span id="srcName">YouTube Music</span></button></div></div>
+    <div class="player-deck"><div class="meta"><div class="track-identity">
       <h1 id="title">Nothing playing</h1>
-      <p id="artist"></p>
+      <p id="artist"></p></div><div class="pbtns player-favorite"><button id="likeBtn" type="button" aria-pressed="false"><svg class="i fillable"><use href="#i-heart"/></svg><span id="likeLbl">Like</span></button></div>
+      <div id="adBar" role="status"><span id="adText">Ad playing</span><button id="adSkip" type="button" hidden>Skip ad</button></div>
     </div>
     <div id="seek" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
       <div class="track"><div id="fill"></div></div>
@@ -208,377 +106,454 @@
       <button id="toggle" aria-label="Play"><svg class="i"><use id="toggleIcon" href="#i-play"/></svg></button>
       <button id="next" class="ctl" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button>
     </div>
-    <div class="vol">
+    <div class="pbtns player-essentials" aria-label="Playback preferences">      <button id="back10" class="ctl sm" aria-label="Back 10 seconds"><svg class="i"><use href="#i-back10"/></svg></button>
+
+      <button id="shuffleBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg>Shuffle</button>
+      <button id="repeatBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-repeat"/></svg><span id="repeatLbl">Repeat</span></button>
+      <button id="fwd10" class="ctl sm" aria-label="Forward 10 seconds"><svg class="i"><use href="#i-fwd10"/></svg></button>
+    </div>
+    <div class="volume-caption"><span>VOLUME</span><span>Remote audio</span></div><div class="vol">
       <svg class="i"><use href="#i-vol-lo"/></svg>
       <input type="range" id="vol" min="0" max="100" value="50" aria-label="Volume">
-      <svg class="i"><use href="#i-vol-hi"/></svg>
+      <svg class="i"><use href="#i-vol-hi"/></svg><output id="volumeValue" for="vol">50%</output>
+    </div></div></div>
+    <p id="lastSeen" class="hint" aria-live="polite"></p>
+    <button id="wakeBtn" type="button">Wake YouTube Music on the PC</button>
+    <div class="player-section-heading"><h2>Sound &amp; playback</h2></div><div class="pbtns" id="quickRow">
+      <button id="boostBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-boost"/></svg><span id="boostLbl">Boost</span></button>
+      <button id="speedBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-speed"/></svg><span id="speedLbl">1x</span></button>
+      <button id="sleepBtn" type="button" aria-pressed="false"><svg class="i"><use href="#i-moon"/></svg><span id="sleepLbl">Sleep</span></button>
     </div>
+    <details class="phone-more"><summary><svg class="i"><use href="#i-sliders"/></svg> More playback actions <svg class="i more-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+    <div class="pbtns">
+      <button id="radioBtn" type="button"><svg class="i"><use href="#i-radio"/></svg>Radio</button>
+      <button id="relatedBtn" type="button"><svg class="i"><use href="#i-queue"/></svg>Similar</button>
+      <button id="artistBtn" type="button"><svg class="i"><use href="#i-user"/></svg>Artist</button>
+      <button id="plBtn" type="button"><svg class="i"><use href="#i-plus"/></svg>Playlist</button>
+      <button id="blockBtn" aria-label="Never play this artist" title="Never play this artist" type="button"><svg class="i"><use href="#i-block"/></svg>Block</button>
+    </div>
+    <button id="tapPcBtn" type="button" aria-label="Tap PC to unlock sound"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11V5a2 2 0 0 1 4 0v7l2-1a2 2 0 0 1 3 2v3a5 5 0 0 1-5 5h-2a5 5 0 0 1-4-2l-3-4a2 2 0 0 1 3-2l2 2"/></svg>Tap PC / unlock sound</button>
+    </details>
+    <button id="playerMix" type="button" class="phone-mix-link"><svg class="i"><use href="#i-shuffle"/></svg><span>Quick Mix<small>Build a queue from your music</small></span><span aria-hidden="true">›</span></button>
+    <button id="playerCalendarCard" type="button" class="phone-calendar-preview" hidden><span class="calendar-preview-icon"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg></span><span class="calendar-preview-copy"><small id="playerCalendarLabel">Next event</small><strong id="playerCalendarTitle" dir="auto"></strong><small id="playerCalendarTime"></small></span><span aria-hidden="true">›</span></button>
+    <div id="siteNote">Regular YouTube. Videos queue on this phone; the library, artist pages and albums need YouTube Music.</div>
+    <div id="repair" role="status"></div>
   </section>
 
   <section id="v-search" class="view" aria-label="Search" hidden>
+    <div class="phone-page-head discovery-head"><div><span class="page-eyebrow">Discover</span><h2 class="section">Discover<span class="headline-dot">.</span></h2><p class="screen-description">Music worth finding.</p></div><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-search"/></svg></span></div>
     <form id="searchForm" class="searchbar" role="search">
       <label class="field">
         <svg class="i"><use href="#i-search"/></svg>
-        <input id="q" type="search" placeholder="Songs, artists" enterkeyhint="search" autocomplete="off" autocapitalize="off" maxlength="100">
+        <input id="q" type="search" placeholder="Search YouTube Music" enterkeyhint="search" autocomplete="off" autocapitalize="off" maxlength="100">
+        <button id="musicSearchClear" type="button" aria-label="Clear music search" hidden><svg class="i"><use href="#i-x"/></svg></button>
       </label>
     </form>
-    <div id="searchMsg" class="hint"></div>
-    <div id="searchEmpty" class="empty"><strong>Find something to play</strong>Search for a song or artist. Tap a result to play it now, or the queue button to play it next.</div>
+    <ul id="suggest" hidden></ul>
+    <div id="kinds" class="chips" role="group" aria-label="What to search for">
+      <button class="chip" data-kind="song" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg>Songs</button>
+      <button class="chip" data-kind="album" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-lib"/></svg>Albums</button>
+      <button class="chip" data-kind="artist" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg>Artists</button>
+      <button class="chip" data-kind="playlist" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>Playlists</button>
+    </div>
+    <button id="backBtn" class="back" hidden>‹ Back to results</button>
+    <button id="artistRadioBtn" class="secondary" hidden style="width:100%;margin:6px 0"><svg class="i"><use href="#i-radio"/></svg> Start artist radio</button>
+    <div id="searchMsg" class="hint"></div><div class="search-results-heading"><h3>Results</h3><span id="searchResultCount"></span></div>
+    <div id="searchEmpty" class="empty discovery-empty"><span class="empty-emblem" aria-hidden="true"><svg class="i"><use href="#i-search"/></svg></span><strong>Find something to play</strong><p>Search your music, explore artists and discover albums.</p><div class="search-guide"><span><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Tap a song to play</span><span><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg>Play next</span><span><svg class="i" aria-hidden="true"><use href="#i-more"/></svg>More actions, including add to queue</span></div></div>
+    <div id="searchLoading" class="loading-list" aria-hidden="true" hidden><i></i><i></i><i></i></div>
     <ul id="results" class="tracks"></ul>
+    <section id="browsePage" hidden aria-labelledby="browseTitle">
+      <div class="browse-nav"><button id="browseBack" class="icon-btn" aria-label="Go back"><svg class="i" viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></svg></button><span id="browseCrumb">Browse</span><button id="browseSearch" class="icon-btn" aria-label="Return to music search"><svg class="i"><use href="#i-search"/></svg></button></div>
+      <div class="browse-hero"><div id="browseBackdrop"></div><div id="browseArt"><svg id="browseFallback" class="i"><use id="browseFallbackIcon" href="#i-lib"/></svg></div><div class="browse-hero-copy"><span id="browseKind" class="page-eyebrow"></span><h2 id="browseTitle" dir="auto"></h2><p id="browseSubtitle" dir="auto"></p><p id="browseMeta"></p></div>
+        <div class="browse-actions"><button id="browsePlay" class="browse-primary"><svg class="i"><use id="browsePlayIcon" href="#i-play"/></svg><span id="browsePlayLabel">Play</span></button><button id="browseNext" aria-label="Play collection next" title="Play next"><svg class="i"><use href="#i-queue"/></svg></button><button id="browseEnd" aria-label="Add collection to queue" title="Add to queue"><svg class="i"><use href="#i-end"/></svg></button><button id="browsePin" aria-label="Pin collection on this phone" aria-pressed="false"><svg class="i"><use href="#i-pin"/></svg></button></div>
+      </div>
+      <div class="browse-status"><span id="browseStatus" role="status" aria-live="polite"></span><button id="browseRetry">Refresh</button></div>
+      <div id="browseLoading" class="loading-list" aria-hidden="true" hidden><i></i><i></i><i></i></div>
+      <div id="browseFilters" role="group" aria-label="Filter page content"></div><div id="browseResults"></div>
+    </section>
+  </section>
+
+  <section id="v-library" class="view" aria-label="Library" hidden>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Your collection</span><h2 class="section">Your library<span class="headline-dot">.</span></h2></div><div class="pills library-head-actions"><button id="libMix" class="pill"><span class="mix-hero-icon"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg></span><span class="mix-hero-copy"><strong>Quick Mix</strong><small>Make a queue from your music</small></span><span class="mix-hero-arrow" aria-hidden="true">›</span></button><button id="libRefresh" class="pill" aria-label="Refresh library"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg><span>Refresh</span></button></div></div>
+    <button id="libListening" type="button" class="listening-entry"><span class="listening-entry-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span><span class="listening-entry-copy"><strong>Listening insights</strong><small>Your time, top tracks &amp; artists</small></span><span class="listening-entry-arrow" aria-hidden="true">›</span></button><div id="libTabs" class="chips" role="group" aria-label="Library section">
+      <button class="chip" data-section="home" aria-pressed="true">Home</button>
+      <button class="chip" data-section="playlists" aria-pressed="false">Playlists</button>
+      <button class="chip" data-section="albums" aria-pressed="false">Albums</button>
+      <button class="chip" data-section="history" aria-pressed="false">Recently played</button>
+    </div>
+    <div class="library-tools"><span id="libCount" class="hint"></span><button id="libLayout" class="pill" aria-pressed="false">Grid view</button></div>
+    <section id="libRecent" hidden><div class="library-shelf-label"><span>ON ROTATION</span><span>Swipe to explore</span></div><h3><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg> Recently played</h3><div id="libRecentItems" aria-label="Recently played tracks"></div></section>
+    <div id="libMsg" class="hint"></div><div id="libLoading" class="loading-list" aria-hidden="true" hidden><i></i><i></i><i></i></div>
+    <ul id="libList" class="tracks"></ul>
   </section>
 
   <section id="v-queue" class="view" aria-label="Up next" hidden>
-    <h2 class="section">Up next</h2>
-    <div id="queueEmpty" class="empty"><strong>Nothing queued</strong>Songs you add with the queue button on a search result show up here.</div>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Playback</span><h2 class="section">Up next<span class="headline-dot">.</span></h2></div><div class="pills"><button id="clearBtn" class="pill" hidden>Clear</button><button id="selectBtn" class="pill" hidden>Select</button><button id="editBtn" class="pill" hidden>Edit</button></div></div>
+    <div id="queueNow" class="queue-now" hidden><div id="queueNowArt"></div><div class="queue-now-copy"><span class="page-eyebrow">CURRENT TRACK</span><strong id="queueNowTitle"></strong><span id="queueNowArtist"></span></div><button id="queueNowOpen" class="icon-btn" aria-label="Open now playing"><svg class="i"><use href="#i-bars"/></svg></button></div>
+    <div id="queueSummary" hidden><span><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg><strong id="queueCount">0</strong> queued</span><span><svg class="i" aria-hidden="true"><use href="#i-radio"/></svg><strong id="autoCount">0</strong> autoplay</span><span id="queueEta" hidden></span></div>
+    <div id="queueEmpty" class="empty"><span class="empty-emblem" aria-hidden="true"><svg class="i"><use href="#i-queue"/></svg></span><strong>Nothing queued</strong><p>Upcoming songs will appear here. Add music from Search or Library.</p></div>
+    <div class="queue-list-heading"><h3>Next in queue</h3><span>Tap to play</span></div><ul id="ytqueue" class="tracks"></ul>
+    <h3 id="autoHead" class="sub" hidden>Autoplay</h3>
+    <p id="autoNote" class="hint" hidden>YouTube Music adds these when the queue ends. Tap one to play it now.</p>
+    <ul id="autoqueue" class="tracks"></ul>
+    <h3 id="waitingHead" class="sub" hidden>Waiting to be queued</h3>
     <ul id="queue" class="tracks"></ul>
+    <button id="saveQueue" class="secondary wide" type="button" hidden>Save queue as a playlist</button>
   </section>
 
   <div id="mini" hidden>
-    <div class="card" id="miniCard">
+    <div class="card" id="miniCard"><span class="mini-grab" aria-hidden="true"></span>
       <div id="miniArt"></div>
       <div class="txt"><div id="miniTitle">Nothing playing</div><div id="miniArtist"></div></div>
       <button id="miniToggle" class="icon-btn" aria-label="Play or pause"><svg class="i"><use id="miniToggleIcon" href="#i-play"/></svg></button>
-      <button id="miniNext" class="icon-btn" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button>
+      <button id="miniNext" class="icon-btn" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button><div id="miniProgress"><div id="miniProgressFill"></div></div>
     </div>
   </div>
 
+  <section id="v-pc" class="view" aria-label="PC controls" hidden>
+    <div class="head phone-page-head"><div><span class="page-eyebrow">Your computer</span><h2 class="section">Control room<span class="headline-dot">.</span></h2></div><span class="screen-emblem" aria-hidden="true"><svg class="i"><use href="#i-monitor"/></svg></span></div>
+    <div class="pc-hero"><div class="pc-hero-top"><span class="pc-hero-icon"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></span><div><span class="pc-state" id="pcOnline">Not connected</span><h2>Windows PC</h2></div><button id="pcRefresh" class="pill" type="button">Refresh</button></div><div class="pc-connection-grid"><div class="pc-connection-pill" id="pcWindowsState"><i></i><span>Windows unavailable</span></div><div class="pc-connection-pill" id="pcChromeState"><i></i><span>Chrome unavailable</span></div></div><p id="pcStatusText" class="hint" role="status">Connect to your PC.</p></div>
+    <div class="pc-switch" role="tablist" aria-label="PC control sections"><button role="tab" aria-selected="true" data-pc-section="overview"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Home</button><button role="tab" aria-selected="false" data-pc-section="browser"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>Browser</button><button role="tab" aria-selected="false" data-pc-section="updates"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Updates</button><button role="tab" aria-selected="false" data-pc-section="settings"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M19 5l-3 3m-8 8-3 3"/></svg>Settings</button><button role="tab" aria-selected="false" data-pc-section="health"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Health</button></div>
+    <div id="pcResults"></div>
+    <section id="pcExtensionSettings" class="pc-card" hidden><h3 class="system-section-title">Extension settings</h3><p id="pcPreferenceStatus" class="pc-notice">Enable Remote settings in Chrome extension options once, then refresh.</p><div class="ops-actions"><button id="pcPreferenceRefresh" type="button" class="secondary">Refresh settings</button><button id="pcPreferenceCheck" type="button" class="secondary">Check OTA</button><button id="pcPreferenceReload" type="button" class="secondary">Reload extension</button><button id="pcPreferenceRestore" type="button" class="secondary" disabled>Restore previous</button></div><div id="pcPreferenceList"></div></section>
+    <section id="pcBrowserTabs" class="pc-card" hidden><h3 class="system-section-title">Chrome browser tools</h3><div class="ops-actions"><button id="pcTabRefresh" type="button" class="secondary">Open tabs</button><button id="pcRecent" type="button" class="secondary">Recently closed</button><button id="pcExtensions" type="button" class="secondary">Extensions</button></div><div class="ops-actions"><input id="pcNavigateUrl" class="pc-version-input" type="url" placeholder="https://example.com" aria-label="Open web address on PC" maxlength="512"><button id="pcNavigate" type="button" class="secondary">Open on PC</button></div><p id="pcTabsStatus" class="hint" role="status">Enable Advanced browser tools in Chrome for the new controls.</p><div id="pcTabsList"></div></section>
+  </section>
   <nav id="tabs" aria-label="Sections">
+    <button data-view="dashboard" aria-selected="false"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Home</button>
     <button data-view="playing" aria-selected="true"><svg class="i"><use href="#i-bars"/></svg>Playing</button>
     <button data-view="search" aria-selected="false"><svg class="i"><use href="#i-search"/></svg>Search</button>
+    <button data-view="library" aria-selected="false"><svg class="i"><use href="#i-lib"/></svg>Library</button>
     <button data-view="queue" aria-selected="false"><svg class="i"><use href="#i-queue"/></svg>Up next<span id="badge" class="badge" hidden>0</span></button>
+    <button id="pcNav" data-view="pc" aria-selected="false" hidden><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>PC</button>
   </nav>
 </div>
 
-<div id="toast" role="status" aria-live="polite"></div>
 
-<dialog id="settings">
-  <h2>Settings</h2>
-  <p>Changing the token disconnects this phone until you enter a new one.</p>
-  <div class="row">
-    <button id="forget" class="secondary danger">Change token</button>
-    <button id="closeSettings" class="secondary">Close</button>
+<dialog id="setupGuideDlg" aria-labelledby="setupGuideHeading">
+<header class="settings-top"><div class="settings-title"><span class="page-eyebrow" id="setupGuideStep">Step 1 of 5</span><h2 id="setupGuideHeading">Set up YTM Remote</h2></div><button type="button" class="icon-btn" id="setupGuideClose" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></header>
+<div class="setup-guide-progress" aria-hidden="true" id="setupGuideProgress"></div>
+<div class="sheetBody">
+<section data-guide-step="choose"><div class="setup-guide-intro"><span class="setup-guide-hero-icon"><svg class="i"><use href="#i-bars"/></svg></span><h3>Choose your setup</h3><p>Start from scratch or connect to a remote that already works.</p></div>
+<label class="setup-guide-option"><input type="radio" name="setupGuideMode" value="owner" checked><span><strong>Full remote</strong><small>Automatic OTA updates and optional Windows companion controls.</small></span></label>
+<label class="setup-guide-option"><input type="radio" name="setupGuideMode" value="basic"><span><strong>Basic remote</strong><small>Manual updates, bundled code, no User Scripts permission.</small></span></label><label class="setup-guide-option"><input type="radio" name="setupGuideMode" value="ota"><span><strong>OTA remote</strong><small>Automatic code updates without the Windows companion.</small></span></label><label class="setup-guide-option"><input type="radio" name="setupGuideMode" value="existing"><span><strong>Existing owner setup</strong><small>Use the token and access code you already have.</small></span></label>
+<label class="setup-guide-option"><input type="radio" name="setupGuideMode" value="guest"><span><strong>Join another phone</strong><small>Use a one-time pairing code from the owner.</small></span></label></section>
+<section data-guide-step="relay" hidden><h3>1. Prepare your relay</h3><p>The relay forwards commands between your phone and PC. Only enter credentials into a relay you own or trust.</p><div class="setup-guide-card"><strong>Current relay address</strong><code id="setupGuideOrigin" dir="ltr"></code><div class="setup-guide-actions"><button id="setupGuideCopy" type="button">Copy address</button><button id="setupGuideCheck" type="button">Check relay</button></div><small id="setupGuideRelayStatus" role="status">Not checked.</small></div><ol><li>Deploy the server directory from main on your own HTTPS host.</li><li>Set separate strong ACCESS_CODE and PC_CODE values in the hosting environment. Keep them private.</li><li>Optional: configure Neon for persistent data.</li></ol><a class="setup-guide-link" href="https://github.com/almogmaman12/Ytm-r/blob/main/server/README.md" target="_blank" rel="noopener noreferrer">Open relay installation guide ↗</a></section>
+<section data-guide-step="chrome" hidden><h3>2. Install the Chrome extension</h3><p>On a new PC, install the extension from the trusted project source. Skip this if the extension already works.</p><ol><li>Extract the extension to a permanent folder. Open chrome://extensions, enable Developer mode and choose Load unpacked.</li><li id="setupGuideScriptPermission">Enable Allow User Scripts where required by Chrome. Open the extension options and set a local settings password.</li><li>Enter your relay address and PC_CODE. Generate a room token, save and connect.</li><li>Open YouTube Music in Chrome on the PC.</li></ol><a id="setupGuideBasicDownload" class="setup-guide-link" href="/downloads/basic-extension.zip" hidden>Download Basic extension</a><a id="setupGuideOtaDownload" class="setup-guide-link" href="https://github.com/almogmaman12/Ytm-r/releases/latest" target="_blank" rel="noopener noreferrer">Official extension download ↗</a><a class="setup-guide-link" href="https://github.com/almogmaman12/Ytm-r/blob/main/extension/README.md" target="_blank" rel="noopener noreferrer">Chrome installation guide ↗</a><p class="setup-guide-note">Already installed? Do not uninstall or move the extension folder.</p></section>
+<section data-guide-step="windows" hidden><h3>3. Optional Windows companion</h3><p>Provides Windows audio, Chrome launch, native status and signed remote updates. Music controls work without it.</p><ol><li>Verify the official publisher certificate fingerprint with the maintainer before trusting the certificate. This is normally a one-time step on a new PC.</li><li>Open the signed App Installer package from the official companion release.</li><li>In companion settings, enable the relay connection and enter the same relay URL, room token and PC_CODE. Enable only the permissions you want.</li></ol><a class="setup-guide-link" href="https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel" target="_blank" rel="noopener noreferrer">Official Windows companion download ↗</a><a class="setup-guide-link" href="https://github.com/almogmaman12/Ytm-r/blob/main/companion/README.md" target="_blank" rel="noopener noreferrer">Certificate and installation guide ↗</a><p class="setup-guide-note">Already installed? Keep your current package, settings and certificate. No reinstall is needed.</p></section>
+<section data-guide-step="connect" hidden><h3 id="setupGuideConnectTitle">4. Connect your phone</h3><p id="setupGuideConnectText"></p><div class="setup-guide-card"><strong>After connecting</strong><p>Open Settings → System Center → Why isn't it working? to verify your connection and available updates. Then personalize your phone from Settings.</p></div><p id="setupGuideExistingNote" class="setup-guide-note" hidden>This phone is already configured. Finishing this guide will not replace its credentials or change the PC.</p></section>
+</div><footer class="setup-guide-footer"><button id="setupGuideBack" type="button" class="secondary">Cancel</button><button id="setupGuideNext" type="button" class="primary">Next</button></footer>
+</dialog>
+<dialog id="onboardDlg" aria-labelledby="onboardHeading"><header class="settings-top"><div class="settings-title"><span class="page-eyebrow" id="onboardStep">Step 1 of 3</span><h2 id="onboardHeading">Make it yours</h2></div><button id="onboardClose" class="icon-btn" aria-label="Cancel preview"><svg class="i"><use href="#i-x"/></svg></button></header><div class="sheetBody"><div class="onboard-preview"><div class="onboard-art"><svg class="i"><use href="#i-bars"/></svg></div><div><strong>Midnight Drive</strong><small>Appearance preview</small></div><span class="onboard-play"><svg class="i"><use href="#i-play"/></svg></span><div class="onboard-progress"><i></i></div></div><p class="small">Preview changes here. Nothing is saved until you apply.</p>
+<section data-onboard-step="0"><h3>Choose your look</h3><label class="lbl" for="onboardTheme">Theme</label><select id="onboardTheme"><option value="dark">Dark</option><option value="black">AMOLED</option><option value="midnight">Midnight</option><option value="forest">Forest</option><option value="plum">Plum</option><option value="warm">Warm dusk</option></select><label class="lbl" for="onboardAccent">Accent</label><select id="onboardAccent"><option value="auto">Album art</option><option value="purple">Purple</option><option value="blue">Blue</option><option value="green">Green</option><option value="rose">Rose</option><option value="amber">Amber</option><option value="teal">Teal</option></select></section>
+<section data-onboard-step="1" hidden><h3>Choose your layout</h3><label class="lbl" for="onboardLanding">Start screen</label><select id="onboardLanding"><option value="playing">Now playing</option><option value="dashboard">Home</option></select><label class="lbl" for="onboardDensity">List density</label><select id="onboardDensity"><option value="normal">Comfortable</option><option value="compact">Compact</option></select><div id="onboardLayoutPreview"></div></section>
+<section data-onboard-step="2" hidden><h3>Make it work for you</h3><label class="optrow"><input type="checkbox" id="onboardHaptics"><span>Haptic feedback</span></label><label class="optrow"><input type="checkbox" id="onboardGestures"><span>Swipe gestures</span></label><label class="lbl" for="onboardPolling">Refresh policy</label><select id="onboardPolling"><option value="adaptive">Adaptive</option><option value="standard">Standard</option><option value="economy">Economy</option></select><p id="onboardReview" class="small"></p></section></div><div class="sheetFoot"><div class="row two"><button id="onboardBack" class="secondary">Cancel</button><button id="onboardNext">Next</button></div></div></dialog>
+<dialog id="migrationDlg" aria-labelledby="migrationHeading"><header class="settings-top"><div class="settings-title"><span class="page-eyebrow">Connection tools</span><h2 id="migrationHeading">Relay migration</h2></div><button id="migrationClose" class="icon-btn" aria-label="Close migration"><svg class="i"><use href="#i-x"/></svg></button></header><div class="sheetBody"><p>Move to a relay you own without deleting the existing connection. Export a password-encrypted migration package for the new relay, including your room token and access code. Enter any hosting credentials you want to carry over. Chrome and Windows must still be configured locally.</p><label class="lbl" for="migrationUrl">New HTTPS relay address</label><input id="migrationUrl" type="url" placeholder="https://your-relay.example" autocomplete="off" spellcheck="false"><p id="migrationStatus" class="small" role="status"></p><div class="migration-steps"><label class="optrow"><input type="checkbox" id="migrationDeploy"><span>Deploy the new relay<small>Configure its access codes, PC code and database. Back up data first; confirm the new server is under your control.</small></span></label><label class="optrow"><input type="checkbox" id="migrationBackup"><span>Export phone preferences<small>Save a local copy. It contains appearance and dashboard settings only, not passwords, tokens or media history.</small></span></label><button id="migrationExport" class="secondary" type="button">Export preferences only</button><button id="migrationSecretExport" class="secondary" type="button">Create encrypted credential package</button><label class="optrow"><input type="checkbox" id="migrationConfigured"><span>Configure Chrome and Windows locally<small>Keep the old relay URL and settings available for rollback. Use the same intended room on the new relay.</small></span></label><label class="optrow"><input type="checkbox" id="migrationVerify"><span>Verify playback, calendar and PC controls<small>Open the new relay, authenticate manually, import preferences and re-pair guest phones as needed. Do not shut down the old relay until everything works.</small></span></label></div><button id="migrationOpenNew" class="primary" type="button" disabled>Open trusted new relay</button><p class="small">Only open a destination you control. The encrypted package is decrypted locally and the destination must match. To roll back, restore the previous relay on Chrome and Windows and reopen the original phone app.</p></div></dialog>
+
+<dialog id="credentialDlg" aria-labelledby="credentialHeading"><header class="settings-top"><div class="settings-title"><span class="page-eyebrow">Owner access</span><h2 id="credentialHeading">Connection credentials</h2></div><button id="credentialClose" class="icon-btn" aria-label="Close credentials"><svg class="i"><use href="#i-x"/></svg></button></header><div class="sheetBody"><p class="small">Re-enter your phone access code to reveal the credentials stored on this owner phone. They hide after 60 seconds or when the app is backgrounded.</p><label class="lbl" for="credentialUnlock">Current access code</label><input id="credentialUnlock" type="password" autocomplete="off"><button id="credentialReveal" class="secondary" type="button">Unlock</button><p id="credentialNote" class="small" role="status"></p><div id="credentialValues" hidden><label class="lbl" for="credentialToken">Room token</label><input id="credentialToken" readonly autocomplete="off"><button id="credentialCopyToken" class="secondary">Copy room token</button><label class="lbl" for="credentialCode">Phone access code</label><input id="credentialCode" readonly autocomplete="off"><button id="credentialCopyCode" class="secondary">Copy access code</button><p class="small">PC_CODE, DATABASE_URL, VAPID_PRIVATE_JWK and local application passwords are not available from the phone. Retrieve them from your trusted hosting dashboard or local configuration.</p></div></div></dialog>
+<dialog id="secureMigrationDlg" aria-labelledby="secureMigrationHeading"><header class="settings-top"><div class="settings-title"><span class="page-eyebrow">Encrypted transfer</span><h2 id="secureMigrationHeading">Migration package</h2></div><button id="secureMigrationClose" class="icon-btn" aria-label="Close package"><svg class="i"><use href="#i-x"/></svg></button></header><div class="sheetBody"><p id="secureMigrationIntro" class="small"></p><div id="secureMigrationExportFields"><label class="lbl" for="secureMigrationCode">Confirm current phone access code</label><input id="secureMigrationCode" type="password" autocomplete="off"><label class="lbl" for="secureMigrationPC">PC_CODE (optional, from hosting settings)</label><input id="secureMigrationPC" type="password" autocomplete="off"><label class="lbl" for="secureMigrationDB">DATABASE_URL (optional)</label><input id="secureMigrationDB" type="password" autocomplete="off"><label class="lbl" for="secureMigrationPush">VAPID_PRIVATE_JWK (optional)</label><textarea id="secureMigrationPush" rows="3" autocomplete="off" spellcheck="false"></textarea><label class="lbl" for="secureMigrationOther">Other deployment secrets (optional)</label><textarea id="secureMigrationOther" rows="3" autocomplete="off" spellcheck="false" placeholder="Private notes, never uploaded"></textarea></div><div id="secureMigrationImportFields" hidden><label class="lbl" for="secureMigrationFile">Encrypted migration file</label><input id="secureMigrationFile" type="file" accept="application/json,.json"></div><label class="lbl" for="secureMigrationPassword">Package password (12+ characters)</label><input id="secureMigrationPassword" type="password" autocomplete="new-password"><div id="secureMigrationConfirmWrap"><label class="lbl" for="secureMigrationConfirm">Repeat package password</label><input id="secureMigrationConfirm" type="password" autocomplete="new-password"></div><p id="secureMigrationStatus" class="small" role="status"></p><button id="secureMigrationRun" class="primary" type="button">Encrypt &amp; download</button><button id="secureMigrationBack" class="secondary" type="button" hidden>Back to migration checklist</button><div id="secureMigrationReview" hidden><p class="small">Review decrypted settings locally. Copy deployment values only to your trusted hosting dashboard. Phone restore does not upload the hosting secrets.</p><textarea id="secureMigrationValues" readonly rows="8" autocomplete="off" spellcheck="false"></textarea><button id="secureMigrationApply" class="primary" type="button">Restore owner phone &amp; connect</button></div></div></dialog>
+<input id="phonePrefsFile" type="file" accept="application/json,.json" hidden>
+
+<div id="toast" role="status" aria-live="polite"></div><div id="commandFeedback" hidden role="status"><div><strong id="commandFeedbackTitle"></strong><small id="commandFeedbackText"></small></div><button id="commandRetry" type="button" hidden>Retry</button><button id="commandDiagnose" type="button">Check connection</button><button id="commandDismiss" type="button" aria-label="Dismiss">×</button></div>
+
+<div id="selBar" role="toolbar" aria-label="Selected songs">
+  <span class="count" id="selCount">0 selected</span>
+  <button id="selTop" type="button">To top</button>
+  <button id="selBottom" type="button">To bottom</button>
+  <button id="selRemove" type="button" class="danger">Remove</button>
+  <button id="selDone" type="button">Cancel</button>
+</div>
+
+<div id="waking" role="status" aria-live="polite">
+  <div class="box">
+    <h2 id="wakeTitle">Waking up your relay</h2>
+    <p id="wakeText">Free hosting puts the relay to sleep when nobody uses it. It usually takes under a minute to start again.</p>
+    <div class="bar"><i id="wakeBar"></i></div>
+    <p><span class="secs" id="wakeSecs">0</span> s</p>
+    <button id="wakeHide" type="button" class="secondary">Hide this</button>
+  </div>
+</div>
+
+<dialog id="mixDlg" aria-labelledby="mixHeading"><header class="settings-top"><div class="settings-title"><span class="page-eyebrow">Your music</span><h2 id="mixHeading">Quick Mix</h2></div><button type="button" id="mixClose" class="icon-btn" aria-label="Close mix"><svg class="i"><use href="#i-x"/></svg></button></header><div class="sheetBody"><p class="settings-intro">Choose songs or entire albums and playlists from music already loaded on your phone. No extra searches are performed.</p><div class="mix-tools"><label for="mixSource">Source</label><select id="mixSource" class="phone-pref-select"><option value="all">All loaded music</option><option value="songs">Songs only</option><option value="collections">Albums & playlists</option></select><div class="mix-actions"><button type="button" id="mixRandom" class="secondary">Surprise me</button><button type="button" id="mixClear" class="secondary">Clear selection</button></div></div><p id="mixCount" class="small" aria-live="polite"></p><div id="mixItems"></div><p id="mixStatus" class="small" role="status"></p></div><div class="sheetFoot"><button type="button" id="mixAppend">Add mix to queue</button></div></dialog>
+<dialog id="calendarDlg" aria-labelledby="calendarHeading">
+  <header class="cal-head">
+    <div class="cal-top">
+      <button id="calendarClose" class="icon-btn" aria-label="Close calendar"><svg class="i" viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></svg></button>
+      <div class="cal-brand"><div class="cal-eyebrow">YTM Remote</div><h2 id="calendarHeading">Calendar</h2></div>
+      <button id="calendarRefresh" class="icon-btn" aria-label="Refresh calendar"><svg class="i"><use href="#i-refresh"/></svg></button>
+    </div>
+    <div class="cal-monthbar">
+      <div><div id="calendarMonthTitle"></div><p id="calendarRange"></p></div>
+      <button id="calendarToday" aria-pressed="false">Today</button>
+    </div>
+    <div class="cal-toolbar">
+      <div class="cal-segments" role="group" aria-label="Calendar view">
+        <button id="calendarWeekMode" aria-pressed="true">Week</button>
+        <button id="calendarMonthMode" aria-pressed="false">Month</button>
+      </div>
+      <div class="cal-arrows">
+        <button id="calendarPrev" class="cal-arrow" aria-label="Previous week"><svg class="i" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+        <button id="calendarNext" class="cal-arrow" aria-label="Next week"><svg class="i" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+      </div>
+    </div>
+    <div class="cal-weeklabels" id="calendarWeekLabels" aria-hidden="true"></div>
+    <div id="calendarDays" role="group" aria-label="Calendar dates"></div>
+    <div class="cal-legend">Dots indicate saved events</div>
+  </header>
+  <div class="cal-scroll">
+    <p id="calendarStatus" role="status" aria-live="polite"></p>
+    <div id="calendarSyncPanel" hidden style="margin:0 0 16px">
+      <button id="calendarSyncPC" type="button" class="secondary" style="width:100%;min-height:44px">Sync Calendar on PC</button>
+      <p id="calendarSyncStatus" class="hint" role="status" aria-live="polite" style="margin:7px 0 0">Open Calendar on your PC and fetch fresh events.</p>
+    </div>
+    <div id="calendarOverview" class="cal-overview" aria-label="Selected view summary" hidden>
+      <div class="cal-stat"><strong id="calendarStatEvents">0</strong><span>Saved events</span></div>
+      <div class="cal-stat"><strong id="calendarStatDays">0</strong><span id="calendarStatDaysLabel">Days with events</span></div>
+      <div class="cal-stat"><strong id="calendarStatAllDay">0</strong><span>All-day events</span></div>
+    </div>
+    <section id="calendarHero" class="cal-hero" aria-label="Highlighted event" hidden>
+      <div class="cal-hero-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+      <div class="cal-hero-copy">
+        <div class="cal-eyebrow" id="calendarHeroLabel">Up next</div><strong id="calendarHeroTitle" dir="auto"></strong><p id="calendarHeroTime"></p>
+        <div id="calendarHeroMeta" class="cal-hero-meta" hidden>
+          <div id="calendarHeroDetail"></div>
+          <div id="calendarHeroTrack" class="cal-hero-track" role="progressbar" aria-label="Event progress" aria-valuemin="0" aria-valuemax="100" hidden><div id="calendarHeroProgress"></div></div>
+        </div>
+        <button id="calendarHeroJump" hidden>View event day <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+      </div>
+    </section>
+    <section id="calendarDayMap" class="cal-daymap" aria-label="Saved timed events across the selected day" hidden>
+      <div class="cal-daymap-head">
+        <div class="cal-daymap-title"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14m5-10v10m5-14v14m5-7v7"/></svg> Day at a glance</div>
+        <div id="calendarMapTotal"></div>
+      </div>
+      <div class="cal-map-track" aria-hidden="true">
+        <div class="cal-map-grid"><i></i><i></i><i></i><i></i></div>
+        <div id="calendarMapBlocks"></div><div id="calendarMapNow" hidden></div>
+      </div>
+      <div class="cal-map-labels" id="calendarMapLabels" aria-hidden="true"></div>
+      <p id="calendarMapNote"></p>
+    </section>
+    <div class="cal-layout-switch" role="group" aria-label="Agenda layout"><button type="button" data-cal-layout="timeline">Timeline</button><button type="button" data-cal-layout="cards">Cards</button><button type="button" data-cal-layout="compact">Compact</button></div><div class="cal-agenda-head">
+      <div class="cal-agenda-title"><h3 id="calendarViewLabel">Today</h3><div id="calendarViewDate" hidden></div><div id="calendarCount"></div></div>
+      <div class="cal-agenda-controls">
+        <button id="calendarAll" aria-pressed="false">Whole week</button>
+        <div id="calendarDayStep" class="cal-day-step" hidden>
+          <button id="calendarDayPrev" aria-label="Previous day"><svg class="i" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+          <button id="calendarDayNext" aria-label="Next day"><svg class="i" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+        </div>
+      </div>
+    </div>
+    <div id="calendarAgendaFilter" class="cal-agenda-filter" role="group" aria-label="Today event filter" hidden>
+      <button id="calendarFilterAll" aria-pressed="true">All events</button>
+      <button id="calendarFilterRemaining" aria-pressed="false">Remaining</button>
+    </div>
+    <div id="calendarItems" aria-labelledby="calendarViewLabel"></div>
+    <details class="cal-reminders" id="calendarReminders">
+      <summary><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></svg> Event reminders <svg class="i cal-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+      <p id="calendarPushStatus" role="status">Get a push notification 10 minutes before readable timed events.</p>
+      <div class="row">
+        <button id="calendarEnablePush" class="secondary">Enable notifications</button>
+        <button id="calendarTestPush" class="secondary" hidden>Send test notification</button>
+        <button id="calendarDisablePush" class="secondary" hidden>Turn off notifications</button>
+      </div>
+    </details>
+    <footer class="cal-footer">Read-only · Events cached on your relay server</footer>
+  </div>
+</dialog>
+<dialog id="miniExpanded" aria-label="Expanded mini player">
+  <button id="expandedHandle" class="mini-sheet-handle" type="button" aria-label="Collapse mini player"><span>Swipe down to close</span></button>
+  <div class="mini-sheet-kicker"><span id="expandedSource"><svg class="i" aria-hidden="true"><use href="#i-srcytm"/></svg> YouTube Music</span><span id="expandedState"><i></i> Ready</span></div><div class="mini-sheet-head"><div id="expandedArt"></div><div class="txt"><div id="expandedTitle" class="t">Nothing playing</div><div id="expandedArtist" class="s"></div></div><button id="expandedLike" class="icon-btn" aria-label="Like song" aria-pressed="false"><svg class="i"><use href="#i-heart"/></svg></button></div>
+  <input id="expandedSeek" type="range" min="0" max="100" value="0" aria-label="Playback position">
+  <div class="mini-sheet-time"><span id="expandedCurrent">0:00</span><span id="expandedDuration">0:00</span></div>
+  <div class="mini-sheet-controls"><button id="expandedShuffle" aria-label="Shuffle" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg></button><button id="expandedPrev" aria-label="Previous"><svg class="i"><use href="#i-prev"/></svg></button><button id="expandedToggle" aria-label="Play or pause"><svg class="i"><use id="expandedToggleIcon" href="#i-play"/></svg></button><button id="expandedNext" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button><button id="expandedRepeat" aria-label="Repeat"><svg class="i"><use href="#i-repeat"/></svg></button></div>
+  <div class="mini-volume"><div class="mini-volume-head"><span><svg class="i" aria-hidden="true"><use href="#i-vol-lo"/></svg> Volume</span><output id="expandedVolumeLabel">50%</output></div><input id="expandedVolume" type="range" min="0" max="100" value="50" aria-label="Volume"></div>
+  <div class="mini-sheet-next"><div class="mini-next-icon"><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg></div><div class="mini-next-copy"><small>UP NEXT</small><strong id="expandedNextTitle">Queue is empty</strong><span id="expandedNextArtist" class="hint"></span></div></div>
+  <button id="expandedFull" class="secondary" type="button">Open full player <span aria-hidden="true">↗</span></button>
+</dialog>
+<dialog id="listeningDlg" aria-labelledby="listeningTitle">
+  <header class="listening-header"><button id="listeningClose" class="listening-round" type="button" aria-label="Close listening statistics"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button><span class="listening-header-label">YOUR MUSIC / INSIGHTS</span><button id="listeningRefreshBtn" class="listening-round" type="button" aria-label="Refresh statistics"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button></header>
+  <div class="listening-body">
+    <div class="listening-intro"><span class="page-eyebrow">THE SOUND OF YOUR DAYS</span><h2 id="listeningTitle">Listening<br>insights<span class="headline-dot">.</span></h2><span class="listening-intro-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span></div><div id="listeningStatus" class="listening-status" role="status">Loading…</div><button id="listeningPrivacyJump" class="listening-privacy-jump" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Set up listening history <span aria-hidden="true">›</span></button>
+    <div class="listening-periods" id="listeningPeriods" role="group" aria-label="Date range"><button class="chip" data-period="1" aria-pressed="false">Today</button><button class="chip" data-period="7" aria-pressed="true">Week</button><button class="chip" data-period="30" aria-pressed="false">Month</button><button class="chip" data-period="365" aria-pressed="false">Year</button><button class="chip" data-period="all" aria-pressed="false">All time</button><button class="chip" data-period="custom" aria-pressed="false">Custom</button></div>
+    <div class="listening-dates" id="listeningDates" hidden><label>From (UTC)<input id="listeningFrom" type="date"></label><label>To (UTC)<input id="listeningTo" type="date"></label><button id="listeningApplyDates" class="secondary" type="button">Apply dates</button></div>
+    <div id="listeningMetrics" class="listening-grid"></div><div id="listeningHighlights" class="insight-feature-grid" hidden></div><section id="listeningStory" class="insight-story" hidden></section>
+    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">YOUR RHYTHM</span><h3>Daily listening</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg></span></div><div id="listeningChartDetail" class="insight-chart-detail" hidden></div><div id="listeningDaily" class="listening-chart"></div><div id="listeningHeatmap" hidden></div></section>
+    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">ON REPEAT</span><h3>Top songs</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span></div><div id="listeningTracks" class="listening-list"></div></section>
+    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">YOUR FAVORITES</span><h3>Top artists</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg></span></div><div id="listeningArtists" class="listening-list"></div></section>
+    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">TIMELINE</span><h3>Recent listening</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></span></div><div id="listeningHistory" class="listening-list"></div></section>
+    <details id="listeningSettings" class="listening-settings" hidden><summary><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg></span><span><strong>Tracking &amp; privacy</strong><small>Control your listening data</small></span><span aria-hidden="true" class="listening-settings-arrow">›</span></summary>
+      <p class="small">Saved privately in Neon. Tracking starts only when enabled and works even when your phone is closed. Dates are UTC. Ads and unobserved playback are excluded.</p>
+      <label>Enable listening history <input id="listeningEnabled" type="checkbox"></label>
+      <label>Include regular YouTube <input id="listeningYoutube" type="checkbox"></label>
+      <label>Allow paired phones to view <input id="listeningPaired" type="checkbox"></label>
+      <label>Retention <select id="listeningRetention"><option value="0">Forever</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">365 days</option></select></label>
+      <div class="ops-actions"><button id="listeningSave" type="button" class="secondary">Save settings</button><button id="listeningCsv" type="button" class="secondary">Export CSV</button><button id="listeningJson" type="button" class="secondary">Export JSON</button><button id="listeningClear" type="button" class="secondary">Clear all history</button></div>
+    </details>
+  </div>
+</dialog>
+<dialog id="dashboardEditor" aria-labelledby="dashboardEditorTitle">
+  <header class="settings-top"><div class="settings-title"><span class="page-eyebrow">Personalize</span><h2 id="dashboardEditorTitle">Dashboard &amp; navigation</h2></div><button id="dashDone" type="button" class="secondary">Done</button></header>
+  <div class="sheetBody">
+    <p class="small">Preferences are saved on this phone. Changes are applied immediately.</p>
+    <label class="dash-pref-row">Open app on <select id="dashLanding"><option value="playing">Now playing</option><option value="dashboard">Dashboard</option></select></label>
+    <label class="dash-pref-row">Dashboard spacing <select id="dashDensity"><option value="normal">Comfortable</option><option value="compact">Compact</option></select></label>
+    <h3>Dashboard cards</h3><p class="small">Show, hide, reorder or resize individual cards.</p><div id="dashCardEditor"></div>
+    <h3>Quick actions</h3><div id="dashActionEditor"></div>
+    <h3>Bottom navigation</h3><p class="small">Home and Playing always remain available. PC appears only for the owner.</p><div id="dashNavEditor"></div>
+    <section id="dashCloud" hidden><h3>Cloud layout</h3><p class="small">Save your layout to Neon, or load a saved layout on another owner phone. Only dashboard preferences are stored. Your local layout works offline.</p><div class="ops-actions"><button id="dashCloudSave" type="button" class="secondary">Save to cloud</button><button id="dashCloudLoad" type="button" class="secondary">Load cloud layout</button></div><p id="dashCloudStatus" class="small" role="status"></p></section>
+    <button id="dashReset" type="button" class="secondary">Reset layout</button>
+  </div>
+</dialog>
+<dialog id="settings" aria-labelledby="settingsHeading">
+  <header class="settings-top"><button id="settingsBack" class="icon-btn" aria-label="Back to settings" hidden><svg class="i" viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></svg></button><div class="settings-title"><span id="settingsBreadcrumb" class="page-eyebrow">YTM Remote</span><h2 id="settingsHeading">Settings</h2></div><button id="settingsCloseTop" class="icon-btn" aria-label="Close settings"><svg class="i"><use href="#i-x"/></svg></button></header>
+  <div class="sheetBody"><div id="settingsHome">
+    <section class="settings-hero"><div class="settings-hero-top"><span class="settings-hero-icon"><svg class="i"><use href="#i-user"/></svg></span><div class="settings-hero-copy"><small id="settingsRole">Owner device</small><strong id="settingsDeviceTitle">This phone</strong></div><button type="button" id="settingsEditDevice" class="secondary">Edit</button></div>
+    <button type="button" id="settingsConnectionLink" class="settings-connection"><span id="settingsConnectionDot" class="settings-dot"></span><div><strong id="settingsPcStatus">Connecting…</strong><small id="settingsPcNote">Remote connection</small></div><span aria-hidden="true">›</span></button></section>
+    <h3 class="settings-shortcut-heading">Quick access</h3><div class="settings-shortcuts"><button id="settingsStudio"><svg class="i"><use href="#i-speed"/></svg><span>Playback studio</span></button><button id="settingsCalendar"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg><span>Calendar</span></button><button type="button" id="settingsSystemQuick"><svg class="i"><use href="#i-swap"/></svg><span>System Center</span></button></div>
+    <div class="settings-search-wrap"><svg class="i" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="settingsSearch" type="search" placeholder="Find a setting" aria-label="Search settings" autocomplete="off"><button type="button" id="settingsSearchClear" aria-label="Clear search" hidden>×</button></div>
+    <div class="phone-language-row"><div><label for="phoneLanguage">Interface language</label><small>Saved on this phone. Changing language reloads the interface without changing playback.</small></div><select id="phoneLanguage" aria-label="Interface language"><option value="en" lang="en">English</option><option value="he" lang="he">עברית</option></select></div><div id="settingsGroups"></div><p id="settingsEmpty" class="small" hidden>No matching settings. Try another search.</p>
+    <p class="settings-home-foot">YTM Remote · Settings are saved on this phone unless otherwise noted.</p></div>
+
+    <details open>
+      <summary>Appearance &amp; feel</summary><div id="settingsThemePreview"><div class="theme-preview-row"><span class="theme-preview-art">♪</span><div class="theme-preview-copy">Your music<small>Live appearance preview</small></div><span class="theme-preview-play"><svg class="i"><use href="#i-play"/></svg></span></div><div class="theme-preview-bar"><i></i></div></div>
+      <label class="lbl">Theme</label>
+      <div class="appearance-row" id="phoneThemes" role="group" aria-label="Theme"><button data-theme="dark">Dark</button><button data-theme="black">AMOLED</button><button data-theme="midnight">Midnight</button><button data-theme="forest">Forest</button><button data-theme="plum">Plum</button><button data-theme="warm">Warm dusk</button></div>
+      <label class="lbl">Accent</label>
+      <div class="appearance-row" id="phoneAccents" role="group" aria-label="Accent"><button data-accent="auto">Album art</button><button data-accent="purple">Purple</button><button data-accent="blue">Blue</button><button data-accent="green">Green</button><button data-accent="rose">Rose</button><button data-accent="amber">Amber</button><button data-accent="teal">Teal</button></div>
+      <button id="dashSettingsLink" type="button" class="secondary">Dashboard &amp; navigation</button><button id="appearanceWizard" type="button" class="secondary" style="margin-top:8px">Interactive setup &amp; preview</button>
+      <label class="lbl">List density</label>
+      <div class="appearance-row" id="phoneDensities" role="group" aria-label="List density"><button data-density="normal">Comfortable</button><button data-density="compact">Compact</button></div>
+      <label class="optrow"><input type="checkbox" id="phoneHaptics"><span>Haptic feedback<small>When supported by this phone.</small></span></label>
+      <label class="optrow"><input type="checkbox" id="phoneGestures"><span>Player swipe gestures<small>Swipe left or right on artwork or mini player to skip; swipe up to expand and down on the expanded artwork or header to close.</small></span></label>
+    </details>
+    <details>
+      <summary>Do-not-play list</summary>
+      <ul id="blockList"></ul>
+      <p id="blockNote" class="small"></p>
+    </details>
+
+    <details>
+      <summary>On this phone</summary><div class="settings-profile"><label class="lbl" for="deviceName">Device name</label><input id="deviceName" type="text" maxlength="24" placeholder="My phone" autocomplete="off" spellcheck="false"><p class="small">Shown next to songs you add and in device activity.</p></div>
+      <label class="optrow"><input type="checkbox" id="optMedia"><span>Lock-screen and notification controls<small>Plays a silent sound so Android shows play, pause, skip and the song's cover. It can pause other audio on this phone.</small></span></label>
+      <label class="optrow"><input type="checkbox" id="optKeepOn"><span>Keep the screen on while the app is open</span></label>
+      <label class="lbl" for="volMax" style="margin-top:10px">Volume limit: <span id="volMaxLbl">No limit</span></label>
+      <input type="range" id="volMax" min="20" max="100" step="5" value="100">
+      <p class="small" style="margin-top:6px">The volume slider on this phone will not go above this. The PC's own volume is not capped.</p>
+    </details>
+
+    <details id="maint">
+      <summary>Fix and check</summary>
+      <section class="relay-health-card"><div class="relay-health-head"><h3>Refresh policy</h3></div><label class="lbl" for="pollMode">Automatic status checks</label><select id="pollMode" class="pc-version-input" style="width:100%"><option value="adaptive">Adaptive (recommended)</option><option value="standard">Standard</option><option value="economy">Economy</option></select><p id="pollNote" class="small" role="status"></p></section><section class="relay-health-card" id="healCard"><div class="relay-health-head"><h3>Self-healing system</h3><button id="healCheck" type="button">Check now</button></div><p id="healState" class="small" role="status"></p><label class="optrow"><input id="healEnabled" type="checkbox"><span>Automatic phone connection repair<small>Checks the relay connection while this app is visible. Never restarts Windows or closes Chrome.</small></span></label><label class="optrow"><input id="healWake" type="checkbox"><span>Recover missing music tab<small>Opt in to reopen YouTube Music after a sustained outage when Chrome is reachable and the helper permits wake. This can reopen a deliberately closed tab.</small></span></label><button id="healClear" class="secondary" type="button">Clear recovery history</button><ul id="healLog" class="heal-log"></ul></section><section class="relay-health-card" id="migrationCard"><div class="relay-health-head"><h3>Relay migration &amp; credentials</h3></div><p class="small">Owner-only credential manager, encrypted migration package, and guided cutover. Your current connection is not changed.</p><button id="relayMigrationOpen" type="button" class="secondary" style="width:100%;margin-top:10px">Migration assistant</button><button id="relayImport" type="button" class="secondary" style="width:100%;margin-top:8px">Import phone preferences</button><button id="ownerCredentialOpen" type="button" class="secondary" style="width:100%;margin-top:8px">View my connection credentials</button></section><section id="chromeProfilePanel" class="relay-health-card" hidden>
+        <div class="relay-health-head"><h3>Chrome profile</h3><button id="chromeProfileRefresh" type="button">Refresh</button></div>
+        <label class="lbl" for="chromeProfileChoice">Launch Chrome using</label>
+        <select id="chromeProfileChoice" class="pc-version-input" style="width:100%" disabled><option value="">Chrome default (automatic)</option></select>
+        <p id="chromeProfileStatus" class="relay-health-caption" role="status">Connect to the Windows companion to load profiles.</p>
+        <p class="small">Applies to Chrome, YouTube, YouTube Music and Calendar launches. Tab controls and cached events still belong to the connected Chrome helper. Closing Chrome closes all visible Chrome windows.</p>
+      </section><p id="verLine" class="small"></p><section id="relayHealthCard" class="relay-health-card"><div class="relay-health-head"><h3>Connection health</h3><button id="relayHealthRefresh">Check now</button></div><p id="relayHealthStatus" class="relay-health-caption" role="status">Check your relay, database and calendar storage without interrupting music.</p><div id="relayHealthRows"></div></section>
+      <div class="row">
+        <button id="reloadPage" class="secondary">Reload this page</button>
+        <button id="reloadPc" class="secondary">Reload YouTube Music on the PC</button>
+      </div>
+      <p class="small" style="margin-top:10px">Use these if something looks stuck. Reloading YouTube Music on the PC stops the music for a few seconds. The round arrow on the Playing screen refreshes everything without interrupting playback.</p>
+      <div class="row two">
+        <button id="healthQuick" class="secondary">Check</button>
+        <button id="healthDeep" class="secondary">Deep check</button>
+      </div>
+      <p id="healthNote" class="small" style="margin-top:10px">Tests each part of the YouTube Music connection. The deep check briefly adds a copy of the current song to the end of the queue and removes it again.</p>
+      <ul id="healthList"></ul>
+    </details>
+
+    <details id="phonesSec">
+      <summary>Phones</summary>
+      <div id="ownerPhones">
+        <div class="row"><button id="pairNew" class="secondary">Pair another phone</button></div>
+        <div id="pairShow" hidden>
+          <div id="pairCode" aria-live="polite"></div>
+          <p id="pairHelp" class="small"></p>
+        </div>
+        <button id="activityAll" class="activity-open">View device activity</button><ul id="devList"></ul>
+        <p class="small" style="margin-top:10px">Paired phones use their own key. Pause a device to temporarily stop its access, or grant it read-only calendar access. Calendar sharing is off by default. Remove permanently revokes its key.</p>
+      </div>
+      <div id="pairedInfo" hidden>
+        <p class="small">This phone was paired with a code.</p><p class="small" id="pairedProfile">Music permissions: not reported</p>
+        <div class="row"><button id="devLeave" class="secondary danger">Sign out of this phone</button></div>
+      </div>
+    </details>
+
+    <details>
+      <summary>Security</summary>
+      <div class="row">
+        <button id="changeCode" class="secondary">Change access code</button>
+        <button id="forget" class="secondary danger">Change token</button>
+      </div>
+      <p class="small" style="margin-top:10px">Changing the token disconnects this phone until you enter a new one.</p>
+    </details>
+    <details id="systemSec"><summary>System Center</summary><div id="systemMenu"><p class="settings-intro">Check, troubleshoot and manage your remote.</p><button id="systemSetupGuide" type="button" class="setup-guide-entry"><svg class="i" aria-hidden="true"><use href="#i-speed"/></svg><span><strong>First-time setup guide</strong><small>Install or connect another device without resetting this one</small></span><span aria-hidden="true">›</span></button><section class="relay-health-card" id="connectionCheckCard"><div class="relay-health-head"><h3>Why isn't it working?</h3><button id="connectionCheckRun" type="button">Run checks</button></div><p id="connectionCheckStatus" class="relay-health-caption" role="status">Check every link and available updates without changing settings.</p><div id="connectionCheckRows"></div><div id="connectionCheckUpdates"></div></section><section class="settings-group" data-system-owner-group><h3>Windows PC</h3><div class="settings-group-body"><button type="button" class="settings-nav-row" data-system-tab="native"><span class="settings-section-icon"><svg class="i"><use href="#i-speed"/></svg></span><span class="settings-section-copy"><strong>Windows status</strong><small>Companion, memory, power and uptime</small></span><span class="settings-section-arrow">›</span></button></div></section><section class="settings-group" data-system-owner-group><h3>Health & activity</h3><div class="settings-group-body"><button type="button" class="settings-nav-row" data-system-tab="overview"><span class="settings-section-icon"><svg class="i"><use href="#i-user"/></svg></span><span class="settings-section-copy"><strong>Notifications</strong><small>System alerts and push settings</small></span><span class="settings-section-arrow">›</span></button><button type="button" class="settings-nav-row" data-system-tab="history"><span class="settings-section-icon"><svg class="i"><use href="#i-swap"/></svg></span><span class="settings-section-copy"><strong>Connection history</strong><small>Relay sessions and recent connections</small></span><span class="settings-section-arrow">›</span></button><button type="button" class="settings-nav-row" data-system-tab="analytics"><span class="settings-section-icon"><svg class="i"><use href="#i-swap"/></svg></span><span class="settings-section-copy"><strong>Connection analytics</strong><small>Latency charts and observed uptime</small></span><span class="settings-section-arrow">›</span></button></div></section><section class="settings-group" data-system-owner-group><h3>Database & troubleshooting</h3><div class="settings-group-body"><button type="button" class="settings-nav-row" data-system-tab="usage"><span class="settings-section-icon"><svg class="i"><use href="#i-lib"/></svg></span><span class="settings-section-copy"><strong>Database usage</strong><small>Storage and SQL request totals</small></span><span class="settings-section-arrow">›</span></button><button type="button" class="settings-nav-row" data-system-tab="optimization"><span class="settings-section-icon"><svg class="i"><use href="#i-speed"/></svg></span><span class="settings-section-copy"><strong>Neon optimization</strong><small>Requests by feature and suggestions</small></span><span class="settings-section-arrow">›</span></button><button type="button" class="settings-nav-row" data-system-tab="logs"><span class="settings-section-icon"><svg class="i"><use href="#i-lib"/></svg></span><span class="settings-section-copy"><strong>Live relay logs</strong><small>Search and filter sanitized events</small></span><span class="settings-section-arrow">›</span></button></div></section><section class="settings-group" data-system-owner-group><h3>Security & support</h3><div class="settings-group-body"><button type="button" class="settings-nav-row" data-system-tab="security"><span class="settings-section-icon"><svg class="i"><use href="#i-block"/></svg></span><span class="settings-section-copy"><strong>Security monitor</strong><small>Rejected codes and rate-limit blocks</small></span><span class="settings-section-arrow">›</span></button><button type="button" class="settings-nav-row" data-system-tab="report"><span class="settings-section-icon"><svg class="i"><use href="#i-lib"/></svg></span><span class="settings-section-copy"><strong>Diagnostic report</strong><small>Copy or download troubleshooting data</small></span><span class="settings-section-arrow">›</span></button></div></section><section class="settings-group"><h3>Application</h3><div class="settings-group-body"><button type="button" class="settings-nav-row" data-system-tab="updates"><span class="settings-section-icon"><svg class="i"><use href="#i-swap"/></svg></span><span class="settings-section-copy"><strong>App updates</strong><small>Check for a new phone app build</small></span><span class="settings-section-arrow">›</span></button></div></section><p id="systemOwnerNote" class="small" hidden>System diagnostics are available on the owner phone with an access code.</p></div><section id="systemUpdateCard" class="relay-health-card" hidden><div class="relay-health-head"><h3>App updates</h3><button id="systemCheckUpdate">Check</button></div><p id="systemVersion" class="relay-health-caption"></p><p id="systemUpdateState" class="relay-health-caption">Updates are checked while connected.</p><button id="systemApplyUpdate" class="activity-open" hidden>Update now</button></section><section id="systemOwner" class="relay-health-card" hidden><div class="relay-health-head"><h3 id="systemViewTitle">System Center</h3><button id="systemRefresh">Refresh</button></div><p id="systemStatus" class="relay-health-caption" role="status"></p><div id="systemResults"></div></section></details>
+    <details id="calendarPrefsSec"><summary>Calendar appearance</summary>
+      <p class="settings-intro">Customize the calendar on this phone. These options do not change Google Calendar.</p>
+      <label class="lbl" for="phoneCalDefault">Default calendar view</label><select id="phoneCalDefault" class="phone-pref-select"><option value="week">Week</option><option value="month">Month</option></select>
+      <label class="lbl" for="phoneCalLayout">Agenda style</label><select id="phoneCalLayout" class="phone-pref-select"><option value="timeline">Timeline</option><option value="cards">Event cards</option><option value="compact">Compact agenda</option></select>
+      <label class="lbl" for="phoneCalPalette">Calendar palette</label><select id="phoneCalPalette" class="phone-pref-select"><option value="app">Match app accent</option><option value="ocean">Ocean</option><option value="sunset">Sunset</option><option value="botanical">Botanical</option></select>
+      <div class="phone-color-options"><label>Timed events <input type="color" id="phoneCalTimed" value="#91b8ff"></label><label>All-day events <input type="color" id="phoneCalAllDay" value="#d9b3f7"></label><label>Current event <input type="color" id="phoneCalCurrent" value="#67d4a1"></label></div>
+      <label class="optrow"><input type="checkbox" id="phoneCalCustomColors"><span>Use custom event colors<small>Overrides the palette colors.</small></span></label>
+      <label class="optrow"><input type="checkbox" id="phoneCalPlayer"><span>Upcoming events on Now Playing<small>Only shows saved events you are allowed to view.</small></span></label>
+      <label class="optrow"><input type="checkbox" id="phoneCalPrivate"><span>Hide event names on the player<small>Show only the time and calendar status.</small></span></label>
+    </details>
+    <details id="phoneCacheSec"><summary>Cache manager</summary><p class="settings-intro">Clear only selected data on this phone. Your token, paired key, passwords, settings, calendar backup and database stay unchanged.</p><div id="phoneCacheRows"></div><p id="phoneCacheNote" class="small" role="status"></p><button type="button" id="phoneCacheRefresh" class="secondary">Recalculate</button></details>
+
+  </div>
+  <div class="sheetFoot"><button id="closeSettings" class="secondary">Close</button></div>
+</dialog>
+
+<dialog id="saveDlg" aria-labelledby="saveDlgHeading"><div class="phone-sheet-head"><div class="phone-sheet-icon"><svg class="i"><use href="#i-lib"/></svg></div><div class="phone-sheet-copy"><span class="page-eyebrow">Your library</span><h2 id="saveDlgHeading">Save as a playlist</h2></div></div>
+  <p id="saveInfo"></p>
+  <label class="lbl" for="saveName">Playlist name</label>
+  <input id="saveName" type="text" maxlength="60" autocomplete="off">
+  <div id="saveNameCount">0 / 60</div><p id="saveError" role="status" hidden></p>
+  <div class="phone-dialog-actions">
+    <button id="saveCancel" class="secondary" type="button">Cancel</button>
+    <button id="saveGo" type="button">Save</button>
   </div>
 </dialog>
 
-<script>
-const $ = (id) => document.getElementById(id);
-const root = document.documentElement;
-let ws = null, token = null, retry = 1000, retryTimer = null, lastRx = 0;
-let volTimer = null, volDragging = false, volSentAt = 0;
-let last = null, lastAt = 0, artUrl = '', searchTimer = null, toastTimer = null, view = 'playing', lastQuery = '';
-const TOKEN_RE = /^[A-Za-z0-9_-]{20,}$/;
+<dialog id="picker" aria-labelledby="pickTitle"><div class="phone-sheet-head"><div class="phone-sheet-icon"><svg class="i"><use id="pickIcon" href="#i-sliders"/></svg></div><div class="phone-sheet-copy"><span class="page-eyebrow">Playback options</span><h2 id="pickTitle"></h2></div></div><p id="pickContext" class="phone-sheet-context" hidden></p>
+  <div id="pickList" class="row"></div>
+  <div class="row" style="margin-top:12px"><button id="pickClose" class="secondary" type="button">Cancel</button></div>
+</dialog>
 
-/* ---------- helpers ---------- */
-function getToken() {
-  try {
-    const t = localStorage.getItem('token');
-    return t && TOKEN_RE.test(t) ? t : null;
-  } catch { return null; }
-}
-// Safe to put inside a CSS url("...") even if the address contains quotes or brackets.
-function cssUrl(u) {
-  return 'url("' + String(u).replace(/["\\\n\r()]/g, (c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')) + '")';
-}
-function setToken(t) { try { t ? localStorage.setItem('token', t) : localStorage.removeItem('token'); } catch {} }
-function buzz() { try { navigator.vibrate && navigator.vibrate(8); } catch {} }
-function fmt(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
-function toast(msg) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 3500);
-}
-function cmd(c, value) {
-  if (!ws || ws.readyState !== 1) { toast('Not connected. Reconnecting…'); return false; }
-  if ($('app').dataset.pc !== 'on') { toast('Your PC is offline.'); return false; }
-  ws.send(JSON.stringify({ type: 'cmd', cmd: c, value }));
-  return true;
-}
+<dialog id="blockDlg" aria-labelledby="blockDlgHeading"><div class="phone-sheet-head"><div class="phone-sheet-icon"><svg class="i"><use href="#i-block"/></svg></div><div class="phone-sheet-copy"><span class="page-eyebrow">Playback preferences</span><h2 id="blockDlgHeading">Never play…</h2></div></div>
+  <p id="blockText"></p>
+  <div class="row">
+    <button id="blockSong" class="secondary">This song</button>
+    <button id="blockArtist" class="secondary">This artist</button>
+    <button id="blockCancel" class="secondary">Cancel</button>
+  </div>
+</dialog>
 
-/* ---------- views ---------- */
-function setView(name) {
-  view = name;
-  document.body.dataset.view = name;
-  for (const v of ['playing', 'search', 'queue']) $('v-' + v).hidden = v !== name;
-  document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === name)));
-  $('mini').hidden = name === 'playing';
-  window.scrollTo(0, 0);
-  if (name === 'search' && !$('results').children.length) setTimeout(() => $('q').focus(), 50);
-}
-document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { buzz(); setView(b.dataset.view); }; });
-$('miniCard').onclick = (e) => { if (!e.target.closest('button')) setView('playing'); };
+<dialog id="codeDlg" aria-labelledby="codeDlgHeading"><div class="phone-sheet-head"><div class="phone-sheet-icon"><svg class="i"><use href="#i-swap"/></svg></div><div class="phone-sheet-copy"><span class="page-eyebrow">Secure connection</span><h2 id="codeDlgHeading">Access code</h2></div></div>
+  <p id="codeMsg">This relay asks for an access code before it lets a phone in.</p>
+  <input id="codeInput" type="password" placeholder="Access code" autocomplete="current-password" autocapitalize="off" spellcheck="false" aria-label="Access code">
+  <div class="row">
+    <button id="codeOk" class="primary">Unlock</button>
+    <button id="codeCancel" class="secondary">Cancel</button>
+  </div>
+</dialog>
 
-function show() {
-  token = getToken();
-  $('setup').hidden = !!token;
-  $('app').hidden = !token;
-  $('glow').hidden = !token;
-  if (token) { setView('playing'); connect(); }
-}
+<dialog id="phoneConfirm" aria-labelledby="phoneConfirmTitle"><div class="phone-sheet-head"><div class="phone-sheet-icon"><svg class="i"><use href="#i-queue"/></svg></div><div class="phone-sheet-copy"><span class="page-eyebrow">Confirm action</span><h2 id="phoneConfirmTitle"></h2></div></div><p id="phoneConfirmText"></p><div class="phone-dialog-actions"><button id="phoneConfirmNo" class="secondary">Cancel</button><button id="phoneConfirmYes" class="danger">Continue</button></div></dialog>
+<dialog id="studioDlg" aria-labelledby="studioHeading">
+  <div class="studio-top"><div><span class="page-eyebrow">Sound &amp; playback</span><h2 id="studioHeading">Playback studio</h2></div><button id="studioClose" class="icon-btn" aria-label="Close playback studio"><svg class="i"><use href="#i-x"/></svg></button></div>
+  <div class="studio-track"><div id="studioArt" class="studio-art"></div><div class="studio-track-copy"><strong id="studioTitle">Nothing playing</strong><small id="studioArtist"></small></div></div>
+  <div id="studioTabs" class="studio-tabs" role="group" aria-label="Playback control"><button data-studio="speed"><svg class="i"><use href="#i-speed"/></svg>Speed</button><button data-studio="boost"><svg class="i"><use href="#i-boost"/></svg>Boost</button><button data-studio="sleep"><svg class="i"><use href="#i-moon"/></svg>Sleep</button></div>
+  <div class="studio-meter"><output id="studioValue" for="studioSlider">1×</output><p id="studioLabel" class="studio-label"></p><div class="studio-slider-row"><button id="studioMinus" aria-label="Decrease">−</button><input id="studioSlider" type="range" aria-label="Playback speed"><button id="studioPlus" aria-label="Increase">+</button></div><div class="studio-scale"><span id="studioMin"></span><span id="studioMax"></span></div></div>
+  <div id="studioPresets" class="studio-presets" role="group" aria-label="Presets"></div>
+  <button id="studioApply" class="studio-action">Apply</button>
+  <div id="studioSleepActions" class="studio-sleep-actions" hidden><button id="studioSleepEnd">After this song</button><button id="studioSleepOff">Turn off timer</button></div>
+  <p id="studioNote" class="studio-note" role="status" aria-live="polite"></p>
+</dialog>
+<dialog id="trackActions" aria-labelledby="trackActionHeading"><div class="studio-top"><div><span class="page-eyebrow">Track actions</span><h2 id="trackActionHeading">Make it yours</h2></div><button id="trackActionClose" class="icon-btn" aria-label="Close track actions"><svg class="i"><use href="#i-x"/></svg></button></div><div class="studio-track"><div id="trackActionArt" class="studio-art"></div><div class="studio-track-copy"><strong id="trackActionTitle"></strong><small id="trackActionArtist"></small></div></div><div id="trackActionGrid" class="track-action-grid"></div></dialog>
+<dialog id="devicePausedDlg" aria-labelledby="devicePausedHeading"><div class="paused-icon"><svg class="i"><use href="#i-pause"/></svg></div><span class="page-eyebrow">DEVICE ACCESS</span><h2 id="devicePausedHeading">Access paused</h2><p>The owner has temporarily paused this device. Your pairing is still saved. The app will reconnect automatically when access is restored.</p><button id="devicePausedRetry" class="secondary">Check again</button></dialog>
+<dialog id="activityDlg" aria-labelledby="activityHeading"><div class="studio-top"><div><span class="page-eyebrow">Paired devices</span><h2 id="activityHeading">Activity history</h2></div><button id="activityClose" class="icon-btn" aria-label="Close activity"><svg class="i"><use href="#i-x"/></svg></button></div><p id="activityScope" class="relay-health-caption"></p><div class="activity-filters"><button data-activity="all" aria-pressed="true">All activity</button><button data-activity="access" aria-pressed="false">Access changes</button><button data-activity="remote" aria-pressed="false">Music requests</button></div><p id="activityStatus" class="relay-health-caption" role="status"></p><div id="activityItems"></div><button id="activityRefresh" class="activity-open">Refresh history</button></dialog>
 
-/* ---------- connection ---------- */
-function setPc(online) {
-  $('app').dataset.pc = online ? 'on' : 'off';
-  $('status').textContent = online ? 'PC connected' : 'PC offline';
-  if (!last) {
-    $('artist').textContent = online ? '' : 'Waiting for your PC. Check that Chrome is open and the token matches.';
-  }
-}
-
-function connect() {
-  clearTimeout(retryTimer);
-  if (!token) return;
-  if (ws && ws.readyState <= 1) return;
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const sock = new WebSocket(`${proto}://${location.host}/ws?role=phone&token=${encodeURIComponent(token)}`);
-  ws = sock;
-  // Each handler ignores sockets we have already replaced, so an old connection can never
-  // restart a retry loop or overwrite the status of the current one.
-  sock.onopen = () => {
-    if (ws !== sock) return;
-    retry = 1000; lastRx = Date.now();
-    $('status').textContent = 'Waiting for PC…';
-  };
-  sock.onmessage = (ev) => {
-    if (ws !== sock) return;
-    lastRx = Date.now();
-    let m; try { m = JSON.parse(ev.data); } catch { return; }
-    if (m.type === 'pc_status') setPc(m.online);
-    else if (m.type === 'state') render(m.state);
-    else if (m.type === 'results') renderResults(m);
-    else if (m.type === 'status') toast(m.message);
-    else if (m.type === 'queue') renderQueue(m.items);
-  };
-  sock.onclose = () => {
-    if (ws !== sock) return;
-    ws = null;
-    $('app').dataset.pc = 'off';
-    $('status').textContent = 'Reconnecting…';
-    retryTimer = setTimeout(connect, retry);
-    retry = Math.min(retry * 2, 15000);
-  };
-  sock.onerror = () => { try { sock.close(); } catch {} };
-}
-
-// Close the current connection without scheduling a retry.
-function drop() {
-  const s = ws;
-  ws = null;
-  clearTimeout(retryTimer);
-  try { s && s.close(); } catch {}
-}
-function reconnectNow() { drop(); retry = 1000; connect(); }
-
-// Detect a connection that looks open but is dead (switching Wi-Fi/mobile data, sleeping phone).
-setInterval(() => {
-  if (!ws || ws.readyState !== 1) return;
-  if (Date.now() - lastRx > 45000) { reconnectNow(); return; }
-  ws.send(JSON.stringify({ type: 'ping' }));
-}, 15000);
-function probe() {
-  if (!token) return;
-  if (!ws || ws.readyState > 1) { retry = 1000; connect(); return; }
-  if (ws.readyState !== 1) return;
-  const sock = ws, t0 = Date.now();
-  sock.send(JSON.stringify({ type: 'ping' }));
-  setTimeout(() => { if (ws === sock && lastRx < t0) reconnectNow(); }, 3000);
-}
-document.addEventListener('visibilitychange', () => { if (!document.hidden) probe(); });
-window.addEventListener('online', probe);
-
-/* ---------- colour from album art ---------- */
-function resetColour() {
-  root.style.setProperty('--tint', 'hsl(235 50% 30%)');
-  root.style.setProperty('--accent', 'hsl(235 85% 72%)');
-  root.style.setProperty('--accent-ink', 'hsl(235 40% 10%)');
-}
-function applyColour(url) {
-  if (url === artUrl) return;
-  artUrl = url;
-  if (!url) { resetColour(); return; }
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    if (url !== artUrl) return;
-    try {
-      const c = document.createElement('canvas'); c.width = c.height = 24;
-      const x = c.getContext('2d', { willReadFrequently: true });
-      x.drawImage(img, 0, 0, 24, 24);
-      const d = x.getImageData(0, 0, 24, 24).data;
-      let sx = 0, sy = 0, sw = 0, ss = 0;
-      for (let i = 0; i < d.length; i += 4) {
-        const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
-        const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, ch = mx - mn;
-        if (ch < 0.08 || l < 0.1 || l > 0.92) continue;
-        const s = ch / (1 - Math.abs(2 * l - 1));
-        let h = mx === r ? ((g - b) / ch) % 6 : mx === g ? (b - r) / ch + 2 : (r - g) / ch + 4;
-        h *= Math.PI / 3;
-        const w = s * ch;
-        sx += Math.cos(h) * w; sy += Math.sin(h) * w; sw += w; ss += s * w;
-      }
-      if (sw < 0.5) { resetColour(); return; }       // greyscale or very dark cover
-      let h = Math.atan2(sy, sx) * 180 / Math.PI; if (h < 0) h += 360;
-      const sat = Math.min(90, Math.max(55, Math.round((ss / sw) * 100)));
-      root.style.setProperty('--tint', `hsl(${h.toFixed(0)} ${Math.min(sat, 70)}% 32%)`);
-      root.style.setProperty('--accent', `hsl(${h.toFixed(0)} ${sat}% 72%)`);
-      root.style.setProperty('--accent-ink', `hsl(${h.toFixed(0)} 45% 10%)`);
-    } catch { resetColour(); }                        // canvas blocked by CORS: keep default colours
-  };
-  img.onerror = resetColour;
-  img.src = url;
-}
-
-/* ---------- now playing ---------- */
-function render(s) {
-  last = s; lastAt = Date.now();
-  const title = s.title || 'Nothing playing';
-  $('title').textContent = title;
-  $('artist').textContent = s.artist || '';
-  $('miniTitle').textContent = title;
-  $('miniArtist').textContent = s.artist || '';
-  const icon = s.playing ? '#i-pause' : '#i-play';
-  $('toggleIcon').setAttribute('href', icon);
-  $('miniToggleIcon').setAttribute('href', icon);
-  $('toggle').setAttribute('aria-label', s.playing ? 'Pause' : 'Play');
-  const bg = s.art ? cssUrl(s.art) : '';
-  $('art').style.backgroundImage = bg;
-  $('miniArt').style.backgroundImage = bg;
-  applyColour(s.art || '');
-  if (s.volume != null && !volDragging) $('vol').value = s.volume;
-  tick();
-}
-
-function tick() {
-  if (!last || !last.duration) { $('fill').style.width = '0'; $('cur').textContent = '0:00'; $('dur').textContent = '0:00'; return; }
-  let pos = last.position || 0;
-  // Glide between updates, but not while the PC is offline.
-  if (last.playing && $('app').dataset.pc === 'on') pos += (Date.now() - lastAt) / 1000;
-  pos = Math.min(pos, last.duration);
-  $('fill').style.width = (pos / last.duration * 100) + '%';
-  $('cur').textContent = fmt(pos);
-  $('dur').textContent = fmt(last.duration);
-  $('seek').setAttribute('aria-valuenow', Math.round(pos / last.duration * 100));
-}
-setInterval(tick, 500);
-
-function seekTo(clientX) {
-  if (!last || !last.duration) return;
-  const r = $('seek').getBoundingClientRect();
-  const f = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-  const secs = Math.round(f * last.duration);
-  last.position = secs; lastAt = Date.now();
-  tick(); buzz();
-  cmd('seek', secs);
-}
-$('seek').addEventListener('pointerdown', (e) => seekTo(e.clientX));
-
-$('toggle').onclick = () => { buzz(); cmd('toggle'); };
-$('miniToggle').onclick = () => { buzz(); cmd('toggle'); };
-$('next').onclick = () => { buzz(); cmd('next'); };
-$('miniNext').onclick = () => { buzz(); cmd('next'); };
-$('prev').onclick = () => { buzz(); cmd('previous'); };
-$('vol').oninput = (e) => {
-  volDragging = true;
-  clearTimeout(volTimer);
-  const value = Number(e.target.value);
-  const send = () => { volSentAt = Date.now(); cmd('volume', value); };
-  // At most about 8 updates a second while dragging, plus a final one when you stop.
-  if (Date.now() - volSentAt >= 120) send(); else volTimer = setTimeout(send, 120);
-  clearTimeout($('vol')._done);
-  $('vol')._done = setTimeout(() => { volDragging = false; }, 600);
-};
-
-/* ---------- lists ---------- */
-function trackRow(r, button, onTap) {
-  const li = document.createElement('li');
-  const th = document.createElement('div'); th.className = 'th';
-  if (r.thumb) th.style.backgroundImage = cssUrl(r.thumb);
-  const txt = document.createElement('div'); txt.className = 'txt';
-  const t = document.createElement('div'); t.className = 't'; t.textContent = r.title;
-  const s = document.createElement('div'); s.className = 's'; s.textContent = r.subtitle;
-  txt.append(t, s);
-  li.append(th, txt);
-  if (button) li.append(button);
-  if (onTap) { li.classList.add('tap'); li.onclick = onTap; }
-  return li;
-}
-function actionButton(icon, label, handler) {
-  const b = document.createElement('button');
-  b.className = 'act'; b.setAttribute('aria-label', label); b.title = label;
-  b.innerHTML = `<svg class="i"><use href="#${icon}"/></svg>`;
-  b.onclick = (e) => { e.stopPropagation(); buzz(); handler(); };
-  return b;
-}
-
-function renderQueue(items) {
-  const list = $('queue');
-  list.textContent = '';
-  $('queueEmpty').hidden = items.length > 0;
-  $('badge').hidden = items.length === 0;
-  $('badge').textContent = items.length;
-  for (const r of items) {
-    list.append(trackRow(r, actionButton('i-x', 'Remove from Up next', () => cmd('queue_remove', r.videoId))));
-  }
-}
-
-function renderResults(m) {
-  if (m.query !== lastQuery) return;   // an answer to an older search
-  clearTimeout(searchTimer);
-  const list = $('results');
-  list.textContent = '';
-  $('searchEmpty').hidden = true;
-  if (m.error) { $('searchMsg').textContent = 'Search failed: ' + m.error; return; }
-  if (!m.results.length) { $('searchMsg').textContent = `No results for “${m.query}”. Try different words.`; return; }
-  $('searchMsg').textContent = '';
-  for (const r of m.results) {
-    const nx = actionButton('i-queue', 'Play next', () => cmd('play_next', r.videoId));
-    list.append(trackRow(r, nx, () => {
-      buzz();
-      cmd('play_video', r.videoId);
-      toast('Starting ' + r.title);
-      setView('playing');
-    }));
-  }
-}
-
-$('searchForm').onsubmit = (e) => {
-  e.preventDefault();
-  const q = $('q').value.trim();
-  if (!q) return;
-  $('q').blur();
-  lastQuery = q;
-  $('results').textContent = '';
-  $('searchEmpty').hidden = true;
-  $('searchMsg').textContent = 'Searching…';
-  if (!cmd('search', q)) { $('searchMsg').textContent = 'Not connected to your PC yet.'; return; }
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    $('searchMsg').textContent = 'No response. Check that YouTube Music is open on the PC.';
-  }, 10000);
-};
-
-/* ---------- setup + settings ---------- */
-$('saveToken').onclick = () => {
-  const t = $('tokenInput').value.trim();
-  if (!TOKEN_RE.test(t)) return toast('That token looks wrong. It has 20 or more letters, numbers, - or _ and no spaces.');
-  setToken(t); show();
-};
-$('tokenInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('saveToken').click(); });
-$('settingsBtn').onclick = () => $('settings').showModal();
-$('closeSettings').onclick = () => $('settings').close();
-$('forget').onclick = () => {
-  $('settings').close();
-  setToken(null);
-  drop();
-  token = null; last = null; artUrl = '';
-  resetColour();
-  show();
-};
-
-resetColour();
-show();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-</script>
+<script><!-- PHONE_SCRIPTS --></script>
 </body>
 </html>

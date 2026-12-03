@@ -1,0 +1,267 @@
+'use strict';
+// Render the real phone markup/CSS in headless Chromium at common phone widths.
+// Network and application scripts are deliberately excluded: this is a layout
+// smoke test, not a live relay or playback integration test.
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {spawn}=require('node:child_process');
+const WebSocket=require('ws');
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const chrome=[process.env.CHROME_BIN,'/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser','/opt/google/chrome/chrome'].find(x=>x&&fs.existsSync(x));
+assert(chrome,'Chromium/Chrome is required for phone layout checks');
+const html=require('./phone-shell').readPhoneShell().replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<link\b[^>]*>/gi,'');
+const profile=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-phone-'));
+let chromeErrors='';
+const child=spawn(chrome,['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
+child.stderr.on('data',chunk=>{chromeErrors=(chromeErrors+String(chunk)).slice(-6000);});
+async function connect(){
+  let port;
+  for(let i=0;i<300;i++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];break;}catch{await delay(100);}}
+  assert(port,'Chrome did not start: '+chromeErrors);
+  const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+  const socket=new WebSocket(targets.find(t=>t.type==='page').webSocketDebuggerUrl);
+  await new Promise((resolve,reject)=>{socket.once('open',resolve);socket.once('error',reject);});
+  let id=0;const pending=new Map();
+  socket.on('message',raw=>{const m=JSON.parse(raw);if(!pending.has(m.id))return;const {resolve,reject}=pending.get(m.id);pending.delete(m.id);m.error?reject(Error(m.error.message)):resolve(m.result);});
+  const send=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject});socket.send(JSON.stringify({id:n,method,params}));});
+  return {send,socket};
+}
+const rawPhone=require('./phone-shell').readPhoneShell();
+const insightCode=rawPhone.slice(rawPhone.indexOf('function insightIcon(name)'),rawPhone.indexOf('function listeningDownload(rows,format)'));
+const motionCode=rawPhone.slice(rawPhone.indexOf('let expandedSeeking=false'),rawPhone.indexOf('function miniExpandedDraw(){'));
+const dragCode=rawPhone.split('// BEGIN mini player drag')[1]?.split('// END mini player drag')[0];
+const demoStats={ms:88700000,plays:347,short:12,tracks:126,artists:48,days:7,topTracks:[{title:'Midnight Drive',artist:'Afterglow',ms:18500000},{title:'Night Lights',artist:'Afterglow',ms:9600000}],topArtists:[{artist:'Afterglow',ms:28100000}],history:[{title:'Midnight Drive',artist:'Afterglow',started:Date.parse('2026-12-03T12:00:00Z'),ms:185000}],daily:Array.from({length:7},(_,i)=>({day:'2026-12-'+String(i+1).padStart(2,'0'),ms:((i*19)%90+10)*180000}))};
+function insightFixture(){
+  const $=id=>document.getElementById(id);
+  const sysEl=(tag,cls,txt)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(txt!=null)el.textContent=txt;return el;};
+  const listeningPeriod='7',listeningRange=()=>({from:'2026-12-01',to:'2026-12-07'}),listeningDate=ms=>new Date(ms).toISOString().slice(0,10),listeningTime=ms=>Math.floor((Number(ms)||0)/3600000)+'h '+Math.floor((Number(ms)||0)/60000)%60+'m';
+  return { $,sysEl,listeningPeriod,listeningRange,listeningDate,listeningTime };
+}
+async function drawActualInsights(send){
+  const script='(()=>{const phoneLocale="en",phoneT=x=>x;const {$,sysEl,listeningPeriod,listeningRange,listeningDate,listeningTime}=('+insightFixture.toString()+')();'+insightCode+';listeningDraw('+JSON.stringify(demoStats)+');const bars=[...$("listeningDaily").querySelectorAll("button")];bars[0].click();return {bars:bars.length,selected:bars[0].getAttribute("aria-pressed"),cells:$("listeningHeatmap").querySelectorAll(".insight-heat-cell").length,highlights:$("listeningHighlights").children.length,ring:!!$("listeningMetrics").querySelector(".insight-ring"),mix:!!$("listeningStory").querySelector(".insight-share-bar"),label:$("listeningChartDetail").textContent}})()';
+  const reply=await send('Runtime.evaluate',{expression:script,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));assert.equal(reply.result.value.bars,7);assert.equal(reply.result.value.cells,7);assert.equal(reply.result.value.highlights,2);assert.equal(reply.result.value.selected,'true');assert.equal(reply.result.value.ring,true);assert.equal(reply.result.value.mix,true);console.log('PASS: production insights render with real date selections and heatmap');
+}
+async function inspectMiniMotion(send){
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  const tree=await send('Page.getFrameTree');await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;};
+  await evaluate('(()=>{const $=id=>document.getElementById(id);$("app").hidden=false;$("setup").hidden=true;$("mini").hidden=false;document.body.dataset.view="search";$("v-search").hidden=false;window.miniCommands=[];const phoneRead=()=>"1",buzz=()=>{},cmd=c=>miniCommands.push(c),miniExpandedDraw=()=>{},miniExpandedNext=()=>{},tick=()=>{};'+motionCode+';'+dragCode+';window.miniTest={open:openMiniExpanded,close:closeMiniExpanded};$("expandedHandle").onclick=()=>{if(Date.now()>=miniSuppressClick)closeMiniExpanded();};$("miniCard").onclick=e=>{if(!e.target.closest("button")&&Date.now()>=miniSuppressClick)openMiniExpanded();};})()');
+  const touch=async(type,x,y)=>{await send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'||type==='touchCancel'?[]:[{x,y,id:1}]});await delay(45);};
+  const center=selector=>evaluate('(()=>{const r=document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
+  const opened=()=>evaluate('document.getElementById("miniExpanded").open');
+  let p=await center('#miniArt');
+  await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y-24);
+  assert(await evaluate('document.getElementById("miniCard").dataset.moving==="true"'),'Collapsed card follows upward touch');
+  await touch('touchMove',p.x,p.y-100);await touch('touchEnd');await delay(450);assert(await opened(),'Swipe up from collapsed album art expands player');
+  p=await center('#expandedArt');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+20);await delay(100);
+  assert(await evaluate('document.getElementById("miniExpanded").style.transform.includes("20px")'),'Sheet should follow artwork drag');
+  await touch('touchEnd');await delay(350);assert(await opened(),'Short swipe snaps back');
+  p=await center('#expandedArt');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+65);await touch('touchMove',p.x,p.y+150);await touch('touchEnd');await delay(400);assert.equal(await opened(),false,'Long swipe from artwork dismisses sheet');
+  p=await center('#miniArt');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x+90,p.y);await touch('touchEnd');await delay(100);assert.deepEqual(await evaluate('miniCommands'),['previous'],'Horizontal swipe preserves skip action');assert.equal(await opened(),false);
+  await delay(450);p=await center('#miniArt');await touch('touchStart',p.x,p.y);await touch('touchEnd');await delay(450);assert(await opened(),'Tap still opens the mini player');
+  p=await center('#expandedHandle');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+100);await touch('touchCancel');await delay(300);assert(await opened(),'Cancelled touch restores the sheet');
+  p=await center('#expandedHandle');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+110);await touch('touchEnd');await delay(400);assert.equal(await opened(),false,'Swipe down on handle dismisses sheet');
+  await send('Emulation.setTouchEmulationEnabled',{enabled:false});console.log('PASS: collapsed swipe up, artwork swipe down, handle dismissal, tap, snap back, cancellation and horizontal skip');
+}
+
+function inspect(width){
+  const $=id=>document.getElementById(id), issues=[];
+  const show=id=>{$(id).hidden=false;};
+  const inside=(el,name)=>{const b=el.getBoundingClientRect();if(b.width&& (b.left < -2 || b.right>width+2))issues.push(name+' outside viewport: '+Math.round(b.left)+'..'+Math.round(b.right));};
+  const row=()=>'<li><div class="th"></div><div class="txt"><div class="t">A long track title in the music library</div><div class="s">Artist name and album</div></div><div class="acts3 song-actions"><button class="act" aria-label="Play next"><svg class="i"><use href="#i-queue"/></svg></button><button class="act" aria-label="More actions"><svg class="i"><use href="#i-more"/></svg></button></div></li>';
+  const ids=['dashboard','playing','search','library','queue','pc'];
+  show('app');$('setup').hidden=true;show('pcNav');show('calendarBtn');$('app').dataset.pc='on';
+  $('dashCards').innerHTML='<button class="dash-card" data-card="music" data-wide="true"><span class="dash-visual"></span><span class="dash-copy"><span class="dash-label">Now playing</span><strong class="dash-state">A long music title</strong></span></button>';
+  $('results').innerHTML=row().repeat(3);$('searchEmpty').hidden=true;
+  $('libList').innerHTML=row().repeat(4);$('libList').classList.add('grid-library');
+  $('ytqueue').innerHTML=row().repeat(3);$('queueEmpty').hidden=true;show('queueSummary');show('queueNow');
+  ['clearBtn','selectBtn','editBtn'].forEach(show);
+  for(const name of ids){
+    document.body.dataset.view=name;ids.forEach(id=>$('v-'+id).hidden=id!==name);$('mini').hidden=['playing','pc'].includes(name);
+    const view=$('v-'+name);
+    inside(view,name);inside($('tabs'),name+' navigation');
+    for(const el of $('tabs').querySelectorAll('button:not([hidden])'))inside(el,name+' tab');
+    if(!$('mini').hidden)inside($('miniCard'),name+' mini player');
+    if(name==='search'){const title=$('results').querySelector('.txt');if(title.getBoundingClientRect().width<100)issues.push('Search track text too narrow');}
+    if(document.documentElement.scrollWidth>width+2)issues.push(name+' document scroll width '+document.documentElement.scrollWidth);
+    for(const el of view.querySelectorAll('.controls button,.player-essentials button,.player-favorite button,.pc-switch button,#kinds button,.acts3 button,.phone-page-head button')){if(el.getClientRects().length)inside(el,name+' control');}
+  }
+  $('v-pc').hidden=true;show('v-playing');
+  // Calendar, settings and secondary dialogs exercise their actual shell sizes.
+  for(const dlg of document.querySelectorAll('dialog')){
+    if(dlg.id==='calendarDlg'){
+      $('calendarDays').dataset.mode='month';
+      $('calendarDays').innerHTML=Array.from({length:35},(_,i)=>'<button class="cal-day"><strong>'+(i%31+1)+'</strong></button>').join('');
+    }
+    if(dlg.id==='miniExpanded'){
+      $('expandedTitle').textContent='A long song title that needs to fit on a narrow screen';
+      $('expandedArtist').textContent='Artist with an unusually long name';
+      $('expandedNextTitle').textContent='The next long title in the current queue';
+    }
+    if(dlg.id==='listeningDlg'){
+      $('listeningMetrics').innerHTML=['Listening time','Qualified plays','Unique songs','Unique artists','Daily average','Short listens'].map((label,i)=>'<div class="listening-metric"><small>'+label+'</small><strong>'+['24h 38m','347','126','48','3h 31m','12'][i]+'</strong></div>').join('');
+      $('listeningDaily').innerHTML=Array.from({length:31},(_,i)=>'<div class="listening-bar-row"><span class="listening-bar-value">2h 35m</span><div class="listening-bar-track"><div class="listening-bar-fill" style="height:'+((i*19)%90+10)+'%"></div></div><span>12-'+String(i+1).padStart(2,'0')+'</span></div>').join('');
+      for(const id of ['listeningTracks','listeningArtists','listeningHistory'])$(id).innerHTML=Array.from({length:3},(_,i)=>'<div class="listening-row"><span class="listening-rank">0'+(i+1)+'</span><div><strong>A very long track or artist name for a narrow display</strong><small>Example artist</small><div class="listening-row-progress"><i style="width:60%"></i></div></div><span>5h 12m</span></div>').join('');
+      $('listeningSettings').hidden=false;
+    }
+    dlg.showModal();inside(dlg,dlg.id);
+    if(['miniExpanded','listeningDlg'].includes(dlg.id)){
+      if(dlg.scrollWidth>dlg.clientWidth+2)issues.push(dlg.id+' horizontal overflow');
+      if(dlg.id==='miniExpanded')for(const id of ['expandedHandle','expandedLike','expandedPrev','expandedToggle','expandedNext','expandedVolume','expandedSeek','expandedFull'])inside($(id),id);
+      if(dlg.id==='listeningDlg'){inside($('listeningMetrics'),'listening metric grid');inside($('listeningDaily'),'listening chart');if(dlg.getBoundingClientRect().height<innerHeight-2)issues.push('Listening insights must fill phone viewport');}
+    }
+    if(dlg.getBoundingClientRect().height>innerHeight+2)issues.push(dlg.id+' taller than viewport');
+    if(dlg.id==='settings'&&dlg.getBoundingClientRect().height<innerHeight-2)issues.push('Settings must fill phone viewport');
+    if(dlg.id==='calendarDlg'&&width<=740&&$('calendarDays').getBoundingClientRect().bottom>dlg.querySelector('.cal-head').getBoundingClientRect().bottom+2)issues.push('Calendar dates are clipped by header');
+    dlg.close();
+  }
+  return {width,innerWidth,issues};
+}
+// Exercise the actual production gesture helpers with browser-generated touch events.
+async function inspectSliderGestures(send){
+  const source=require('./phone-shell').readPhoneShell();
+  const gestures=source.split('// BEGIN phone slider gestures')[1]?.split('// END phone slider gestures')[0];
+  const styles=source.match(/  \.phone-range \{[\s\S]*?@media \(any-pointer:coarse\) \{[\s\S]*?\n  \}/)?.[0];
+  assert(gestures&&styles,'Production gesture helpers and touch styles must exist');
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+  const tree=await send('Page.getFrameTree');
+  await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;height:2100px}#fixture{margin:500px 20px 0}input[type=range]{height:44px;margin:0;appearance:none;background:#aaa}#seek{height:44px;background:#aaa;touch-action:pan-y pinch-zoom;margin-top:30px}'+styles+'</style><div id="fixture"><input id="volume" type="range" min="20" max="100" step="5" value="50" style="width:100%"><div id="seek"></div></div>'});
+  const evaluate=async expression=>{const reply=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));return reply.result.value;};
+  await evaluate('function buzz(){};'+gestures+';window.events=[];window.seekEvents=[];const volume=document.getElementById("volume");phoneProtectRange(volume);volume.oninput=()=>events.push(["input",+volume.value]);volume.onchange=()=>events.push(["change",+volume.value]);phoneSliderGesture(document.getElementById("seek"),{enabled:()=>true,start:()=>seekEvents.push("start"),move:()=>seekEvents.push("move"),end:()=>seekEvents.push("end"),cancel:()=>seekEvents.push("cancel")});window.scrollTo(0,250);');
+  assert(await evaluate('matchMedia("(any-pointer:coarse)").matches && getComputedStyle(document.querySelector(".phone-range-hit")).display==="block"'),'Touch hit layer must be active');
+  const position=selector=>evaluate('(()=>{const r=document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect();return {x:r.left,y:r.top+r.height/2,w:r.width}})()');
+  const snapshot=()=>evaluate('({value:+volume.value,events:[...events],seekEvents:[...seekEvents],scroll:scrollY})');
+  const touch=async(type,x,y)=>{await send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'||type==='touchCancel'?[]:[{x,y,id:1}]});await delay(35);};
+  let p=await position('.phone-range-hit'),x=p.x+p.w*.82,y=p.y;
+  await touch('touchStart',x,y);assert.deepEqual((await snapshot()).events,[],'Touch-down must not change volume');
+  for(let i=1;i<=5;i++)await touch('touchMove',x,y-22*i);
+  await touch('touchEnd');await delay(250);
+  let state=await snapshot();assert.equal(state.value,50);assert.deepEqual(state.events,[]);assert(state.scroll>250,'Vertical swipe should scroll the page');
+  await evaluate('window.scrollTo(0,250)');await delay(80);
+  p=await position('.phone-range-hit');x=p.x+p.w*.8;y=p.y;
+  await touch('touchStart',x,y);assert.equal((await snapshot()).value,50);await touch('touchEnd');
+  state=await snapshot();assert(state.value>=80&&state.value<=90);assert.deepEqual(state.events.map(e=>e[0]),['input','change']);assert.equal(state.value%5,0);
+  await evaluate('events.length=0;volume.value=50');
+  x=p.x+p.w*.3;await touch('touchStart',x,y);
+  for(let i=1;i<=5;i++)await touch('touchMove',x+i*30,y+1);
+  await touch('touchEnd');state=await snapshot();assert(state.value>=70);assert.equal(state.events.filter(e=>e[0]==='change').length,1);assert(state.events.some(e=>e[0]==='input'));
+  await evaluate('events.length=0;volume.value=50');await touch('touchStart',x,y);await touch('touchCancel');
+  state=await snapshot();assert.equal(state.value,50);assert.deepEqual(state.events,[]);
+  await evaluate('volume.disabled=true');await touch('touchStart',x,y);await touch('touchEnd');assert.deepEqual((await snapshot()).events,[]);
+  await evaluate('volume.disabled=false;window.scrollTo(0,250)');await delay(80);
+  p=await position('#seek');x=p.x+p.w*.5;y=p.y;await touch('touchStart',x,y);
+  for(let i=1;i<=5;i++)await touch('touchMove',x,y-20*i);
+  await touch('touchEnd');await delay(200);assert.deepEqual((await snapshot()).seekEvents,[],'Vertical seek-bar swipe must not seek');
+  await evaluate('window.scrollTo(0,250)');await delay(80);p=await position('#seek');x=p.x+p.w*.5;y=p.y;
+  await touch('touchStart',x,y);await touch('touchEnd');assert.deepEqual((await snapshot()).seekEvents,['start','end']);
+  await send('Emulation.setTouchEmulationEnabled',{enabled:false});
+  await evaluate('volume.focus();events.length=0;volume.value=50');
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+  await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+  assert.equal((await snapshot()).value,55,'Native keyboard range behavior must be preserved');
+  console.log('PASS: vertical scroll, tap, horizontal drag, cancellation, disabled slider, seek and keyboard');
+}
+
+async function inspectCommandFeedback(send){
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  const tree=await send('Page.getFrameTree');await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+  const code=rawPhone.slice(rawPhone.indexOf('// Never replay on reconnect.'),rawPhone.indexOf('/* ---------- views ---------- */'));
+  assert(code.includes('function cmd('));
+  const evaluate=async expression=>{const reply=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));return reply.result.value;};
+  const result=await evaluate('(()=>{const $=id=>document.getElementById(id),phoneT=x=>x,getToken=()=> "room",getDevice=()=>"",getCode=()=>"",phoneTrackKey=()=>"song",toast=()=>{},reqId=()=>"request1";let phonePaused=false,ws=null,helperOn=true,sent=[];'+code+';cmd("next");const offline=!$("commandFeedback").hidden&&!$("commandRetry").hidden;ws={readyState:1,phoneAuthed:true,bufferedAmount:0,send:x=>sent.push(JSON.parse(x))};$("app").dataset.pc="on";const noReplay=sent.length===0;$("commandRetry").click();const once=sent.length===1;commandReceive({request:"request1",status:"received"});cmd("next");commandDisconnect();const unknown=!$("commandFeedback").hidden&&$("commandRetry").hidden;commandClearFeedback();return {offline,noReplay,once,unknown};})()');
+  assert.deepEqual(result,{offline:true,noReplay:true,once:true,unknown:true});console.log('PASS: offline feedback, explicit retry only, no replay and unknown delivery safety');
+}
+async function inspectSetupGuide(send){
+  await send('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+  const tree=await send('Page.getFrameTree');await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+  const code=fs.readFileSync(path.join(__dirname,'phone/js/setup-guide.js'),'utf8');
+  const evaluate=async expression=>{const reply=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));return reply.result.value;};
+  const result=await evaluate('(()=>{const $=id=>document.getElementById(id),phoneT=x=>x;let configured=false,pairs=0;const getToken=()=>configured?"owner":"",getDevice=()=>"";const location={origin:"https://example.invalid"};$("pairToggle").onclick=()=>{$("pairBox").hidden=false;pairs++};'+code+';setupGuideOpen();const ownerStart=$("setupGuideStep").textContent;$("setupGuideNext").click();const relay=!$("setupGuideDlg").querySelector("[data-guide-step=relay]").hidden;$("setupGuideNext").click();$("setupGuideNext").click();$("setupGuideNext").click();const ownerFinish=$("setupGuideStep").textContent;setupGuideFinish();setupGuideOpen();const basic=$("setupGuideDlg").querySelector("input[value=basic]");basic.checked=true;basic.onchange();$("setupGuideNext").click();$("setupGuideNext").click();const basicDownload=!$("setupGuideBasicDownload").hidden&&$("setupGuideOtaDownload").hidden;const basicRoute=$("setupGuideStep").textContent;$("setupGuideNext").click();const basicSkip=!$("setupGuideDlg").querySelector("[data-guide-step=connect]").hidden;setupGuideFinish();setupGuideOpen();const ota=$("setupGuideDlg").querySelector("input[value=ota]");ota.checked=true;ota.onchange();$("setupGuideNext").click();$("setupGuideNext").click();const otaDownload=$("setupGuideBasicDownload").hidden&&!$("setupGuideOtaDownload").hidden;setupGuideFinish();setupGuideOpen();const guest=$("setupGuideDlg").querySelector("input[value=guest]");guest.checked=true;guest.onchange();$("setupGuideNext").click();const guestStep=$("setupGuideStep").textContent;setupGuideFinish();const paired=pairs===1;configured=true;setupGuideOpen();const existing=$("setupGuideDlg").querySelector("input[value=existing]").checked;$("setupGuideNext").click();const note=!$("setupGuideExistingNote").hidden;setupGuideFinish();return {ownerStart,relay,ownerFinish,basicDownload,basicRoute,basicSkip,otaDownload,guestStep,paired,existing,note,untouched:pairs===1};})()');
+  assert.deepEqual(result,{ownerStart:'Step 1 of 5',relay:true,ownerFinish:'Step 5 of 5',basicDownload:true,basicRoute:'Step 3 of 4',basicSkip:true,otaDownload:true,guestStep:'Step 2 of 2',paired:true,existing:true,note:true,untouched:true});console.log('PASS: first-time setup wizard owner/guest routes and existing device preservation');
+}
+async function inspectHebrew(send){
+  const source=require('./phone-shell').readPhoneShell();
+  const locale=source.split('// BEGIN phone localization')[1]?.split('// END phone localization')[0];
+  assert(locale,'Production phone localization must exist');
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  const tree=await send('Page.getFrameTree');
+  await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+  const evaluate=async expression=>{const reply=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));return reply.result.value;};
+  await evaluate('(()=>{const localStorage={getItem:()=> "he",setItem:()=>{}};'+locale+';phoneLocaleStart();window.testPhoneT=phoneT;})()');
+  const initial=await evaluate('({lang:document.documentElement.lang,dir:document.documentElement.dir,nav:document.querySelector("#tabs [data-view=search]").textContent.trim(),setting:document.getElementById("phoneLanguage").value,range:getComputedStyle(document.getElementById("vol")).direction,setup:document.getElementById("saveToken").textContent.trim()})');
+  assert.deepEqual(initial,{lang:'he',dir:'rtl',nav:'חיפוש',setting:'he',range:'ltr',setup:'התחברות'});
+  await evaluate('document.getElementById("status").textContent="PC connected";document.getElementById("title").textContent="Home";document.getElementById("listeningMetrics").innerHTML="<small>Qualified plays</small>"');
+  await delay(50);
+  const dynamic=await evaluate('({status:document.getElementById("status").textContent,title:document.getElementById("title").textContent,metric:document.getElementById("listeningMetrics").textContent,unknown:testPhoneT("Non-UI track name")})');
+  assert.deepEqual(dynamic,{status:'המחשב מחובר',title:'Home',metric:'נגינות שנכללו',unknown:'Non-UI track name'});
+  const result=await evaluate('('+inspect.toString()+')(390)');
+  assert.deepEqual(result.issues,[],JSON.stringify(result));
+  console.log('PASS: Hebrew RTL phone shell, language preference, dynamic labels and untouched media titles');
+}
+
+(async()=>{
+  let connection;
+  try{
+    connection=await connect();const {send}=connection;
+    await send('Page.enable');await send('Runtime.enable');
+    for(const [width,height] of [[320,640],[360,740],[390,844],[430,932]]){
+      await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+      const tree=await send('Page.getFrameTree');
+      await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+      const reply=await send('Runtime.evaluate',{expression:'('+inspect.toString()+')('+width+')',returnByValue:true});
+      assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));
+      const result=reply.result.value;assert.deepEqual(result.issues,[],JSON.stringify(result));
+      console.log('PASS: phone shell and dialog layout at '+width+' × '+height);
+      await drawActualInsights(send);
+      if(width===390&&process.env.PHONE_SCREENSHOTS){
+        const dir=path.resolve(process.env.PHONE_SCREENSHOTS);fs.mkdirSync(dir,{recursive:true});
+        const prepare=()=>{
+          const $=id=>document.getElementById(id);
+          const sampleArt='url("data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300"><defs><linearGradient id="a" x2="1" y2="1"><stop stop-color="#29214a"/><stop offset="1" stop-color="#bd7152"/></linearGradient></defs><rect width="300" height="300" fill="url(#a)"/><circle cx="150" cy="125" r="83" fill="#e6b780" opacity=".8"/><path d="M0 220L110 90 180 210 230 150 300 240V300H0Z" fill="#1f1938"/><text x="150" y="270" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="21" letter-spacing="7">AFTERGLOW</text></svg>')+'")';
+          $('app').dataset.has='1';$('status').textContent='PC connected';
+          $('title').textContent=$('miniTitle').textContent=$('queueNowTitle').textContent='Midnight Drive';
+          $('artist').textContent=$('miniArtist').textContent=$('queueNowArtist').textContent='Afterglow • Demo artwork';
+          $('expandedTitle').textContent='Midnight Drive';$('expandedArtist').textContent='Afterglow';$('expandedState').dataset.playing='true';$('expandedState').lastChild.textContent=' Playing';$('expandedToggleIcon').setAttribute('href','#i-pause');$('expandedCurrent').textContent='1:24';$('expandedDuration').textContent='3:42';$('expandedSeek').value='38';$('expandedSeek').style.setProperty('--mini-pct','38%');$('expandedVolume').value='65';$('expandedVolume').style.setProperty('--mini-pct','65%');$('expandedVolumeLabel').textContent='65%';$('expandedNextTitle').textContent='Night Lights';$('expandedNextArtist').textContent='Afterglow';$('listeningStatus').dataset.active='true';$('listeningStatus').textContent='Tracking enabled · Example statistics';
+          $('playingIndicator').textContent='Playing';$('cur').textContent='1:24';$('dur').textContent='3:42';$('fill').style.width='38%';
+          for(const id of ['art','miniArt','queueNowArt','expandedArt'])$(id).style.backgroundImage=sampleArt;
+          document.querySelector('.player-atmosphere').style.backgroundImage=sampleArt;
+          $('searchResultCount').textContent='3 results';
+          const music=$('dashCards').querySelector('.dash-card');music.dataset.art='true';music.style.setProperty('--dash-cover',sampleArt);music.querySelector('.dash-visual').style.backgroundImage=sampleArt;
+          music.querySelector('.dash-state').textContent='Midnight Drive';
+          music.querySelector('.dash-copy').insertAdjacentHTML('beforeend','<small>Afterglow · Playing</small>');
+          $('dashCards').insertAdjacentHTML('beforeend',['Windows PC','Chrome','Calendar','Connection health'].map((name,i)=>'<button class="dash-card" data-card="'+['pc','chrome','calendar','health'][i]+'" data-good="true" data-wide="'+(i===2)+'"><span class="dash-visual"><svg class="i"><use href="#i-'+['monitor','browser','calendar','pulse'][i]+'"/></svg></span><span class="dash-copy"><span class="dash-label">'+name+'</span><strong class="dash-state">'+['Connected','Open','Next event','Connected'][i]+'</strong><small>Example status</small></span></button>').join(''));
+          $('dashSummary').textContent='Relay connected · Music connected';$('dashSummary').parentElement.dataset.ready='true';
+          $('dashActions').innerHTML=['Play / pause','Next track','Calendar','PC controls'].map((label,i)=>'<button class="secondary dash-action"><svg class="i"><use href="#i-'+['play','next','calendar','monitor'][i]+'"/></svg><span>'+label+'</span></button>').join('');
+          for(const el of document.querySelectorAll('.tracks .th'))el.style.backgroundImage=sampleArt;
+          $('queueCount').textContent='3';$('autoCount').textContent='2';
+          $('libCount').textContent='4 items';$('libLayout').textContent='List view';
+          $('pcOnline').textContent='Connected';$('pcOnline').dataset.online='true';$('pcWindowsState').querySelector('span').textContent='Windows connected';$('pcChromeState').querySelector('span').textContent='Chrome open';$('pcStatusText').textContent='Example companion connection';
+          $('pcResults').innerHTML='<section class="pc-card" data-feature="shortcuts"><div class="pc-card-head"><h3>Quick access</h3><small>Ready</small></div><div class="pc-control-grid">'+['Browser tools','Extension settings','Update center','Diagnostics'].map((label,i)=>'<button class="secondary"><svg class="i"><use href="#i-'+['browser','sliders','refresh','pulse'][i]+'"/></svg><span>'+label+'</span></button>').join('')+'</div></section><section class="pc-card" data-feature="audio"><div class="pc-card-head"><h3>Windows volume</h3><small>Demo data</small></div><div class="pc-big-value">56%</div><input type="range" value="56" style="width:100%"><div class="pc-control-grid"><button class="secondary">Mute</button><button class="secondary">Audio device</button></div></section><section class="pc-card"><div class="pc-card-head"><h3>Chrome</h3></div><div class="pc-control-grid"><button class="secondary">Open Chrome</button><button class="secondary">Launch minimized</button><button class="secondary">Open YouTube Music</button><button class="secondary">Close Chrome</button></div></section>';
+          $('calendarMonthTitle').textContent='December 2026';$('calendarRange').textContent='November 30 – December 6';
+          $('calendarViewLabel').textContent='Today';$('calendarStatus').textContent='Example calendar snapshot';
+          $('calendarWeekLabels').innerHTML=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(x=>'<span>'+x+'</span>').join('');
+          $('calendarOverview').hidden=false;$('calendarStatEvents').textContent='3';$('calendarStatDays').textContent='2';$('calendarStatAllDay').textContent='1';
+          $('calendarHero').hidden=false;$('calendarHeroTitle').textContent='Example event';$('calendarHeroTime').textContent='10:00 – 11:00';
+          $('settings').dataset.page='home';
+          $('settingsGroups').innerHTML=['Personalize','Music','Devices & access','Support & system'].map((name,i)=>'<section class="settings-group"><h3>'+name+'</h3><div class="settings-group-body"><button class="settings-nav-row"><span class="settings-section-icon"><svg class="i"><use href="#i-'+['sliders','bars','user','pulse'][i]+'"/></svg></span><span class="settings-section-copy"><strong>'+['Appearance & feel','Do-not-play list','Phones','System Center'][i]+'</strong><small>Example settings</small></span><span class="settings-section-arrow">›</span></button></div></section>').join('');
+          $('settings').querySelectorAll('.sheetBody > details').forEach(d=>d.hidden=true);
+        };
+        await send('Runtime.evaluate',{expression:'('+prepare.toString()+')()'});
+        for(const name of ['dashboard','playing','search','search-landing','library','queue','pc','settings','calendarDlg','miniExpanded','listeningDlg']){
+          const expression='(()=>{const n='+JSON.stringify(name)+';document.querySelectorAll("dialog[open]").forEach(d=>d.close());const main=["settings","calendarDlg","listeningDlg"].includes(n)?"playing":n==="miniExpanded"||n==="search-landing"?"search":n;if(n==="search-landing"){document.getElementById("results").textContent="";document.getElementById("searchEmpty").hidden=false;}document.body.dataset.view=main;document.querySelectorAll(".view").forEach(v=>v.hidden=v.id!=="v-"+main);document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.view===main)));document.getElementById("mini").hidden=["playing","pc"].includes(main);if(["settings","calendarDlg","miniExpanded","listeningDlg"].includes(n))document.getElementById(n).showModal();window.scrollTo(0,0)})()';
+          await send('Runtime.evaluate',{expression});
+          await delay(200);
+          const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+          fs.writeFileSync(path.join(dir,name+'.png'),Buffer.from(shot.data,'base64'));
+        }
+      }
+    }
+    await inspectMiniMotion(send);
+    await inspectCommandFeedback(send);
+    await inspectSetupGuide(send);
+    await inspectHebrew(send);
+    await inspectSliderGestures(send);
+  }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tab Helper</title>
+<style>
+  :root { --bg:#0f0e14; --ink:#f4f1fa; --muted:#a29fb3; --line:rgba(255,255,255,.1); --surface:rgba(255,255,255,.07);
+          --accent:hsl(235 85% 72%); --accent-ink:hsl(235 40% 10%); --ok:#5fd68a; --bad:#ff8a8a; --warn:#ffcf6b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { width: min(100%, 460px); min-width: 380px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: -.01em; }
+  h2 { font-size: 15px; margin: 24px 0 8px; }
+  p { margin: 0 0 10px; color: var(--muted); }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  input[type=text], input[type=url], input[type=password] { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+          background: var(--surface); color: var(--ink); font: inherit; }
+  input:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  button { padding: 9px 14px; border-radius: 10px; border: 0; font: inherit; font-weight: 600; cursor: pointer;
+           background: var(--surface); color: var(--ink); }
+  button.primary { background: var(--accent); color: var(--accent-ink); }
+  button:disabled { opacity: .5; cursor: default; }
+  details { margin-top: 12px; color: var(--muted); }
+  summary { cursor: pointer; }
+  .check { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; font-weight: 400; }
+  .check input { margin-top: 3px; }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+  .box { margin-top: 12px; padding: 12px; border-radius: 12px; background: var(--surface); }
+  .box strong { display: block; margin-bottom: 4px; }
+  .msg { min-height: 20px; margin-top: 10px; font-weight: 600; }
+  #msg { min-height: 20px; margin-top: 10px; font-weight: 600; }
+  .small { font-size: 12px; }
+</style>
+</head>
+<body>
+<main id="lock" hidden>
+  <h1 id="lockTitle">Locked</h1>
+  <p id="lockText"></p>
+  <label for="pw1" id="pw1Label">Password</label>
+  <input id="pw1" type="password" autocomplete="current-password" spellcheck="false">
+  <div id="pw2Wrap" hidden>
+    <label for="pw2">Repeat the password</label>
+    <input id="pw2" type="password" autocomplete="new-password" spellcheck="false">
+  </div>
+  <div class="row"><button id="lockGo" type="button" class="primary">Unlock</button></div>
+  <div id="lockMsg" class="msg" aria-live="polite"></div>
+  <p class="small" id="lockHint"></p>
+</main>
+
+<main id="app" hidden>
+  <h1>YT Music Remote</h1>
+  <p>Control YouTube Music on this PC from your phone, through a relay you host yourself.</p>
+
+  <h2>Your relay</h2>
+  <label for="url">Relay address</label>
+  <input id="url" type="url" placeholder="https://your-relay.onrender.com" autocomplete="off" spellcheck="false">
+  <label for="token">Secret token</label>
+  <input id="token" type="text" placeholder="Generate one, then enter the same token on your phone" autocomplete="off" spellcheck="false">
+  <details id="pcdetails">
+    <summary>PC code (only if your relay sets PC_CODE)</summary>
+    <p class="small">If you set a <b>PC_CODE</b> on your relay, enter the same value here. Nobody can take this PC's place on the relay without it, even with the token.</p>
+    <input id="pccode" type="text" placeholder="Leave empty if your relay has no PC_CODE" autocomplete="off" spellcheck="false">
+  </details>
+  <div class="row">
+    <button id="gen" type="button">Generate token</button>
+    <button id="copy" type="button">Copy token</button>
+    <button id="save" type="button" class="primary">Save &amp; connect</button>
+  </div>
+  <details>
+    <summary>Advanced</summary>
+    <label class="check"><input id="youtube" type="checkbox">
+      <span>Also control regular YouTube (www.youtube.com), not only YouTube Music. Chrome will ask you to allow it. Search finds videos; the queue, library and radio stay YouTube Music only.</span></label>
+    <label class="check"><input id="calendar" type="checkbox"><span>Share events displayed in any open Google Calendar tab with your authenticated owner phone. Chrome will ask for Calendar site access. No Google API, OAuth or credentials. Requires the PC helper and strong relay access codes.</span></label>
+    <div class="row"><button id="calendarOpen" type="button">Open Google Calendar</button></div>
+    <label class="check"><input id="sound" type="checkbox">
+      <span>Let my phone start sound. When enabled, the extension uses Chrome's debugging permission to activate a blank spot on a YouTube or YouTube Music tab. Chrome may briefly show a debugging banner. Disabled by default. Chrome requires the debugging permission at extension installation or update; the switch controls whether the feature is used.</span></label>
+    <p id="soundHelp" class="small" role="status"></p>
+    <label class="check"><input id="remoteSettings" type="checkbox"><span>Allow my authenticated owner phone and Windows companion to manage approved extension preferences. Save the trusted HTTPS relay and strong PC code first. Connection credentials, agent shutdown and new browser permissions cannot be changed remotely.</span></label>
+    <label class="check"><input id="remoteTabs" type="checkbox"><span>Allow my owner phone to list, switch and close ordinary web tabs on your configured trusted HTTPS relay. Save the relay address first. Tab titles may contain private information. Incognito and browser settings pages are excluded. Chrome will ask for tab access.</span></label>
+    <label class="check"><input id="remoteBrowserTools" type="checkbox"><span>Advanced browser tools: mute tabs, open normal web URLs, restore recently closed regular tabs, and view extension names and versions. Requires explicit sessions and management permission; no remote extension changes.</span></label>
+    <label class="check"><input id="allowHttp" type="checkbox">
+      <span>Allow a plain http:// relay address (only for a relay on your own network). Unencrypted traffic can expose commands or credentials to that network.</span></label>
+    <label class="check"><input id="agent" type="checkbox" checked>
+      <span>Let my phone wake YouTube Music when its tab is closed or asleep. The extension keeps one idle connection to your relay and only opens, reloads or briefly switches to the music.youtube.com tab when asked. It also asks Chrome not to discard that tab.</span></label>
+  </details>
+  <details>
+    <summary>Settings password</summary>
+    <p class="small">These settings are locked behind a password. Pick a new one here. It takes effect the next time this page opens.</p>
+    <input id="newpw" type="password" placeholder="New password (8 or more characters)" autocomplete="new-password" spellcheck="false">
+    <div class="row"><button id="changepw" type="button">Change password</button></div>
+  </details>
+  <div id="msg" aria-live="polite"></div>
+
+  <h2>Extension updates</h2>
+  <label class="check"><input id="shellAutoReload" type="checkbox"><span>Reload this extension at Chrome startup if its loaded worker is older than its installed manifest. Normally leave this off in Basic mode; update the folder manually.</span></label>
+  <p class="small">This does not close Chrome or approve new browser permissions. One reload attempt per newer version.</p>
+  <div class="row"><button id="shellReload" type="button">Reload extension now</button></div>
+  <h2>Status</h2>
+  <dl>
+    <dt>Chrome setting</dt><dd id="s-us">…</dd>
+    <dt>Extension shell</dt><dd id="s-shell">…</dd>
+    <dt>Bundled code</dt><dd id="s-ota">…</dd>
+    <dt>YouTube Music tab</dt><dd id="s-pc">…</dd>
+  </dl>
+  <div id="us-help" class="box" hidden>
+    <strong>One switch to turn on in Chrome</strong>
+    Open Chrome's extension page, press <b>Details</b> on YT Music Remote, and turn on <b>Allow User Scripts</b>.
+    (Older Chrome versions: turn on <b>Developer mode</b> at the top right instead.) Then come back here.
+    <div class="row"><button id="open-ext" type="button">Open Chrome's extension page</button></div>
+  </div>
+  <div id="reload-help" class="box warn" hidden>The new version is saved. Reload the YouTube Music tab once to start it.</div>
+  <div id="shell-help" class="box warn" hidden>Your relay has a newer version that needs a newer extension. Replace the extension folder with the latest one from your repository and reload it in <b>chrome://extensions</b>.</div>
+  <div class="row"><button id="check" type="button">Check local connection</button></div>
+
+  <h2>What this runs</h2>
+  <p class="small">This Basic extension runs only the code included in this installed folder. It never downloads executable code from the relay. To update, download a new Basic package from your trusted project and replace the files in the same folder, then reload the extension.</p>
+</main>
+<script src="options.js"></script>
+</body>
+</html>

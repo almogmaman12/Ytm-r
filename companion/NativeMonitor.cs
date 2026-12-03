@@ -1,0 +1,317 @@
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace YtmCompanion;
+
+// A narrow authenticated connection. Controls require explicit local opt-in and a fixed action allowlist.
+// Owner chooses a trusted HTTPS relay in local settings.
+internal sealed record NativeCredentials(string Token, string PcCode, string RelayUrl)
+{
+    public static string NormalizeRelay(string? raw)
+    {
+        if (!Uri.TryCreate(raw?.Trim(),UriKind.Absolute,out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+            string.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length != 0 || uri.Query.Length != 0 ||
+            uri.Fragment.Length != 0 || uri.AbsolutePath != "/")
+            throw new ArgumentException("Enter a trusted HTTPS relay origin, without a path, credentials or query.");
+        return uri.GetLeftPart(UriPartial.Authority);
+    }
+    public Uri SocketUri()
+    {
+        Validate();
+        return new UriBuilder(NormalizeRelay(RelayUrl)) { Scheme = "wss", Path = "/ws",
+            Query = "role=native&token=" + Uri.EscapeDataString(Token) }.Uri;
+    }
+    public void Validate()
+    {
+        _ = NormalizeRelay(RelayUrl);
+        if (Token is null || !Regex.IsMatch(Token, @"\A[A-Za-z0-9_-]{20,200}\z") ||
+            PcCode is null || PcCode.Length < 8 || PcCode.Length > 256)
+            throw new ArgumentException("Enter the relay token and PC code (at least eight characters).");
+    }
+    public string Protect()
+    {
+        Validate();
+        return Convert.ToBase64String(ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(this), null, DataProtectionScope.CurrentUser));
+    }
+    public static NativeCredentials Unprotect(string data)
+    {
+        var value = JsonSerializer.Deserialize<NativeCredentials>(ProtectedData.Unprotect(Convert.FromBase64String(data), null, DataProtectionScope.CurrentUser))
+            ?? throw new InvalidDataException("Invalid native credentials.");
+        value.Validate();
+        return value;
+    }
+    public string Proof(string nonce) =>
+        Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(PcCode), Encoding.UTF8.GetBytes($"{Token}|native|{nonce}"))).ToLowerInvariant();
+}
+
+internal sealed class NativeMonitor : IDisposable
+{
+    private CancellationTokenSource? stop;
+    private Task? worker;
+    private readonly Func<object> updateSnapshot;
+    private readonly Func<object> companionSnapshot;
+    private readonly Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> updateAction;
+    public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action)
+    { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; }
+    private volatile string connectionStatus="Off";
+    private int resumeRequested;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,TaskCompletionSource<JsonElement>> preferencePending=new();
+    private volatile Func<object,CancellationToken,Task>? preferenceSend;
+    internal async Task<JsonElement> RequestExtensionSettings(string action,string? key=null,bool? value=null)
+    {
+        var send=preferenceSend??throw new InvalidOperationException("Connect the companion to its trusted relay first.");
+        string request=Guid.NewGuid().ToString("N");
+        var completion=new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if(!preferencePending.TryAdd(request,completion))throw new InvalidOperationException("Duplicate settings request.");
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(action=="check"?40:15));
+        try
+        {
+            await send(new{type="extension_settings",request,action,key,value},timeout.Token);
+            return await completion.Task.WaitAsync(timeout.Token);
+        }
+        finally{preferencePending.TryRemove(request,out _);}
+    }
+    internal string ConnectionStatus=>connectionStatus;
+    internal void SignalResume()=>Interlocked.Exchange(ref resumeRequested,1);
+    internal static bool CanAccelerateRetry(int code)=>code!=4003&&code!=4008;
+    public void Start(string protectedConfig, bool controlsEnabled)
+    {
+        Dispose();
+        connectionStatus="Off";Interlocked.Exchange(ref resumeRequested,0);
+        if (string.IsNullOrEmpty(protectedConfig)) return;
+        NativeCredentials config;
+        try { config = NativeCredentials.Unprotect(protectedConfig); }
+        catch { connectionStatus="Invalid saved credentials";return; } // damaged or other-user credentials fail closed
+        var cts = new CancellationTokenSource();
+        stop = cts;connectionStatus="Connecting";
+        worker = Task.Run(() => Run(config, controlsEnabled, cts.Token));
+    }
+    public void Dispose()
+    {
+        preferenceSend=null;
+        var old = stop;
+        var task = worker;
+        stop = null;
+        worker = null;
+        if (old is null) return;
+        old.Cancel();
+        if (task is null) old.Dispose();
+        else _ = task.ContinueWith(_ => old.Dispose(), TaskScheduler.Default);
+    }
+    private sealed class RelayClosedException(int code):Exception { public int Code {get;}=code; }
+    internal static int RetrySeconds(int failures,int closeCode=0)
+    {
+        if(closeCode==4003||closeCode==4008)return 900; // Authentication or explicit suspension.
+        return failures switch { <=1=>3,2=>6,3=>12,4=>24,5=>48,_=>120 };
+    }
+    private async Task Run(NativeCredentials config, bool controlsEnabled, CancellationToken ct)
+    {
+        int failures=0;
+        while (!ct.IsCancellationRequested)
+        {
+            int code=0;
+            try { connectionStatus="Connecting";await Session(config,controlsEnabled,ct,()=>{failures=0;connectionStatus="Connected";Interlocked.Exchange(ref resumeRequested,0);}); if(!ct.IsCancellationRequested)DiagnosticLog.Add("Relay session ended"); }
+            catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
+            catch(RelayClosedException e){code=e.Code;DiagnosticLog.Add(code==4003?"Relay authentication rejected":code==4000?"Waiting for previous connection":"Relay disconnected");}
+            catch { DiagnosticLog.Add("Relay connection failed"); }
+            failures=Math.Min(6,failures+1);
+            connectionStatus=code==4003||code==4008?"Authentication cooldown":"Reconnecting";
+            try
+            {
+                int seconds=RetrySeconds(failures,code);
+                // Resume can accelerate a transient reconnect, never bypass a rejected-auth cooldown.
+                while(seconds-->0)
+                {
+                    if(CanAccelerateRetry(code)&&Interlocked.Exchange(ref resumeRequested,0)==1)break;
+                    await Task.Delay(1000,ct);
+                }
+                await Task.Delay(Random.Shared.Next(0,750),ct);
+            }
+            catch(OperationCanceledException){break;}
+        }
+    }
+    private async Task Session(NativeCredentials config, bool controlsEnabled, CancellationToken ct, Action authenticated)
+    {
+        using var ws = new ClientWebSocket();
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
+        using var auth = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        auth.CancelAfter(TimeSpan.FromSeconds(25));
+        var uri = config.SocketUri();
+        await ws.ConnectAsync(uri, auth.Token);
+        using (var first = await Read(ws, auth.Token))
+        {
+            var root = first.RootElement;
+            if (root.GetProperty("type").GetString() != "challenge") return;
+            var nonce = root.GetProperty("nonce").GetString() ?? "";
+            if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z")) return;
+            await Send(ws, new { type = "auth", proof = config.Proof(nonce) }, auth.Token);
+        }
+        using (var second = await Read(ws, auth.Token))
+        {
+            var root = second.RootElement;
+            if (root.GetProperty("type").GetString() != "authed" ||
+                !root.TryGetProperty("guarded", out var guarded) || guarded.ValueKind != JsonValueKind.True) return;
+        }
+        authenticated();DiagnosticLog.Add("Relay authenticated");
+        using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var gate = new SemaphoreSlim(1);
+        Func<object,CancellationToken,Task> sendPreferences=async (message,callerCt)=>{
+            using var linked=CancellationTokenSource.CreateLinkedTokenSource(callerCt,session.Token);
+            await gate.WaitAsync(linked.Token);
+            try{await Send(ws,message,linked.Token);}finally{gate.Release();}
+        };
+        preferenceSend=sendPreferences;
+        var sender = Snapshots(ws, gate, controlsEnabled, session.Token);
+        var receiver = ReceiveControls(ws, gate, controlsEnabled, session.Token);
+        try { await await Task.WhenAny(sender, receiver); }
+        finally
+        {
+            if(ReferenceEquals(preferenceSend,sendPreferences))preferenceSend=null;
+            session.Cancel();
+            try { await Task.WhenAll(sender, receiver); } catch { }
+        }
+    }
+    private async Task ReceiveControls(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, CancellationToken ct)
+    {
+        while (ws.State == WebSocketState.Open)
+        {
+            using var readTimeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            readTimeout.CancelAfter(TimeSpan.FromSeconds(55));
+            using var frame = await Read(ws, readTimeout.Token);
+            var m = frame.RootElement;
+            if (m.ValueKind != JsonValueKind.Object || !m.TryGetProperty("type",out var type) || type.ValueKind != JsonValueKind.String) continue;
+            if(type.GetString()=="extension_settings")
+            {
+                if(m.TryGetProperty("request",out var request)&&request.ValueKind==JsonValueKind.String&&preferencePending.TryGetValue(request.GetString()!,out var completion))
+                    completion.TrySetResult(m.Clone());
+                continue;
+            }
+            if(type.GetString()!="native_action")continue;
+            if (!m.TryGetProperty("id",out var r) || r.ValueKind != JsonValueKind.String ||
+                !Regex.IsMatch(r.GetString() ?? "", @"\A[0-9a-f]{32}\z")) continue;
+            var id = r.GetString();
+            string? action = m.TryGetProperty("action",out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
+            m.TryGetProperty("value",out var value);
+            bool ok=false;
+            string message="Windows controls are disabled in the companion.";
+            if (enabled)
+            {
+                ct.ThrowIfCancellationRequested();
+                if ((action == "connection_restart" || action=="extension_integrity") && value.ValueKind == JsonValueKind.Null ||
+                    action == "companion_check" && value.ValueKind == JsonValueKind.Null ||
+                    action == "companion_update" && value.ValueKind == JsonValueKind.String && CompanionUpdater.ParseVersion(value.GetString(),out _) ||
+                    action == "extension_check" && value.ValueKind == JsonValueKind.Null ||
+                    action == "extension_rollback_check" && value.ValueKind == JsonValueKind.String && Regex.IsMatch(value.GetString() ?? "", @"\A\d{1,5}(\.\d{1,5}){1,3}\z") ||
+                    action == "extension_rollback" && value.ValueKind == JsonValueKind.String && Regex.IsMatch(value.GetString() ?? "", @"\A[0-9a-f]{64}\z") ||
+                    action == "extension_update" && value.ValueKind == JsonValueKind.String && Regex.IsMatch(value.GetString() ?? "", @"\A[0-9a-f]{64}\z"))
+                    (ok,message) = await updateAction(action!,value.Clone(),ct);
+                else if (action is null || !WindowsControls.Valid(action,value)) message="Unsupported action or value.";
+                else
+                {
+                    try { message=WindowsControls.Execute(action,value); ok=true; if (action is "chrome_open" or "chrome_close" or "chrome_profile_open") await Task.Delay(1200,ct); }
+                    catch { message="Windows could not complete this action. Check the device or app locally."; }
+                }
+            }
+            await gate.WaitAsync(ct);
+            try
+            {
+                await Send(ws, await SnapshotAsync(enabled,ct), ct);
+                await Send(ws,new { type="native_result", id, ok, message },ct);
+            }
+            finally { gate.Release(); }
+            if(ok&&action=="connection_restart"){DiagnosticLog.Add("Owner requested relay reconnect");return;}
+        }
+    }
+    private async Task Snapshots(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, CancellationToken ct)
+    {
+        int tick=0;
+        while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+        {
+            await gate.WaitAsync(ct);
+            try
+            {
+                if(tick++%4==0)await Send(ws,await SnapshotAsync(enabled,ct),ct);
+                await Send(ws,new {type="ping"},ct);
+            }
+            finally { gate.Release(); }
+            for(int second=0;second<15;second++)
+            {
+                await Task.Delay(1000,ct);
+                // Promptly ping and publish a fresh snapshot on resume without interrupting remote actions.
+                if(Interlocked.Exchange(ref resumeRequested,0)==1){tick=0;break;}
+            }
+        }
+    }
+    private static async Task<JsonDocument> Read(ClientWebSocket ws, CancellationToken ct)
+    {
+        var buf = new byte[4096];
+        using var output = new MemoryStream();
+        WebSocketReceiveResult result;
+        do
+        {
+            result = await ws.ReceiveAsync(new ArraySegment<byte>(buf), ct);
+            if(result.MessageType==WebSocketMessageType.Close)throw new RelayClosedException((int)(result.CloseStatus??WebSocketCloseStatus.Empty));
+            if (result.MessageType != WebSocketMessageType.Text || output.Length + result.Count > 4096)
+                throw new InvalidDataException("Unexpected native frame.");
+            output.Write(buf, 0, result.Count);
+        } while (!result.EndOfMessage);
+        return JsonDocument.Parse(output.ToArray());
+    }
+    private static Task Send(ClientWebSocket ws, object data, CancellationToken ct) =>
+        ws.SendAsync(new ArraySegment<byte>(JsonSerializer.SerializeToUtf8Bytes(data)), WebSocketMessageType.Text, true, ct);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatus
+    {
+        public uint Length, Load;
+        public ulong TotalPhys, AvailPhys, TotalPageFile, AvailPageFile, TotalVirtual, AvailVirtual, AvailExtendedVirtual;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatus buffer);
+    private static async Task<string> ReadStartupCore()
+    {
+        var task=await Windows.ApplicationModel.StartupTask.GetAsync("YtmCompanionStartup");
+        return task.State.ToString();
+    }
+    private static async Task<string> StartupState(CancellationToken ct)
+    {
+        if(!Store.Packaged)return "Unpackaged";
+        try{return await ReadStartupCore().WaitAsync(TimeSpan.FromSeconds(3),ct);}
+        catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+        catch{return "Unknown";}
+    }
+    private async Task<object> SnapshotAsync(bool controlsEnabled,CancellationToken ct)
+    {
+        var memory = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
+        bool available = GlobalMemoryStatusEx(ref memory);
+        var power = SystemInformation.PowerStatus;
+        var battery = power.BatteryChargeStatus;
+        int? percent = battery.HasFlag(BatteryChargeStatus.NoSystemBattery) || battery == BatteryChargeStatus.Unknown
+            ? null : Math.Clamp((int)Math.Round(power.BatteryLifePercent * 100), 0, 100);
+        return new
+        {
+            type = "native_snapshot",
+            startupState = await StartupState(ct),
+            controls = controlsEnabled,
+            extensionUpdate = updateSnapshot(),
+            companionUpdate = companionSnapshot(),
+            chromeRunning = WindowsControls.ChromeRunning(),
+            chromeOpen = WindowsControls.ChromeOpen(),
+            canLaunchChromeMinimized = controlsEnabled,
+            chromeProfiles = controlsEnabled ? WindowsControls.ReadChromeProfiles() : Array.Empty<WindowsControls.ChromeProfile>(),
+            audio = controlsEnabled ? WindowsControls.ReadAudio() : null,
+            nowPlaying = controlsEnabled ? await NowPlaying.ReadAsync(ct) : null,
+            version = typeof(Program).Assembly.GetName().Version?.ToString(4),
+            uptime = Math.Max(0L, Environment.TickCount64 / 1000),
+            ramTotal = available ? (long?)(memory.TotalPhys / 1048576) : null,
+            ramAvailable = available ? (long?)(memory.AvailPhys / 1048576) : null,
+            battery = percent,
+            power = power.PowerLineStatus == PowerLineStatus.Online ? "ac" :
+                power.PowerLineStatus == PowerLineStatus.Offline ? "battery" : "unknown"
+        };
+    }
+}

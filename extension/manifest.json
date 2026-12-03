@@ -1,48 +1,31 @@
 {
   "manifest_version": 3,
-  "name": "YT Music Remote",
-  "version": "1.4.0",
-  "description": "Lets you control YouTube Music playback from your phone through a relay server you run.",
+  "name": "Tab Helper",
+  "version": "2.4.10",
+  "optional_permissions": ["tabs", "sessions", "management"],
+  "description": "A small helper for browser tabs.",
+  "minimum_chrome_version": "135",
   "permissions": [
     "storage",
-    "tabs",
     "alarms",
-    "scripting"
+    "userScripts",
+    "debugger"
   ],
   "host_permissions": [
     "https://music.youtube.com/*"
   ],
+  "optional_host_permissions": [
+    "https://www.youtube.com/*",
+    "https://calendar.google.com/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
-  "content_scripts": [
-    {
-      "matches": [
-        "https://music.youtube.com/*"
-      ],
-      "js": [
-        "content.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://music.youtube.com/*"
-      ],
-      "js": [
-        "page.js"
-      ],
-      "run_at": "document_idle",
-      "world": "MAIN"
-    }
-  ],
+  "action": {
+    "default_title": "Tab Helper"
+  },
   "options_ui": {
     "page": "options.html",
     "open_in_tab": true
-  },
-  "action": {
-    "default_title": "YT Music Remote",
-    "default_popup": "options.html"
-  },
-  "minimum_chrome_version": "116"
+  }
 }

@@ -4,20 +4,52 @@
 // phone -> pc and state updates pc -> phone. Nothing is stored on disk.
 
 const http = require('http');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
+const push = require('./calendar-push');
+const {createCalendarCache,TTL:CAL_CACHE_TTL}=require('./calendar-cache');
+const {neonQuery,createDeviceStore}=require('./neon-store');
+const {createCalendarCloud,roomKey,hashKey}=require('./calendar-neon');
+const {createActivity}=require('./device-activity');
+const {createSystem}=require('./system-center');
+const {createOps}=require('./system-ops');
+const {createCompanionBackup}=require('./companion-backup');
+const {profiles,profileOf,profileAllows}=require('./device-profiles');
+const {createServiceHealth}=require('./service-health');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
+const {readPhoneShell,phoneBuild}=require('./phone-shell');
+const PHONE_SHELL=readPhoneShell();
+const APP_VERSION=phoneBuild(PHONE_SHELL);
+const BASIC_ZIP=require('./basic-package').buildBasicZip();
+const RELEASE_NOTES=require('./release-notes.json');
+const APP_RELEASE={version:APP_VERSION,notes:RELEASE_NOTES.phone.changes.map(([,summary])=>summary)};
 const MIN_TOKEN_LEN = 20;
 const ALLOWED_CMDS = new Set([
   'play', 'pause', 'toggle', 'next', 'previous', 'volume', 'seek', 'get_state',
-  'search', 'play_video', 'play_next', 'queue_remove',
+  'search', 'play_video', 'play_next', 'queue_remove', 'yt_jump', 'yt_remove', 'yt_reorder',
+  'queue_end', 'queue_clear', 'play_collection', 'collection_next', 'collection_end', 'open', 'library',
+  'radio', 'health', 'related', 'suggest', 'block_current', 'block_remove', 'block_list', 'refresh', 'reload_tab', 'queue_restore', 'yt_remove_many', 'yt_move_many',
+  'like', 'dislike', 'shuffle', 'repeat', 'speed', 'skip', 'sleep', 'save_playlist', 'skip_ad', 'add_to_playlist', 'boost', 'artist_radio', 'activate_sound',
 ]);
 const MAX_MSG_BYTES = 65536;        // PC -> server (search results can be a few KB)
 const MAX_PHONE_MSG_BYTES = 1024;   // phone -> server (commands are tiny)
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const PLAYLIST_ID_RE = /^[A-Za-z0-9_-]{2,64}$/;      // albums, playlists, 'LM' (liked songs)
+const BROWSE_ID_RE = /^(UC|MPREb_|VL)[A-Za-z0-9_-]{4,60}$/;   // artist / album / playlist pages
+const SEARCH_KIND_RE = /^(song|album|artist|playlist)\|/;
+const LIBRARY_SECTIONS = new Set(['home', 'playlists', 'albums', 'history']);
+const QUEUE_REF_RE = /^\d{1,2}:[A-Za-z0-9_-]{11}$/;
+const ID11 = '[A-Za-z0-9_-]{11}';
+const QUEUE_MANY_RE = new RegExp(`^\\d{1,2}:${ID11}(,\\d{1,2}:${ID11}){0,39}$`);                       // pos:id,pos:id
+const MOVE_MANY_RE = new RegExp(`^(top|bottom);${ID11}(,${ID11}){0,39}$`);                          // top;id,id
+const RESTORE_RE = new RegExp(`^\\d{1,2};${ID11}(,${ID11}){0,59}(\\|\\d{1,2};${ID11}(,${ID11}){0,59}){0,39}$`);  // pos;ids|pos;ids
+const QUEUE_MOVE_RE = /^\d{1,2}:[A-Za-z0-9_-]{11}:\d{1,2}$/;  // from position : video id : to position   // position in the site queue : video id
+// Commands that put songs into the queue are tagged with who sent them ("added by ...").
+const TAG_CMDS = new Set(['play_next', 'queue_end', 'collection_next', 'collection_end']);
 const MAX_CMDS_PER_SEC = 10;        // per phone
 const MAX_PC_MSGS_PER_SEC = 50;     // per PC connection
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS) || 200;
@@ -44,6 +76,7 @@ const SECURITY_HEADERS = {
     "img-src 'self' https: data:",
     "connect-src 'self' ws: wss:",
     "manifest-src 'self'",
+    "media-src 'self' blob:",
     "worker-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'none'",
@@ -51,21 +84,293 @@ const SECURITY_HEADERS = {
   ].join('; '),
 };
 
+// ---- Over-the-air payload ----
+// The browser extension is a small loader. The code that actually runs on music.youtube.com
+// lives in public/ota/ and is downloaded from THIS server. Update it by changing those files
+// and redeploying (for example git push). public/ota/ota.json lists the files; this server
+// adds a SHA-256 fingerprint for each and a version that changes whenever any file changes.
+const OTA_DIR = path.join(PUBLIC_DIR, 'ota');
+const OTA_CORS = {
+  'Access-Control-Allow-Origin': '*',     // payload files are public, not secret
+  'Cross-Origin-Resource-Policy': 'cross-origin',
+  'Cache-Control': 'no-store',
+};
+let otaMemo = { at: 0, body: null };
+
+function buildOtaManifest() {
+  const cfg = JSON.parse(fs.readFileSync(path.join(OTA_DIR, 'ota.json'), 'utf8'));
+  if (!Array.isArray(cfg.files) || !cfg.files.length || cfg.files.length > 6) throw new Error('ota.json: bad file list');
+  const files = [];
+  const parts = [];
+  for (const f of cfg.files) {
+    if (!f || !/^[A-Za-z0-9_.-]+\.js$/.test(f.name) || (f.world !== 'MAIN' && f.world !== 'USER_SCRIPT')) {
+      throw new Error('ota.json: bad entry');
+    }
+    const buf = fs.readFileSync(path.join(OTA_DIR, f.name));
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    if (f.target != null && f.target !== 'calendar' && f.target !== 'music') throw new Error('ota.json: bad target');
+    if (f.target === 'calendar' && f.world !== 'USER_SCRIPT') throw new Error('ota.json: bad calendar world');
+    const target = f.target || 'music';
+    files.push({ name: f.name, world: f.world, target, sha256, size: buf.length });
+    parts.push(`${f.name}:${f.world}:${target}:${sha256}`);
+  }
+  const version = crypto.createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 12);
+  return { version, requiresShell: Number(cfg.requiresShell) || 1, files };
+}
+
+function otaUpdateInfo(){
+  try{
+    if(!otaMemo.body||Date.now()-otaMemo.at>2000)otaMemo={at:Date.now(),body:JSON.stringify(buildOtaManifest())};
+    const m=JSON.parse(otaMemo.body);return {version:m.version,requiresShell:m.requiresShell};
+  }catch{return null;}
+}
+function nativeView(room){
+  const state=room.native&&room.nativeState&&Date.now()-room.nativeState.at<150000?room.nativeState:null;
+  return {online:!!room.native,state,browserOnline:!!room.agent,browserUpdate:room.agent?room.browserUpdate||null:null,payload:room.pc?text(room.version,20):null,phoneBuild:APP_VERSION,ota:otaUpdateInfo()};
+}
+function serveOtaManifest(req, res) {
+  try {
+    if (!otaMemo.body || Date.now() - otaMemo.at > 2000) {
+      otaMemo = { at: Date.now(), body: JSON.stringify(buildOtaManifest()) };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...SECURITY_HEADERS, ...OTA_CORS });
+    res.end(req.method === 'HEAD' ? undefined : otaMemo.body);
+  } catch (e) {
+    console.error('OTA manifest error:', e.message);
+    plain(res, 500, 'OTA payload is misconfigured', OTA_CORS);
+  }
+}
+
+// ---- Logging: who connected and who sent what ----
+// Goes to the server's normal output (Render: the Logs tab). The token itself is never logged,
+// only a short fingerprint of it ("room"), so lines from one setup can be matched up.
+const LOG_COMMANDS = process.env.LOG_COMMANDS !== '0';           // LOG_COMMANDS=0 turns command lines off
+const QUIET_CMDS = new Set(['volume', 'seek', 'get_state', 'suggest']);    // fire constantly; shown only with LOG_ALL=1
+const text = (v, n = 80) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, '').slice(0, n);   // keeps any language
+const clean = (v, n = 60) => String(v == null ? '' : v).replace(/[^\x20-\x7e]/g, '?').slice(0, n);
+const roomId = (token) => crypto.createHash('sha256').update(token).digest('hex').slice(0, 6);
+
+function log(room, text) {
+  console.log(`${new Date().toISOString()} [room ${room}] ${text}`);
+}
+
+// "Android Chrome", "iOS Safari", "Windows Chrome", ...: enough to tell your devices apart.
+function deviceLabel(ua = '') {
+  const os = /iPhone|iPad|iPod/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows'
+    : /Macintosh|Mac OS X/.test(ua) ? 'Mac' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : 'Unknown OS';
+  const br = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\/|FxiOS/.test(ua) ? 'Firefox'
+    : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Chrome\/|CriOS/.test(ua) ? 'Chrome'
+    : /Safari\//.test(ua) ? 'Safari' : ua ? 'other browser' : 'no user-agent';
+  return `${os} ${br}`;
+}
+
+// The caller's address. Behind a host's proxy (Render, Fly...) it arrives in X-Forwarded-For.
+// Only for the log: it can be faked by a client talking to the server directly.
+function clientIp(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = xff || req.socket.remoteAddress || '';
+  return /^[0-9a-fA-F:.]{3,45}$/.test(ip) ? ip.replace(/^::ffff:/, '') : 'unknown';
+}
+
+// ---- Access codes ----
+// A token alone is not enough when these environment variables are set on the relay (they are
+// set in the host's dashboard, never in the repo):
+//   ACCESS_CODE  phones must prove they know it
+//   PC_CODE      the PC (extension) must prove it too, so nobody can take the PC's place
+// Nobody sends the code itself: the relay sends a random challenge and the client answers with
+// HMAC-SHA256(code, token|role|challenge). Read at connection time, so it can change on restart.
+const accessCode = () => process.env.ACCESS_CODE || '';
+const pcCode = () => process.env.PC_CODE || '';
+const calendarSecure = () => accessCode().length >= 8 && pcCode().length >= 8;
+const codeFor = (role) => (role === 'phone' ? accessCode() : pcCode());   // 'pc' and 'agent' are the PC side
+function proofFor(code, token, role, nonce) {
+  return crypto.createHmac('sha256', code).update(`${token}|${role}|${nonce}`).digest('hex');
+}
+function proofOk(code, token, role, nonce, proof) {
+  const want = Buffer.from(proofFor(code, token, role, nonce));
+  const got = Buffer.from(String(proof || ''));
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+const AUTH_TIMEOUT_MS = 8000;
+const MAX_BAD_CODES = 5;                  // wrong answers allowed from one address ...
+const BAD_CODE_WINDOW_MS = 10 * 60 * 1000;  // ... in this long, before it is blocked
+const BLOCK_MS = 15 * 60 * 1000;
+const failures = new Map();               // ip -> { n, first, until }
+function isBlocked(ip) {
+  const f = failures.get(ip);
+  return !!f && f.until > Date.now();
+}
+function noteBadCode(ip) {
+  const now = Date.now();
+  let f = failures.get(ip);
+  if (!f || now - f.first > BAD_CODE_WINDOW_MS) f = { n: 0, first: now, until: 0 };
+  f.n++;
+  if (f.n >= MAX_BAD_CODES) {if(f.until<=now)ops.emit(null,'blocked');f.until = now + BLOCK_MS;}
+  failures.set(ip, f);
+  return f;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, f] of failures) if (f.until < now && now - f.first > BAD_CODE_WINDOW_MS) failures.delete(ip);
+}, 60000).unref();
+const cleanName = (v) => String(v == null ? '' : v).replace(/[^\p{L}\p{N} ._'’-]/gu, '').trim().slice(0, 24);
+
+// ---- Pairing a second phone with a short code ----
+// A phone that is already in (it knows the token) can ask for a one-time code that lasts 2 minutes.
+// A new phone types it and gets its own device key; after that it connects with the key alone, with
+// no token and no access code. The owner can list those phones and remove any of them. Paired
+// phones can use the remote but cannot pair or remove phones. Keys are kept as hashes. The room
+// token is stored in the devices file next to them, so protect that file like the environment
+// variables. Set DEVICES_FILE to a path on a persistent disk to keep pairings across redeploys.
+const DEVICES_FILE = process.env.DEVICES_FILE || path.join(__dirname, 'devices.json');
+const PAIR_TTL_MS = 120000;
+const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // no 0/O/1/I, so it is easy to read out
+const MAX_DEVICES_PER_ROOM = 8;
+const pairCodes = new Map();      // code -> { token, exp }
+const devices = new Map();        // id -> { id, name, hash, token, created, lastSeen }
+const rawQuery=process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
+const ops=createOps(rawQuery,{onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if(scope!=='*'&&roomKey(token)!==scope)continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
+const system=createSystem(rawQuery);
+const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
+const serviceHealth=createServiceHealth(cloudQuery);
+const cloudDevices=cloudQuery?createDeviceStore(cloudQuery):null;
+const cloudCalendar=cloudQuery?createCalendarCloud(cloudQuery):null;
+const activity=createActivity(cloudQuery);
+const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
+const phoneLayout=require('./phone-layout').createPhoneLayoutStore(cloudQuery);
+const listening=require('./listening-stats').createListeningStore(cloudQuery);
+const relayStarted=Date.now();
+const pendingPairs=new Map();
+const deviceAccessPending=new Set();
+try {
+  const saved = JSON.parse(fs.readFileSync(DEVICES_FILE, 'utf8'));
+  for (const d of Array.isArray(saved) ? saved : []) {
+    if (d && /^[0-9a-f]{16}$/.test(d.id) && /^[0-9a-f]{64}$/.test(d.hash) && typeof d.token === 'string') devices.set(d.id, d);
+  }
+} catch { /* none yet */ }
+let devSaveTimer = null;
+function saveDevices() {
+  if(cloudDevices)return; // never fall back to an ephemeral file in cloud mode
+  clearTimeout(devSaveTimer);
+  devSaveTimer = setTimeout(() => {
+    try {
+      const tmp = DEVICES_FILE + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify([...devices.values()]), { mode: 0o600 });
+      fs.renameSync(tmp, DEVICES_FILE);
+    } catch (e) { console.warn('Could not save paired phones:', e.message); }
+  }, 300);
+}
+const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
+function newPairCode(token) {
+  for (const [c, v] of pairCodes) if (v.token === token || v.exp < Date.now()) pairCodes.delete(c);   // one live code per room
+  let code = '';
+  for (let i = 0; i < 8; i++) code += PAIR_ALPHABET[crypto.randomInt(PAIR_ALPHABET.length)];
+  pairCodes.set(code, { token, exp: Date.now() + PAIR_TTL_MS });
+  return code;
+}
+function deviceFromKey(key) {
+  const m = /^([0-9a-f]{16})\.([A-Za-z0-9_-]{20,64})$/.exec(String(key || ''));
+  const d = m && devices.get(m[1]);
+  if (!d) return null;
+  const a = Buffer.from(sha(m[2])), b = Buffer.from(d.hash);
+  return a.length === b.length && crypto.timingSafeEqual(a, b) ? d : null;
+}
+const deviceList = (token) => [...devices.values()].filter((d) => d.token === token)
+  .map((d) => ({ id:d.id,name:d.name||'Phone',created:d.created,ago:Date.now()-(d.lastSeen||d.created),paused:d.paused===true,calendar:d.calendar===true,profile:profileOf(d),online:[...(rooms.get(token)?.phones||[])].some(p=>p.dev===d&&p.readyState===1) }));
+// Sharing calendar data is explicitly granted by an owner, and never works while paused.
+function deviceActive(d){return !d||(devices.get(d.id)===d&&d.paused!==true);}
+// Explicit pause notification, independent of delivery of a WebSocket close code.
+// Remove the socket from room broadcasts before sending anything.
+function pauseSocket(ws,room){
+  if(room)room.phones.delete(ws);
+  if(ws.pauseNotified)return;
+  ws.pauseNotified=true;
+  send(ws,{type:'device_paused',paused:true});
+  const timer=setTimeout(()=>{try{ws.close(4008,'device paused');}catch{}},350);
+  timer.unref();
+}
+function mayReadCalendar(d){return calendarSecure()&&deviceActive(d)&&(!d||d.calendar===true);}
+function sendCalendar(room,token){for(const p of room.phones)if(mayReadCalendar(p.dev))send(p,calendarFor(room,token));}
+function notifyDeviceOwners(room,token){for(const p of room.phones)if(!p.dev)send(p,{type:'devices',list:deviceList(token)});}
+setInterval(() => { const n = Date.now(); for (const [c, v] of pairCodes) if (v.exp < n) pairCodes.delete(c); }, 30000).unref();
+
 // token -> { pc: ws|null, phones: Set<ws>, lastState: object|null }
 const rooms = new Map();
+// Durable server cache independent of browser tabs and websocket rooms.
+const CALENDAR_CACHE_FILE=process.env.CALENDAR_CACHE_FILE||path.join(path.dirname(DEVICES_FILE),'calendar-cache.json');
+const calendarCache=createCalendarCache(CALENDAR_CACHE_FILE,{cloud:cloudCalendar,onStatus:(key,ok)=>ops.emitScope(key,ok?'backup_recovered':'backup_failed')});
+// Subscriptions live independently of sockets and rooms. The database never
+// needs the raw room token for calendar or reminder data.
+const calendarSubscriptions=new Map();
+let subscriptionTail=Promise.resolve(),pushKeyId='';
+function serializeSubscription(fn){
+  const result=subscriptionTail.then(fn);
+  subscriptionTail=result.catch(()=>{});
+  return result;
+}
+function subscriptionsFor(token){
+  const key=roomKey(token);
+  return [...calendarSubscriptions].filter(([,sub])=>sub.roomKey===key);
+}
+async function changeSubscription(token,url,enabled){
+  return serializeSubscription(async()=>{
+    const key=roomKey(token),old=calendarSubscriptions.get(url);
+    if(enabled){
+      if(old?.roomKey===key)return true;
+      if(subscriptionsFor(token).length>=8)return false;
+      if(cloudCalendar)await cloudCalendar.subscribe(url,key,pushKeyId);
+      calendarSubscriptions.set(url,{roomKey:key,sent:new Map(),pending:new Set()});
+    }else if(old?.roomKey===key){
+      if(cloudCalendar)await cloudCalendar.unsubscribe(url,key,pushKeyId);
+      if(calendarSubscriptions.get(url)===old)calendarSubscriptions.delete(url);
+    }
+    return true;
+  });
+}
+function saveReminderResult(url,sub,eventKey,status){
+  return serializeSubscription(async()=>{
+    if(calendarSubscriptions.get(url)!==sub)return;
+    if(status===404||status===410){
+      if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);
+      if(calendarSubscriptions.get(url)===sub)calendarSubscriptions.delete(url);
+    }else if(status>=200&&status<300){
+      sub.sent.set(eventKey,Date.now());
+      if(cloudCalendar)await cloudCalendar.saveSent(url,sub.roomKey,pushKeyId,Object.fromEntries(sub.sent));
+    }
+  }).catch(()=>console.warn('Could not persist reminder delivery status.')).finally(()=>sub.pending.delete(eventKey));
+}
+function calendarFor(room,token){
+  if(room.calendar?.status==='ok'&&room.agent&&Date.now()-room.calendar.at<180000)return room.calendar;
+  return calendarCache.get(token)||(room.calendar&&['unsupported','disabled'].includes(room.calendar.status)?room.calendar:{type:'calendar',status:'offline',items:[]});
+}
 
 function getRoom(token) {
   let room = rooms.get(token);
   if (!room) {
-    room = { pc: null, phones: new Set(), lastState: null };
+    room = { pc: null, native: null, nativeState: null, nativePending: null, tabsPending: null, agent: null, agentYt: false, lastSite: 0, version: '', lastSeen: 0, lastAgent: 0, lastWake: 0, phones: new Set(), lastState: null, lastYtQueue: null };
+    room.calendar=calendarCache.get(token);
     rooms.set(token, room);
   }
   return room;
 }
 
+// What phones are told about the PC. `wake` means: no tab is connected, but the extension's
+// small helper is, so the phone may ask it to reopen YouTube Music.
+const pcStatus = (room) => ({
+  type: 'pc_status', online: !!room.pc, wake: !room.pc && !!room.agent, version: room.pc ? room.version || '' : '',
+  // The helper in the extension can open or switch sites; yt says whether regular YouTube is switched on there.
+  helper: !!room.agent, yt: !!room.agent && room.agentYt,
+  // How long ago the YouTube Music tab was last connected (ms), or -1 if never since the relay started.
+  // Sent as an age, not a timestamp, so phone and relay clocks never need to agree.
+  ago: room.pc ? 0 : room.lastSeen ? Date.now() - room.lastSeen : -1,
+  // Chrome's helper still connected means Chrome is running and only the tab is gone or asleep.
+  why: room.pc ? '' : room.agent ? 'tab' : room.lastSeen || room.lastAgent ? 'chrome' : 'never',
+});
+const tellPhones = (room) => room.phones.forEach((p) => send(p, pcStatus(room)));
+
 function cleanupRoom(token) {
   const room = rooms.get(token);
-  if (room && !room.pc && room.phones.size === 0) rooms.delete(token);
+  if (room && !room.pc && !room.agent && !room.native && room.phones.size === 0) rooms.delete(token);
 }
 
 // Returns a normalised https URL, or '' if it is not a plain https URL.
@@ -82,24 +387,55 @@ function safeHttps(u, max = 500) {
 }
 
 // Validates and trims a list of tracks coming from the PC before it reaches a phone.
-function cleanTracks(list) {
-  return list
-    .slice(0, 20)
-    .filter((r) => r && VIDEO_ID_RE.test(String(r.videoId)))
-    .map((r) => ({
-      videoId: String(r.videoId),
+function cleanTracks(list, limit = 20) {
+  const out = [];
+  for (const r of list) {
+    if (out.length >= limit) break;
+    if (!r || typeof r !== 'object') continue;
+    const kind = ['song', 'album', 'artist', 'playlist'].includes(r.kind) ? r.kind : 'song';
+    const item = {
+      kind,
       title: String(r.title || '').slice(0, 200),
       subtitle: String(r.subtitle || '').slice(0, 200),
       thumb: safeHttps(r.thumb),
-    }));
+    };
+    if (kind === 'song') {
+      if (!VIDEO_ID_RE.test(String(r.videoId))) continue;
+      item.videoId = String(r.videoId);
+    } else if (kind === 'artist') {
+      if (!BROWSE_ID_RE.test(String(r.browseId))) continue;
+      item.browseId = String(r.browseId);
+    } else {
+      if (!PLAYLIST_ID_RE.test(String(r.playlistId))) continue;
+      item.playlistId = String(r.playlistId);
+    }
+    if (r.by) item.by = cleanName(r.by);
+    if (r.auto) item.auto = true;
+    if (r.explicit === true && kind === 'song') item.explicit = true;
+    out.push(item);
+  }
+  return out;
 }
 
 function send(ws, obj) {
   if (ws && ws.readyState === 1) {
-    try { ws.send(JSON.stringify(obj)); } catch { /* socket is going away */ }
+    try { ws.send(JSON.stringify(obj)); return true; } catch { /* socket is going away */ }
   }
 }
 
+// Receipts are ephemeral, scoped to the exact tab and originating phone.
+const remoteReceipts=new Map();
+function remoteProbe(room,phone,request,kind,out){
+  const pc=room.pc,type=kind==='diagnostic'?'connection_check':'command_receipt';
+  const reply=data=>send(phone,{type,request,...data});
+  if(pc?.readyState!==1)return reply(kind==='diagnostic'?{tab:'offline'}:{status:'not_sent'});
+  if(remoteReceipts.size>=256)return reply(kind==='diagnostic'?{tab:'unknown'}:{status:'not_sent'});
+  const id=crypto.randomBytes(16).toString('hex');
+  const finish=data=>{const p=remoteReceipts.get(id);if(!p)return;remoteReceipts.delete(id);clearTimeout(p.timer);reply(data);};
+  const timer=setTimeout(()=>finish(kind==='diagnostic'?{tab:'unknown'}:{status:'unknown'}),5000);timer.unref();
+  remoteReceipts.set(id,{pc,room,kind,finish,timer});
+  if(!send(pc,kind==='diagnostic'?{type:'connection_probe',id}:{...out,receipt:id}))finish(kind==='diagnostic'?{tab:'offline'}:{status:'not_sent'});
+}
 function plain(res, code, text, extra) {
   res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS, ...extra });
   res.end(text);
@@ -109,7 +445,11 @@ function handleHttp(req, res) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return plain(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
 
   const pathname = String(req.url || '/').split('?')[0];
+  if(pathname==='/downloads/basic-extension.zip'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/zip','Content-Disposition':'attachment; filename="YTM-Remote-Basic.zip"','Cache-Control':'no-cache','Content-Length':BASIC_ZIP.length});return res.end(req.method==='HEAD'?undefined:BASIC_ZIP);}
   if (pathname === '/healthz') return plain(res, 200, 'ok');
+  if(pathname==='/release-notes.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify({companion:RELEASE_NOTES.companion,extension:RELEASE_NOTES.extension,phone:{version:APP_VERSION,...RELEASE_NOTES.phone}}));}
+  if(pathname==='/app-version.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify(APP_RELEASE));}
+  if (pathname === '/ota/manifest.json') return serveOtaManifest(req, res);
 
   let urlPath;
   try { urlPath = decodeURIComponent(pathname); } catch { return plain(res, 400, 'Bad request'); }
@@ -125,13 +465,15 @@ function handleHttp(req, res) {
       'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
       ...SECURITY_HEADERS,
+      ...(filePath.startsWith(OTA_DIR + path.sep) ? OTA_CORS : {}),
     });
-    res.end(req.method === 'HEAD' ? undefined : data);
+    res.end(req.method === 'HEAD' ? undefined : urlPath==='/index.html'?PHONE_SHELL.replace('__YTM_APP_VERSION__',APP_VERSION):data);
   });
 }
 
 const server = http.createServer((req, res) => {
   try {
+    if(req.url==='/companion-backup/v1'){void companionBackup.handle(req,res);return;}
     handleHttp(req, res);
   } catch {
     try { plain(res, 500, 'Server error'); } catch { /* already sent */ }
@@ -153,29 +495,89 @@ server.on('upgrade', (req, socket, head) => {
 
   const token = url.searchParams.get('token') || '';
   const role = url.searchParams.get('role');
+  const pair = String(url.searchParams.get('pair') || '').toUpperCase();
+  const devKey = url.searchParams.get('device') || '';
+  if (role === 'phone' && (pair || devKey) && !token) {
+    // A new phone joining with a short code, or a paired phone using its device key.
+    if (isBlocked(clientIp(req))) {ops.emit(null,'blocked_request');return rejectUpgrade(socket, 429, 'Too Many Requests');}
+    if (!(pair ? /^[A-Z2-9]{8}$/.test(pair) : /^[0-9a-f]{16}\.[A-Za-z0-9_-]{20,64}$/.test(devKey))) return rejectUpgrade(socket, 400, 'Bad Request');
+    if (wss.clients.size >= MAX_CLIENTS) return rejectUpgrade(socket, 503, 'Service Unavailable');
+    return wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, { token: '', role, pair, devKey, ip: clientIp(req), device: deviceLabel(String(req.headers['user-agent'] || '')) });
+    });
+  }
   if (token.length < MIN_TOKEN_LEN || token.length > 200 || !/^[A-Za-z0-9_-]+$/.test(token) ||
-      (role !== 'pc' && role !== 'phone')) {
+      (role !== 'pc' && role !== 'phone' && role !== 'agent' && role !== 'native')) {
+    if (LOG_COMMANDS) console.log(`${new Date().toISOString()} [rejected] bad connection request from ${clientIp(req)} (${deviceLabel(String(req.headers['user-agent'] || ''))})`);
     return rejectUpgrade(socket, 400, 'Bad Request');
+  }
+  if (role === 'native' && !calendarSecure()) return rejectUpgrade(socket, 403, 'Forbidden');
+  if (isBlocked(clientIp(req))) {
+    ops.emit(null,'blocked_request');    if (LOG_COMMANDS) console.log(`${new Date().toISOString()} [blocked] ${clientIp(req)} is blocked for too many wrong codes`);
+    return rejectUpgrade(socket, 429, 'Too Many Requests');
   }
   if (wss.clients.size >= MAX_CLIENTS) return rejectUpgrade(socket, 503, 'Service Unavailable');
 
   wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit('connection', ws, { token, role });
+    wss.emit('connection', ws, {
+      token, role, ip: clientIp(req), device: deviceLabel(String(req.headers['user-agent'] || '')),
+    });
   });
 });
 
-wss.on('connection', (ws, { token, role }) => {
+wss.on('connection', async (ws, info) => {
+  let { token } = info;
+  const { role, ip, device } = info;
+  ws.on('error', () => {});
+  if (info.pair) {
+    // Claim a pairing code: hand out a device key, then close. The phone reconnects with the key.
+    const entry = pairCodes.get(info.pair);
+    if (!entry || entry.exp < Date.now()) {
+      const f = noteBadCode(ip);ops.emit(null,'pair_failed');
+      console.log(`${new Date().toISOString()} [pairing] wrong or expired code from ${device}, ${ip}  (${f.n} of ${MAX_BAD_CODES}${f.until ? ', now blocked for 15 minutes' : ''})`);
+      return ws.close(4006, 'bad pair code');
+    }
+    pairCodes.delete(info.pair);
+    if (deviceList(entry.token).length+(pendingPairs.get(entry.token)||0) >= MAX_DEVICES_PER_ROOM) return ws.close(4007, 'too many paired phones');
+    const id = crypto.randomBytes(8).toString('hex');
+    const secret = crypto.randomBytes(24).toString('base64url');
+    const record={id,name:'',hash:sha(secret),token:entry.token,created:Date.now(),lastSeen:Date.now(),paused:false,calendar:false,profile:'full'};
+    if(cloudDevices){
+      pendingPairs.set(entry.token,(pendingPairs.get(entry.token)||0)+1);
+      try{await cloudDevices.insert(record);}catch{console.warn('Paired phone could not be saved to Neon.');return ws.close(1013,'database unavailable');}
+      finally{const n=(pendingPairs.get(entry.token)||1)-1;if(n)pendingPairs.set(entry.token,n);else pendingPairs.delete(entry.token);}
+    }
+    devices.set(id,record);saveDevices();activity.record(entry.token,record,'paired');ops.emit(entry.token,'paired');
+    log(roomId(entry.token), `phone paired with a code: ${device}, ${ip}`);
+    send(ws, { type: 'paired', device: `${id}.${secret}` });
+    const r = rooms.get(entry.token);
+    if (r) r.phones.forEach((p) => { if (!p.dev) send(p, { type: 'devices', list: deviceList(entry.token) }); });
+    return setTimeout(() => ws.close(1000, 'paired'), 200);
+  }
+  let viaDevice = null;
+  if (info.devKey) {
+    viaDevice = deviceFromKey(info.devKey);
+    if (!viaDevice) { const f = noteBadCode(ip);ops.emit(null,'device_key_failed'); log('------', `unknown or removed device key from ${device}, ${ip}  (${f.n} of ${MAX_BAD_CODES})`); return ws.close(4005, 'removed'); }
+    if(viaDevice.paused===true){log(roomId(viaDevice.token),'paused paired device attempted to reconnect');pauseSocket(ws);return;}
+    token = viaDevice.token;
+    viaDevice.lastSeen = Date.now();
+    ws.dev = viaDevice;
+  }
+  const rid = roomId(token);
+  let name = '';
+  let who = `${device}, ${ip}`;
+  const setName = (n) => { name = cleanName(n); who = name ? `${name} (${device}, ${ip})` : `${device}, ${ip}`; ws.who = who; };
   // Without an error listener, a bad frame or an oversized message would crash the whole server.
   ws.on('error', () => {});
 
   if (role === 'phone') {
     const existing = rooms.get(token);
-    if (existing && existing.phones.size >= MAX_PHONES_PER_ROOM) return ws.close(4001, 'too many phones');
+    if (existing && existing.phones.size >= MAX_PHONES_PER_ROOM) { log(rid, `phone refused (too many phones): ${who}`); return ws.close(4001, 'too many phones'); }
   }
 
   const room = getRoom(token);
   ws.isAlive = true;
-  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('pong', () => { ws.isAlive = true;if(ws.joined&&ws.pingAt&&role!=='native'){ops.sample(token,role==='agent'?'helper':role,Date.now()-ws.pingAt);ws.pingAt=0;} });
 
   let windowStart = Date.now();
   let count = 0;
@@ -185,18 +587,62 @@ wss.on('connection', (ws, { token, role }) => {
     return ++count > limit;
   };
 
-  if (role === 'pc') {
-    if (room.pc && room.pc !== ws) room.pc.close(4000, 'replaced');
-    room.pc = ws;
-    room.phones.forEach((p) => send(p, { type: 'pc_status', online: true }));
+  let authed = false;
+  let lastDiag=0,lastActivityRead=0,lastSystemRead=0,lastOpsRead=0;
+  const actionLogged=new Map();
+  let lastPhoneLayout=0,phoneLayoutBusy=false,lastListeningRequest=0,listeningBusy=false;
+  const calendarOwner = () => role === 'phone' && !viaDevice && calendarSecure();
+  const calendarReader = () => role === 'phone' && mayReadCalendar(viaDevice);
+  let authTimer = null;
+  let nonce = '';
+  const join = () => {
+    authed = true;
+    clearTimeout(authTimer);
+    ws.joined = true;
+    if (role === 'native') {
+      if (room.native && room.native !== ws) { ws.close(4000, 'native already connected'); return; }
+      room.native = ws; room.nativeState = null; room.nativePending = null;
+      log(rid, 'Windows companion connected');
+    } else if (role === 'agent') {
+      if (room.agent && room.agent !== ws) { const sp=room.settingsPending;room.settingsPending=null;if(sp){clearTimeout(sp.timer);send(sp.caller,{type:'extension_settings',request:sp.request,error:'Chrome helper reconnected.'});}const p=room.tabsPending;room.tabsPending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'chrome_tabs',request:p.request,error:'Chrome helper reconnected.'});}room.agent.close(4000, 'replaced'); }
+      room.agent = ws; room.browserUpdate=null;
+      system.transition(token,'helper',true);ops.conn(token,'helper',true);
+      ws.who = who;
+      log(rid, `PC helper connected: ${who}`);
+      tellPhones(room);
+    } else if (role === 'pc') {
+      if (room.pc && room.pc !== ws) { log(rid, `PC replaced: ${room.pc.who} is out, ${who} is in`); room.pc.close(4000, 'replaced'); }
+      listening.suspend(roomKey(token));
+      room.pc = ws;
+      system.transition(token,'pc',true);ops.conn(token,'pc',true);
+      ws.who = who;
+      log(rid, `PC connected: ${who}`);
+      if (room.boost != null) send(ws, { type: 'cmd', cmd: 'boost', value: room.boost });
+      tellPhones(room);
+    } else {
+      room.phones.add(ws);
+      if(viaDevice){activity.record(token,viaDevice,'connected');notifyDeviceOwners(room,token);}
+      ws.who = who;
+      log(rid, `phone connected: ${who}  (${room.phones.size} phone${room.phones.size === 1 ? '' : 's'})`);
+      send(ws, pcStatus(room));
+      if (room.lastState) send(ws, { type: 'state', state: room.lastState });
+      if (room.lastYtQueue) send(ws, room.lastYtQueue);
+      if (room.pc) send(room.pc, { type: 'cmd', cmd: 'get_state' });
+    }
+    send(ws, { type: 'authed', serverTime:Date.now(), guarded: !!codeFor(role), calendar: calendarReader(), ...(viaDevice?{profile:profileOf(viaDevice)}:{}), ...(calendarOwner() ? { pushKey: push.publicKey } : {}) });
+    if(calendarReader())send(ws,calendarFor(room,token));
+  };
+
+  const code = viaDevice ? '' : codeFor(role);
+  if (!code) {
+    join();
   } else {
-    room.phones.add(ws);
-    send(ws, { type: 'pc_status', online: !!room.pc });
-    if (room.lastState) send(ws, { type: 'state', state: room.lastState });
-    if (room.pc) send(room.pc, { type: 'cmd', cmd: 'get_state' });
+    nonce = crypto.randomBytes(16).toString('hex');
+    send(ws, { type: 'challenge', nonce });
+    authTimer = setTimeout(() => { log(rid, `${role} did not answer the code challenge: ${who}`); ws.close(4003, 'code required'); }, AUTH_TIMEOUT_MS);
   }
 
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
@@ -204,32 +650,513 @@ wss.on('connection', (ws, { token, role }) => {
     // Lets either side notice a dead connection quickly.
     if (msg.type === 'ping') return send(ws, { type: 'pong' });
 
+    if (!authed) {
+      // The only thing an unverified connection may do is answer the code challenge.
+      if (msg.type !== 'auth') return;
+      if (proofOk(codeFor(role), token, role, nonce, msg.proof)) {
+        setName(msg.name);
+        join();
+      } else {
+        const f = noteBadCode(ip);ops.emit(null,'auth_failed');
+        log(rid, `${role} gave a WRONG code: ${who}  (${f.n} of ${MAX_BAD_CODES}${f.until ? ', now blocked for 15 minutes' : ''})`);
+        ws.close(4003, 'wrong code');
+      }
+      return;
+    }
+
+    if(viaDevice&&!deviceActive(viaDevice)){if(devices.has(viaDevice.id))return pauseSocket(ws,room);return ws.close(4005,'removed');}
+    if(ws.pauseNotified)return;
+    if (role === 'phone' && msg.type === 'name') {
+      const before = who;
+      setName(msg.name);
+      if (viaDevice && name && viaDevice.name !== name) {
+        const d=devices.get(viaDevice.id);
+        if(d){
+          const wanted=name;
+          if(cloudDevices){try{await cloudDevices.rename(d.id,wanted,Date.now());}catch{console.warn('Paired phone name could not be saved to Neon.');return;}}
+          if(devices.get(d.id)===d){d.name=wanted;saveDevices();activity.record(token,d,'renamed');notifyDeviceOwners(room,token);}
+        }
+      }
+      if (who !== before) log(rid, `phone renamed: ${before} -> ${who}`);
+      return;
+    }
+
+    // Same narrow preference protocol for the authenticated owner and the local Windows companion.
+    // No queue: never execute stale settings changes after a disconnect or relay restart.
+    if((role==='phone'&&msg.type==='cmd'&&msg.cmd==='extension_settings')||(role==='native'&&msg.type==='extension_settings')){
+      if(role==='phone'?!calendarOwner():room.native!==ws||!calendarSecure())return;
+      const v=role==='phone'?msg.value:msg;
+      const request=v?.request,action=v?.action,key=v?.key,value=v?.value;
+      if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+      const reply=error=>send(ws,{type:'extension_settings',request,error});
+      if(raw.length>2048||overLimit(8))return reply('Too many settings requests.');
+      const keys=['reloadShellAtStartup','calendar','youtube','sound'];
+      if(!(['get','check','reload','restore'].includes(action)||action==='set'&&keys.includes(key)&&typeof value==='boolean'))return reply('Unsupported settings request.');
+      if(!room.agent)return reply('Chrome helper is offline. Open Chrome and retry.');
+      if(room.settingsPending)return reply('Another settings request is in progress.');
+      const id=crypto.randomBytes(16).toString('hex');
+      const timer=setTimeout(()=>{if(room.settingsPending?.id!==id)return;room.settingsPending=null;reply('No confirmation from Chrome. Refresh before retrying.');},action==='check'?35000:10000);timer.unref();
+      room.settingsPending={id,request,caller:ws,agent:room.agent,timer,action,key,value};
+      send(room.agent,{type:'extension_settings_request',id,action,...(action==='set'?{key,value}:{})});
+      return;
+    }
+    if (role === 'native') {
+      if (room.native !== ws || !calendarSecure() || raw.length > 12000 || overLimit(12)) return;
+      if(msg.type==='native_result'){
+        const pending=room.nativePending;
+        if(!pending||msg.id!==pending.id)return;
+        room.nativePending=null;clearTimeout(pending.timer);
+        if(pending.phone.readyState===1&&pending.phone.joined&&!pending.phone.dev)send(pending.phone,{type:'native_status',request:pending.request,data:nativeView(room),actionMessage:pending.update?text(msg.message,240):msg.ok===true?text(msg.message,160):'Windows could not complete the requested action.',actionOk:msg.ok===true});
+        return;
+      }
+      if(msg.type!=='native_snapshot')return;
+      const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max?v:null;
+      const ramTotal=integer(msg.ramTotal,1,16777216),ramAvailable=integer(msg.ramAvailable,0,ramTotal||0);
+      const audio=msg.audio&&typeof msg.audio==='object'?msg.audio:null;
+      const validId=id=>typeof id==='string'&&/^[0-9a-f]{32}$/.test(id);
+      const controls=msg.controls===true;
+      const devices=controls&&audio&&Array.isArray(audio.devices)?audio.devices.slice(0,12).filter(d=>d&&validId(d.id)&&typeof d.name==='string').map(d=>({id:d.id,name:text(d.name,96)})):[];
+      const media=controls&&msg.nowPlaying&&typeof msg.nowPlaying==='object'?{title:text(msg.nowPlaying.title,160),artist:text(msg.nowPlaying.artist,160),app:text(msg.nowPlaying.app,120),status:text(msg.nowPlaying.status,24)}:null;
+      const nativeAudio=controls&&audio?{volume:integer(audio.volume,0,100),muted:typeof audio.muted==='boolean'?audio.muted:null,device:validId(audio.device)?audio.device:null,devices}:null;
+      const u=msg.extensionUpdate, version=v=>typeof v==='string'&&/^\d{1,5}(\.\d{1,5}){1,3}$/.test(v)?v:null;
+      const r=u?.review;
+      const extensionUpdate=u&&typeof u==='object'?{enabled:controls&&u.enabled===true,current:version(u.current),latest:version(u.latest),status:text(u.status,240),
+        automatic:u.automatic===true,maintenance:u.maintenance===true,integrity:text(u.integrity,180),integrityAt:integer(u.integrityAt,0,Date.now()+60000),integrityVersion:version(u.integrityVersion),review:controls&&u.enabled===true&&r&&version(r.installed)&&version(r.version)&&typeof r.hash==='string'&&/^[0-9a-f]{64}$/.test(r.hash)&&typeof r.details==='string'&&r.details.length<=3000?{installed:r.installed,version:r.version,hash:r.hash,details:r.details,rollback:r.rollback===true}:null}:null;
+      const cu=msg.companionUpdate, msixVersion=v=>typeof v==='string'&&/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){3}$/.test(v)&&v.split('.').every(n=>Number(n)<=65535)?v:null;
+      const companionUpdate=cu&&typeof cu==='object'?{supported:cu.supported===true,enabled:controls&&cu.supported===true&&cu.enabled===true,current:msixVersion(cu.current),latest:msixVersion(cu.latest),status:text(cu.status,240),diagnostics:cu.diagnostics&&typeof cu.diagnostics==="object"?{settingsMirror:cu.diagnostics.settingsMirror===true,preUpdateBackup:cu.diagnostics.preUpdateBackup===true,schema:integer(cu.diagnostics.schema,0,100),recovered:cu.diagnostics.recovered===true,cloudBackupAt:integer(cu.diagnostics.cloudBackupAt,0,Date.now()),cloudStatus:text(cu.diagnostics.cloudStatus,120),crashRecovery:text(cu.diagnostics.crashRecovery,80),crashRecoveryEnabled:cu.diagnostics.crashRecoveryEnabled===true,crashRecoveryLast:text(cu.diagnostics.crashRecoveryLast,200),heartbeatAge:integer(cu.diagnostics.heartbeatAge,0,864000),recoveryRepairs:integer(cu.diagnostics.recoveryRepairs,0,1000000),lastResumeAt:integer(cu.diagnostics.lastResumeAt,0,Date.now()),relayStatus:['Off','Invalid saved credentials','Connecting','Connected','Authentication cooldown','Reconnecting'].includes(cu.diagnostics.relayStatus)?cu.diagnostics.relayStatus:null,restart:text(cu.diagnostics.restart,200),history:Array.isArray(cu.diagnostics.history)?cu.diagnostics.history.slice(0,6).filter(x=>x&&integer(x.at,0,Date.now()+60000)!==null&&typeof x.eventName==="string").map(x=>({at:x.at,eventName:text(x.eventName,80)})):[]}:null}:null;
+      const chromeProfiles=controls&&Array.isArray(msg.chromeProfiles)?msg.chromeProfiles.slice(0,24).filter(p=>p&&typeof p.id==='string'&&/^(?:Default|Profile [1-9][0-9]{0,5})$/.test(p.id)&&typeof p.name==='string').map(p=>({id:p.id,name:text(p.name,64)||p.id})):[];
+      room.nativeState={controls,extensionUpdate,companionUpdate,chromeProfiles,canLaunchChromeMinimized:controls&&msg.canLaunchChromeMinimized===true,startupState:['Enabled','EnabledByPolicy','Disabled','DisabledByUser','DisabledByPolicy','Unknown','Unpackaged'].includes(msg.startupState)?msg.startupState:'Unknown',nowPlaying:media,chromeRunning:typeof msg.chromeRunning==='boolean'?msg.chromeRunning:null,chromeOpen:typeof msg.chromeOpen==='boolean'?msg.chromeOpen:null,audio:nativeAudio,at:Date.now(),version:/^\d{1,5}(\.\d{1,5}){3}$/.test(String(msg.version))?String(msg.version):'',uptime:integer(msg.uptime,0,3155760000),ramTotal,ramAvailable,battery:integer(msg.battery,0,100),power:['ac','battery','unknown'].includes(msg.power)?msg.power:'unknown'};
+      return;
+    }
+    // The helper only keeps the connection alive; it sends nothing else.
+    if (role === 'agent') {
+      if(msg.type==='extension_settings_result'){
+        const pending=room.settingsPending;
+        if(room.agent!==ws||!calendarSecure()||!pending||pending.agent!==ws||msg.id!==pending.id||raw.length>4096)return;
+        room.settingsPending=null;clearTimeout(pending.timer);
+        const caller=pending.caller;
+        if(caller.readyState!==1||!caller.joined||caller.dev)return;
+        const reply=error=>send(caller,{type:'extension_settings',request:pending.request,error});
+        if(msg.ok!==true)return reply(text(msg.error,160)||'Chrome refused the settings request.');
+        const data=msg.settings,keys=['reloadShellAtStartup','calendar','youtube','sound'];
+        if(!data||!keys.every(k=>typeof data.values?.[k]==='boolean'&&typeof data.permissions?.[k]==='boolean'))return reply('Invalid settings response from Chrome.');
+        if(pending.action==='set'&&data.values[pending.key]!==pending.value)return reply('Chrome did not confirm the requested value.');
+        const settings={values:Object.fromEntries(keys.map(k=>[k,data.values[k]])),permissions:Object.fromEntries(keys.map(k=>[k,data.permissions[k]])),agent:data.agent===true,remoteTabs:data.remoteTabs===true,remoteBrowserTools:data.remoteBrowserTools===true,backup:data.backup===true};
+        return send(caller,{type:'extension_settings',request:pending.request,settings});
+      }
+      if(msg.type==='chrome_tabs_result'){
+        const pending=room.tabsPending;
+        if(room.agent!==ws||!calendarSecure()||!pending||msg.id!==pending.id||raw.length>32768)return;
+        room.tabsPending=null;clearTimeout(pending.timer);
+        if(pending.phone.readyState!==1||!pending.phone.joined||pending.phone.dev)return;
+        if(msg.ok!==true)return send(pending.phone,{type:'chrome_tabs',request:pending.request,error:text(msg.error,160)||'Chrome tab request failed.'});
+        if(pending.action==='calendar_sync'){
+          return send(pending.phone,{type:'chrome_tabs',request:pending.request,synced:msg.synced===true,reused:msg.reused===true});
+        }
+        if(pending.action==='extensions'){
+          const extensions=(Array.isArray(msg.extensions)?msg.extensions:[]).slice(0,80).filter(x=>x&&typeof x.name==='string').map(x=>({name:text(x.name,100),version:text(x.version,32),enabled:x.enabled===true}));
+          return send(pending.phone,{type:'chrome_tabs',request:pending.request,extensions,total:Number.isSafeInteger(msg.total)?Math.max(extensions.length,Math.min(msg.total,10000)):extensions.length});
+        }
+        if(['recent','restore'].includes(pending.action)){
+          const recent=(Array.isArray(msg.recent)?msg.recent:[]).slice(0,25).filter(x=>x&&typeof x.sessionId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x.sessionId)).map(x=>({sessionId:x.sessionId,title:text(x.title,120)}));
+          return send(pending.phone,{type:'chrome_tabs',request:pending.request,recent,total:recent.length});
+        }
+        const tabs=(Array.isArray(msg.tabs)?msg.tabs:[]).slice(0,60).filter(t=>t&&Number.isSafeInteger(t.id)&&t.id>=0).map(t=>({id:t.id,title:text(t.title,120),active:t.active===true,audible:t.audible===true,muted:t.muted===true,windowId:Number.isSafeInteger(t.windowId)?t.windowId:0}));
+        return send(pending.phone,{type:'chrome_tabs',request:pending.request,tabs,advanced:msg.advanced===true,total:Number.isSafeInteger(msg.total)&&msg.total>=tabs.length?Math.min(msg.total,10000):tabs.length});
+      }
+      if (msg.type === 'calendar_snapshot' && room.agent === ws && calendarSecure() && !overLimit(5)) {
+        const items=(Array.isArray(msg.items)?msg.items:[]).slice(0,80).filter(x=>x&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)).map(x=>({title:text(x.title,160),date:x.date,start:Number.isFinite(x.start)&&Math.abs(x.start-Date.now())<61*86400000?x.start:null,end:Number.isFinite(x.end)&&Number.isFinite(x.start)&&Math.abs(x.start-Date.now())<61*86400000&&x.end>x.start&&x.end-x.start<=7*86400000?x.end:null,time:text(x.time,50),allDay:x.allDay===true,live:x.live!==false&&msg.status==='ok'}));
+        const at=Math.min(Date.now(),Number(msg.at)||0);
+        if(msg.status==='disabled'){calendarCache.remove(token);room.calendar={type:'calendar',status:'disabled',items:[]};}
+        else if((msg.status==='ok'||msg.status==='cached')&&at>0&&Date.now()-at<CAL_CACHE_TTL){
+          const snapshot={type:'calendar',status:msg.status,at,items,emptyConfirmed:msg.emptyConfirmed===true};
+          room.calendar=calendarCache.put(token,snapshot)?snapshot:calendarCache.get(token);
+        }
+        else room.calendar=calendarCache.get(token)||{type:'calendar',status:msg.status==='unsupported'?'unsupported':'offline',items:[]};
+        sendCalendar(room,token);
+        return;
+      }
+      if (msg.type === 'caps' && room.agent===ws && !overLimit(12)) {
+        const yt=!!msg.yt;if(yt!==room.agentYt){room.agentYt=yt;tellPhones(room);}
+        if(calendarSecure())room.browserUpdate={mode:msg.mode==='basic'?'basic':'ota',shellBuild:typeof msg.shellBuild==='string'&&/^\d{1,5}(\.\d{1,5}){1,3}$/.test(msg.shellBuild)?msg.shellBuild:null,shellApi:Number.isSafeInteger(msg.shellApi)&&msg.shellApi>=1&&msg.shellApi<=100?msg.shellApi:null,otaVersion:typeof msg.otaVersion==='string'&&/^[a-f0-9]{6,64}$/.test(msg.otaVersion)?msg.otaVersion:null,otaState:['ok','offline','rejected','restored','needs-shell','not-configured','userscripts-disabled','bad-relay','fetch-failed'].includes(msg.otaState)?msg.otaState:'unknown',reloadNeeded:msg.reloadNeeded===true,userScriptsReady:msg.userScriptsReady===true};
+      }
+      return;
+    }
+
     if (role === 'phone') {
       if (raw.length > MAX_PHONE_MSG_BYTES || msg.type !== 'cmd') return;
-      if (overLimit(MAX_CMDS_PER_SEC)) return;
-      if (!ALLOWED_CMDS.has(msg.cmd)) return;
+      const receipt=typeof msg.receipt==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(msg.receipt)?msg.receipt:'';
+      const receiptReply=status=>{if(receipt)send(ws,{type:'command_receipt',request:receipt,status});};
+      if(receipt&&(!Number.isFinite(msg.expiresAt)||msg.expiresAt<Date.now()||msg.expiresAt>Date.now()+20000))return receiptReply('expired');
+      if (overLimit(MAX_CMDS_PER_SEC)) return receiptReply('not_sent');
+      if(!receipt&&msg.expiresAt!==undefined&&['native_action','chrome_tabs'].includes(msg.cmd)&&(!Number.isFinite(msg.expiresAt)||msg.expiresAt<Date.now()||msg.expiresAt>Date.now()+20000)){const request=msg.value?.request;if(typeof request==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(request))return send(ws,{type:msg.cmd==='native_action'?'native_status':msg.cmd,request,error:'Command expired before delivery. Try again.'});return;}
+      if(msg.cmd==='connection_check'){
+        const request=String(msg.value?.request||'');
+        if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        const owner=calendarOwner(),state=owner?nativeView(room):null;
+        send(ws,{type:'connection_check',request,stage:'snapshot',helper:room.agent?.readyState===1,pc:room.pc?.readyState===1,companion:owner?room.native?.readyState===1:null,companionFresh:owner?!!state.state:null,build:APP_VERSION,browserUpdate:state?.browserUpdate||null,ota:state?.ota||null,windows:state?.state?{version:state.state.version,extensionUpdate:state.state.extensionUpdate,companionUpdate:state.state.companionUpdate}:null});
+        return remoteProbe(room,ws,request,'diagnostic');
+      }
+      if(msg.cmd==='listening_stats'){
+        const request=msg.value?.request,action=msg.value?.action;
+        if(!calendarSecure()||typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request)||!['settings','configure','read','clear','export'].includes(action))return;
+        const reply=data=>{if(ws.joined&&ws.readyState===1&&(!viaDevice||deviceActive(viaDevice)))send(ws,{type:'listening_stats',request,...data});};
+        if(viaDevice&&(!listening.prefs(roomKey(token)).allowPaired||!['read','settings'].includes(action)))return reply({error:'Listening statistics are private.'});
+        if(!cloudQuery)return reply({error:'Neon is not configured.'});
+        if(listeningBusy||Date.now()-lastListeningRequest<500)return reply({error:'Please wait before requesting statistics again.'});
+        listeningBusy=true;lastListeningRequest=Date.now();
+        try{const result=await listening.request(roomKey(token),action,msg.value,!!viaDevice);if(!viaDevice||listening.prefs(roomKey(token)).allowPaired)reply(result);}
+        catch{reply({error:'Listening statistics request failed. Check Neon and try again.'});}
+        finally{listeningBusy=false;}
+        return;
+      }
+      if(viaDevice&&!profileAllows(viaDevice,msg.cmd)){receiptReply('denied');return send(ws,{type:'status',message:'Your phone permission profile does not allow this action.'});}
+      if(msg.cmd==='phone_layout'){
+        if(!calendarOwner())return;
+        const request=msg.value?.request,action=msg.value?.action;
+        if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request)||!['load','save'].includes(action))return;
+        const reply=data=>{if(ws.joined&&ws.readyState===1&&!ws.dev)send(ws,{type:'phone_layout',request,...data});};
+        if(!cloudQuery)return reply({error:'Neon is not configured. Your layout remains local.'});
+        if(phoneLayoutBusy||Date.now()-lastPhoneLayout<3000)return reply({error:'Please wait before another cloud layout request.'});
+        lastPhoneLayout=Date.now();phoneLayoutBusy=true;
+        try{const result=action==='save'?await phoneLayout.save(roomKey(token),msg.value.layout):await phoneLayout.load(roomKey(token));reply(result);}
+        catch{reply({error:'Cloud layout request failed. Local layout is unchanged.'});}
+        finally{phoneLayoutBusy=false;}
+        return;
+      }
+      if(msg.cmd==='chrome_tabs'){
+        if(!calendarOwner())return;
+        const request=msg.value?.request,action=msg.value?.action,tabId=msg.value?.tabId,url=msg.value?.url,sessionId=msg.value?.sessionId;
+        if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        const reply=error=>send(ws,{type:'chrome_tabs',request,error});
+        const tabActions=['activate','close','mute','unmute'];
+        let valid=['list','recent','extensions','calendar_sync'].includes(action)||tabActions.includes(action)&&Number.isSafeInteger(tabId)&&tabId>=0;
+        if(action==='navigate'&&typeof url==='string'&&url.length<=512&&/^[\x21-\x7e]+$/.test(url)){
+          try{const u=new URL(url);valid=['http:','https:'].includes(u.protocol)&&!!u.hostname&&!u.username&&!u.password;}catch{}
+        }
+        if(action==='restore')valid=typeof sessionId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(sessionId);
+        if(!valid)return reply('Invalid browser request.');
+        if(!room.agent)return reply('Chrome helper is offline.');
+        if(action==='calendar_sync'){
+          const build=room.browserUpdate?.shellBuild;
+          const parts=String(build||'').split('.').map(Number);
+          if(build&&!(parts[0]>2||parts[0]===2&&(parts[1]>4||parts[1]===4&&parts[2]>=10)))return reply('Update Chrome extension to 2.4.10 or newer to sync Calendar.');
+        }
+        if(room.tabsPending)return reply('A tab request is already in progress.');
+        const id=crypto.randomBytes(16).toString('hex');
+        const timer=setTimeout(()=>{if(room.tabsPending?.id!==id)return;room.tabsPending=null;reply('Chrome did not respond. Check extension version and permissions.');},action==='calendar_sync'?65000:10000);timer.unref();
+        room.tabsPending={id,request,phone:ws,timer,action};
+        send(room.agent,{type:'chrome_tabs_request',id,action,...(tabActions.includes(action)?{tabId}:action==='navigate'?{url}:action==='restore'?{sessionId}:{})});
+        return;
+      }
+      if(msg.cmd==='native_action'){
+        if(!calendarOwner())return;
+        const request=msg.value?.request,action=msg.value?.action,value=msg.value?.value;
+        if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        const reply=error=>send(ws,{type:'native_status',request,error});
+        const state=room.nativeState;
+        if(!room.native||!state||Date.now()-state.at>=150000||state.controls!==true)return reply('Windows controls are offline or disabled in the companion.');
+        const companion=action==='companion_check'||action==='companion_update';
+        const update=companion||['extension_check','extension_update','extension_rollback_check','extension_rollback','extension_integrity'].includes(action);
+        if(companion&&state.companionUpdate?.enabled!==true)return reply('Remote companion updates are disabled.');
+        if(update&&!companion&&state.extensionUpdate?.enabled!==true)return reply('Remote extension updates are disabled in the companion.');
+        const valid=action==='companion_check'?value===null:
+          action==='companion_update'?typeof value==='string'&&value===state.companionUpdate?.latest:
+          action==='extension_integrity'?value===null&&state.extensionUpdate?.maintenance===true:
+          action==='connection_restart'?value===null&&state.extensionUpdate?.maintenance===true:
+          action==='extension_check'?value===null:
+          action==='extension_rollback_check'?typeof value==='string'&&/^\d{1,5}(\.\d{1,5}){1,3}$/.test(value):
+          ['extension_update','extension_rollback'].includes(action)?typeof value==='string'&&/^[0-9a-f]{64}$/.test(value)&&state.extensionUpdate?.review?.hash===value&&(action==='extension_rollback')===(state.extensionUpdate?.review?.rollback===true):
+          action==='chrome_open_minimized'?state.canLaunchChromeMinimized===true&&state.chromeOpen===false&&(value===null||(typeof value==='string'&&state.chromeProfiles?.some(p=>p.id===value))):
+          action==='chrome_profile_open'?!!value&&typeof value==='object'&&!Array.isArray(value)&&state.chromeProfiles?.some(p=>p.id===value.profile)&&['chrome','ytm','yt','calendar'].includes(value.site)&&Object.keys(value).length===2:
+          action==='volume'?Number.isInteger(value)&&value>=0&&value<=100:
+          action==='mute'?typeof value==='boolean':
+          action==='output'?typeof value==='string'&&state.audio?.devices.some(d=>d.id===value):
+          ['media_toggle','media_next','media_previous','media_stop','chrome_open','chrome_close'].includes(action)&&value===null;
+        if(!valid)return reply('Unsupported Windows action or value.');
+        if(room.nativePending)return reply('A Windows action is already in progress.');
+        const id=crypto.randomBytes(16).toString('hex');
+        const timer=setTimeout(()=>{if(room.nativePending?.id!==id)return;room.nativePending=null;reply('No confirmation from Windows. Refresh status before retrying.');},update?330000:10000);
+        timer.unref();
+        room.nativePending={id,request,phone:ws,timer,update};
+        send(room.native,{type:'native_action',id,action,value});
+        return;
+      }
+      if(msg.cmd==='native_status'){
+        if(!calendarOwner())return;
+        const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        if(Date.now()-lastSystemRead<2000)return send(ws,{type:'native_status',request,error:'Please wait before refreshing.'});
+        lastSystemRead=Date.now();
+        return send(ws,{type:'native_status',request,data:nativeView(room)});
+      }
+      if(['ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push'].includes(msg.cmd)){
+        if(viaDevice||!accessCode())return;
+        const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        if(Date.now()-lastOpsRead<1000)return send(ws,{type:msg.cmd,request,error:'Wait a moment before refreshing.'});
+        lastOpsRead=Date.now();
+        try{
+          let data;
+          if(msg.cmd==='ops_mark_read')data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
+          else if(msg.cmd==='ops_push'){
+            if(typeof msg.value.enabled!=='boolean')return;
+            if(msg.value.enabled&&!subscriptionsFor(token).length)return send(ws,{type:msg.cmd,request,error:'Enable calendar notifications on your owner phone first.'});
+            data={prefs:await ops.setPreference(token,{push:msg.value.enabled})};
+          }else if(msg.cmd==='ops_optimization')data={usage:await system.usage(),features:await ops.breakdown()};
+          else if(msg.cmd==='ops_analytics')data={history:await system.history(token),points:await ops.analytics(token)};
+          else if(msg.cmd==='ops_report'){
+            const cal=calendarCache.diagnostics(token),results=await Promise.allSettled([system.usage(),ops.breakdown(),ops.list(token)]);
+            const [usage,features,events]=results.map(r=>r.status==='fulfilled'?r.value:null);
+            const version=String(room.version||'');
+            data={generatedAt:Date.now(),appBuild:APP_VERSION,uptime:Date.now()-relayStarted,pc:!!room.pc,helper:!!room.agent,pcVersion:room.pc&&/^(?:\d{1,4}(?:\.\d{1,4}){1,3}|[a-f0-9]{8,16})$/.test(version)?version:'',calendar:cal,subscriptions:subscriptionsFor(token).length,usage,features,events:(events||await ops.list(token,true)).slice(0,40),partial:results.some(r=>r.status==='rejected')};
+          }else{
+            let events,partial=false;try{events=await ops.list(token,msg.cmd==='ops_logs'&&msg.value.live===true);}catch{events=await ops.list(token,true);partial=true;}
+            const prefs=ops.preference(token);
+            data={events:msg.cmd==='ops_security'?events.filter(e=>e.category==='security'||e.category==='device'):msg.cmd==='ops_overview'?events.filter(e=>e.alert):events,prefs,mode:partial?'partial':ops.mode,subscriptions:subscriptionsFor(token).length};
+          }
+          return send(ws,{type:msg.cmd,request,data});
+        }catch{return send(ws,{type:msg.cmd,request,error:'Could not load or save system data. Try again.'});}
+      }
+      if(msg.cmd==='system_history'||msg.cmd==='system_usage'){
+        if(viaDevice||!accessCode())return;
+        const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        if(Date.now()-lastSystemRead<2000)return send(ws,{type:msg.cmd,request,error:'Please wait a moment before checking again.'});
+        lastSystemRead=Date.now();
+        try{const data=msg.cmd==='system_history'?await system.history(token):await system.usage();return send(ws,{type:msg.cmd,request,data});}catch{return send(ws,{type:msg.cmd,request,error:'Could not load saved system data. Try again.'});}
+      }
+      if(msg.cmd==='relay_health'||msg.cmd==='device_activity'){
+        if(viaDevice)return;
+        const request=String(msg.value?.request||'').slice(0,32);
+        if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        if(msg.cmd==='relay_health'){
+          if(Date.now()-lastDiag<3000)return send(ws,{type:'relay_health',request,error:'Please wait a few seconds before checking again.'});
+          lastDiag=Date.now();const services=await serviceHealth.probe();const db=services.neon.status,latency=services.neon.latency;
+          if(ws.readyState!==1)return;
+          const cal=calendarCache.diagnostics(token),snapshot=calendarFor(room,token);
+          return send(ws,{type:'relay_health',request,checkedAt:Date.now(),servicesCheckedAt:services.checkedAt,github:services.release,companion:!!room.native,companionFresh:!!room.native&&!!room.nativeState&&Date.now()-room.nativeState.at<150000,companionVersion:room.nativeState?.version||'',appBuild:APP_VERSION,uptime:Date.now()-relayStarted,db,latency,pc:!!room.pc,helper:!!room.agent,version:room.pc?room.version||'':'',calendar:{...cal,status:!calendarSecure()?'locked':snapshot.status},subscriptions:subscriptionsFor(token).length,pushStable:!!cloudCalendar||!!process.env.VAPID_PRIVATE_JWK,devices:deviceList(token).length,activityStorage:activity.mode});
+        }
+        if(Date.now()-lastActivityRead<2000)return send(ws,{type:'device_activity',request,error:'Please wait a moment before refreshing.'});
+        lastActivityRead=Date.now();const filter=String(msg.value?.deviceId||'');if(filter&&!/^[0-9a-f]{16}$/.test(filter))return;
+        try{const entries=await activity.list(token,filter);return send(ws,{type:'device_activity',request,entries,storage:activity.mode});}catch{return send(ws,{type:'device_activity',request,error:'Could not load saved activity. Try again.'});}
+      }
+      if (['calendar_get','calendar_push_sub','calendar_push_unsub','calendar_push_test'].includes(msg.cmd)) {
+        if(msg.cmd==='calendar_get'){if(calendarReader())send(ws,calendarFor(room,token));return;}
+        if (!calendarOwner()) return;
+        const u = push.endpoint(msg.value);
+        if (!u) return send(ws,{type:'calendar_push',ok:false,message:'Unsupported push subscription endpoint.'});
+        if(msg.cmd==='calendar_push_sub'||msg.cmd==='calendar_push_unsub'){
+          try{
+            const enable=msg.cmd==='calendar_push_sub';
+            const ok=await changeSubscription(token,u.href,enable);
+            return send(ws,{type:'calendar_push',ok,message:!ok?'Too many notification devices.':enable?'Notifications enabled.':'Notifications disabled.'});
+          }catch{return send(ws,{type:'calendar_push',ok:false,message:'Could not save notification settings. Try again.'});}
+        }
+        if(calendarSubscriptions.get(u.href)?.roomKey!==roomKey(token)||Date.now()-(room.lastPushTest||0)<10000)return;
+        room.lastPushTest=Date.now();
+        push.sendPush(u.href).then(status => send(ws,{type:'calendar_push',ok:status>=200&&status<300,message:status>=200&&status<300?'Test notification sent.':'Push delivery rejected.'})).catch(()=>send(ws,{type:'calendar_push',ok:false,message:'Push delivery failed.'}));
+        return;
+      }
+      if (['pair_start','device_list','device_revoke','device_leave','device_access','device_profile'].includes(msg.cmd)) {
+        if (msg.cmd === 'device_leave') {
+          if(viaDevice){
+            if(cloudDevices){try{await cloudDevices.remove(viaDevice.id);}catch{console.warn('Paired phone sign-out could not be saved to Neon.');return send(ws,{type:'status',message:'Could not sign out. Database unavailable; try again.'});}}
+            devices.delete(viaDevice.id);saveDevices();activity.record(token,viaDevice,'signed_out');log(rid,`paired phone signed itself out: ${who}`);room.phones.forEach(p=>{if(p.dev&&p.dev.id===viaDevice.id)p.close(4005,'removed');});
+          }
+          return;
+        }
+        if (viaDevice) return;                     // paired phones cannot manage other phones
+        if (msg.cmd === 'device_list') return send(ws, { type: 'devices', list: deviceList(token) });
+        if(msg.cmd==='device_profile'){
+          if(!calendarOwner())return send(ws,{type:'status',message:'Strong owner and PC codes are required to manage permission profiles.'});
+          const m=/^([0-9a-f]{16}):(full|dj|viewer)$/.exec(String(msg.value||''));
+          if(!m)return;const [,id,profile]=m,d=devices.get(id);
+          if(!d||d.token!==token||!profiles.includes(profile))return;
+          if(deviceAccessPending.has(id))return send(ws,{type:'status',message:'A device update is already in progress.'});
+          deviceAccessPending.add(id);
+          try{
+            if(cloudDevices)await cloudDevices.setProfile(id,profile);
+            if(devices.get(id)!==d)return;
+            d.profile=profile;saveDevices();activity.record(token,d,'profile_changed');
+            for(const p of room.phones)if(p.dev===d)send(p,{type:'device_profile',profile});
+            notifyDeviceOwners(room,token);
+          }catch{send(ws,{type:'status',message:'Could not save permission profile. Try again.'});}
+          finally{deviceAccessPending.delete(id);}
+          return;
+        }
+        if(msg.cmd==='device_access'){
+          const m=/^([0-9a-f]{16}):(paused|calendar):(0|1)$/.exec(String(msg.value||''));
+          if(!m)return;const [,id,field,flag]=m,d=devices.get(id),enabled=flag==='1';
+          if(!d||d.token!==token)return;
+          if(field==='calendar'&&enabled&&!calendarSecure())return send(ws,{type:'status',message:'Set strong access and PC codes before sharing the calendar.'});
+          if(deviceAccessPending.has(id))return send(ws,{type:'status',message:'A device update is already in progress.'});
+          if((d[field]===true)===enabled)return send(ws,{type:'devices',list:deviceList(token)});
+          deviceAccessPending.add(id);
+          try{
+            if(cloudDevices)await cloudDevices.setAccess(id,field,enabled);
+            if(devices.get(id)!==d)return;
+            d[field]=enabled;saveDevices();activity.record(token,d,field==='paused'?(enabled?'paused':'resumed'):(enabled?'calendar_allowed':'calendar_denied'));ops.emit(token,field==='paused'?(enabled?'paused':'resumed'):(enabled?'calendar_allowed':'calendar_denied'));
+            for(const p of room.phones){if(!p.dev||p.dev.id!==id)continue;
+              if(d.paused===true){pauseSocket(p,room);continue;}
+              if(field==='calendar'){const allowed=mayReadCalendar(d);send(p,{type:'calendar_access',calendar:allowed});if(allowed)send(p,calendarFor(room,token));}
+            }
+            log(rid,'paired device '+(field==='paused'?(enabled?'paused':'resumed'):(enabled?'calendar allowed':'calendar denied'))+': '+(d.name||d.id));
+            notifyDeviceOwners(room,token);
+          }catch{send(ws,{type:'status',message:'Could not save device access. Try again.'});}
+          finally{deviceAccessPending.delete(id);}
+          return;
+        }
+        if (msg.cmd === 'device_revoke') {
+          const id = String(msg.value || '');
+          const d = devices.get(id);
+          if (d && d.token === token) {
+            if(cloudDevices){try{await cloudDevices.remove(id);}catch{console.warn('Paired phone removal could not be saved to Neon.');return send(ws,{type:'status',message:'Could not remove phone. Database unavailable; try again.'});}}
+            devices.delete(id); saveDevices();activity.record(token,d,'removed');ops.emit(token,'removed');
+            room.phones.forEach((p) => { if (p.dev && p.dev.id === id) p.close(4005, 'removed'); });
+            log(rid, `paired phone removed by ${who}: ${d.name || id}`);
+          }
+          return send(ws, { type: 'devices', list: deviceList(token) });
+        }
+        // pair_start
+        const now = Date.now();
+        if (now - (room.lastPair || 0) < 3000) return;
+        room.lastPair = now;
+        if (deviceList(token).length+(pendingPairs.get(token)||0) >= MAX_DEVICES_PER_ROOM) return send(ws, { type: 'status', message: `You can pair up to ${MAX_DEVICES_PER_ROOM} phones. Remove one first.` });
+        log(rid, `pairing code created by ${who}`);
+        return send(ws, { type: 'pair_code', code: newPairCode(token), ttl: PAIR_TTL_MS / 1000 });
+      }
+      if (msg.cmd === 'open_music') {
+        // Ask the extension to reopen YouTube Music when no tab is connected. At most once per 10 s.
+        const now = Date.now();
+        if (room.pc || !room.agent || now - room.lastWake < 10000) return receiptReply('not_sent');
+        room.lastWake = now;
+        if (LOG_COMMANDS) log(rid, `command open_music  from ${who}`);
+        receiptReply(send(room.agent, { type: 'wake' })?'forwarded':'not_sent');
+        return;
+      }
+      if (msg.cmd === 'open_site') {
+        // Open or switch between YouTube Music and YouTube on the PC (the helper does it). At most once per 2 s.
+        const v = String(msg.value);
+        const m = /^(swap_)?(ytm|yt)$/.exec(v);
+        const now = Date.now();
+        if (!m || !room.agent || now - room.lastSite < 2000) return receiptReply('not_sent');
+        room.lastSite = now;
+        if (LOG_COMMANDS) log(rid, `command open_site ${v}  from ${who}`);
+        receiptReply(send(room.agent, { type: 'site', site: m[2], swap: !!m[1] })?'forwarded':'not_sent');
+        return;
+      }
+      if (!ALLOWED_CMDS.has(msg.cmd)) { if (LOG_COMMANDS) log(rid, `unknown command ${clean(msg.cmd, 30)} refused  from ${who}`); return; }
+      if(msg.cmd==='activate_sound') {
+        if(!room.pc)return send(ws,{type:'status',message:'Open YouTube Music or YouTube on the PC first.'});
+        if(Date.now()-(room.lastManualActivation||0)<3000)return send(ws,{type:'status',message:'Please wait a few seconds before retrying.'});
+        room.lastManualActivation=Date.now();
+      }
       const out = { type: 'cmd', cmd: msg.cmd };
       if (msg.cmd === 'volume' || msg.cmd === 'seek') {
         const v = Number(msg.value);
         if (!Number.isFinite(v)) return;
         out.value = msg.cmd === 'volume' ? Math.min(100, Math.max(0, v)) : Math.max(0, v);
       } else if (msg.cmd === 'search') {
-        const q = String(msg.value || '').trim().slice(0, 100);
+        const q = String(msg.value || '').trim().slice(0, 110);
         if (!q) return;
         out.value = q;
-      } else if (msg.cmd === 'play_video' || msg.cmd === 'play_next' || msg.cmd === 'queue_remove') {
+      } else if (msg.cmd === 'play_collection' || msg.cmd === 'collection_next' || msg.cmd === 'collection_end') {
+        if (!PLAYLIST_ID_RE.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'open') {
+        if (!BROWSE_ID_RE.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'library') {
+        if (!LIBRARY_SECTIONS.has(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'health') {
+        out.value = msg.value === 'deep' ? 'deep' : 'quick';
+      } else if (msg.cmd === 'block_current') {
+        out.value = msg.value === 'artist' ? 'artist' : 'song';
+      } else if (msg.cmd === 'block_remove') {
+        const v = String(msg.value || '');
+        if (!/^(song:[A-Za-z0-9_-]{11}|artist:.{1,90})$/s.test(v)) return;
+        out.value = text(v, 96);
+      } else if (msg.cmd === 'suggest') {
+        const q = String(msg.value || '').trim().slice(0, 60);
+        if (!q) return;
+        out.value = q;
+      } else if (msg.cmd === 'radio' || msg.cmd === 'related') {
+        if (msg.value !== 'current' && !VIDEO_ID_RE.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'play_video' || msg.cmd === 'play_next' || msg.cmd === 'queue_end' || msg.cmd === 'queue_remove') {
         if (!VIDEO_ID_RE.test(String(msg.value))) return;
         out.value = String(msg.value);
+      } else if (msg.cmd === 'yt_jump' || msg.cmd === 'yt_remove') {
+        if (!QUEUE_REF_RE.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'yt_remove_many') {
+        if (!QUEUE_MANY_RE.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'yt_move_many') {
+        if (!MOVE_MANY_RE.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'queue_restore') {
+        if (!RESTORE_RE.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'yt_reorder') {
+        if (!QUEUE_MOVE_RE.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'add_to_playlist') {
+        // "PLAYLISTID|VIDEOID", or "PLAYLISTID|current" for the song that is playing
+        if (!/^[A-Za-z0-9_-]{2,64}\|([A-Za-z0-9_-]{11}|current)$/.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'save_playlist') {
+        const name = text(String(msg.value || '').trim(), 60);
+        if (!name) return;
+        out.value = name;
+      } else if (msg.cmd === 'boost') {
+        const v = Number(msg.value);
+        if (!Number.isFinite(v) || v < 100 || v > 500) return;
+        out.value = Math.round(v);
+      } else if (msg.cmd === 'artist_radio') {
+        if (msg.value !== 'current' && !/^UC[A-Za-z0-9_-]{4,60}$/.test(String(msg.value))) return;
+        out.value = String(msg.value);
+      } else if (msg.cmd === 'speed') {
+        const v = Number(msg.value);
+        if (!Number.isFinite(v) || v < 0.25 || v > 2) return;
+        out.value = Math.round(v * 100) / 100;
+      } else if (msg.cmd === 'skip') {
+        const v = Number(msg.value);
+        if (!Number.isFinite(v) || Math.abs(v) > 120) return;
+        out.value = Math.round(v);
+      } else if (msg.cmd === 'sleep') {
+        // minutes (1 to 720), 'end' (after this song) or 'off'
+        const v = String(msg.value);
+        if (v !== 'end' && v !== 'off' && !(/^\d{1,3}$/.test(v) && Number(v) >= 1 && Number(v) <= 720)) return;
+        out.value = v;
       }
+      if (out.cmd === 'boost' && room.pc?.readyState===1) room.boost = out.value;      // remembered here and re-sent to every PC tab that connects
+      if (TAG_CMDS.has(out.cmd)) out.by = name || device;
+      if (LOG_COMMANDS && (process.env.LOG_ALL === '1' || !QUIET_CMDS.has(out.cmd))) {
+        log(rid, `command ${out.cmd}${out.value != null && out.value !== '' ? ' ' + clean(out.value) : ''}  from ${who}${room.pc ? '' : '  (PC offline, not delivered)'}`);
+      }
+      if(viaDevice&&room.pc?.readyState===1){
+        const kind=['play','pause','toggle','next','previous','play_video','play_collection','yt_jump','radio','artist_radio','seek','skip'].includes(out.cmd)?'playback':['play_next','queue_end','queue_remove','yt_remove','yt_reorder','yt_remove_many','yt_move_many','queue_clear','queue_restore','collection_next','collection_end'].includes(out.cmd)?'queue':['volume','boost'].includes(out.cmd)?'volume':['save_playlist','add_to_playlist'].includes(out.cmd)?'playlist':'';
+        if(kind&&Date.now()-(actionLogged.get(kind)||0)>=30000){actionLogged.set(kind,Date.now());activity.record(token,viaDevice,kind);}
+      }
+      if(receipt)return remoteProbe(room,ws,receipt,'command',{...out,expiresAt:msg.expiresAt});
       send(room.pc, out);
       return;
     }
 
     // From here on the sender is the PC.
     if (overLimit(MAX_PC_MSGS_PER_SEC)) return;
+    if(msg.type==='command_receipt'||msg.type==='connection_probe_result'){
+      const p=remoteReceipts.get(msg.id);
+      if(!p||p.pc!==ws||p.room!==room||room.pc!==ws)return;
+      if(msg.type==='command_receipt'&&p.kind==='command')p.finish({status:msg.expired===true?'expired':'received'});
+      if(msg.type==='connection_probe_result'&&p.kind==='diagnostic')p.finish({tab:msg.pageReady===true?'ready':'page_unavailable',site:msg.site==='yt'?'yt':'ytm',player:msg.player===true});
+      return;
+    }
     if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
+      if(room.pc!==ws)return;
       const s = msg.state;
       room.lastState = {
+        videoId: typeof s.videoId==='string'&&/^[A-Za-z0-9_-]{11}$/.test(s.videoId)?s.videoId:'',
         title: String(s.title || '').slice(0, 300),
         artist: String(s.artist || '').slice(0, 300),
         playing: !!s.playing,
@@ -237,7 +1164,17 @@ wss.on('connection', (ws, { token, role }) => {
         position: Number.isFinite(s.position) ? s.position : null,
         duration: Number.isFinite(s.duration) ? s.duration : null,
         art: safeHttps(s.art),
+        site: s.site === 'yt' ? 'yt' : 'ytm',
+        ad: s.ad === 'ad' || s.ad === 'skip' ? s.ad : '',
+        boostPending: s.boostPending === true,
+        boost: Number.isFinite(s.boost) ? Math.min(500, Math.max(100, Math.round(s.boost))) : 100,
+        speed: Number.isFinite(s.speed) ? Math.min(2, Math.max(0.25, s.speed)) : 1,
+        like: s.like === 'like' || s.like === 'dislike' ? s.like : '',
+        repeat: s.repeat === 'all' || s.repeat === 'one' ? s.repeat : 'none',
+        shuffle: typeof s.shuffle === 'boolean' ? s.shuffle : null,
+        sleep: Number.isFinite(s.sleep) ? Math.max(-1, Math.min(43200, Math.round(s.sleep))) : null,   // seconds left, -1 = end of song
       };
+      if(calendarSecure())listening.observe(roomKey(token),room.lastState);
       room.phones.forEach((p) => send(p, { type: 'state', state: room.lastState }));
     } else if (msg.type === 'status' && typeof msg.message === 'string') {
       const out = { type: 'status', message: msg.message.slice(0, 300) };
@@ -245,10 +1182,43 @@ wss.on('connection', (ws, { token, role }) => {
     } else if (msg.type === 'queue' && Array.isArray(msg.items)) {
       const out = { type: 'queue', items: cleanTracks(msg.items) };
       room.phones.forEach((p) => send(p, out));
+    } else if (msg.type === 'ytqueue' && Array.isArray(msg.items)) {
+      // YouTube Music's own queue (the songs after the current one).
+      const out = { type: 'ytqueue', items: cleanTracks(msg.items, 50) };
+      room.lastYtQueue = out;
+      room.phones.forEach((p) => send(p, out));
+    } else if (msg.type === 'health' && Array.isArray(msg.checks)) {
+      const out = { type: 'health', checks: msg.checks.slice(0, 14).map((c) => ({
+        name: clean(c && c.name, 40), ok: !!(c && c.ok), detail: clean(c && c.detail, 140) })) };
+      const failed = out.checks.filter((c) => !c.ok).map((c) => c.name);
+      log(rid, `health check: ${out.checks.length - failed.length}/${out.checks.length} ok${failed.length ? ' (failed: ' + failed.join(', ') + ')' : ''}`);
+      room.phones.forEach((p) => send(p, out));
+    } else if (msg.type === 'saved') {
+      const out = { type: 'saved', ok: !!msg.ok, title: text(msg.title || '', 60), count: Number.isFinite(msg.count) ? Math.min(500, msg.count) : 0, error: msg.ok ? '' : text(msg.error || '', 160) };
+      room.phones.forEach((p) => send(p, out));
+    } else if (msg.type === 'version' && typeof msg.version === 'string') {
+      room.version = clean(msg.version, 20);
+      tellPhones(room);
+    } else if (msg.type === 'blocklist' && Array.isArray(msg.items)) {
+      const out = { type: 'blocklist', items: msg.items.slice(0, 200).filter((b) => b && (b.kind === 'song' || b.kind === 'artist') && typeof b.id === 'string')
+        .map((b) => ({ kind: b.kind, id: text(b.id, 90), title: text(b.title || b.id, 120) })) };
+      room.phones.forEach((p) => send(p, out));
+    } else if (msg.type === 'suggest' && Array.isArray(msg.items)) {
+      const out = { type: 'suggest', query: text(msg.query, 60),
+        items: msg.items.filter((x) => typeof x === 'string').slice(0, 10).map((x) => text(x, 80)).filter(Boolean) };
+      room.phones.forEach((p) => send(p, out));
+    } else if (msg.type === 'library' && Array.isArray(msg.items) && LIBRARY_SECTIONS.has(msg.section)) {
+      const out = { type: 'library', section: msg.section, items: cleanTracks(msg.items, 60) };
+      if (Array.isArray(msg.shelves)) {
+        out.shelves = msg.shelves.slice(0, 12).map((sh) => ({ title: text(sh && sh.title, 70), items: cleanTracks((sh && sh.items) || [], 14) }))
+          .filter((sh) => sh.title && sh.items.length);
+      }
+      if (msg.error) out.error = String(msg.error).slice(0, 200);
+      room.phones.forEach((p) => send(p, out));
     } else if (msg.type === 'results' && Array.isArray(msg.results)) {
       const out = {
         type: 'results',
-        query: String(msg.query || '').slice(0, 100),
+        query: String(msg.query || '').slice(0, 120),
         results: cleanTracks(msg.results),
       };
       if (msg.error) out.error = String(msg.error).slice(0, 200);
@@ -256,45 +1226,127 @@ wss.on('connection', (ws, { token, role }) => {
     }
   });
 
-  ws.on('close', () => {
-    if (role === 'pc') {
+  ws.on('close', (code) => {
+    clearTimeout(authTimer);
+    const sp=room.settingsPending;
+    if(sp&&(sp.caller===ws||sp.agent===ws)){room.settingsPending=null;clearTimeout(sp.timer);if(sp.agent===ws)send(sp.caller,{type:'extension_settings',request:sp.request,error:'Chrome disconnected. Refresh before retrying.'});}
+    if (ws.joined) log(rid, `${role === 'pc' ? 'PC' : role === 'agent' ? 'PC helper' : role === 'native' ? 'Windows companion' : 'phone'} disconnected: ${who}${code === 4000 ? ' (replaced by another PC)' : ''}`);
+    if (role === 'native') {
+      if (room.native === ws) { room.native=null; room.nativeState=null; const p=room.nativePending;room.nativePending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'native_status',request:p.request,error:'Windows companion disconnected. Refresh before retrying.'});} }
+    } else if (role === 'agent') {
+      if (room.agent === ws) { const p=room.tabsPending;room.tabsPending=null;if(p){clearTimeout(p.timer);send(p.phone,{type:'chrome_tabs',request:p.request,error:'Chrome helper disconnected.'});}room.calendar=calendarCache.get(token);room.agent=null;room.browserUpdate=null;room.agentYt=false;room.lastAgent=Date.now();if(!shuttingDown){system.transition(token,'helper',false);ops.conn(token,'helper',false);}tellPhones(room);sendCalendar(room,token); }
+    } else if (role === 'pc') {
       if (room.pc === ws) {
         room.pc = null;
-        room.phones.forEach((p) => send(p, { type: 'pc_status', online: false }));
+        listening.suspend(roomKey(token));
+        if(!shuttingDown){system.transition(token,'pc',false);ops.conn(token,'pc',false);}
+        room.lastSeen = Date.now();
+        tellPhones(room);
       }
     } else {
       room.phones.delete(ws);
+      if(viaDevice&&ws.joined){if(deviceActive(viaDevice)&&code!==1001){viaDevice.lastSeen=Date.now();activity.record(token,viaDevice,'disconnected');}notifyDeviceOwners(room,token);}
     }
     cleanupRoom(token);
   });
 });
+
+// Remind only from fresh DOM snapshots, once per event/device, 10 minutes before it starts.
+const calendarTimer = setInterval(() => {
+  calendarCache.sweep();
+  if (!calendarSecure()) return;
+  const now = Date.now();
+  for (const [token,room] of rooms) {
+    const cal=room.calendar;
+    if(!room.agent||!cal||cal.status!=='ok'||now-cal.at>180000)continue;
+    for(const [url,sub] of subscriptionsFor(token)){
+      for (const [key, at] of sub.sent) if (at < now-86400000) sub.sent.delete(key);
+      for (const event of cal.items) {
+        if (event.live===false || !Number.isFinite(event.start) || event.start <= now || event.start-now > 600000) continue;
+        const key = crypto.createHash('sha256').update(event.title+'|'+event.start).digest('hex');
+        if(sub.sent.has(key)||sub.pending.has(key))continue;
+        sub.pending.add(key);
+        push.sendPush(url).then(status=>saveReminderResult(url,sub,key,status)).catch(()=>sub.pending.delete(key));
+        break;
+      }
+    }
+  }
+}, 30000); calendarTimer.unref();
+wss.on('close', () => clearInterval(calendarTimer));
+let shuttingDown=false;
+let lastOpsFlush=0;const pushedAt=new Map();const alertStart=Date.now();
+function dispatchSystemAlerts(){
+  if(!accessCode())return;
+  const now=Date.now();
+  for(const [url,sub] of calendarSubscriptions){
+    if(!ops.pushEnabled(sub.roomKey))continue;
+    const last=pushedAt.get(url)||alertStart;
+    if(now-last<300000||!ops.recentAlerts(sub.roomKey,last).length)continue;
+    pushedAt.set(url,now);
+    push.sendPush(url).then(status=>{if(status===404||status===410)return serializeSubscription(async()=>{if(calendarSubscriptions.get(url)!==sub)return;if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);calendarSubscriptions.delete(url);});}).catch(()=>{});
+  }
+  for(const url of pushedAt.keys())if(!calendarSubscriptions.has(url))pushedAt.delete(url);
+}
+const systemTimer=setInterval(()=>{if(shuttingDown)return;system.observe([...rooms.values()].some(r=>r.pc||r.agent||r.phones.size));void system.flush();ops.tick();dispatchSystemAlerts();if(Date.now()-lastOpsFlush>=300000){lastOpsFlush=Date.now();void ops.flush();}},60000);systemTimer.unref();wss.on('close',()=>clearInterval(systemTimer));
+const listeningTimer=setInterval(()=>{void listening.flush();void listening.prune();},60000);listeningTimer.unref();wss.on('close',()=>clearInterval(listeningTimer));
+const activityTimer=setInterval(()=>{void activity.flush();},15000);activityTimer.unref();wss.on('close',()=>clearInterval(activityTimer));
 
 // Heartbeat: drop dead connections, keep proxies from idling us out.
 const heartbeat = setInterval(() => {
   wss.clients.forEach((ws) => {
     if (!ws.isAlive) return ws.terminate();
     ws.isAlive = false;
-    try { ws.ping(); } catch { /* socket is going away */ }
+    try { ws.pingAt=Date.now();ws.ping(); } catch { /* socket is going away */ }
   });
 }, 25000);
 heartbeat.unref();
 wss.on('close', () => clearInterval(heartbeat));
 
 if (require.main === module) {
+  if (!accessCode()) console.warn('WARNING: ACCESS_CODE is not set. Anyone who learns a token can control playback. Set ACCESS_CODE (and PC_CODE) in your host\'s environment settings.');
+  else if (accessCode().length < 8) console.warn('WARNING: ACCESS_CODE is short. Use 10 or more characters (letters and numbers are fine).');
+  if (accessCode() && !pcCode()) console.warn('Note: PC_CODE is not set, so anyone with a token could take the PC\'s place. Set PC_CODE too.');
   // A bug or a bad client must never take the relay down.
   process.on('uncaughtException', (e) => console.error('uncaughtException:', e));
   process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e));
 
   // Hosts send SIGTERM on every deploy: close cleanly so clients reconnect right away.
   const shutdown = () => {
+    if(shuttingDown)return;shuttingDown=true;clearInterval(systemTimer);
     wss.clients.forEach((c) => { try { c.close(1001, 'server restarting'); } catch { /* ignore */ } });
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref();
+    server.close(async()=>{await Promise.allSettled([calendarCache.flush(),subscriptionTail,activity.flush(),listening.flush()]);await system.stop();ops.emit(null,'relay_stopped');await ops.flush();process.exit(0);});
+    setTimeout(()=>process.exit(0),8000).unref();
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 
-  server.listen(PORT, () => console.log(`YTM remote relay listening on :${PORT}`));
+  async function start(){
+    if(cloudDevices){
+      const saved=await cloudDevices.init([...devices.values()]);
+      devices.clear();for(const d of saved)devices.set(d.id,d);
+      console.log('Neon paired-phone persistence ready ('+devices.size+' devices).');
+      await cloudCalendar.init();
+      await calendarCache.init();
+      await push.initPersistent(cloudCalendar);
+      pushKeyId=hashKey(push.publicKey);
+      for(const row of await cloudCalendar.loadSubscriptions(pushKeyId)){
+        if(!push.endpoint(row.url)||!/^[0-9a-f]{64}$/.test(row.roomKey))continue;
+        const sent=new Map(Object.entries(row.sent||{}).filter(([key,at])=>/^[0-9a-f]{64}$/.test(key)&&Number.isFinite(at)&&at>Date.now()-86400000));
+        calendarSubscriptions.set(row.url,{roomKey:row.roomKey,sent,pending:new Set()});
+      }
+      console.log('Neon calendar cache and notification persistence ready ('+calendarSubscriptions.size+' subscriptions).');
+    }
+    try{await listening.init();}catch{console.warn('Listening statistics unavailable; playback will continue.');}
+    await companionBackup.init();
+    await activity.init();
+    await system.init();
+    await ops.init();
+    console.log('System Center 2.0 ready ('+ops.mode+').');
+    console.log('System Center ready ('+(cloudQuery?'Neon':'memory')+').');
+    console.log('Device activity history ready ('+activity.mode+').');
+    server.listen(PORT,()=>console.log(`YTM remote relay listening on :${PORT}`));
+  }
+  start().catch(()=>{console.error('Neon initialization failed. Verify DATABASE_URL and the database connection. The relay will not start with stale credentials.');process.exit(1);});
 }
 
 module.exports = { server, wss };

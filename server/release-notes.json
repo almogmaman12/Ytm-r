@@ -1,0 +1,422 @@
+{
+  "companion": {
+    "0.1.0.9": {
+      "title": "Configurable relay and remote updates",
+      "changes": [
+        [
+          "Security",
+          "Use the locally configured HTTPS relay instead of a hardcoded address."
+        ],
+        [
+          "Improvement",
+          "Review and approve signed Chrome extension and companion updates from the phone."
+        ]
+      ]
+    },
+    "0.1.0.10": {
+      "title": "Settings recovery",
+      "changes": [
+        [
+          "New",
+          "Maintain a local settings mirror and a separate pre-update backup."
+        ],
+        [
+          "New",
+          "Recover damaged settings and migrate the settings schema without resetting permissions."
+        ],
+        [
+          "Testing",
+          "Test settings and credential persistence across an in-place MSIX upgrade."
+        ]
+      ]
+    },
+    "0.1.0.11": {
+      "title": "Automatic restart after updates",
+      "changes": [
+        [
+          "Fix",
+          "An independent Windows restart task relaunches the companion after installation."
+        ],
+        [
+          "Testing",
+          "Verify automatic relaunch in the signed MSIX upgrade test."
+        ]
+      ]
+    },
+    "0.1.0.12": {
+      "title": "Encrypted backup and rollback",
+      "changes": [
+        [
+          "New",
+          "Optional encrypted Neon backup and restore of local preferences."
+        ],
+        [
+          "New",
+          "Review and restore older signed extension releases."
+        ],
+        [
+          "New",
+          "Local diagnostic history and phone Health summaries."
+        ]
+      ]
+    },
+    "0.1.0.13": {
+      "title": "Silent restart",
+      "changes": [
+        [
+          "Fix",
+          "Replace the PowerShell restart launcher with a windowless native helper."
+        ],
+        [
+          "Testing",
+          "Check that the helper has a Windows GUI subsystem and relaunches the upgraded package."
+        ]
+      ]
+    },
+    "0.1.0.14": {
+      "title": "Faster connection recovery",
+      "changes": [
+        [
+          "Improvement",
+          "Retry a failed connection after three seconds, then back off to two minutes."
+        ],
+        [
+          "Fix",
+          "Detect stalled relay connections with a heartbeat watchdog."
+        ],
+        [
+          "Security",
+          "Wait longer after explicit authentication rejection."
+        ]
+      ]
+    },
+    "0.1.0.15": {
+      "title": "Update protection and maintenance",
+      "changes": [
+        [
+          "New",
+          "Compare installed extension files against their exact signed release."
+        ],
+        [
+          "Fix",
+          "Verify the new file tree after installation and restore the previous copy if validation fails."
+        ],
+        [
+          "Safety",
+          "Pause automatic extension updates after a recovered installation failure."
+        ],
+        [
+          "New",
+          "Clean up managed extension backups while retaining the newest three and all copies less than seven days old."
+        ],
+        [
+          "New",
+          "Restart the relay connection from the owner phone without closing Chrome or the companion."
+        ],
+        [
+          "Improvement",
+          "Expose integrity and maintenance status in the unified update center."
+        ]
+      ],
+      "important": "Automatic recovery covers installation-time file validation, not every runtime failure. No new Chrome permissions or Neon changes are required."
+    },
+    "0.1.0.16": {
+      "title": "Optional automatic crash recovery",
+      "changes": [
+        [
+          "New",
+          "Silent windowless watcher restarts the companion after an unexpected nonzero exit."
+        ],
+        [
+          "Safety",
+          "Intentional Exit and phone-requested updates stop the watcher; restart attempts are limited to three in ten minutes."
+        ],
+        [
+          "New",
+          "View watcher status and last recovery event in the phone Health dashboard."
+        ]
+      ],
+      "important": "Enable the watcher in local password-protected Settings. It is off by default and does not enable Windows startup. Actual recovery depends on Windows process activation."
+    },
+    "0.1.0.17": {
+      "title": "Unattended deployment readiness",
+      "changes": [
+        [
+          "New",
+          "Report the actual Windows packaged startup task state to the phone."
+        ],
+        [
+          "Improvement",
+          "Report watcher readiness only after it validates and attaches to the companion process."
+        ],
+        [
+          "Fix",
+          "Mark completed crash watcher copies for later cleanup."
+        ],
+        [
+          "Testing",
+          "Require an installed disposable MSIX process to exit unexpectedly and be reactivated by its watcher with settings intact."
+        ],
+        [
+          "Fix",
+          "Start the crash watcher independently via a non-elevated demand-start Windows task; no console or PowerShell."
+        ]
+      ],
+      "important": "Windows still requires an interactive sign-in and permitted startup. A passing CI test does not replace destination-PC acceptance testing."
+    },
+    "0.1.0.18": {
+      "title": "Redundant crash recovery",
+      "changes": [
+        [
+          "Fix",
+          "A one-minute repeating Windows task can restart the watcher or recover the companion if both processes are terminated."
+        ],
+        [
+          "Safety",
+          "Fallback recovery requires a previously verified process in the same interactive logon session; intentional Exit cancels the task."
+        ],
+        [
+          "Testing",
+          "Require single-crash, watcher-plus-companion crash, and normal-exit cleanup tests on installed disposable MSIX packages."
+        ]
+      ],
+      "important": "Task Scheduler must remain available. Recovery after both processes are terminated is best effort, normally on the next scheduled trigger, not instantaneous."
+    },
+    "0.1.0.19": {
+      "title": "Password-protected tray exit",
+      "changes": [
+        [
+          "Security",
+          "Require the existing local settings password on every configured tray Exit."
+        ],
+        [
+          "Safety",
+          "Cancelled or incorrect passwords leave the companion and its recovery task running; block Exit during updates."
+        ],
+        [
+          "Compatibility",
+          "Normal Windows shutdown and signed companion updates remain silent and never ask for this password."
+        ]
+      ],
+      "important": "A correct password intentionally stops recovery until the companion is reopened. Initial unconfigured setup can still exit after confirmation. Windows process management is outside the password protection."
+    },
+    "0.1.0.20": {
+      "title": "Unattended reliability hardening",
+      "changes": [
+        [
+          "New",
+          "UI heartbeat watchdog detects a stalled companion after three minutes of awake time and uses the existing bounded crash-recovery budget."
+        ],
+        [
+          "New",
+          "Recreate missing or incorrectly configured recovery tasks while the companion is running."
+        ],
+        [
+          "Improvement",
+          "Recover a newer installed MSIX after an unplanned package replacement without a phone-initiated restart task."
+        ],
+        [
+          "Improvement",
+          "On Windows resume, refresh native status and accelerate transient reconnect retries; preserve authentication cooldowns."
+        ],
+        [
+          "Testing",
+          "Require installed-package freeze, task-repair and external MSIX replacement tests in addition to existing crash and upgrade tests."
+        ]
+      ],
+      "important": "Requires locally enabled crash recovery and an interactive Windows session. The external package replacement test is not a test of the App Installer background service itself. Sleep and hibernation still need destination-PC testing."
+    },
+    "0.1.0.21": {
+      "title": "Unified companion settings",
+      "changes": [
+        [
+          "New",
+          "One password-protected Settings window with General, Connection, Updates, Backup and Diagnostics tabs."
+        ],
+        [
+          "Improvement",
+          "Reduce the tray menu to Settings and password-protected Exit, with read-only version and status."
+        ],
+        [
+          "Improvement",
+          "Show actual packaged Windows startup state and open Startup Apps directly from General."
+        ],
+        [
+          "Testing",
+          "Verify the installed settings window structure, first-run password gating and saved permissions in the MSIX upgrade probe."
+        ]
+      ],
+      "important": "General and Connection have separate save buttons; backup and maintenance actions operate on saved settings. Existing credentials, permission defaults and recovery behavior are unchanged."
+    },
+    "0.1.0.22": {
+      "title": "Extension settings integration",
+      "changes": [
+        [
+          "New",
+          "Manage approved Chrome extension preferences from the unified Windows settings window using the existing authenticated native connection."
+        ],
+        [
+          "Safety",
+          "Use confirmed live values, existing browser permissions and a scoped local opt-in."
+        ]
+      ],
+      "important": "Requires shell 2.4.9 and the matching deployed relay. Chrome must be online."
+    },
+    "0.1.0.23": {
+      "title": "Chrome profile selection",
+      "changes": [
+        [
+          "New",
+          "List standard installed Chrome profiles and launch the owner's selected profile for Chrome, YouTube, YouTube Music and Calendar."
+        ],
+        [
+          "Safety",
+          "Allow only discovered profile directories and fixed site destinations; existing Windows controls opt-in remains required."
+        ],
+        [
+          "Compatibility",
+          "Tab control and calendar cache remain connected-helper scoped. Closing Chrome and signed updates remain browser-wide."
+        ]
+      ],
+      "important": "Selection is saved per phone connection. The selected profile must have YTM Remote configured for automatic sync."
+    },
+    "0.1.0.24": {
+      "title": "Minimized Chrome launch",
+      "changes": [
+        [
+          "New",
+          "Launch Chrome minimized using the selected phone Chrome profile or the automatic default."
+        ],
+        [
+          "Safety",
+          "Owner-only Windows action; existing Chrome windows are left alone."
+        ]
+      ],
+      "important": "A brief startup flash is possible; the companion checks whether the window actually minimized."
+    }
+  },
+  "extension": {
+    "2.4.5": {
+      "title": "Remote tab controls",
+      "changes": [
+        [
+          "New",
+          "Optional Chrome tab access for remote tab management."
+        ]
+      ]
+    },
+    "2.4.6": {
+      "title": "Trusted relay controls",
+      "changes": [
+        [
+          "Security",
+          "Bind remote tab access to the configured trusted HTTPS relay and authenticated room."
+        ],
+        [
+          "Fix",
+          "Request Chrome tab access from a local user gesture."
+        ]
+      ]
+    },
+    "2.4.7": {
+      "title": "Advanced browser tools",
+      "changes": [
+        [
+          "New",
+          "Mute and unmute ordinary tabs from the phone."
+        ],
+        [
+          "New",
+          "Open normal web URLs and restore recently closed regular tabs."
+        ],
+        [
+          "New",
+          "Read-only extension inventory with versions and enabled status."
+        ],
+        [
+          "Permissions",
+          "Optional sessions and management permissions require local approval."
+        ]
+      ],
+      "important": "Private tabs are excluded. Remote extension install, disable and uninstall are not supported."
+    },
+    "2.4.8": {
+      "title": "OTA recovery and compatibility",
+      "changes": [
+        [
+          "Fix",
+          "Restore the prior verified cached OTA payload if Chrome rejects new script registration, when possible."
+        ],
+        [
+          "New",
+          "Report the live shell version, shell API, cached OTA version and update state to the relay."
+        ],
+        [
+          "Improvement",
+          "Report whether userScripts access is enabled or a tab reload is needed."
+        ],
+        [
+          "Permissions",
+          "No manifest permission changes from 2.4.7."
+        ]
+      ],
+      "important": "OTA recovery is for script registration failures, not a guarantee against all runtime issues."
+    },
+    "2.4.9": {
+      "title": "Remote extension preferences",
+      "changes": [
+        [
+          "New",
+          "Owner and companion can read and modify four approved preferences after explicit local opt-in."
+        ],
+        [
+          "New",
+          "Reload, OTA check and restore previous preferences."
+        ],
+        [
+          "Security",
+          "Credentials, agent, security permissions and password remain local. No new manifest permissions."
+        ]
+      ],
+      "important": "Enable Remote settings once in extension options. New Chrome permissions require local approval."
+    },
+    "2.4.10": {
+      "title": "Remote Calendar quick sync",
+      "changes": [
+        [
+          "New",
+          "Open Google Calendar in a background tab or reuse an existing readable Calendar tab from the owner phone."
+        ],
+        [
+          "Safety",
+          "Wait for a fresh accepted scan; preserve cached events on failure and exclude private tabs."
+        ],
+        [
+          "Permissions",
+          "Requires existing Calendar and remote tab opt-ins; no new manifest permissions."
+        ]
+      ]
+    }
+  },
+  "phone": {
+    "title": "Unified setup options",
+    "changes": [
+      [
+        "New",
+        "Choose Basic manual updates, OTA, or Full with Windows companion from one relay."
+      ],
+      [
+        "New",
+        "Download the generated Basic extension from the relay; no User Scripts permission needed."
+      ],
+      [
+        "Improvement",
+        "Existing OTA and Windows installations keep their settings and update channels when migrating to main."
+      ],
+      [
+        "Improvement",
+        "Guided setup and diagnostics distinguish optional companion and bundled code."
+      ]
+    ]
+  }
+}

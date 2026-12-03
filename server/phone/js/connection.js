@@ -1,0 +1,222 @@
+/* ---------- waking relay ---------- */
+let downSince = 0, wakeHidden = false;
+function wakeTick() {
+  const up = ws && ws.readyState === 1;
+  if (!token || up || needCode || phonePaused) { downSince = 0; wakeHidden = false; $('waking').classList.remove('on'); return; }
+  if (!downSince) downSince = Date.now();
+  const secs = Math.round((Date.now() - downSince) / 1000);
+  if (secs < 5 || wakeHidden) return;
+  const offline = navigator.onLine === false;
+  $('waking').classList.add('on');
+  $('wakeTitle').textContent = offline ? 'No internet connection' : secs > 75 ? 'Still waking up…' : 'Waking up your relay';
+  $('wakeText').textContent = offline ? 'Waiting for your phone to get back online.'
+    : secs > 75 ? 'This is taking longer than usual. It keeps trying by itself.'
+    : 'Free hosting puts the relay to sleep when nobody uses it. It usually takes under a minute to start again.';
+  $('wakeSecs').textContent = secs;
+  $('wakeBar').style.width = Math.min(100, (secs / 45) * 100) + '%';
+  if (!offline && secs % 3 === 0) probeAwake();
+}
+async function probeAwake() {
+  try {
+    const r = await fetch('/manifest.json?ts=' + Date.now(), { cache: 'no-store' });
+    if (r.ok && !(ws && ws.readyState === 1)) reconnectNow();
+  } catch { /* still asleep */ }
+}
+setInterval(wakeTick, 1000);
+$('wakeHide').onclick = () => { wakeHidden = true; $('waking').classList.remove('on'); };
+
+/* ---------- connection ---------- */
+let pcVer = '', wasOnline = false;
+let seenAt = 0, seenWhy = '';
+function ago(ms) {
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return 'less than a minute ago';
+  if (m < 60) return m === 1 ? '1 minute ago' : `${m} minutes ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return h === 1 ? '1 hour ago' : `${h} hours ago`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? 'yesterday' : `${d} days ago`;
+}
+function renderSeen() {
+  const el = $('lastSeen');
+  if (wasOnline || !seenWhy) { el.textContent = ''; return; }
+  const when = seenAt ? `Last connected ${ago(Date.now() - seenAt)}. ` : 'Not connected since the relay started. ';
+  el.textContent = when + ({
+    tab: 'Chrome is running, but the YouTube Music tab is closed or asleep.',
+    chrome: 'Chrome itself is not reachable: the PC may be off, asleep or offline, or Chrome is closed.',
+    never: 'Open YouTube Music in Chrome on the PC.',
+  }[seenWhy] || '');
+}
+setInterval(renderSeen, 30000);
+let helperOn = false, ytAllowed = false;
+function setPc(online, wake, version, agoMs, why, helper, yt) {
+  helperOn = !!helper; ytAllowed = !!yt;
+  seenAt = agoMs >= 0 ? Date.now() - agoMs : 0;
+  seenWhy = why || '';
+  if (online && version && version !== pcVer) {
+    let before = '';
+    try { before = localStorage.getItem('pcVersion') || ''; localStorage.setItem('pcVersion', version); } catch {}
+    pcVer = version;
+    if (before && before !== version) toast(`The PC picked up an update: version ${version}`);
+    $('verLine').textContent = `Code running on your PC: version ${version}`;
+  }
+  const cameOnline = online && !wasOnline;
+  wasOnline = online;
+  $('app').dataset.pc = online ? 'on' : 'off';
+  $('app').dataset.wake = !online && (wake||chosenChromeProfile()) ? 'on' : 'off';
+  if (cameOnline) { scheduleAutoCheck(); cmd('block_list'); if(view==='library')loadLibrary(false); }
+  if (online) finishRefresh();
+  $('status').textContent = online ? 'PC connected' : 'PC offline';browseOnline();
+  renderSeen();
+  if (!last) {
+    $('artist').textContent = online ? '' : 'Waiting for your PC. Check that YouTube Music is open in Chrome and the token matches.';
+  }
+}
+
+/* ---------- access code, device name ---------- */
+let needCode = false;
+const getCode = () => { try { return localStorage.getItem('code') || ''; } catch { return ''; } };
+function setCode(c) { try { c ? localStorage.setItem('code', c) : localStorage.removeItem('code'); } catch {} }
+const getName = () => { try { return localStorage.getItem('deviceName') || ''; } catch { return ''; } };
+function sendName() {
+  const n = getName();
+  if (n && ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'name', name: n }));
+}
+async function answerChallenge(sock, nonce) {
+  const code = getCode();
+  if (!code) { needCode = true; askCode(''); return; }
+  try {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', enc.encode(code), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${token}|phone|${nonce}`));
+    const proof = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    if (ws === sock && sock.readyState === 1) sock.send(JSON.stringify({ type: 'auth', proof, name: getName() }));
+  } catch {
+    toast('This page must be opened over https to use an access code.');
+  }
+}
+function askCode(msg) {
+  $('codeMsg').textContent = msg || 'This relay asks for an access code before it lets a phone in.';
+  $('codeInput').value = '';
+  if (!$('codeDlg').open) $('codeDlg').showModal();
+  setTimeout(() => $('codeInput').focus(), 50);
+}
+
+function connect() {
+  if (needCode && !getCode()) return;
+  clearTimeout(retryTimer);
+  if (!token || navigator.onLine===false) return;
+  if (ws && ws.readyState <= 1) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const dev = !getToken() && getDevice();
+  const sock = new WebSocket(`${proto}://${location.host}/ws?role=phone&${dev ? 'device=' + encodeURIComponent(dev) : 'token=' + encodeURIComponent(token)}`);
+  ws = sock;
+  sock.phoneAuthed=false;sock.phoneStarted=Date.now();
+  clearTimeout(phoneConnectTimer);
+  phoneConnectTimer=setTimeout(()=>{if(ws===sock&&!sock.phoneAuthed&&!needCode){try{sock.close();}catch{}}},60000);
+  // Each handler ignores sockets we have already replaced, so an old connection can never
+  // restart a retry loop or overwrite the status of the current one.
+  sock.onopen = () => {
+    if (ws !== sock) return;
+    lastRx = Date.now();
+    if(!phonePaused)$('status').textContent = 'Waiting for PC…';
+  };
+  sock.onmessage = (ev) => {
+    if (ws !== sock) return;
+    lastRx = Date.now();
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if(m.type==='device_paused'&&m.paused===true){phoneSetPaused(true);return;}
+    if(phonePaused&&m.type!=='authed'&&m.type!=='pc_status'&&m.type!=='state'&&m.type!=='ytqueue')return;
+    if(m.type==='command_receipt')commandReceive(m);
+    else if(m.type==='connection_check')connectionCheckReceive(m);
+    else if(m.type==='native_status'&&connectionCheckNativeReceive(m))return;
+    else if (m.type === 'pc_status') setPc(m.online, m.wake, m.version, m.ago, m.why, m.helper, m.yt);
+    else if (m.type === 'state') render(m.state);
+    else if (m.type === 'results') renderResults(m);
+    else if (m.type === 'library') renderLibrary(m);
+    else if (m.type === 'status') toast(m.message);
+    else if (m.type === 'queue') renderQueue(m.items);
+    else if (m.type === 'ytqueue') renderYtQueue(m.items);
+    else if (m.type === 'health') renderHealth(m.checks);
+    else if (m.type === 'saved') savedResult(m);
+    else if (m.type === 'suggest') renderSuggest(m);
+    else if (m.type === 'blocklist') renderBlocklist(m.items);
+    else if (m.type === 'pair_code') showPairCode(m);
+    else if (m.type === 'devices') renderDevices(m.list);
+    else if(m.type==='phone_layout')dashboardCloudReceive(m);
+    else if(m.type==='listening_stats')listeningReceive(m);
+    else if(m.type==='relay_health')relayHealthReceive(m);
+    else if(m.type==='native_status'){if(!dashboardReceive(m)&&!calendarSyncReceive(m)&&!chromeProfileReceive(m))nativeReceive(m);}
+    else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
+    else if(m.type==='extension_settings')pcPreferenceReceive(m);
+    else if(m.type==='system_history'||m.type==='system_usage')systemReceive(m);
+    else if(m.type==='ops_alert'){if(getToken()&&getCode()&&m.event?.alert===true){toast('System alert: '+m.event.message);if(systemTab==='overview'&&opsData&&$('systemSec').open&&$('settings').open&&!systemId){opsData.events=[m.event,...(opsData.events||[]).filter(e=>e.id!==m.event.id)].slice(0,400);opsDraw();}}}
+    else if(typeof m.type==='string'&&m.type.startsWith('ops_'))opsReceive(m);
+    else if(m.type==='device_activity')activityReceive(m);
+    else if (m.type === 'challenge') answerChallenge(sock, m.nonce);
+    else if (m.type === 'calendar') renderCalendar(m);
+    else if(m.type==='calendar_access'){calendarAuth(m);}
+    else if (m.type === 'calendar_push') $('calendarPushStatus').textContent = m.message;
+    else if(m.type==='device_profile'){showPairedProfile(m.profile);toast('Your music permission profile changed.');}
+    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);if($('app').dataset.pc==='on'){cmd('block_list');if(view==='library')loadLibrary(false);}checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
+  };
+  sock.onclose = (ev) => {
+    if (ws !== sock) return;
+    commandDisconnect();connectionCheckDisconnect();clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;dashboardResetConnection();clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
+    $('app').dataset.pc = 'off';
+    if(ev.code===4008){phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
+    calendarDisconnect(ev.code===4003||ev.code===4005);
+    if (ev.code === 4005) {
+      // This phone was removed (or signed out): forget the key and go back to the start screen.
+      phoneSetPaused(false);if($('settings').open)$('settings').close();
+      setDevice(null); phoneClearPins(); token = null; last = null; artUrl = '';
+      resetColour(); show();
+      toast('This phone was removed. Pair it again to use it.');
+      return;
+    }
+    if (ev.code === 4003) {
+      // The relay wants an access code and we have none, or it was wrong. Retrying can't help.
+      const wrong = ev.reason === 'wrong code';
+      if (wrong) setCode(null);
+      needCode = true;
+      $('status').textContent = 'Access code needed';
+      askCode(wrong ? 'That code was not accepted. Check it and try again.' : '');
+      return;
+    }
+    if(phonePaused){retryTimer=setTimeout(connect,20000);return;}
+    $('status').textContent = 'Reconnecting…';
+    if(navigator.onLine!==false){retryTimer = setTimeout(connect, Math.round(retry*(.85+Math.random()*.3)));retry = Math.min(retry * 2, 15000);}
+  };
+  sock.onerror = () => { try { sock.close(); } catch {} };
+}
+
+// Close the current connection without scheduling a retry.
+function drop() {
+  commandDisconnect();connectionCheckDisconnect();
+  const s = ws;
+  ws = null;wasOnline=false;dashboardResetConnection();$('app').dataset.pc='off';
+  clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;
+  relayHealthDisconnected();systemDisconnected();calendarDisconnect(false);
+  clearTimeout(retryTimer);
+  try { s && s.close(); } catch {}
+}
+function reconnectNow() { drop(); retry = 1000; connect(); }
+
+// Detect a connection that looks open but is dead (switching Wi-Fi/mobile data, sleeping phone).
+setInterval(() => {
+  if (!ws || ws.readyState !== 1) return;
+  if (Date.now() - lastRx > 45000) { reconnectNow(); return; }
+  ws.send(JSON.stringify({ type: 'ping' }));
+}, 15000);
+function probe() {
+  if(!token||needCode||navigator.onLine===false||phonePaused)return;
+  if(!ws||ws.readyState>1){retry=1000;connect();return;}
+  if(ws.readyState!==1||!ws.phoneAuthed||phoneProbeTimer)return;
+  const sock=ws,t0=Date.now();
+  try{sock.send(JSON.stringify({type:'ping'}));}catch{reconnectNow();return;}
+  phoneProbeTimer=setTimeout(()=>{phoneProbeTimer=null;if(ws===sock&&lastRx<t0&&!document.hidden)reconnectNow();},3000);
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)probe();});
+window.addEventListener('online',()=>{if(phonePaused){clearTimeout(retryTimer);retryTimer=setTimeout(connect,20000);return;}probe();});
+window.addEventListener('offline',()=>{if(!token)return;drop();$('status').textContent='No internet connection';});
+

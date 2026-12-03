@@ -1,0 +1,807 @@
+/* Owner-only relay diagnostics and private activity history. */
+let relayHealthId='',relayHealthTimer=null,activityId='',activityTimer=null,activityDevice='',activityFilter='all',activityRows=[];
+const reqId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const dateTime=v=>Number.isFinite(v)?new Date(v).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):'Not saved yet';
+function relayHealthDisconnected(){
+  clearTimeout(relayHealthTimer);relayHealthId='';$('relayHealthRefresh').disabled=false;$('relayHealthRows').textContent='';$('relayHealthStatus').textContent='Not connected to the relay. Reconnect and check again.';
+  clearTimeout(activityTimer);activityId='';activityRows=[];$('activityItems').textContent='';$('activityRefresh').disabled=false;$('activityStatus').textContent='Disconnected. Reconnect and refresh history.';
+}
+function relayHealthRequest(){
+  if(!getToken())return;
+  clearTimeout(relayHealthTimer);relayHealthId=reqId();$('relayHealthRows').textContent='';$('relayHealthRefresh').disabled=true;$('relayHealthStatus').textContent='Checking live relay and database…';
+  if(!rawCmd('relay_health',{request:relayHealthId})){relayHealthDisconnected();return;}
+  relayHealthTimer=setTimeout(()=>{relayHealthId='';$('relayHealthRefresh').disabled=false;$('relayHealthStatus').textContent='No response. Try again once the relay is connected.';},20000);
+}
+function relayHealthReceive(m){
+  if(getToken()&&pcServiceId&&m.request===pcServiceId){clearTimeout(pcServiceTimer);pcServiceId='';pcServiceResult=m;if(view==='pc'&&pcLastData)drawPcDashboard({data:pcLastData});return;}
+  if(!getToken()||m.request!==relayHealthId)return;
+  clearTimeout(relayHealthTimer);relayHealthId='';$('relayHealthRefresh').disabled=false;
+  if(m.error){$('relayHealthStatus').textContent=m.error;return;}
+  const rows=$('relayHealthRows');rows.textContent='';
+  const add=(title,value,tone,detail)=>{
+    const row=document.createElement('div'),dot=document.createElement('span'),copy=document.createElement('div'),sm=document.createElement('small'),v=document.createElement('span');
+    row.className='relay-health-row';dot.className='relay-health-dot '+tone;copy.className='health-copy';copy.textContent=title;sm.textContent=detail;copy.append(sm);v.className='health-value';v.textContent=value;row.append(dot,copy,v);rows.append(row);
+  };
+  const uptime=Math.floor((m.uptime||0)/60000);
+  add('Render relay','Connected','good','Uptime '+Math.floor(uptime/60)+'h '+uptime%60+'m');
+  add('GitHub release endpoint',m.github?.status||'Unknown',m.github?.status==='reachable'?'good':'warn','HTTP reachability only; package signature is checked separately.');
+  add('Windows companion',m.companionFresh?'Connected':m.companion?'Connecting':'Offline',m.companionFresh?'good':'warn',m.companionVersion||'No current snapshot');
+  add('Neon database',m.db==='connected'?'Connected':m.db==='not_configured'?'Not configured':'Unavailable',m.db==='connected'?'good':'warn',m.db==='connected'?'Live SQL check · '+m.latency+' ms':'Music controls do not require a database query.');
+  add('PC playback',m.pc?'Connected':'Offline',m.pc?'good':'warn',m.version?'PC code version '+m.version:'YouTube Music / YouTube tab');
+  add('PC helper',m.helper?'Connected':'Offline',m.helper?'good':'warn','Handles wake and calendar synchronization');
+  const c=m.calendar||{};
+  add('Calendar cache',c.status==='locked'?'Locked':c.at?'Saved':'Empty',c.status==='locked'?'warn':c.at?'good':'warn',c.at?c.count+' events · '+dateTime(c.at):'No readable calendar snapshot');
+  add('Calendar backup',c.writeFailed?'Write failed':c.pending?'Saving':c.savedAt?'Saved':'Not saved',c.writeFailed?'bad':c.savedAt&&!c.pending?'good':'warn',(c.mode==='neon'?'Neon':'Local file')+' · '+dateTime(c.savedAt));
+  add('Notification subscriptions',String(m.subscriptions||0)+' registered',m.subscriptions?'good':'warn',m.pushStable?'Stable server key · delivery not tested':'Temporary server key');
+  add('Device history',m.activityStorage==='neon'?'Persistent':'Session only',m.activityStorage==='neon'?'good':'warn',String(m.devices||0)+' paired devices');
+  $('relayHealthStatus').textContent='Checked '+dateTime(m.checkedAt)+'. A live database check does not guarantee notification delivery.';
+}
+$('relayHealthRefresh').onclick=relayHealthRequest;
+const activityLabels={paired:['+','Paired'],connected:['↗','Connected'],disconnected:['↙','Disconnected'],renamed:['✎','Renamed'],paused:['Ⅱ','Access paused'],resumed:['▶','Access resumed'],calendar_allowed:['✓','Calendar allowed'],calendar_denied:['×','Calendar disabled'],profile_changed:['✓','Permission profile changed'],removed:['×','Removed'],signed_out:['↩','Signed out'],playback:['♪','Playback request'],queue:['≡','Queue change requested'],volume:['◉','Volume change requested'],playlist:['+','Playlist change requested']};
+const musicActivity=new Set(['playback','queue','volume','playlist']);
+function activityOpen(id='',name=''){
+  if(!getToken())return;
+  activityDevice=id;activityFilter='all';activityRows=[];$('activityItems').textContent='';$('activityScope').textContent=id?'History for '+name:'All paired devices, including removed devices';
+  document.querySelectorAll('[data-activity]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.activity==='all')));
+  if(!$('activityDlg').open)$('activityDlg').showModal();activityRequest();
+}
+function activityRequest(){
+  if(!getToken())return;
+  clearTimeout(activityTimer);activityId=reqId();$('activityRefresh').disabled=true;$('activityStatus').textContent='Loading activity…';
+  if(!rawCmd('device_activity',{request:activityId,deviceId:activityDevice})){relayHealthDisconnected();return;}
+  activityTimer=setTimeout(()=>{activityId='';$('activityRefresh').disabled=false;$('activityStatus').textContent='No response. Refresh to try again.';},20000);
+}
+function activityReceive(m){
+  if(!getToken()||m.request!==activityId||!$('activityDlg').open)return;
+  clearTimeout(activityTimer);activityId='';$('activityRefresh').disabled=false;
+  if(m.error){$('activityStatus').textContent=m.error;return;}
+  activityRows=Array.isArray(m.entries)?m.entries:[];
+  $('activityStatus').textContent=(m.storage==='neon'?'Last 30 days · up to 200 entries':'Session only')+' · Repeated music requests grouped over 30 seconds.';
+  activityDraw();
+}
+function activityDraw(){
+  const root=$('activityItems');root.textContent='';let prev='';
+  const rows=activityRows.filter(r=>activityFilter==='all'||(activityFilter==='remote'?musicActivity.has(r.type):!musicActivity.has(r.type)));
+  for(const e of rows){
+    const label=activityLabels[e.type];if(!label||!Number.isFinite(e.at))continue;
+    const d=new Date(e.at),day=d.toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric',year:'numeric'});
+    if(day!==prev){const head=document.createElement('div');head.className='activity-day';head.textContent=day;root.append(head);prev=day;}
+    const row=document.createElement('div'),mark=document.createElement('span'),copy=document.createElement('div'),sm=document.createElement('small'),time=document.createElement('span');
+    row.className='activity-entry';mark.className='activity-mark';mark.textContent=label[0];copy.className='activity-copy';copy.textContent=label[1];sm.textContent=e.name||'Phone';copy.append(sm);time.className='activity-time';time.textContent=d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});row.append(mark,copy,time);root.append(row);
+  }
+  if(!root.children.length){const empty=document.createElement('p');empty.className='relay-health-caption';empty.textContent='No matching activity yet.';root.append(empty);}
+}
+$('activityAll').onclick=()=>activityOpen();$('activityClose').onclick=()=>$('activityDlg').close();$('activityRefresh').onclick=activityRequest;
+$('activityDlg').addEventListener('close',()=>{clearTimeout(activityTimer);activityId='';activityRows=[];$('activityItems').textContent='';});
+document.querySelectorAll('[data-activity]').forEach(b=>b.onclick=()=>{activityFilter=b.dataset.activity;document.querySelectorAll('[data-activity]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));activityDraw();});
+/* System Center: update checks only while the relay is already connected. */
+const APP_BUILD='__YTM_APP_VERSION__';
+let nextRelease=null,updateBusy=false,lastUpdateCheck=0,dismissedRelease='',appCheckInFlight=false;
+let systemTab='',systemId='',systemTimer=null;
+let opsData=null,opsSearch='',opsSeverity='all',opsLive=false,opsPendingAction='',opsReport=null;
+$('systemVersion').textContent='Installed app build: '+APP_BUILD;
+function releaseNote(data){return Array.isArray(data.notes)?data.notes.filter(n=>typeof n==='string').slice(0,5).join(' '):'A new version is available.';}
+async function checkAppUpdate(manual=false){
+  if(appCheckInFlight)return;
+  if(!ws||ws.readyState!==1||phonePaused||document.hidden){if(manual)$('systemUpdateState').textContent='Connect to the relay before checking.';return;}
+  if(!manual&&Date.now()-lastUpdateCheck<pollInterval('update'))return;
+  appCheckInFlight=true;lastUpdateCheck=Date.now();if(manual)$('systemUpdateState').textContent='Checking…';
+  try{
+    const r=await fetch('/app-version.json',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('Unavailable');
+    const data=await r.json();if(!/^[a-f0-9]{16}$/.test(data.version))throw Error('Invalid build');
+    nextRelease=data.version!==APP_BUILD?data:null;
+    $('systemApplyUpdate').hidden=!nextRelease;
+    $('appUpdateBanner').hidden=!nextRelease||dismissedRelease===data.version;
+    $('appUpdateNote').textContent=releaseNote(data);
+    $('systemUpdateState').textContent=nextRelease?'New version '+data.version+' available. '+releaseNote(data):'You are using the latest phone app.';
+  }catch{if(manual)$('systemUpdateState').textContent='Could not check for updates. Try again.';}
+  finally{appCheckInFlight=false;}
+}
+async function applyAppUpdate(){
+  if(updateBusy||!nextRelease)return;
+  updateBusy=true;$('appUpdateNow').disabled=$('systemApplyUpdate').disabled=true;
+  try{
+    const u=new URL('/index.html',location.origin);for(const [k,v] of new URLSearchParams(location.search))if(k!=='app_update')u.searchParams.append(k,v);
+    u.searchParams.set('app_update',nextRelease.version);
+    const res=await fetch(u,{cache:'no-store',signal:AbortSignal.timeout(12000)});
+    if(!res.ok||!(await res.text()).includes("const APP_BUILD='"+nextRelease.version+"'"))throw Error('Build unavailable');
+    location.replace(u.href);
+  }catch{$('systemUpdateState').textContent='Could not download the new build. Try again.';toast('Update not downloaded. Try again.');updateBusy=false;$('appUpdateNow').disabled=$('systemApplyUpdate').disabled=false;}
+}
+$('appUpdateLater').onclick=()=>{dismissedRelease=nextRelease?.version||'';$('appUpdateBanner').hidden=true;};
+$('appUpdateNow').onclick=$('systemApplyUpdate').onclick=applyAppUpdate;
+$('systemCheckUpdate').onclick=()=>checkAppUpdate(true);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkAppUpdate(false);});
+setInterval(()=>checkAppUpdate(false),60000);
+// Read-only checks. Existing companion check actions fetch signed update metadata; no installs.
+let connectionCheck=null;
+const connectionLabels=['Phone','Relay','Chrome extension','Music tab','Windows companion'];
+function connectionRow(index,status,detail){
+  const row=$('connectionCheckRows').children[index];if(!row)return;
+  row.dataset.state=status;row.querySelector('i').className='relay-health-dot '+(status==='ok'?'good':status==='checking'?'':'warn');
+  row.querySelector('small').textContent=phoneT(detail);row.querySelector('span').textContent=phoneT(connectionLabels[index])+' · '+phoneT(status==='ok'?'Passed':status==='failed'?'Failed':status==='unknown'?'Unconfirmed':status==='skipped'?'Optional':'Checking…');
+}
+function connectionUpdate(title,detail,tone=''){
+  sysEvent($('connectionCheckUpdates'),phoneT(title),phoneT(detail),tone);
+}
+function connectionCheckFinish(){
+  if(!connectionCheck)return;
+  clearTimeout(connectionCheck.timer);const rows=[...$('connectionCheckRows').children],bad=rows.findIndex(r=>r.dataset.state==='failed'),unknown=rows.some(r=>['checking','unknown'].includes(r.dataset.state));
+  $('connectionCheckStatus').textContent=bad>=0?phoneT('First broken link:')+' '+phoneT(connectionLabels[bad]):phoneT(unknown?'Some checks could not be confirmed.':'All available connection checks passed.');
+  if(bad>=0){const tips=['Restore Wi-Fi or mobile data on your phone.','Check your relay URL and access code, then reconnect.','Open Chrome and verify the extension helper is enabled.','Open or reload YouTube Music or YouTube on your PC.','Check that Windows companion is running and its relay connection is enabled.'];connectionUpdate('Suggested next step',tips[bad],'warn');}
+  $('connectionCheckRun').disabled=false;connectionCheck=null;
+}
+function connectionCheckDisconnect(){
+  if(!connectionCheck)return;
+  connectionRow(1,'failed','Relay disconnected during the check.');
+  for(let i=2;i<5;i++)if($('connectionCheckRows').children[i]?.dataset.state==='checking')connectionRow(i,'unknown','Not checked.');
+  connectionCheckFinish();
+}
+async function connectionCheckStart(){
+  if(connectionCheck)return;
+  const request=reqId(),root=$('connectionCheckRows');root.replaceChildren();$('connectionCheckUpdates').replaceChildren();$('connectionCheckRun').disabled=true;
+  for(const title of connectionLabels){sysEvent(root,phoneT(title),phoneT('Checking…'));root.lastElementChild.dataset.state='checking';}
+  $('connectionCheckStatus').textContent=phoneT('Running connection and update checks…');
+  const run=connectionCheck={request,socket:ws,snapshot:null,queue:[],nativeRequest:'',timer:null};
+  const online=navigator.onLine!==false;connectionRow(0,online?'ok':'failed',online?'Phone network is available.':'Phone has no network connection.');
+  if(!online||ws?.readyState!==1||!ws.phoneAuthed){connectionRow(1,'failed','Relay is not authenticated or connected.');for(let i=2;i<5;i++)connectionRow(i,'unknown','Not checked.');connectionCheckFinish();return;}
+  connectionRow(1,'checking','Waiting for relay response.');
+  run.timer=setTimeout(()=>{if(connectionCheck!==run)return;connectionRow(1,'failed','Relay did not answer the diagnostic request.');for(let i=2;i<5;i++)connectionRow(i,'unknown','Not checked.');connectionCheckFinish();},8000);
+  if(!rawCmd('connection_check',{request})){connectionCheckDisconnect();return;}
+  try{
+    const resp=await fetch('/app-version.json',{cache:'no-store',signal:AbortSignal.timeout(10000)});
+    if(!resp.ok)throw Error('version');const data=await resp.json();if(!/^[a-f0-9]{16}$/.test(data.version))throw Error('version');
+    if(connectionCheck!==run)return;
+    connectionUpdate('Phone app',data.version===APP_BUILD?'Up to date.':'Update available: '+data.version,data.version===APP_BUILD?'good':'warn');
+    void checkAppUpdate(true);
+  }catch{if(connectionCheck===run)connectionUpdate('Phone app','Could not verify the latest version.','warn');}
+  finally{if(connectionCheck===run){run.phoneDone=true;connectionCheckMaybeFinish(run);}}
+}
+function connectionCheckMaybeFinish(run){
+  if(connectionCheck===run&&run.phoneDone&&run.tabDone&&run.nativeDone)connectionCheckFinish();
+}
+function connectionCheckReceive(m){
+  const run=connectionCheck;if(!run||m.request!==run.request||run.socket!==ws)return;
+  if(m.stage==='snapshot'){
+    run.snapshot=m;connectionRow(1,'ok','Authenticated relay responded.');
+    connectionRow(2,m.helper?'ok':m.pc?'unknown':'failed',m.helper?'Chrome background helper connected.':m.pc?'Playback connected; background helper unavailable.':'Chrome extension helper is offline.');
+    connectionRow(3,m.pc?'checking':'failed',m.pc?'Checking the live music tab.':'No connected YouTube Music or YouTube tab.');
+    let optionalCompanion=m.browserUpdate?.mode==='basic';try{optionalCompanion=optionalCompanion||['basic','ota'].includes(localStorage.getItem('phone_setup_mode'));}catch{}
+    if(optionalCompanion&&!m.companion)connectionRow(4,'skipped','Optional companion not installed.');else connectionRow(4,m.companion===null?'unknown':m.companionFresh?'ok':m.companion?'unknown':'failed',m.companion===null?'Owner access required.':m.companionFresh?'Fresh Windows status received.':m.companion?'Connected; no fresh Windows snapshot.':'Windows companion is offline.');
+    if(m.browserUpdate?.mode==='basic')connectionUpdate('Local bundled code','Manual updates only.','good');
+    else if(m.ota&&m.browserUpdate?.otaVersion)connectionUpdate('OTA payload',m.ota.version===m.browserUpdate.otaVersion?'Up to date.':'Available relay version: '+m.ota.version,m.ota.version===m.browserUpdate.otaVersion?'good':'warn');
+    else connectionUpdate('OTA payload','Could not verify the installed payload.','warn');
+    if(m.browserUpdate&&m.browserUpdate.otaState!=='ok')connectionUpdate('Chrome extension','OTA status: '+m.browserUpdate.otaState,'warn');
+    run.queue=[];if(m.windows?.companionUpdate?.enabled)run.queue.push('companion_check');if(m.windows?.extensionUpdate?.enabled)run.queue.push('extension_check');
+    if(!run.queue.length){connectionUpdate('Windows and extension updates','Live update checks unavailable or disabled.','warn');run.nativeDone=true;}
+    return;
+  }
+  if(!run.snapshot)return;
+  clearTimeout(run.timer);run.tabDone=true;
+  connectionRow(3,m.tab==='ready'?'ok':m.tab==='unknown'?'unknown':'failed',m.tab==='ready'?(m.player?'Music tab responded; player found.':'Music tab responded; no active player yet.'):m.tab==='page_unavailable'?'Tab connected but page bridge did not respond.':m.tab==='offline'?'No connected music tab.':'Tab did not confirm the live probe.');
+  run.timer=setTimeout(()=>{if(connectionCheck===run){connectionUpdate('Update checks','Update check timed out; refresh status before trying again.','warn');connectionCheckFinish();}},45000);
+  connectionCheckNextNative(run);connectionCheckMaybeFinish(run);
+}
+function connectionCheckNextNative(run){
+  if(connectionCheck!==run)return;
+  const action=run.queue.shift();if(!action){run.nativeDone=true;connectionCheckMaybeFinish(run);return;}
+  run.nativeRequest=reqId();run.nativeAction=action;
+  if(!rawCmd('native_action',{request:run.nativeRequest,action,value:null})){connectionUpdate('Update checks','Could not send update check.','warn');run.nativeDone=true;connectionCheckMaybeFinish(run);}
+}
+function connectionCheckNativeReceive(m){
+  const run=connectionCheck;if(!run||!run.nativeRequest||m.request!==run.nativeRequest)return false;
+  const companion=run.nativeAction==='companion_check',title=companion?'Windows companion update':'Chrome shell update',u=companion?m.data?.state?.companionUpdate:m.data?.state?.extensionUpdate;
+  run.nativeRequest='';
+  connectionUpdate(title,m.error|| (m.actionOk===false?'Update check failed.':u?.latest&&u?.current?(u.latest===u.current?'Up to date.':'Installed '+u.current+' · available '+u.latest):m.actionMessage||'Latest version could not be confirmed.'),m.error||m.actionOk===false||!u?.latest||u.latest!==u.current?'warn':'good');
+  connectionCheckNextNative(run);return true;
+}
+$('connectionCheckRun').onclick=connectionCheckStart;
+function systemDisconnected(){
+  clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;$('systemRefresh').disabled=false;$('systemResults').textContent='';$('systemStatus').textContent='Disconnected. Refresh after reconnecting.';
+}
+const systemTitles={native:'Windows status',overview:'Notifications',history:'Connection history',analytics:'Connection analytics',usage:'Database usage',optimization:'Neon optimization',logs:'Live relay logs',security:'Security monitor',report:'Diagnostic report',updates:'App updates'};
+function systemShowMenu(restore=false){
+  clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;systemTab='';
+  $('systemMenu').hidden=false;$('systemOwner').hidden=true;$('systemUpdateCard').hidden=true;
+  $('systemResults').textContent='';$('systemRefresh').disabled=false;
+  const owner=!!getToken()&&!!getCode();
+  document.querySelectorAll('[data-system-owner-group]').forEach(g=>g.hidden=!owner);
+  $('systemOwnerNote').hidden=owner;$('settingsHeading').textContent='System Center';$('settingsBreadcrumb').textContent='Settings';$('closeSettings').textContent='Back to settings';settingsBody.scrollTop=restore?settingsSystemScroll:0;
+}
+function systemOpen(){settingsSystemScroll=0;systemShowMenu();checkAppUpdate(false);}
+function systemSelect(tab){
+  if(!systemTitles[tab]||(tab!=='updates'&&(!getToken()||!getCode())))return;
+  if(!systemTab)settingsSystemScroll=settingsBody.scrollTop;
+  clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsSearch='';opsSeverity='all';opsReport=null;systemTab=tab;
+  $('systemMenu').hidden=true;$('systemOwner').hidden=tab==='updates';$('systemUpdateCard').hidden=tab!=='updates';
+  $('settingsHeading').textContent=systemTitles[tab];$('settingsBreadcrumb').textContent='Settings / System Center';$('closeSettings').textContent='Back to System Center';$('systemViewTitle').textContent=systemTitles[tab];settingsBody.scrollTop=0;
+  if(tab==='updates')checkAppUpdate(false);else systemRequest();
+}
+function systemRequest(live=false){
+  if(!getToken()||!getCode()||!systemTab||systemTab==='updates')return;
+  opsPendingAction='';opsLive=live===true;
+  clearTimeout(systemTimer);systemId=reqId();$('systemRefresh').disabled=true;$('systemStatus').textContent=opsLive?'Refreshing live events…':'Loading…';if(!opsLive)$('systemResults').textContent='';
+  if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive})){systemDisconnected();return;}
+  systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent='No response. Try again.';},25000);
+}
+$('systemRefresh').onclick=()=>systemRequest();
+document.querySelectorAll('[data-system-tab]').forEach(b=>b.onclick=()=>{systemSelect(b.dataset.systemTab);buzz();});
+function sysEl(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}
+function sysBytes(n){n=Number(n)||0;return n>=1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(1)+' KB';}
+function sysDuration(ms){const m=Math.max(0,Math.round(ms/60000));return m>=60?Math.floor(m/60)+'h '+m%60+'m':m+' min';}
+function sysEvent(root,title,detail,tone=''){
+  const row=sysEl('div','system-event'),dot=sysEl('i','relay-health-dot '+tone);row.append(dot,sysEl('span','',title),sysEl('small','',detail));root.append(row);
+}
+function sysTitle(root,t){root.append(sysEl('h4','system-section-title',phoneT(t)));}
+function nativeAction(action,value=null){
+  if(systemTab!=='native'||systemId||!getToken()||!getCode())return;
+  if(ws?.readyState!==1||!ws.phoneAuthed){commandFailure(action,'not_sent',()=>nativeAction(action,value));return;}
+  if(action==='chrome_close'&&!confirm('Close all visible Chrome windows on your PC? Unsaved work or prompts may prevent closure.'))return;
+  if(action==='companion_update'&&!confirm('Update the Windows companion? It will temporarily disconnect. Chrome will stay open.'))return;
+  if(action==='extension_rollback'&&!confirm('Restore this older signed extension? Automatic extension updates will be paused. Chrome will close and reopen if possible.'))return;
+  if(action==='extension_update'&&!confirm('Install this exact signed update? Chrome will close gracefully and reopen if it was open. Review the permissions above first.'))return;
+  systemId=reqId();$('systemRefresh').disabled=true;$('systemStatus').textContent='Sending Windows action…';
+  if(!rawCmd('native_action',{request:systemId,action,value})){systemDisconnected();return;}
+  clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent='No confirmation. Refresh before trying again.';},/^(extension|companion)_/.test(action)?340000:12000);
+}
+function nativeReceive(m){
+  if(pcId&&m.request===pcId){clearTimeout(pcTimer);pcId='';$('pcRefresh').disabled=false;pcNextPollAt=Date.now()+pcPollDelay(m.data?.online&&!!m.data?.state&&!m.error,!!pcPendingAction);pcPendingAction='';if(view==='pc'&&getToken()&&getCode()){drawPcDashboard(m);if(pcCheckQueue.length&&!m.error)pcRequest(pcCheckQueue.shift());else pcCheckQueue=[];}return;}
+  if(systemTab!=='native'||!systemId||m.request!==systemId||!getToken()||!getCode())return;
+  clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
+  drawNative(m,$('systemResults'),$('systemStatus'),nativeAction);
+}
+function drawNative(m,root,status,act){
+  if(root.querySelector('[data-slider-active]'))return;
+  root.textContent='';
+  if(m.error){status.textContent=m.error;return;}
+  const d=m.data||{},s=d.state;
+  if(!d.online){status.textContent='Windows companion offline or not enabled.';root.append(sysEl('p','relay-health-caption','Enable Windows status connection in the companion tray menu. Use your configured HTTPS relay, room token and PC code. Both relay access codes must be at least eight characters.'));return;}
+  if(!s){status.textContent='Connected; no fresh status yet. Refresh shortly.';return;}
+  status.textContent='Connected · last snapshot '+dateTime(s.at)+(m.actionMessage?' · '+m.actionMessage:'');
+  const gib=n=>Number.isFinite(n)?(n/1024).toFixed(1)+' GB':'Unavailable';
+  const memory=Number.isFinite(s.ramTotal)&&Number.isFinite(s.ramAvailable)?gib(s.ramTotal-s.ramAvailable)+' / '+gib(s.ramTotal):'Unavailable';
+  opsMetric(root,[['Companion version',s.version||'Unknown'],['PC uptime',Number.isFinite(s.uptime)?sysDuration(s.uptime*1000):'Unavailable'],['Memory used',memory],['Battery',Number.isFinite(s.battery)?s.battery+'%':'Not available'],['Power',s.power==='ac'?'Plugged in':s.power==='battery'?'On battery':'Unknown']]);
+  sysTitle(root,'Windows companion updates');
+  const cu=s.companionUpdate;
+  opsMetric(root,[['Installed companion',cu?.current||s.version||'Unknown'],['Latest MSIX release',cu?.latest||'Check for updates']]);
+  if(cu?.status)root.append(sysEl('p','relay-health-caption',cu.status));
+  if(cu?.enabled){
+    const actions=sysEl('div','ops-actions');opsButton(actions,'Check companion update',()=>act('companion_check'));
+    const newer=(a,b)=>{if(!a||!b)return false;const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<4;i++)if(x[i]!==y[i])return x[i]>y[i];return false;};
+    if(newer(cu.latest,cu.current)){
+      const notes=sysEl('a','','View signed release channel');notes.href='https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel';notes.target='_blank';notes.rel='noopener noreferrer';root.append(notes);
+      opsButton(actions,'Approve & update companion',()=>act('companion_update',cu.latest));
+    }
+    root.append(actions);
+  }else root.append(sysEl('p','relay-health-caption',cu?.supported?'Enable owner-phone companion updates in Windows status connection settings.':'Requires the signed MSIX installed through its App Installer channel and an updated companion.'));
+  sysTitle(root,'Chrome');
+  const chrome=s.chromeOpen===true?'Open':s.chromeOpen===false?(s.chromeRunning===true?'Closed (background processes running)':'Closed'):'Unknown';
+  opsMetric(root,[['Chrome windows',chrome]]);
+  sysTitle(root,'Chrome extension updates');
+  const u=s.extensionUpdate;
+  opsMetric(root,[['Installed extension',u?.current||'Unknown'],['Latest signed release',u?.latest||'Check for updates']]);
+  if(u?.status)root.append(sysEl('p','relay-health-caption',u.status));
+  if(u?.enabled){
+    const updates=sysEl('div','ops-actions');opsButton(updates,'Check / review update',()=>act('extension_check'));root.append(updates);
+    if(u.review){const r=u.review,review=sysEl('div','system-metric');review.append(sysEl('strong','',r.installed+' → '+r.version));
+      const details=sysEl('pre','',r.details||'No permission or capability changes.');details.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0';review.append(details);
+      const actions=sysEl('div','ops-actions');opsButton(actions,r.rollback?'Approve signed rollback':'Approve & update extension',()=>act(r.rollback?'extension_rollback':'extension_update',r.hash));review.append(actions);root.append(review);}
+  }else root.append(sysEl('p','relay-health-caption','Enable owner phone extension updates in the companion tray Windows status connection settings. Older companion builds need an update.'));
+  if(s.controls!==true){
+    root.append(sysEl('p','relay-health-caption','Remote controls are disabled. Enable the separate Windows controls option in the companion tray settings.'));
+  }else{
+    const chromeActions=sysEl('div','ops-actions');opsButton(chromeActions,'Launch Chrome',()=>act('chrome_open'));if(s.canLaunchChromeMinimized===true&&s.chromeOpen===false)opsButton(chromeActions,'Launch Chrome minimized',()=>act('chrome_open_minimized',chosenChromeProfile()||null));opsButton(chromeActions,'Close Chrome',()=>act('chrome_close'));root.append(chromeActions);
+    sysTitle(root,'Windows audio');
+    const a=s.audio;
+    if(a&&Number.isFinite(a.volume)){
+      const card=sysEl('div','system-metric'),label=sysEl('strong','',a.volume+'%'),range=sysEl('input');
+      range.type='range';range.min='0';range.max='100';range.step='1';range.value=String(a.volume);range.style.width='100%';range.setAttribute('aria-label','Windows master volume');
+      range.oninput=()=>label.textContent=range.value+'%';range.onchange=()=>act('volume',Number(range.value));
+      card.append(sysEl('small','','Master volume'),label,phoneProtectRange(range));root.append(card);
+      const actions=sysEl('div','ops-actions');if(typeof a.muted==='boolean')opsButton(actions,a.muted?'Unmute':'Mute',()=>act('mute',!a.muted));root.append(actions);
+      if(Array.isArray(a.devices)&&a.devices.length){
+        const output=sysEl('select');output.style.cssText='width:100%;padding:12px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px';output.setAttribute('aria-label','Default Windows audio output');
+        const placeholder=sysEl('option','','Select audio output');placeholder.value='';placeholder.disabled=true;output.append(placeholder);
+        for(const dev of a.devices){const opt=sysEl('option','',dev.name||phoneT('Audio device'));opt.value=dev.id;output.append(opt);}output.value=a.devices.some(d=>d.id===a.device)?a.device:'';
+        output.onchange=()=>act('output',output.value);root.append(sysEl('p','relay-health-caption','Default playback device'),output);
+      }
+    }else root.append(sysEl('p','relay-health-caption','No active audio output detected.'));
+    sysTitle(root,'Windows Now Playing');
+    const np=s.nowPlaying;
+    if(np&&(np.title||np.artist)){const card=sysEl('div','system-metric');card.append(sysEl('small','',np.status||'Current Windows session'),sysEl('strong','',np.title||'Unknown title'),sysEl('span','',np.artist||np.app||''));root.append(card);}
+    else root.append(sysEl('p','relay-health-caption','No active Windows media session reported.'));
+    sysTitle(root,'Windows media controls');
+    const media=sysEl('div','ops-actions');
+    for(const [label,cmd] of [['Previous','media_previous'],['Play / pause','media_toggle'],['Next','media_next'],['Stop','media_stop']])opsButton(media,label,()=>act(cmd));root.append(media);
+    root.append(sysEl('p','relay-health-caption','Media keys target the app selected by Windows. Apps using a fixed output device may not follow a default-device change.'));
+  }
+  root.append(sysEl('p','relay-health-caption','Live status refreshes every minute and after actions. Only the owner phone can see it. Encrypted preferences backups are optional.'));
+}
+let pcId='',pcTimer=null,pcTabsId='',pcTabsTimer=null,pcSection='overview',pcNextPollAt=0,pcPendingAction='',pcPreferenceId='',pcPreferenceTimer=null;
+function selectPcSection(section){
+  pcSection=section;
+  document.querySelectorAll('[data-pc-section]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.pcSection===section)));
+  document.querySelectorAll('#pcResults .pc-panel').forEach(p=>p.hidden=p.dataset.section!==section);
+  $('pcBrowserTabs').hidden=section!=='browser'||pcLastData?.browserOnline!==true;
+  $('pcExtensionSettings').hidden=section!=='settings';
+}
+document.querySelectorAll('[data-pc-section]').forEach(b=>b.onclick=()=>selectPcSection(b.dataset.pcSection));
+let pcLastData=null,pcCheckQueue=[],pcServiceId='',pcServiceTimer=null,pcServiceResult=null;
+function pcServiceCheck(){if(pcServiceId||!getToken()||!getCode())return;pcServiceId=reqId();if(!rawCmd('relay_health',{request:pcServiceId})){pcServiceId='';return;}pcServiceTimer=setTimeout(()=>{pcServiceId='';pcServiceResult={error:'Service check timed out.'};if(view==='pc'&&pcLastData)drawPcDashboard({data:pcLastData});},22000);if(pcLastData)drawPcDashboard({data:pcLastData});}
+let pcReleaseCatalog=null,pcReleaseCatalogPending=null;
+const pcExpandedNotes=new Map();
+function loadPcReleaseNotes(){
+  if(pcReleaseCatalog)return Promise.resolve(pcReleaseCatalog);
+  if(pcReleaseCatalogPending)return pcReleaseCatalogPending;
+  pcReleaseCatalogPending=fetch('/release-notes.json',{cache:'no-store',signal:AbortSignal.timeout(10000)})
+    .then(r=>{if(!r.ok)throw Error('Unavailable');return r.json();})
+    .then(data=>{pcReleaseCatalog=data;return data;}).finally(()=>{pcReleaseCatalogPending=null;});
+  return pcReleaseCatalogPending;
+}
+function pcRenderReleaseNotes(card,channel,current,target){
+  const details=sysEl('details','pc-release-notes'),body=sysEl('div'),heading=sysEl('summary','','What’s new');
+  const key=channel+'|'+(current||'')+'|'+(target||'');
+  const newer=channel==='phone'?!!target&&target!==current:channel==='ota'?!!target&&target!==current:pcVersionCompare(target,current)>0;
+  details.open=pcExpandedNotes.has(key)?pcExpandedNotes.get(key):newer;
+  details.ontoggle=()=>pcExpandedNotes.set(key,details.open);
+  details.append(heading,body);card.append(details);
+  function message(t){body.append(sysEl('p','relay-health-caption',t));}
+  if(!target){message('Check for an update to see its release details.');return;}
+  body.textContent='Loading release notes…';
+  loadPcReleaseNotes().then(catalog=>{
+    body.textContent='';
+    let versions=[];
+    if(channel==='phone'){if(catalog.phone?.version===target)versions=[[target,catalog.phone]];}
+    else if(channel==='ota'){if(catalog.ota?.[target])versions=[[target,catalog.ota[target]]];}
+    else{
+      const known=catalog[channel]||{};
+      if(newer&&current)versions=Object.entries(known).filter(([v])=>pcVersionCompare(v,current)>0&&pcVersionCompare(v,target)<=0).sort(([a],[b])=>pcVersionCompare(b,a));
+      else if(known[target])versions=[[target,known[target]]];
+      if(newer&&!known[target])message('Release notes for the exact target version are not available yet. Earlier documented changes may appear below.');
+    }
+    if(!versions.length){message('No version-specific release notes have been published for this build.');return;}
+    for(const [version,entry] of versions){
+      body.append(sysEl('div','pc-release-version',version+' · '+entry.title));
+      for(const [kind,description] of entry.changes||[]){const r=sysEl('div','pc-release-change');r.append(sysEl('span','pc-release-type',kind),sysEl('span','',description));body.append(r);}
+      if(entry.important)body.append(sysEl('p','pc-release-warning',entry.important));
+    }
+    if(versions.length>1)message('Documented changes across skipped versions. Earlier undocumented changes may not be listed.');
+    if(channel==='companion'||channel==='extension')message('Release notes are informational; signed package verification and approval are separate.');
+  }).catch(()=>{body.textContent='';message('Release notes unavailable. Refresh to retry.');});
+}
+
+function pcConnection(id,ready,label){const e=$(id);e.dataset.ready=String(ready);e.querySelector('span').textContent=label;}
+function pcVersionCompare(a,b){if(!a||!b)return null;const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<4;i++){const q=(x[i]||0)-(y[i]||0);if(q)return Math.sign(q);}return 0;}
+function drawPcDashboard(m){
+  const root=$('pcResults'),status=$('pcStatusText');
+  if(root.querySelector('[data-slider-active]'))return;
+  if(m.error){status.textContent=m.error;return;}
+  const data=m.data||{},s=data.state,u=s?.extensionUpdate,cu=s?.companionUpdate,bu=data.browserUpdate,ota=data.ota;
+  pcLastData=data;
+  const online=data.online===true,ready=online&&!!s,browser=data.browserOnline===true,controls=ready&&s.controls===true;
+  $('pcOnline').dataset.online=String(ready||browser);$('pcOnline').textContent=ready?'Connected':online?'Connecting':browser?'Browser only':'Offline';
+  pcConnection('pcWindowsState',ready,ready?'Windows connected':online?'Windows connecting':'Windows offline');
+  pcConnection('pcChromeState',browser,browser?'Chrome connected':'Chrome offline');
+  status.textContent=(ready?'Updated '+dateTime(s.at):online?'Waiting for Windows status…':browser?'Chrome tools remain available.':'Waiting for PC connection…')+(m.actionMessage?' · '+m.actionMessage:'');
+  root.textContent='';
+  const panels={};
+  for(const key of ['overview','browser','updates','health']){const p=sysEl('div','pc-panel');p.dataset.section=key;root.append(p);panels[key]=p;}
+  function card(panel,title,meta=''){const c=sysEl('section','pc-card'),h=sysEl('div','pc-card-head');h.append(sysEl('h3','',phoneT(title)));if(meta)h.append(sysEl('small','',phoneT(meta)));c.append(h);panels[panel].append(c);return c;}
+  function note(c,value){c.append(sysEl('p','pc-notice',phoneT(value)));}
+  function tiles(c,items,cls='pc-metric-grid'){const g=sysEl('div',cls);for(const [label,value] of items){const tile=sysEl('div','pc-metric-tile');tile.append(sysEl('small','',phoneT(label)),sysEl('strong','',phoneT(String(value))));g.append(tile);}c.append(g);}
+  function rows(c,items){for(const [label,value] of items){const r=sysEl('div','pc-detail-row');r.append(sysEl('span','',phoneT(label)),sysEl('strong','',phoneT(String(value))));c.append(r);}}
+  function actions(c,items,cls='pc-control-grid'){const a=sysEl('div',cls);for(const [label,fn] of items){const b=opsButton(a,label,fn);if(c.dataset.feature==='shortcuts'){const icons={'Browser tools':'browser','Extension settings':'sliders','Update center':'refresh','Diagnostics':'pulse','Launch Chrome':'browser','Launch Chrome minimized':'browser'};const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS('http://www.w3.org/2000/svg','use');icon.setAttribute('class','i');icon.setAttribute('aria-hidden','true');use.setAttribute('href','#i-'+(icons[label]||'monitor'));icon.append(use);const caption=sysEl('span','',label);b.replaceChildren(icon,caption);}}c.append(a);}
+  const jump=k=>()=>selectPcSection(k);
+  const overview=card('overview','Quick access',controls?'Ready':ready?'Read only':'Limited');overview.dataset.feature='shortcuts';
+  const shortcuts=[['Browser tools',jump('browser')],['Extension settings',jump('settings')],['Update center',jump('updates')],['Diagnostics',jump('health')]];
+  if(controls&&(s.chromeOpen===false||chosenChromeProfile()))shortcuts.unshift(['Launch Chrome',()=>pcAction('chrome_open')]);
+  if(controls&&s.canLaunchChromeMinimized===true&&s.chromeOpen===false)shortcuts.unshift(['Launch Chrome minimized',()=>pcAction('chrome_open_minimized',chosenChromeProfile()||null)]);
+  actions(overview,shortcuts);
+  if(!ready)note(overview,browser?'Windows controls are unavailable, but Chrome browser tools still work.':'The dashboard will refresh automatically when the companion reconnects.');
+  const a=s?.audio;
+  if(controls&&a&&Number.isFinite(a.volume)){
+    const audio=card('overview','Audio output',a.muted?'Muted':'Windows');audio.dataset.feature='audio';
+    const label=sysEl('div','pc-big-value',a.volume+'%'),range=sysEl('input');range.type='range';range.min='0';range.max='100';range.value=String(a.volume);range.style.width='100%';range.setAttribute('aria-label','Windows master volume');
+    range.oninput=()=>label.textContent=range.value+'%';range.onchange=()=>pcAction('volume',Number(range.value));audio.append(label,phoneProtectRange(range));
+    if(typeof a.muted==='boolean')actions(audio,[[a.muted?'Unmute':'Mute',()=>pcAction('mute',!a.muted)]]);
+    if(a.devices?.length){const output=sysEl('select','pc-version-input');output.setAttribute('aria-label','Audio output');const placeholder=sysEl('option','',phoneT('Select output'));placeholder.value='';placeholder.disabled=true;output.append(placeholder);for(const dev of a.devices){const op=sysEl('option','',dev.name||'Audio device');op.value=dev.id;output.append(op);}output.value=a.devices.some(d=>d.id===a.device)?a.device:'';output.onchange=()=>pcAction('output',output.value);audio.append(output);}
+  }
+  if(controls){
+    const np=s.nowPlaying,media=card('overview','Windows media',np?.status||'Media keys');
+    media.append(sysEl('div','pc-kicker',phoneT('NOW PLAYING')),sysEl('strong','',np?.title||phoneT('No active media session')));
+    if(np?.artist||np?.app)media.append(sysEl('p','relay-health-caption',np.artist||np.app));
+    actions(media,[['◀◀',()=>pcAction('media_previous')],['Play / pause',()=>pcAction('media_toggle')],['▶▶',()=>pcAction('media_next')],['Stop',()=>pcAction('media_stop')]],'pc-media-buttons');
+  }
+  if(s){
+    const metrics=card('overview','System at a glance');metrics.dataset.feature='metrics';
+    const values=[['Uptime',Number.isFinite(s.uptime)?sysDuration(s.uptime*1000):'Unknown'],['Companion',s.version||'Unknown']];
+    if(Number.isFinite(s.ramTotal)&&Number.isFinite(s.ramAvailable)&&s.ramTotal>0)values.unshift(['RAM used',Math.round(100*(s.ramTotal-s.ramAvailable)/s.ramTotal)+'%']);
+    if(Number.isFinite(s.battery))values.push(['Battery',s.battery+'%']);
+    tiles(metrics,values);
+    if(Number.isFinite(s.ramTotal)&&Number.isFinite(s.ramAvailable)&&s.ramTotal>0){const used=Math.round(100*(s.ramTotal-s.ramAvailable)/s.ramTotal),bar=sysEl('div','pc-bar'),fill=sysEl('span');fill.style.width=used+'%';bar.append(fill);metrics.append(bar);}
+  }
+  const chrome=card('browser','Chrome',browser?'Helper online':'Helper offline');
+  rows(chrome,[['Browser windows',s?.chromeOpen===true?'Open':s?.chromeRunning===true?'Background':s?.chromeOpen===false?'Closed':'Unknown'],['Running shell',bu?.shellBuild||'Not reported']]);
+  if(controls)actions(chrome,chosenChromeProfile()?[['Launch selected profile',()=>pcAction('chrome_open')],...(s.chromeOpen?[['Close all Chrome windows',()=>pcAction('chrome_close')]]:[])]:[[s.chromeOpen?'Close Chrome':'Launch Chrome',()=>pcAction(s.chromeOpen?'chrome_close':'chrome_open')]]);
+  if(controls&&s.canLaunchChromeMinimized===true&&s.chromeOpen===false)actions(chrome,[['Launch Chrome minimized',()=>pcAction('chrome_open_minimized',chosenChromeProfile()||null)]]);
+  if(!browser)note(chrome,'Browser tools appear when the Chrome helper connects. Launch Chrome on the PC or use the available Windows control.');
+  const update=card('updates','Update center','Four components');
+  note(update,'Check versions and review signed updates here. Nothing is installed by Check all.');
+  actions(update,[['Check all',()=>{if(pcId)return;pcCheckQueue=[];if(cu?.enabled)pcCheckQueue.push('companion_check');if(u?.enabled)pcCheckQueue.push('extension_check');void checkAppUpdate(true);if(pcCheckQueue.length)pcRequest(pcCheckQueue.shift());else pcRequest();}]]);
+  const compatible=card('updates','Compatibility');
+  const api=bu?.mode==='basic'?null:bu?.shellApi,required=bu?.mode==='basic'?null:ota?.requiresShell;
+  const check=bu?.mode==='basic'?['Not required','Basic uses locally bundled scripts.']:Number.isInteger(api)&&Number.isInteger(required)?api>=required?['Compatible','Live shell API meets payload requirement.']:['Update required','The running shell cannot install the current payload.']:['Unknown','Live shell API or relay manifest not reported. Update to shell 2.4.8+ and connect Chrome.'];
+  rows(compatible,[['Shell ↔ OTA',check[0]],['Shell API',api??'Unknown'],['Required API',required??'Unknown'],['Phone ↔ relay',data.phoneBuild?data.phoneBuild===APP_BUILD?'Same build':'Phone update available':'Unknown'],['Installed vs running shell',u?.current&&bu?.shellBuild?u.current===bu.shellBuild?'Match':'Reload / different profile':'Unknown']]);note(compatible,check[1]);
+  if(bu&&bu.mode!=='basic'&&bu.userScriptsReady===false)note(compatible,'Chrome userScripts access is disabled. Review the local extension settings.');
+  if(bu?.reloadNeeded)note(compatible,'Some tabs need reloading to apply the cached payload.');
+  const native=card('updates','Windows companion','Signed MSIX');
+  tiles(native,[['Installed',cu?.current||s?.version||'Unknown'],['Latest',cu?.latest||'Not checked']],'pc-version-pair');
+  if(cu?.status)note(native,cu.status);
+  pcRenderReleaseNotes(native,'companion',cu?.current||s?.version,cu?.latest||cu?.current||s?.version);
+  if(cu?.enabled){const buttons=[['Check update',()=>pcAction('companion_check')]];if(pcVersionCompare(cu.latest,cu.current)>0)buttons.push(['Review & install',()=>pcAction('companion_update',cu.latest)]);actions(native,buttons);}else note(native,'Connect the companion and enable owner-phone updates locally.');
+  const shell=card('updates','Extension shell','Signed archive');
+  tiles(shell,[['Installed',u?.current||'Unknown'],['Latest',u?.latest||'Not checked']],'pc-version-pair');
+  if(u?.status)note(shell,u.status);
+  pcRenderReleaseNotes(shell,'extension',u?.current,u?.review?.version||u?.latest||u?.current);
+  if(u?.enabled){
+    actions(shell,[['Check / review',()=>pcAction('extension_check')]]);
+    if(u.review){const r=u.review;rows(shell,[['Review',r.installed+' → '+r.version]]);const details=sysEl('pre','',r.details||'No permission changes.');shell.append(details);actions(shell,[[r.rollback?'Approve rollback':'Approve update',()=>pcAction(r.rollback?'extension_rollback':'extension_update',r.hash)]]);}
+  }else note(shell,'Remote extension updates must be enabled on the PC.');
+  const payload=card('updates',bu?.mode==='basic'?'Local bundled code':'OTA payload',bu?.mode==='basic'?'Manual':'Automatic');
+  if(bu?.mode==='basic'){note(payload,'Manual updates only.');rows(payload,[['Running music payload',data.payload||'No live music tab']]);}else{
+  tiles(payload,[['Cached',bu?.otaVersion||'Not reported'],['Relay',ota?.version||'Unknown']],'pc-version-pair');
+  rows(payload,[['Status',bu?.otaState||'Unknown'],['Running music payload',data.payload||'No live music tab']]);note(payload,'The shell checks and verifies OTA files automatically; a failed registration attempts to restore the previous verified cache.');
+  pcRenderReleaseNotes(payload,'ota',bu?.otaVersion,ota?.version);
+  }
+  const phone=card('updates','Phone app','Web build');
+  tiles(phone,[['Installed',APP_BUILD],['Relay',data.phoneBuild||'Unknown']],'pc-version-pair');
+  pcRenderReleaseNotes(phone,'phone',APP_BUILD,data.phoneBuild);
+  actions(phone,[['Check phone update',async()=>{await checkAppUpdate(true);if(pcLastData)drawPcDashboard({data:pcLastData});}],...(nextRelease?[['Install phone update',()=>applyAppUpdate()]]:[])]);
+  if(u?.enabled){
+    const rollback=card('updates','Rollback & recovery');note(rollback,'Failed post-install validation restores the previous extension and pauses automatic updates. Manual rollback uses an older signed release.');
+    const input=sysEl('input','pc-version-input');input.placeholder='e.g. 2.4.7';input.setAttribute('aria-label','Older extension version');input.inputMode='decimal';rollback.append(input);
+    actions(rollback,[['Review signed rollback',()=>{const v=input.value.trim();if(!/^\d{1,5}(\.\d{1,5}){1,3}$/.test(v)){status.textContent='Enter a valid signed version.';return;}pcAction('extension_rollback_check',v);}]]);
+    rows(rollback,[['Automatic updates',u.automatic?'On':'Paused or off']]);
+  }
+  const services=card('health','Service health','On demand');
+  rows(services,[['Render relay','Connected'],['Windows companion',ready?'Connected':online?'Connecting':'Offline'],['Chrome helper',browser?'Connected':'Offline'],['Music tab',data.payload?'Connected':'Offline']]);
+  const service=pcServiceResult;
+  if(service?.error)note(services,service.error);
+  else if(service){rows(services,[['Neon database',service.db==='connected'?'Connected · '+service.latency+' ms':service.db],['GitHub releases',service.github?.status||'Unknown'],['External checks',dateTime(service.servicesCheckedAt)]]);note(services,'GitHub checks release endpoint reachability, not package integrity. External checks are cached for one minute.');}
+  else note(services,'Check Neon and GitHub on demand. No background external requests.');
+  actions(services,[[pcServiceId?'Checking…':'Check services',pcServiceCheck]]);
+  const connectivity=card('health','Connection');
+  rows(connectivity,[['Windows',ready?'Online':'Offline'],['Chrome helper',browser?'Online':'Offline'],['Last snapshot',s?.at?dateTime(s.at):'None']]);
+  if(controls&&u?.maintenance)actions(connectivity,[['Restart connection',()=>{if(confirm('Reconnect the companion to the relay? The PC and Chrome stay running.'))pcAction('connection_restart');}]]);
+  const integrity=card('health','Extension integrity','Read only');
+  note(integrity,u?.integrity||'No integrity result yet.');
+  if(u?.integrityAt)rows(integrity,[['Checked',dateTime(u.integrityAt)],['Version checked',u.integrityVersion||'Unknown']]);
+  if(u?.enabled&&u.maintenance)actions(integrity,[['Verify signed files',()=>pcAction('extension_integrity')]]);
+  note(integrity,'The check compares every installed extension file against its signed release. It does not repair or delete modified files.');
+  const backup=card('health','Recovery & backup'),d=cu?.diagnostics;
+  if(d){rows(backup,[['Settings mirror',d.settingsMirror?'Present':'Missing'],['Pre-update backup',d.preUpdateBackup?'Present':'Not yet created'],['Schema',d.schema??'Unknown'],['Last cloud backup',d.cloudBackupAt?dateTime(d.cloudBackupAt):'Not checked'],['Cloud status',d.cloudStatus||'Unknown']]);if(d.restart)note(backup,d.restart);}
+  else note(backup,'Connect the companion to see backup diagnostics.');
+  note(backup,'Extension cleanup keeps the newest three managed copies and all backups under seven days old. Older unmarked backups and recovery settings are never removed.');
+  const readiness=card('health','Unattended readiness','Preflight');
+  const startState=s?.startupState;
+  const startupReady=['Enabled','EnabledByPolicy'].includes(startState);
+  rows(readiness,[['Windows sign-in startup',startupReady?'Enabled':startState||'Unknown'],['App Installer update channel',cu?.supported?'Associated':cu?'Not associated':'Unknown'],['Remote Windows controls',controls?'Enabled':s?'Off':'Unknown'],['Remote companion updates',cu?.enabled?'Enabled':cu?'Off':'Unknown'],['Remote extension updates',u?.enabled?'Enabled':u?'Off':'Unknown'],['Automatic crash recovery',d?.crashRecovery==='Armed'?'Armed':d?.crashRecovery||'Unknown'],['Chrome helper',browser?'Online':'Offline']]);
+  if(!startupReady)note(readiness,'Enable YTM Remote Companion in Windows Settings > Apps > Startup before leaving the PC. Startup runs after Windows sign-in, not before.');
+  note(readiness,'Verify a real reboot, reconnect after a network outage, remote updates and normal Windows/Chrome controls on the destination PC. This preflight does not prove those tests passed.');
+  const recovery=card('health','Crash recovery');rows(recovery,[['Enabled',d?.crashRecoveryEnabled?'Yes':'No'],['Watcher',d?.crashRecovery||'Not reported'],['UI heartbeat age',d?.heartbeatAge!=null?d.heartbeatAge+'s (at snapshot)':'Unknown'],['Task repairs',d?.recoveryRepairs??'Unknown'],['Last Windows resume',d?.lastResumeAt?dateTime(d.lastResumeAt):'Not reported'],['Relay state',d?.relayStatus||'Unknown']]);if(d?.crashRecoveryLast)note(recovery,d.crashRecoveryLast);note(recovery,'Enable automatic crash recovery in the password-protected Windows companion Settings. The silent watcher respects intentional Exit and limits retries. Companion 0.1.0.18 adds a one-minute scheduled fallback if the watcher is terminated.');
+  const report=card('health','Remote diagnostic report','Read only');
+  note(report,'Copy a sanitized report of the latest known state. Does not include tokens, passwords, media titles, browser URLs, local paths or raw logs.');
+  actions(report,[['Copy diagnostic report',async()=>{
+    const summary={generatedAt:new Date().toISOString(),snapshotAt:s?.at?new Date(s.at).toISOString():null,relayConnected:ws?.readyState===1,windowsOnline:online,chromeHelperOnline:browser,companionVersion:s?.version||null,phoneBuild:data.phoneBuild||null,extensionInstalled:u?.current||null,shellVersion:bu?.shellBuild||null,otaVersion:bu?.otaVersion||null,startup:s?.startupState||null,appInstaller:cu?.supported===true,remoteCompanionUpdates:cu?.enabled===true,remoteExtensionUpdates:u?.enabled===true,integrity:u?.integrityVersion?{version:u.integrityVersion,checkedAt:u.integrityAt||null}:null,settingsMirror:d?.settingsMirror??null,preUpdateBackup:d?.preUpdateBackup??null,settingsSchema:d?.schema??null,settingsRecovered:d?.recovered??null,cloudBackupAt:d?.cloudBackupAt||null,recoveryEnabled:d?.crashRecoveryEnabled??null,watcher:d?.crashRecovery||null,heartbeatAge:d?.heartbeatAge??null,recoveryRepairs:d?.recoveryRepairs??null,lastResumeAt:d?.lastResumeAt||null,relayStatus:d?.relayStatus||null,services:pcServiceResult&&!pcServiceResult.error?{checkedAt:pcServiceResult.servicesCheckedAt,neon:pcServiceResult.db,github:pcServiceResult.github?.status}:null};
+    try{await navigator.clipboard.writeText(JSON.stringify(summary,null,2));toast('Diagnostic report copied.');}catch{const area=sysEl('textarea','pc-version-input');area.readOnly=true;area.value=JSON.stringify(summary,null,2);report.append(area);area.select();toast('Select and copy the diagnostic report.');}
+  }]]);
+  if(d?.history?.length){const events=card('health','Recent activity');for(const e of d.history)sysEvent(events,e.eventName,dateTime(e.at));}
+  selectPcSection(pcSection);
+  $('pcBrowserTabs').hidden=pcSection!=='browser'||!browser;
+}
+function pcClear(){
+  clearTimeout(pcPreferenceTimer);pcPreferenceId='';$('pcPreferenceList').textContent='';$('pcPreferenceRestore').dataset.available='false';pcPreferenceBusy(false);$('pcPreferenceStatus').textContent='Refresh settings when Chrome is connected.';
+  clearTimeout(pcTimer);clearTimeout(pcTabsTimer);pcId='';pcTabsId='';pcPendingAction='';pcNextPollAt=0;pcPollFailures=0;pcLastData=null;pcCheckQueue=[];clearTimeout(pcServiceTimer);pcServiceId='';pcServiceResult=null;pcConnection('pcWindowsState',false,'Windows unavailable');pcConnection('pcChromeState',false,'Chrome unavailable');$('pcBrowserTabs').hidden=true;
+  $('pcRefresh').disabled=false;pcBrowserBusy(false);$('pcResults').textContent='';$('pcTabsList').textContent='';
+  $('pcOnline').dataset.online='false';$('pcOnline').textContent='Not connected';$('pcStatusText').textContent='Refresh to connect.';$('pcTabsStatus').textContent='Load tabs to view ordinary web tabs.';
+}
+function pcRequest(action=null,value=null){
+  if(view!=='pc'||pcId||!getToken()||!getCode())return;
+  if(ws?.readyState!==1||!ws.phoneAuthed){if(action)commandFailure(action,'not_sent',()=>{if(view!=='pc')return;pcAction(action,value);});return;}
+  pcPendingAction=action||'';pcNextPollAt=Date.now()+5000;pcId=reqId();$('pcRefresh').disabled=true;$('pcStatusText').textContent=action?'Sending Windows action…':'Loading PC status…';
+  if(!rawCmd(action?'native_action':'native_status',{request:pcId,...(action?{action,value}:{})})){pcClear();return;}
+  pcTimer=setTimeout(()=>{pcId='';pcPendingAction='';pcCheckQueue=[];pcNextPollAt=Date.now()+pcPollDelay(false,false);$('pcRefresh').disabled=false;$('pcStatusText').textContent='No response. Checking connection again…';},/^(extension|companion)_/.test(action||'')?340000:15000);
+}
+function pcAction(action,value=null){if(action==='extension_rollback'&&!confirm('Restore this older signed extension? Automatic extension updates will be paused. Chrome will close and reopen if possible.'))return;if(action==='companion_update'&&!confirm('Update the Windows companion? It will temporarily disconnect. Chrome will stay open.'))return;if(action==='chrome_close'&&!confirm('Close all visible Chrome windows?'))return;if(action==='extension_update'&&!confirm('Install this exact signed update? Chrome will close gracefully and reopen if it was open. Review the permissions above first.'))return;pcRequest(action,value);}
+function pcBrowserBusy(busy){for(const id of ['pcTabRefresh','pcRecent','pcExtensions','pcNavigate'])$(id).disabled=busy;}
+function pcPreferenceBusy(busy){
+  for(const id of ['pcPreferenceRefresh','pcPreferenceCheck','pcPreferenceReload'])$(id).disabled=busy;
+  $('pcPreferenceRestore').disabled=busy||$('pcPreferenceRestore').dataset.available!=='true';
+  for(const button of $('pcPreferenceList').querySelectorAll('button'))button.disabled=busy||button.dataset.available!=='true';
+}
+function pcPreferenceRequest(action='get',key=null,value=null){
+  if(view!=='pc'||pcPreferenceId||!getToken()||!getCode()||ws?.readyState!==1)return;
+  if(action==='reload'&&!confirm('Reload Chrome extension? It may disconnect briefly.'))return;
+  if(action==='restore'&&!confirm('Restore previous extension preferences?'))return;
+  pcPreferenceId=reqId();pcPreferenceBusy(true);$('pcPreferenceStatus').textContent='Waiting for Chrome confirmation…';
+  if(!rawCmd('extension_settings',{request:pcPreferenceId,action,key,value})){pcPreferenceId='';pcPreferenceBusy(false);return;}
+  pcPreferenceTimer=setTimeout(()=>{pcPreferenceId='';pcPreferenceBusy(false);$('pcPreferenceStatus').textContent='No confirmation. Refresh before retrying.';},action==='check'?37000:12000);
+}
+function pcPreferenceReceive(m){
+  if(!pcPreferenceId||m.request!==pcPreferenceId||view!=='pc'||!getToken()||!getCode())return;
+  clearTimeout(pcPreferenceTimer);pcPreferenceId='';
+  if(m.error){$('pcPreferenceStatus').textContent=m.error;pcPreferenceBusy(false);return;}
+  const data=m.settings;if(!data){pcPreferenceBusy(false);return;}
+  const root=$('pcPreferenceList');root.textContent='';
+  for(const [key,label] of [['reloadShellAtStartup','Reload stale shell at startup'],['calendar','Google Calendar'],['youtube','Regular YouTube'],['sound','Automatic sound activation']]){
+    const row=sysEl('div','pc-detail-row'),on=data.values[key]===true,granted=data.permissions[key]===true;
+    row.append(sysEl('span','',label+(granted?'':' (local approval required)')));
+    const b=sysEl('button','secondary',on?'On':'Off');b.type='button';b.dataset.available=String(on||granted);b.onclick=()=>pcPreferenceRequest('set',key,!on);row.append(b);root.append(row);
+  }
+  for(const [key,label] of [['agent','Background agent'],['remoteTabs','Remote Chrome tabs'],['remoteBrowserTools','Advanced browser tools']]){
+    const row=sysEl('div','pc-detail-row');row.append(sysEl('span','',label),sysEl('strong','',(data[key]?'On':'Off')+' · local only'));root.append(row);
+  }
+  $('pcPreferenceRestore').dataset.available=String(data.backup===true);
+  $('pcPreferenceStatus').textContent='Chrome confirmed saved preferences. New permissions and credentials remain local.';
+  pcPreferenceBusy(false);
+}
+$('pcPreferenceRefresh').onclick=()=>pcPreferenceRequest();
+$('pcPreferenceCheck').onclick=()=>pcPreferenceRequest('check');
+$('pcPreferenceReload').onclick=()=>pcPreferenceRequest('reload');
+$('pcPreferenceRestore').onclick=()=>pcPreferenceRequest('restore');
+function pcTabsRequest(action='list',value=null){
+  if(view!=='pc'||pcTabsId||!getToken()||!getCode())return;
+  if(ws?.readyState!==1||!ws.phoneAuthed){if(!['list','extensions','recent'].includes(action))commandFailure(action,'not_sent',()=>pcTabsRequest(action,value));return;}
+  if(action==='close'&&!confirm('Close this Chrome tab? Unsaved work may be lost.'))return;
+  if(action==='navigate'){
+    if(chosenChromeProfile()){ $('pcTabsStatus').textContent='Custom URLs use the connected browser helper; reset the Chrome profile to automatic to use this command.';return; }
+    try{const u=new URL(value);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.href.length>512)throw Error('invalid');value=u.href;}
+    catch{$('pcTabsStatus').textContent='Enter a normal HTTP or HTTPS web address.';return;}
+  }
+  pcTabsId=reqId();pcBrowserBusy(true);$('pcTabsStatus').textContent='Requesting Chrome…';
+  const payload=action==='navigate'?{url:value}:action==='restore'?{sessionId:value}:['activate','close','mute','unmute'].includes(action)?{tabId:value}:{};
+  if(!rawCmd('chrome_tabs',{request:pcTabsId,action,...payload})){pcClear();return;}
+  pcTabsTimer=setTimeout(()=>{pcTabsId='';pcBrowserBusy(false);$('pcTabsStatus').textContent='Chrome did not respond. Check extension settings.';},12000);
+}
+function pcTabsReceive(m){
+  if(!pcTabsId||m.request!==pcTabsId||view!=='pc'||!getToken()||!getCode())return;
+  clearTimeout(pcTabsTimer);pcTabsId='';pcBrowserBusy(false);
+  if(m.error){$('pcTabsStatus').textContent=m.error;return;}
+  const list=$('pcTabsList');list.textContent='';
+  if(Array.isArray(m.extensions)){
+    $('pcTabsStatus').textContent=m.extensions.length+' of '+(m.total??m.extensions.length)+' installed extensions · read only';
+    for(const e of m.extensions){const row=sysEl('div','system-metric');row.append(sysEl('strong','',e.name||'Extension'),sysEl('small','','v'+(e.version||'?')+' · '+(e.enabled?'Enabled':'Disabled')));list.append(row);}
+    return;
+  }
+  if(Array.isArray(m.recent)){
+    $('pcTabsStatus').textContent=m.recent.length+' recently closed ordinary tabs';
+    for(const t of m.recent){const row=sysEl('div','system-metric');row.append(sysEl('strong','',t.title||'Web tab'));const actions=sysEl('div','ops-actions');opsButton(actions,'Reopen',()=>pcTabsRequest('restore',t.sessionId));row.append(actions);list.append(row);}
+    return;
+  }
+  const tabs=Array.isArray(m.tabs)?m.tabs:[];$('pcTabsStatus').textContent=tabs.length+' of '+(m.total??tabs.length)+' web tabs · private tabs excluded'+(m.advanced?'':' · Advanced tools not enabled');
+  for(const t of tabs){const row=sysEl('div','system-metric');row.append(sysEl('strong','',t.title||'Web tab'),sysEl('small','',(t.active?'Active · ':'')+(t.muted?'Muted':t.audible?'Playing audio':'Window '+t.windowId)));const actions=sysEl('div','ops-actions');opsButton(actions,'Switch to',()=>pcTabsRequest('activate',t.id));if(m.advanced)opsButton(actions,t.muted?'Unmute':'Mute',()=>pcTabsRequest(t.muted?'unmute':'mute',t.id));opsButton(actions,'Close',()=>pcTabsRequest('close',t.id));row.append(actions);list.append(row);}
+}
+$('pcRefresh').onclick=()=>pcRequest();$('pcTabRefresh').onclick=()=>pcTabsRequest();$('pcRecent').onclick=()=>pcTabsRequest('recent');$('pcExtensions').onclick=()=>pcTabsRequest('extensions');$('pcNavigate').onclick=()=>pcTabsRequest('navigate',$('pcNavigateUrl').value.trim());
+setInterval(()=>{if(view==='pc'&&!document.hidden&&!phonePaused&&!pcId&&Date.now()>=pcNextPollAt&&getToken()&&getCode()&&!$('pcResults').querySelector('[data-slider-active]')&&!document.activeElement?.matches('#pcResults input,#pcResults select,#pcBrowserTabs input'))pcRequest();},5000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view==='pc'&&!phonePaused&&!pcId&&Date.now()>=pcNextPollAt)pcRequest();});
+function systemReceive(m){
+  if(m.request!==systemId||m.type!=='system_'+systemTab||!getToken())return;
+  clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
+  if(m.error){$('systemStatus').textContent=m.error;return;}
+  const d=m.data||{},root=$('systemResults');root.textContent='';
+  if(systemTab==='history'){
+    $('systemStatus').textContent='Last 30 days · '+(d.mode==='neon'?'Saved in Neon':d.mode==='partial'?'Database unavailable · recent memory only':'Session only')+'. Relay gaps are not external uptime measurements.';
+    sysTitle(root,'Relay sessions');
+    const sessions=d.sessions||[];
+    sessions.slice(0,15).forEach((s,i)=>{
+      const end=s.ended||s.observed;
+      sysEvent(root,s.current?'Current session':s.ended?'Stopped normally':'Last observed running',dateTime(s.started)+' · '+sysDuration(end-s.started),s.current?'good':s.ended?'':'warn');
+      const older=sessions[i+1];if(older){
+        const gap=s.started-(older.ended||older.observed);
+        if(gap>0)sysEvent(root,older.ended?'Between relay sessions':'Unobserved interval',sysDuration(gap)+(older.ended?'':' · not confirmed downtime'),'warn');
+      }
+    });
+    sysTitle(root,'Connection events');
+    const names={relay_started:'Relay started',relay_stopped:'Relay stopped',pc_connected:'PC playback connected',pc_disconnected:'PC playback disconnected',helper_connected:'PC helper connected',helper_disconnected:'PC helper disconnected',database_error:'Database request failed',database_recovered:'Database responding again'};
+    (d.entries||[]).forEach(e=>sysEvent(root,names[e.kind]||'Connection event',dateTime(e.at),/connected$|started|recovered/.test(e.kind)&&!e.kind.endsWith('disconnected')?'good':/error|disconnected/.test(e.kind)?'warn':''));
+    if(!d.entries?.length)root.append(sysEl('p','relay-health-caption','No recorded events yet.'));
+  }else{
+    if(!d.configured){$('systemStatus').textContent='Neon is not configured.';return;}
+    $('systemStatus').textContent='Relay-wide application data · UTC days. Excludes telemetry SQL, Neon compute and billing. Counts are best-effort across restarts.';
+    const today=(d.week||[]).find(v=>v.day===d.day)||{calls:0,errors:0,ms:0};
+    const tables=d.storage?.tables||[],total=tables.reduce((n,r)=>n+(Number(r.bytes)||0),0),grid=sysEl('div','system-metrics');
+    for(const [label,val] of [['App table storage',sysBytes(total)],['Requests today',String(today.calls)],['Avg response',today.calls?Math.round(today.ms/today.calls)+' ms':'—'],['Failed requests',String(today.errors)]]){const card=sysEl('div','system-metric');card.append(sysEl('small','',label),sysEl('strong','',val));grid.append(card);}root.append(grid);
+    sysTitle(root,'Requests over 7 days');
+    const chart=sysEl('div','system-chart'),max=Math.max(1,...(d.week||[]).map(v=>v.calls));
+    for(const v of d.week||[]){const col=sysEl('div','system-chart-col'),bar=sysEl('div','system-chart-bar');bar.style.height=Math.max(2,Math.round(75*v.calls/max))+'px';col.append(sysEl('span','',String(v.calls)),bar,sysEl('span','',v.day.slice(5)));chart.append(col);}root.append(chart);
+    sysTitle(root,'Storage breakdown');
+    for(const t of tables){const item=sysEl('div','system-storage'),track=sysEl('div','system-storage-track'),fill=sysEl('i');fill.style.width=(total?100*t.bytes/total:0)+'%';track.append(fill);item.append(sysEl('div','',t.name+' · '+sysBytes(t.bytes)),track);root.append(item);}
+    root.append(sysEl('p','relay-health-caption','Storage includes tables, indexes and allocated database pages. Last measured '+dateTime(d.storage?.at)+'.'));
+  }
+}
+/* System Center 2.0 owner-only views */
+function opsMetric(root,pairs){const g=sysEl('div','system-metrics');for(const [label,value] of pairs){const c=sysEl('div','system-metric');c.append(sysEl('small','',phoneT(label)),sysEl('strong','',phoneT(String(value))));g.append(c);}root.append(g);}
+function opsButton(root,label,fn){const b=sysEl('button','secondary',phoneT(label));b.type='button';b.onclick=fn;root.append(b);return b;}
+function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return;systemId=reqId();opsPendingAction=command;$('systemRefresh').disabled=true;$('systemStatus').textContent='Saving…';if(!rawCmd('ops_'+command,{request:systemId,...value})){systemDisconnected();return;}clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;$('systemStatus').textContent='No response. Refresh to try again.';},20000);}
+function opsReceive(m){
+  if(!getToken()||m.request!==systemId||m.type!=='ops_'+(opsPendingAction||systemTab))return;
+  clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
+  if(m.error){opsPendingAction='';$('systemStatus').textContent=m.error;return;}
+  if(opsPendingAction){opsPendingAction='';if(opsData)opsData.prefs=m.data.prefs;opsDraw();return;}
+  const data=m.data||{};
+  if(systemTab==='logs'&&opsLive&&opsData){data.events=[...new Map([...(opsData.events||[]),...(data.events||[])].map(e=>[e.id,e])).values()].sort((a,b)=>b.at-a.at).slice(0,400);}
+  opsData=data;opsDraw();
+}
+function opsEvents(root,events){
+  for(const e of events){const row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',e.message),sysEl('small','',dateTime(e.at)+' · '+e.severity+' · '+e.category));root.append(row);}
+  if(!events.length)root.append(sysEl('p','relay-health-caption','No matching events yet.'));
+}
+function opsDraw(){
+  const d=opsData||{},root=$('systemResults'),status=$('systemStatus');root.textContent='';
+  if(systemTab==='overview'){
+    const events=d.events||[],p=d.prefs||{},unread=events.filter(e=>e.at>(p.readAt||0)).length;
+    status.textContent=unread+' unread · last 30 days · '+(d.mode==='neon'?'Saved in Neon':'Session only');
+    opsMetric(root,[['Unread alerts',unread],['Push alerts',p.push?'On':'Off']]);
+    const a=sysEl('div','ops-actions');opsButton(a,'Mark all read',()=>opsAction('mark_read'));opsButton(a,p.push?'Disable push alerts':'Enable push alerts',()=>opsAction('push',{enabled:!p.push}));root.append(a);
+    root.append(sysEl('p','relay-health-caption','Alerts cover database errors/recovery, failed calendar backups, pairing, rate-limit blocks and observed PC outages of 15+ minutes. Push uses your existing calendar notification subscription and is best-effort while the relay runs.'));
+    for(const e of events){const row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',e.message),sysEl('small','',dateTime(e.at)+(e.at>(p.readAt||0)?' · Unread':'')));root.append(row);}
+    if(!events.length)root.append(sysEl('p','relay-health-caption','No alerts yet.'));
+  }else if(systemTab==='logs'||systemTab==='security'){
+    const events=d.events||[];
+    status.textContent=(d.mode==='partial'?'Database unavailable · recent memory only. ':'')+(systemTab==='logs'?'Sanitized structured events · auto-refresh from relay memory while viewing':'Security events are grouped to limit repeated attempts. Relay-wide failures have no IP addresses or attempted secrets.');
+    if(systemTab==='security'){opsMetric(root,[['Rejection groups',events.filter(e=>['auth_failed','pair_failed','device_key_failed'].includes(e.kind)).length],['Block events',events.filter(e=>e.kind==='blocked').length],['Blocked request groups',events.filter(e=>e.kind==='blocked_request').length],['Device events',events.filter(e=>e.category==='device').length]]);}
+    const filters=sysEl('div','ops-filters'),input=sysEl('input'),select=sysEl('select');input.placeholder='Search events';input.value=opsSearch;input.setAttribute('aria-label','Search events');for(const k of ['all','info','success','warning','error']){const o=sysEl('option','',k==='all'?'All levels':k);o.value=k;select.append(o);}select.value=opsSeverity;select.setAttribute('aria-label','Severity');filters.append(input,select);root.append(filters);
+    const list=sysEl('div');root.append(list);
+    const draw=()=>{list.textContent='';opsEvents(list,events.filter(e=>(opsSeverity==='all'||e.severity===opsSeverity)&&[e.message,e.category,e.severity].join(' ').toLowerCase().includes(opsSearch.toLowerCase())));};
+    input.oninput=()=>{opsSearch=input.value;draw();};select.onchange=()=>{opsSeverity=select.value;draw();};draw();
+  }else if(systemTab==='optimization'){
+    if(!d.usage?.configured){status.textContent='Neon is not configured.';return;}
+    status.textContent='Today (UTC) · measured application requests by feature. System telemetry SQL is excluded.';
+    const f=d.features||[],n=f.reduce((a,b)=>a+b.calls,0),err=f.reduce((a,b)=>a+b.errors,0),ms=f.reduce((a,b)=>a+b.ms,0);
+    const tables=d.usage.storage?.tables||[],total=tables.reduce((a,b)=>a+b.bytes,0);
+    opsMetric(root,[['Measured requests',n],['Failed',err],['Average latency',n?Math.round(ms/n)+' ms':'No samples'],['Allocated storage',sysBytes(total)]]);
+    sysTitle(root,'Requests by feature');
+    for(const x of f){const row=sysEl('div','system-storage'),track=sysEl('div','system-storage-track'),bar=sysEl('i');bar.style.width=(n?100*x.calls/n:0)+'%';track.append(bar);row.append(sysEl('div','',x.name+' · '+x.calls+' calls · '+x.errors+' failed'),track);root.append(row);}
+    sysTitle(root,'Optimization suggestions');
+    if(err)root.append(sysEl('p','ops-recommendation','Database errors observed. Check connection diagnostics before changing query frequency.'));
+    if(f[0]&&n>=20&&f[0].calls/n>=.5)root.append(sysEl('p','ops-recommendation',f[0].name+' accounts for '+Math.round(100*f[0].calls/n)+'% of measured requests. Review its query cadence and batch writes if practical.'));
+    if(n&&ms/n>=500)root.append(sysEl('p','ops-recommendation','Average response is above 500 ms. Cold starts and network delay may contribute; this does not prove SQL inefficiency.'));
+    const largest=[...tables].sort((a,b)=>b.bytes-a.bytes)[0];if(largest&&total>0)root.append(sysEl('p','ops-recommendation','Largest allocated table group: '+largest.name+' ('+sysBytes(largest.bytes)+'). PostgreSQL allocation includes indexes and unused pages; size alone does not indicate waste.'));
+    root.append(sysEl('p','relay-health-caption','No automatic deletes, SQL tuning or paid changes. Use Neon’s dashboard for actual compute and storage quotas.'));
+  }else if(systemTab==='analytics'){
+    status.textContent='Last 24 hours of sampled WebSocket round-trip times. History gaps are estimates, not independently monitored downtime.';
+    const cutoff=Date.now()-86400000,points=(d.points||[]).filter(p=>p.at>=cutoff&&Number.isFinite(p.ms)),events=(d.history?.entries||[]).filter(e=>e.at>=cutoff),pc=events.filter(e=>e.kind==='pc_connected').length;
+    const sorted=points.map(p=>p.ms).sort((a,b)=>a-b),avg=sorted.length?Math.round(sorted.reduce((a,b)=>a+b,0)/sorted.length):null;
+    opsMetric(root,[['Avg sampled RTT',avg===null?'No samples':avg+' ms'],['95th percentile',sorted.length?sorted[Math.ceil(sorted.length*.95)-1]+' ms':'No samples'],['PC connects',pc],['Samples',sorted.length]]);
+    const sessions=(d.history?.sessions||[]).map(s=>[Math.max(cutoff,s.started),Math.min(Date.now(),s.ended||s.observed)]).filter(([a,b])=>b>a).sort((a,b)=>a[0]-b[0]);
+    let observed=0,end=cutoff;for(const [a,b] of sessions){if(b>end){observed+=b-Math.max(a,end);end=b;}}
+    opsMetric(root,[['Estimated observed relay span',sysDuration(observed)],['Unobserved time',sysDuration(Math.max(0,86400000-observed))]]);
+    sysTitle(root,'Latency by connection');
+    const colors={pc:'#b8a5ff',helper:'#67d4a1',phone:'#edb17b'},max=Math.max(1,...sorted);
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 320 145');svg.setAttribute('class','ops-plot');svg.setAttribute('role','img');svg.setAttribute('aria-label','Latency samples over the last 24 hours');
+    for(const role of ['pc','helper','phone']){const pp=points.filter(p=>p.role===role);const line=document.createElementNS(svg.namespaceURI,'polyline');line.setAttribute('points',pp.map(p=>(8+304*(p.at-cutoff)/86400000).toFixed(1)+','+(130-120*p.ms/max).toFixed(1)).join(' '));line.setAttribute('fill','none');line.setAttribute('stroke',colors[role]);line.setAttribute('stroke-width','2');svg.append(line);for(const p of pp){const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',8+304*(p.at-cutoff)/86400000);dot.setAttribute('cy',130-120*p.ms/max);dot.setAttribute('r','2');dot.setAttribute('fill',colors[role]);svg.append(dot);}const v=pp.map(p=>p.ms);sysEvent(root,role==='pc'?'PC playback':role==='helper'?'PC helper':'Phone',v.length?Math.round(v.reduce((a,b)=>a+b,0)/v.length)+' ms average · '+v.length+' samples':'No samples',v.length?'good':'');}
+    root.append(svg,sysEl('p','relay-health-caption','Left: 24 hours ago · right: now · vertical scale: 0–'+max+' ms. Purple PC, green helper, orange phone. Connection counts are observed, not proof of outages.'));
+  }else if(systemTab==='report'){
+    status.textContent='Sanitized report generated '+dateTime(d.generatedAt)+'. '+(d.partial?'Partial: some database information was unavailable. ':'')+'Review before sharing.';
+    const report=JSON.stringify(d,null,2);opsReport=report;
+    opsMetric(root,[['App build',d.appBuild||'Unknown'],['PC',d.pc?'Connected':'Offline'],['Helper',d.helper?'Connected':'Offline'],['Calendar backup',d.calendar?.savedAt?'Saved':'Not saved']]);
+    const a=sysEl('div','ops-actions');opsButton(a,'Download JSON',()=>{const url=URL.createObjectURL(new Blob([report],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download='ytmr-diagnostics.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});opsButton(a,'Copy report',async()=>{try{await navigator.clipboard.writeText(report);toast('Diagnostic report copied');}catch{toast('Copy unavailable. Download the report instead.');}});root.append(a,sysEl('pre','ops-report',report));
+  }
+}
+setInterval(()=>{if(systemTab==='logs'&&!systemId&&!document.hidden&&$('settings').open&&$('systemSec').open&&!$('systemSec').hidden&&ws?.readyState===1&&getToken()&&getCode()){const active=document.activeElement;if(active&&active.matches('#systemResults input,#systemResults select'))return;systemRequest(true);}},15000);
+/* Local-only calendar preferences, upcoming event card and mix builder. */
+const CAL_PREFS=[['phoneCalDefault','calDefault','week',['week','month']],['phoneCalLayout','calLayout','timeline',['timeline','cards','compact']],['phoneCalPalette','calPalette','app',['app','ocean','sunset','botanical']],['phoneCalTimed','calTimed','#91b8ff'],['phoneCalAllDay','calAllDay','#d9b3f7'],['phoneCalCurrent','calCurrent','#67d4a1']];
+const colorHex=(v,d)=>/^#[0-9a-f]{6}$/i.test(v)?v:d;
+function calPref(k,d,allowed){const v=phoneRead(k,d);return allowed?allowed.includes(v)?v:d:colorHex(v,d);}
+function applyCalendarPrefs(){
+  const el=$('calendarDlg'),layout=calPref('calLayout','timeline',['timeline','cards','compact']);
+  el.dataset.calLayout=layout;el.dataset.calPalette=calPref('calPalette','app',['app','ocean','sunset','botanical']);
+  const custom=phoneRead('calCustom','0')==='1';
+  for(const [v,k,d] of [['--event-timed','calTimed','#91b8ff'],['--event-allday','calAllDay','#d9b3f7'],['--event-current','calCurrent','#67d4a1']]){if(custom)el.style.setProperty(v,calPref(k,d));else el.style.removeProperty(v);}
+  document.querySelectorAll('[data-cal-layout]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.calLayout===layout)));
+}
+function chooseUpcoming(items,now,today,fresh){
+  const valid=items.filter(e=>!e.allDay&&Number.isFinite(e.start)&&e.date>=today);
+  const active=fresh?valid.filter(e=>e.live!==false&&Number.isFinite(e.end)&&e.end>now&&e.start<=now).sort((a,b)=>a.end-b.end)[0]:null;
+  const next=valid.filter(e=>e.start>now).sort((a,b)=>a.start-b.start)[0];
+  const all=items.filter(e=>e.allDay&&e.date>=today).sort((a,b)=>a.date.localeCompare(b.date))[0];
+  return active?{event:active,ongoing:true}:next?{event:next,ongoing:false}:all?{event:all,ongoing:false}:null;
+}
+let upcomingDate='';
+function drawUpcomingEvent(){
+  const card=$('playerCalendarCard');
+  const visible=phoneRead('calPlayer','0')==='1'&&calendarAllowed&&!phonePaused&&calendarOwnerToken===calendarIdentity()&&!!calendarOwnerToken;
+  const now=Date.now(),fresh=visible&&calendarConnected&&calendarData?.status==='ok'&&Number.isFinite(calendarData.at)&&now-calendarData.at<180000;
+  const chosen=visible?chooseUpcoming(calItems(),now,calToday(),fresh):null;
+  if(!chosen){card.hidden=true;upcomingDate='';for(const id of ['playerCalendarTitle','playerCalendarTime','playerCalendarLabel'])$(id).textContent='';return;}
+  const e=chosen.event,live=fresh&&e.live!==false;upcomingDate=e.date;
+  $('playerCalendarLabel').textContent=chosen.ongoing?'Happening now':live?'Upcoming event':'Next saved event';
+  $('playerCalendarTitle').textContent=phoneRead('calPrivate','0')==='1'?'Calendar event':e.title||'Untitled event';
+  const date=e.date===calToday()?'Today':new Date(e.date+'T12:00:00').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'});
+  const when=e.allDay?'All day':new Date(e.start).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+  const detail=chosen.ongoing?' · '+calDuration(e.end-now)+' left':live&&!e.allDay?' · in '+calDuration(e.start-now):'';
+  $('playerCalendarTime').textContent=date+' · '+when+detail+(live?'':' · Saved');card.hidden=false;
+}
+for(const [id,k,d,allowed] of CAL_PREFS){const el=$(id);el.value=calPref(k,d,allowed);el.onchange=()=>{phoneWrite(k,calPrefValue(el.value,d,allowed));applyCalendarPrefs();drawCalendar();drawUpcomingEvent();};}
+function calPrefValue(v,d,allowed){return allowed?(allowed.includes(v)?v:d):colorHex(v,d);}
+for(const [id,k] of [['phoneCalCustomColors','calCustom'],['phoneCalPlayer','calPlayer'],['phoneCalPrivate','calPrivate']]){const el=$(id);el.checked=phoneRead(k,'0')==='1';el.onchange=()=>{phoneWrite(k,el.checked?'1':'0');applyCalendarPrefs();drawCalendar();drawUpcomingEvent();};}
+document.querySelectorAll('[data-cal-layout]').forEach(b=>b.onclick=()=>{phoneWrite('calLayout',b.dataset.calLayout);$('phoneCalLayout').value=b.dataset.calLayout;applyCalendarPrefs();drawCalendar();});
+$('playerCalendarCard').onclick=()=>{if(!calendarAllowed||!upcomingDate||$('calendarBtn').hidden)return;const date=upcomingDate;$('calendarBtn').click();calSelectDay(date);};
+setInterval(()=>{if(!document.hidden&&view==='playing')drawUpcomingEvent();},30000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)drawUpcomingEvent();});
+applyCalendarPrefs();
+
+const mixLimit=12;
+let mixCandidates=[],mixSelected=new Set(),mixRunning=false,mixCancel=false;
+function mixBuild(groups,site='ytm'){
+  const map=new Map();
+  for(const group of groups)for(const r of Array.isArray(group)?group:[]){
+    if(!r||typeof r.title!=='string')continue;
+    const collection=['playlist','album'].includes(r.kind),id=collection?r.playlistId:r.videoId;
+    if(collection?site==='yt'||typeof id!=='string'||!/^[A-Za-z0-9_-]{2,64}$/.test(id):typeof id!=='string'||!/^[A-Za-z0-9_-]{11}$/.test(id))continue;
+    const key=(collection?'c:':'s:')+id;
+    if(!map.has(key))map.set(key,{key,id,collection,title:r.title.slice(0,160),subtitle:String(r.artist||r.subtitle||r.kind||'Song').slice(0,100)});
+  }
+  const rows=[...map.values()],songs=rows.filter(r=>!r.collection),collections=rows.filter(r=>r.collection);
+  return [...songs.slice(0,Math.max(80,120-collections.length)),...collections.slice(0,40)].slice(0,120);
+}
+function mixSources(){
+  const groups=[currentResults,phoneBrowse?.items,...[...browseCache.values()].map(x=>x.items)];
+  for(const section of ['history','home','playlists','albums']){const m=libCache[section]||storedLib(section);if(m){groups.push(m.items);for(const shelf of m.shelves||[])groups.push(shelf.items);}}
+  return mixBuild(groups,last?.site==='yt'?'yt':'ytm');
+}
+function mixVisible(){const source=$('mixSource').value;return mixCandidates.filter(r=>source==='all'||(source==='collections'?r.collection:!r.collection));}
+function mixDraw(){
+  const root=$('mixItems');root.textContent='';
+  $('mixCount').textContent=mixSelected.size+' of '+mixLimit+' selected · '+mixCandidates.length+' available';
+  $('mixAppend').disabled=mixRunning||!mixSelected.size;
+  for(const r of mixVisible()){
+    const row=document.createElement('label'),input=document.createElement('input'),copy=document.createElement('span'),note=document.createElement('small');
+    row.className='mix-row';input.type='checkbox';input.checked=mixSelected.has(r.key);input.disabled=mixRunning||(!input.checked&&mixSelected.size>=mixLimit);
+    copy.textContent=r.title;note.textContent=r.collection?'Whole collection · '+r.subtitle:r.subtitle;copy.append(note);row.append(input,copy);root.append(row);
+    input.onchange=()=>{if(input.checked&&mixSelected.size<mixLimit)mixSelected.add(r.key);else mixSelected.delete(r.key);mixDraw();};
+  }
+  if(!mixCandidates.length){const p=document.createElement('p');p.className='small';p.textContent='Open Library, search for music or browse a playlist first, then come back.';root.append(p);}
+}
+function mixOpen(){
+  if(phonePaused||!token||mixRunning)return;mixCandidates=mixSources();mixSelected.clear();$('mixSource').value='all';$('mixStatus').textContent='';mixDraw();$('mixDlg').showModal();
+}
+$('libMix').onclick=mixOpen;$('playerMix').onclick=mixOpen;
+$('mixSource').onchange=mixDraw;
+$('mixRandom').onclick=()=>{if(mixRunning)return;const items=mixVisible().filter(r=>r.collection||(!isQueued(r.id)&&last?.videoId!==r.id));for(let i=items.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]];}mixSelected=new Set(items.slice(0,5).map(r=>r.key));mixDraw();};
+$('mixClear').onclick=()=>{if(!mixRunning){mixSelected.clear();mixDraw();}};
+$('mixClose').onclick=()=>$('mixDlg').close();
+$('mixDlg').addEventListener('close',()=>{mixCancel=true;mixSelected.clear();mixCandidates=[];$('mixItems').textContent='';});
+$('mixAppend').onclick=async()=>{
+  if(mixRunning||!ws?.phoneAuthed||$('app').dataset.pc!=='on'||phonePaused){$('mixStatus').textContent='Connect to your PC first.';return;}
+  const sock=ws,identity=calendarIdentity(),site=last?.site,selected=[...mixSelected].map(k=>mixCandidates.find(r=>r.key===k)).filter(Boolean);
+  if(!selected.length)return;
+  mixRunning=true;mixCancel=false;mixDraw();let sent=0,skipped=0;
+  $('mixRandom').disabled=$('mixClear').disabled=$('mixSource').disabled=true;
+  try{
+    for(const r of selected){
+      if(mixCancel||!$('mixDlg').open||ws!==sock||!sock.phoneAuthed||sock.readyState!==1||calendarIdentity()!==identity||phonePaused||$('app').dataset.pc!=='on'||last?.site!==site)break;
+      if(!r.collection&&(isQueued(r.id)||last?.videoId===r.id)){skipped++;continue;}
+      if(r.collection&&site==='yt'){skipped++;continue;}
+      if(!cmd(r.collection?'collection_end':'queue_end',r.id))break;
+      sent++;$('mixStatus').textContent='Sent '+sent+' of '+selected.length+' queue requests…';
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    if($('mixDlg').open){$('mixStatus').textContent=sent+' requests sent · '+skipped+' duplicates or unsupported items skipped. Check Up next to confirm. '+(sent+skipped<selected.length?'Remaining items were not sent.':'');mixSelected.clear();}
+  }finally{mixRunning=false;$('mixRandom').disabled=$('mixClear').disabled=$('mixSource').disabled=false;mixDraw();}
+};
+function safeLocalBytes(keys){let bytes=0;try{for(const k of keys){const v=localStorage.getItem(k);if(v!=null)bytes+=2*(k.length+v.length);}}catch{}return bytes;}
+function jsonSize(v){try{return 2*JSON.stringify(v).length;}catch{return 0;}}
+function phoneCacheKeys(){try{return Object.keys(localStorage).filter(k=>k.startsWith(LIB_KEY));}catch{return [];}}
+function phoneCacheDraw(){
+  const root=$('phoneCacheRows');root.textContent='';
+  const rows=[['Saved library',safeLocalBytes(phoneCacheKeys()),'Cached library sections on this phone',()=>{for(const k of Object.keys(libCache))delete libCache[k];try{for(const k of phoneCacheKeys())localStorage.removeItem(k);}catch{}phoneLibSnapshot=null;$('libList').textContent='';$('libRecentItems').textContent='';$('libRecent').hidden=true;$('libCount').textContent='';$('libMsg').textContent='Cache cleared. Refresh to reload.';}],
+  ['Browse cache',browseCache.size?jsonSize([...browseCache.values()]):0,'Session-only artist, album and playlist results',()=>{browseCache.clear();browseReset();}],
+  ['Search results',currentResults.length?jsonSize(currentResults):0,'Results from the last search, kept in memory',()=>{currentResults=[];lastQuery='';clearTimeout(searchTimer);$('results').textContent='';$('searchMsg').textContent='';drawSuggest();}],
+  ['Search history',safeLocalBytes(['searchHistory']),'Recent searches stored on this phone',()=>{try{localStorage.removeItem('searchHistory');}catch{}drawSuggest();}],
+  ['Calendar view cache',calendarAllowed&&calendarOwnerToken===calendarIdentity()&&calendarData?jsonSize(calendarData):0,'In-memory snapshot only; not your Neon backup',()=>{forgetSavedCalendar();if($('calendarDlg').open)drawCalendar();}]];
+  for(const [label,size,description,clear] of rows){const row=document.createElement('div'),copy=document.createElement('div'),name=document.createElement('strong'),note=document.createElement('small'),button=document.createElement('button');row.className='cache-row';name.textContent=label;note.textContent=sysBytes(size)+' approx. · '+description;copy.append(name,note);button.type='button';button.className='secondary';button.textContent='Clear';button.disabled=!size;button.onclick=()=>phoneConfirm('Clear '+label.toLowerCase()+'?',description+'. Your account and server data will not be changed.','Clear',()=>{clear();$('phoneCacheNote').textContent=label+' cleared on this phone.';phoneCacheDraw();});row.append(copy,button);root.append(row);}
+  $('phoneCacheNote').textContent=$('phoneCacheNote').textContent||'Sizes are estimates. The offline app shell and credentials are not included.';
+}
+$('phoneCacheRefresh').onclick=phoneCacheDraw;
+

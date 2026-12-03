@@ -1,0 +1,127 @@
+/* Dashboard preferences: layout only, no credentials, titles or connection data. */
+const DASH_CARDS={music:'Now playing',pc:'Windows PC',chrome:'Chrome',calendar:'Calendar',health:'Connection health'};
+const DASH_ACTIONS={toggle:'Play / pause',next:'Next track',previous:'Previous track',site:'Open music / YouTube',calendar:'Open calendar',sync:'Sync calendar',pc:'PC controls',health:'System Center',settings:'Settings'};
+const DASH_NAV={dashboard:'Home',playing:'Playing',search:'Search',library:'Library',queue:'Up next',pc:'PC'};
+function dashboardDefaults(){return {landing:'playing',density:'normal',cards:Object.keys(DASH_CARDS).map(id=>({id,show:true,wide:id==='music'||id==='calendar'})),actions:['toggle','next','calendar','pc','health','settings'],nav:Object.keys(DASH_NAV).map(id=>({id,show:true}))};}
+function dashboardNormalize(input){
+  const d=dashboardDefaults(),v=input&&typeof input==='object'?input:{};
+  function rows(source,base,wide=false){const seen=new Set(),out=[];for(const r of Array.isArray(source)?source:[]){const item=base.find(x=>x.id===r?.id);if(!item||seen.has(item.id))continue;seen.add(item.id);out.push({id:item.id,show:item.id==='dashboard'||item.id==='playing'||r.show!==false,...(wide?{wide:typeof r.wide==='boolean'?r.wide:item.wide}:{})});}return [...out,...base.filter(x=>!seen.has(x.id))];}
+  return {landing:v.landing==='dashboard'?'dashboard':'playing',density:v.density==='compact'?'compact':'normal',cards:rows(v.cards,d.cards,true),actions:Array.isArray(v.actions)?[...new Set(v.actions.filter(x=>typeof x==='string'&&Object.hasOwn(DASH_ACTIONS,x)))]:d.actions,nav:rows(v.nav,d.nav)};
+}
+let dashboardPrefs;try{dashboardPrefs=dashboardNormalize(JSON.parse(phoneRead('dashboardLayout','null')));}catch{dashboardPrefs=dashboardDefaults();}
+let dashboardId='',dashboardTimer=null,dashboardNative=null,dashboardSocket=null,dashboardLastRequest=0,dashboardNotice='';
+const dashboardOwner=()=>!!getToken()&&!!getCode();
+const dashboardReady=()=>!!ws?.phoneAuthed&&ws.readyState===1&&!phonePaused;
+const dashboardCalendar=()=>!phonePaused&&calendarAllowed&&!!calendarOwnerToken&&calendarOwnerToken===calendarIdentity();
+function dashboardResetConnection(){clearTimeout(dashboardTimer);dashboardId='';dashboardNative=null;dashboardSocket=null;dashboardLastRequest=0;dashboardNotice='';dashboardCloudReset();}
+function dashboardRequest(){
+  if(view!=='dashboard'||document.hidden||!dashboardOwner()||!dashboardReady()||dashboardId||Date.now()-dashboardLastRequest<pollInterval('dashboard'))return;
+  dashboardLastRequest=Date.now();dashboardSocket=ws;dashboardId=reqId();
+  if(!rawCmd('native_status',{request:dashboardId})){dashboardId='';return;}
+  dashboardTimer=setTimeout(()=>{dashboardId='';dashboardNative=null;dashboardNotice='Windows status did not respond.';dashboardDraw();},12000);
+}
+function dashboardReceive(m){
+  if(!dashboardId||m.request!==dashboardId)return false;
+  clearTimeout(dashboardTimer);dashboardId='';
+  if(dashboardSocket!==ws||!dashboardOwner()||!dashboardReady())return true;
+  dashboardNative=m.error?null:m.data||null;dashboardNotice=m.error?'Windows status unavailable.':'';dashboardDraw();return true;
+}
+function dashboardRun(id){
+  if(phonePaused)return;
+  if(['toggle','next','previous'].includes(id)){cmd(id);return;}
+  if(id==='site'){$('siteBtn').click();return;}
+  if(id==='calendar'||id==='sync'){if(!dashboardCalendar()||$('calendarBtn').hidden)return;$('calendarBtn').click();if(id==='sync'&&dashboardOwner()&&dashboardReady())calendarSyncStart();return;}
+  if(id==='pc'&&dashboardOwner()){setView('pc');return;}
+  if(id==='health'&&dashboardOwner()){$('settingsBtn').click();phoneSettingsPage(6);return;}
+  if(id==='settings')$('settingsBtn').click();
+}
+const dashboardCardNodes=new Map(),dashboardActionNodes=new Map();
+const DASH_VISUAL_ICONS={music:'bars',pc:'monitor',chrome:'browser',calendar:'calendar',health:'pulse',toggle:'play',next:'next',previous:'prev',site:'swap',sync:'refresh',settings:'sliders'};
+function dashboardIcon(id){
+  const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS('http://www.w3.org/2000/svg','use');
+  icon.setAttribute('class','i');icon.setAttribute('aria-hidden','true');use.setAttribute('href','#i-'+(DASH_VISUAL_ICONS[id]||'bars'));icon.append(use);return icon;
+}
+for(const [id,label] of Object.entries(DASH_CARDS)){
+  const b=document.createElement('button'),name=document.createElement('span'),value=document.createElement('strong'),detail=document.createElement('small');
+  b.type='button';b.className='dash-card';b.dataset.card=id;name.className='dash-label';name.textContent=phoneT(label);value.className='dash-state';
+  const visual=document.createElement('div'),copy=document.createElement('div'),arrow=document.createElement('span');
+  visual.className='dash-visual';visual.append(dashboardIcon(id));copy.className='dash-copy';copy.append(name,value,detail);arrow.className='dash-arrow';arrow.textContent='›';arrow.setAttribute('aria-hidden','true');b.append(visual,copy,arrow);
+  b.onclick=()=>{if(id==='music')setView('playing');else if(id==='calendar')dashboardRun('calendar');else if(id==='health'){if(dashboardOwner())dashboardRun('health');else dashboardRun('settings');}else dashboardRun('pc');};
+  dashboardCardNodes.set(id,{b,value,detail,visual});$('dashCards').append(b);
+}
+for(const [id,label] of Object.entries(DASH_ACTIONS)){const b=document.createElement('button');b.type='button';b.className='secondary dash-action';b.dataset.action=id;const text=document.createElement('span');text.textContent=phoneT(label);b.append(dashboardIcon(id),text);b.onclick=()=>dashboardRun(id);dashboardActionNodes.set(id,b);}
+function dashboardApply(){
+  for(const r of dashboardPrefs.cards){const {b}=dashboardCardNodes.get(r.id);b.dataset.wide=String(r.wide);$('dashCards').append(b);}
+  for(const r of dashboardPrefs.nav){const b=$('tabs').querySelector('[data-view="'+r.id+'"]');if(!b)continue;b.hidden=!r.show||r.id==='pc'&&!dashboardOwner();$('tabs').append(b);}
+  $('dashActions').replaceChildren(...dashboardPrefs.actions.map(id=>dashboardActionNodes.get(id)));
+  $('v-dashboard').dataset.density=dashboardPrefs.density;$('dashCloud').hidden=!dashboardOwner();dashboardCloudUI();dashboardDraw();
+}
+function dashboardDraw(){
+  const relay=dashboardReady(),owner=dashboardOwner(),play=relay&&$('app').dataset.pc==='on',cal=dashboardCalendar(),native=owner&&relay&&dashboardSocket===ws?dashboardNative:null;
+  const s=native?.online&&native.state&&Number.isFinite(native.state.at)&&Date.now()-native.state.at<90000?native.state:null;
+  const freshMusic=play&&last&&Date.now()-lastAt<90000;
+  $('dashSummary').textContent=relay?'Relay connected · '+(play?'Music connected':'Music offline'):'Relay not connected';$('dashSummary').parentElement.dataset.ready=String(relay&&play);
+  $('dashUpdated').textContent=dashboardNotice|| (s?'Windows snapshot: '+new Date(s.at).toLocaleTimeString():'Live status when connected. Windows data may be unavailable.');
+  function card(id,value,detail,good,allowed=true){const node=dashboardCardNodes.get(id);node.b.hidden=!allowed||!dashboardPrefs.cards.find(r=>r.id===id).show;node.value.textContent=id==='music'&&freshMusic&&last.title||id==='calendar'?value:phoneT(value);node.detail.textContent=id==='music'&&freshMusic?(last.artist||'')+' · '+phoneT(last.playing?'Playing':'Paused'):phoneT(detail);node.b.dataset.good=String(good);}
+  card('music',freshMusic?(last.title||'No track'):play?'Connected':'Offline',freshMusic?((last.artist||'')+(last.playing?' · Playing':' · Paused')):'Open Now playing',play);
+  const musicVisual=dashboardCardNodes.get('music').visual, musicArt=freshMusic&&last.art?cssUrl(last.art):'';
+  musicVisual.style.backgroundImage=musicArt;musicVisual.dataset.art=musicArt?'true':'false';dashboardCardNodes.get('music').b.style.setProperty('--dash-cover',musicArt||'none');dashboardCardNodes.get('music').b.dataset.art=musicArt?'true':'false';dashboardCardNodes.get('music').b.dataset.playing=String(!!(freshMusic&&last.playing));
+  card('pc',s?'Connected':native?.online?'Waiting for fresh status':relay?'Unknown / offline':'Unavailable',s?'Companion '+(s.version||'connected'):'Open PC controls',!!s,owner);
+  card('chrome',s?s.chromeOpen===true?'Open':s.chromeOpen===false?'Closed':'Unknown':relay&&helperOn?'Helper connected':'Unknown',s?.chromeRunning===true&&s.chromeOpen===false?'Background processes running':s?'Windows snapshot':'Window state not confirmed',s?.chromeOpen===true,owner);
+  const event=cal?chooseUpcoming(calItems(),Date.now(),calToday(),relay&&calendarConnected&&calendarData?.status==='ok'&&Date.now()-calendarData.at<180000):null;
+  card('calendar',event?(phoneRead('calPrivate','0')==='1'?'Calendar event':event.event.title||'Calendar event'):cal?'No upcoming event':'Unavailable',event?(event.event.allDay?'All day':new Date(event.event.start).toLocaleString())+' · '+(calendarConnected&&relay?'Calendar snapshot':'Saved'):'Open calendar',cal&&calendarConnected&&relay,cal);
+  card('health',relay?'Relay connected':'Relay offline',relay?(play?'Playback connected':'Playback offline')+' · '+(helperOn?'Helper connected':'Helper offline'):'Reconnect for live status',relay);
+  for(const [id,b] of dashboardActionNodes){if(id==='toggle'){const playing=!!(freshMusic&&last.playing);b.querySelector('use').setAttribute('href',playing?'#i-pause':'#i-play');b.querySelector('span').textContent=phoneT(playing?'Pause':'Play');}b.hidden=(['pc','health','sync'].includes(id)&&!owner)||(['calendar','sync'].includes(id)&&!cal);b.disabled=phonePaused||(['toggle','next','previous'].includes(id)&&!play)||(id==='sync'&&!relay);}
+}
+function dashboardSave(){dashboardPrefs=dashboardNormalize(dashboardPrefs);phoneWrite('dashboardLayout',JSON.stringify(dashboardPrefs));dashboardApply();dashboardEditDraw();}
+function dashboardEditDraw(){
+  $('dashLanding').value=dashboardPrefs.landing;$('dashDensity').value=dashboardPrefs.density;
+  function editRows(root,rows,labels,cards){root.replaceChildren();rows.forEach((r,i)=>{
+    const line=document.createElement('div'),label=document.createElement('label'),check=document.createElement('input');line.className='dash-edit-row';check.type='checkbox';check.checked=r.show;check.disabled=!cards&&['dashboard','playing'].includes(r.id);
+    check.onchange=()=>{r.show=check.checked;dashboardSave();};label.append(check,document.createTextNode(phoneT(labels[r.id])));line.append(label);
+    if(cards){const size=document.createElement('select');size.setAttribute('aria-label',labels[r.id]+' width');size.add(new Option(phoneT('Half'),'half'));size.add(new Option(phoneT('Full'),'full'));size.value=r.wide?'full':'half';size.onchange=()=>{r.wide=size.value==='full';dashboardSave();};line.append(size);}
+    for(const [delta,txt] of [[-1,'↑'],[1,'↓']]){const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=txt;b.setAttribute('aria-label','Move '+labels[r.id]+(delta<0?' up':' down'));b.disabled=i+delta<0||i+delta>=rows.length;b.onclick=()=>{[rows[i],rows[i+delta]]=[rows[i+delta],rows[i]];dashboardSave();};line.append(b);}
+    root.append(line);
+  });}
+  editRows($('dashCardEditor'),dashboardPrefs.cards,DASH_CARDS,true);editRows($('dashNavEditor'),dashboardPrefs.nav,DASH_NAV,false);
+  const root=$('dashActionEditor');root.replaceChildren();
+  for(const [id,label] of Object.entries(DASH_ACTIONS)){const row=document.createElement('label'),box=document.createElement('input');row.className='dash-edit-row';box.type='checkbox';box.checked=dashboardPrefs.actions.includes(id);box.onchange=()=>{dashboardPrefs.actions=box.checked?[...dashboardPrefs.actions,id]:dashboardPrefs.actions.filter(x=>x!==id);dashboardSave();};row.append(box,document.createTextNode(label));root.append(row);}
+}
+let dashboardCloudJob=null,dashboardCloudTimer=null;
+function dashboardCloudUI(){const disabled=!dashboardOwner()||!dashboardReady()||!!dashboardCloudJob;$('dashCloudSave').disabled=disabled;$('dashCloudLoad').disabled=disabled;}
+function dashboardCloudReset(){clearTimeout(dashboardCloudTimer);dashboardCloudJob=null;$('dashCloudStatus').textContent='';dashboardCloudUI();}
+function dashboardCloudRequest(action){
+  if(!dashboardOwner()||!dashboardReady()||dashboardCloudJob)return;
+  if(action==='save'&&!confirm('Save this layout to the cloud? This replaces the previous cloud layout, not other phones’ local layouts.'))return;
+  if(action==='load'&&!confirm('Load the saved cloud layout? This will replace the dashboard layout on this phone.'))return;
+  const request=reqId(),sock=ws,identity=getToken(),before=JSON.stringify(dashboardPrefs);
+  dashboardCloudJob={request,sock,identity,action,before};dashboardCloudUI();$('dashCloudStatus').textContent='Contacting cloud…';
+  if(!rawCmd('phone_layout',{request,action,...(action==='save'?{layout:dashboardPrefs}:{})})){dashboardCloudReset();$('dashCloudStatus').textContent='Relay unavailable.';return;}
+  dashboardCloudTimer=setTimeout(()=>{dashboardCloudReset();$('dashCloudStatus').textContent='No confirmation. Local layout is unchanged.';},25000);
+}
+function dashboardCloudReceive(m){
+  const job=dashboardCloudJob;if(!job||m.request!==job.request)return;
+  dashboardCloudReset();
+  if(job.sock!==ws||job.identity!==getToken()||!dashboardOwner()||!dashboardReady())return;
+  if(m.error){$('dashCloudStatus').textContent=m.error;return;}
+  if(job.action==='load'){
+    if(!m.layout){$('dashCloudStatus').textContent='No saved cloud layout yet.';return;}
+    if(job.before!==JSON.stringify(dashboardPrefs)){ $('dashCloudStatus').textContent='Local layout changed while loading. Load again if you want to replace it.';return;}
+    dashboardPrefs=dashboardNormalize(m.layout);dashboardSave();
+  }
+  $('dashCloudStatus').textContent=(job.action==='save'?'Saved to cloud':'Cloud layout loaded')+(Number.isFinite(m.updated)?' · '+new Date(m.updated).toLocaleString():'')+'.';
+}
+$('dashCloudSave').onclick=()=>dashboardCloudRequest('save');
+$('dashCloudLoad').onclick=()=>dashboardCloudRequest('load');
+function dashboardEditOpen(){dashboardEditDraw();dashboardCloudUI();$('dashboardEditor').showModal();}
+$('dashEdit').onclick=dashboardEditOpen;
+$('dashSettingsLink').onclick=()=>{$('settings').close();dashboardEditOpen();};
+$('dashDone').onclick=()=>$('dashboardEditor').close();
+$('dashLanding').onchange=()=>{dashboardPrefs.landing=$('dashLanding').value;dashboardSave();};
+$('dashDensity').onchange=()=>{dashboardPrefs.density=$('dashDensity').value;dashboardSave();};
+$('dashReset').onclick=()=>{dashboardPrefs=dashboardDefaults();dashboardSave();};
+setInterval(()=>{if(view==='dashboard'&&!document.hidden&&!phonePaused){dashboardDraw();dashboardRequest();}if($('dashboardEditor').open)dashboardCloudUI();},2000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view==='dashboard'){dashboardDraw();dashboardRequest();}});
+dashboardApply();
+/* End dashboard preferences */
+

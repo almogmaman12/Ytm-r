@@ -1,0 +1,15 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const html=require('./phone-shell').readPhoneShell();
+const scripts=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)];
+assert(scripts.length>0);for(const [,script] of scripts)new vm.Script(script);
+const source=html.slice(html.indexOf('const DASH_CARDS='),html.indexOf('let dashboardPrefs;'));
+const sandbox={};vm.createContext(sandbox);vm.runInContext(source+';this.normalize=dashboardNormalize;this.defaults=dashboardDefaults;',sandbox);
+const normalize=v=>JSON.parse(JSON.stringify(sandbox.normalize(v)));
+const d=normalize(null);assert.equal(d.landing,'playing');assert.equal(d.cards.length,5);assert.equal(d.nav.length,6);
+const bad=normalize({landing:'pc',density:'bad',cards:[{id:'music',show:false,wide:false},{id:'music'},{id:'fake'}],actions:['toggle','toggle','fake','__proto__'],nav:[{id:'pc',show:false},{id:'dashboard',show:false},{id:'playing',show:false}]});
+assert.equal(bad.landing,'playing');assert.equal(bad.density,'normal');assert.equal(bad.cards.length,5);assert.equal(bad.cards[0].show,false);assert.equal(bad.cards[0].wide,false);assert.deepEqual(bad.actions,['toggle']);assert.equal(bad.nav[0].show,false);assert.equal(bad.nav[1].show,true);assert.equal(bad.nav[2].show,true);
+assert.deepEqual(normalize(bad),bad);assert.equal(normalize({landing:'dashboard',density:'compact'}).landing,'dashboard');assert.deepEqual(normalize({actions:[]}).actions,[]);
+const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(x=>x[1]);for(const id of ['v-dashboard','dashCards','dashActions','dashboardEditor','dashSettingsLink','dashNavEditor','dashCardEditor','dashActionEditor'])assert.equal(ids.filter(x=>x===id).length,1,id);
+assert(html.includes('if(!dashboardReceive(m)&&!calendarSyncReceive(m)'));assert(html.includes('r.id===\x27pc\x27&&!dashboardOwner()'));assert(html.includes('calendarOwnerToken===calendarIdentity()'));
+console.log('PASS: dashboard layout normalization, migration, permission wiring and phone script syntax');

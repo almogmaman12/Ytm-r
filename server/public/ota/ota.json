@@ -1,0 +1,18 @@
+{
+  "requiresShell": 2,
+  "files": [
+    {
+      "name": "page.js",
+      "world": "MAIN"
+    },
+    {
+      "name": "content.js",
+      "world": "USER_SCRIPT"
+    },
+    {
+      "name": "calendar.js",
+      "world": "USER_SCRIPT",
+      "target": "calendar"
+    }
+  ]
+}

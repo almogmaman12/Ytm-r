@@ -1,86 +1,107 @@
-# YT Music Remote
+# YTM Remote
 
-Control YouTube Music playing on a PC from your phone, with no shared Google account.
+Self-hosted remote for YouTube Music, YouTube and Windows. Use a phone web app to control music, browse your library, see Google Calendar events and manage your PC. No Google sign-in is needed on the phone.
 
 ## Downloads
 
 [![Windows companion](https://img.shields.io/badge/Windows-Companion-0078D4?logo=windows&logoColor=white)](https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel)
 [![Chrome extension](https://img.shields.io/badge/Chrome-Signed%20extension-4285F4?logo=googlechrome&logoColor=white)](https://github.com/almogmaman12/Ytm-r/releases/latest)
-[![Installation guide](https://img.shields.io/badge/Setup-Installation%20guide-555555)](https://github.com/almogmaman12/Ytm-r/blob/feature/windows-companion/companion/README.md)
+[![Installation guide](https://img.shields.io/badge/Setup-Installation%20guide-555555)](https://github.com/almogmaman12/Ytm-r/blob/main/companion/README.md)
 
 | Windows companion | Chrome extension |
 |---|---|
 | [Download App Installer](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/YtmCompanion.appinstaller) | [Download signed extension ZIP](https://github.com/almogmaman12/Ytm-r/releases/latest/download/extension.zip) |
-| [Publisher certificate (first install)](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/publisher.cer) | [Extension setup](https://github.com/almogmaman12/Ytm-r/blob/feature/windows-companion/extension/README.md) |
-| [Windows installation guide](https://github.com/almogmaman12/Ytm-r/blob/feature/windows-companion/companion/README.md) | [Update guide](https://github.com/almogmaman12/Ytm-r/blob/feature/windows-companion/docs/updates/README.md) |
+| [Publisher certificate (first install)](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/publisher.cer) | [Extension setup](https://github.com/almogmaman12/Ytm-r/blob/main/extension/README.md) |
+| [Windows installation guide](https://github.com/almogmaman12/Ytm-r/blob/main/companion/README.md) | [Update guide](https://github.com/almogmaman12/Ytm-r/blob/main/docs/updates/README.md) |
 
-These downloads are for the [unified OTA and Windows companion branch](https://github.com/almogmaman12/Ytm-r/tree/feature/windows-companion). The companion release channel intentionally is not marked Latest: Latest is reserved for signed Chrome extension updates.
+**One project, three installation options.** Deploy `main` and use the same phone app and relay for every setup. The companion release channel is intentionally not marked Latest: Latest remains reserved for signed OTA extension updates.
 
-> **Legacy branch documentation.** This branch (`main`) is the simple one: you install the extension and update it by hand. The [`feature/ota-remote-loader` branch](https://github.com/almogmaman12/Ytm-r/tree/feature/ota-remote-loader) is the self-updating version, where the extension downloads its code from your own relay, and it also shows and edits YouTube Music's queue from the phone. For new self-hosted setups, use the unified companion branch linked above; the older branches remain available for their respective setups.
+| Setup | Install | Code updates |
+|---|---|---|
+| Basic | [Locally bundled extension](server/basic-extension/) (download ZIP from your deployed relay at `/downloads/basic-extension.zip`) | Manual, no User Scripts permission |
+| OTA | [Signed extension](https://github.com/almogmaman12/Ytm-r/releases/latest), existing `extension/` folder | Automatic payload updates from your trusted relay |
+| Full | Same OTA extension + optional [Windows companion](https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel) | OTA plus signed remote shell/companion updates |
+
+All setups share the current phone interface, music features and optional calendar/Neon features. Windows-specific actions require an enabled companion. Optional browser tools still require separate local permission. Do not install Basic over an existing OTA extension or change the installed extension path.
+
+The playback relay, Windows companion and remote Chrome tab controls support your own HTTPS relay. Configure the same URL, room token and PC code in Chrome and the companion. Remote tab management requires shell 2.4.6 and explicit opt-in for the saved relay. Never connect to a relay you do not control.
+
+## Quick start
+
+New phone users can open **First-time setup guide** on the relay's connection screen. The wizard walks through relay deployment, Chrome extension installation, optional signed Windows companion setup, and owner or guest pairing. Existing phones may open it from Settings → System Center without replacing saved credentials. The initial PC installation and security approvals are still performed by the new PC's owner.
+
+
+1. Fork the repository and deploy the `main` branch's `server/` directory to your HTTPS WebSocket host. Set strong, separate `ACCESS_CODE` and `PC_CODE`. Follow [relay setup](server/README.md).
+2. Choose Basic (extract the relay's Basic ZIP) or OTA/Full (load the existing `extension/` folder). Enable Allow User Scripts only for OTA/Full, set your local settings password, enter your relay and PC code, generate a room token and save. Follow [extension setup](extension/README.md).
+3. Open YouTube Music on the PC. Open your relay on the phone and connect with the same token and phone access code. Install the web app if desired. Follow [phone setup](docs/phone/README.md).
+4. Optionally configure [Neon](docs/neon/README.md), [calendar and notifications](docs/calendar/README.md) and the [Windows companion](companion/README.md). Download the [public publisher certificate](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/publisher.cer) into Downloads. First-time MSIX installation requires [trusting the verified publisher certificate](companion/README.md#1-install-the-signed-windows-package) on the PC.
 
 ```
-Phone page  <--wss-->  Relay server  <--wss-->  Chrome extension  -->  music.youtube.com
+Phone web app <---- HTTPS / WSS ----> Node relay <---- WSS ----> Chrome extension
+                                          |
+                                          +---- WSS ----> Windows companion (optional)
+                                          |
+                                          +---- HTTPS --> Neon database (optional)
 ```
 
-Both the phone and the extension connect **outbound** to the relay, so no port forwarding is needed. They are paired by a long secret token. The relay stores nothing on disk and only forwards a fixed list of commands (play, pause, toggle, next, previous, volume, seek, search, play a specific song by ID, add or remove an "up next" song).
+## Documentation
 
-## Parts
-
-| Folder | What it is |
+| Guide | What it explains |
 |---|---|
-| `server/` | Node relay (`ws`). Also serves the phone web page (`server/public/`), installable as a PWA. |
-| `extension/` | Chrome (Manifest V3) extension. Runs only on `music.youtube.com`, no UI besides a settings page. |
+| [Relay server](server/README.md) | Render deployment, environment variables, local testing |
+| [Chrome extension](extension/README.md) | Installation, permissions, settings, startup reload |
+| [Phone web app](docs/phone/README.md) | Connection, playback, pairing and guest phones |
+| [Windows companion](companion/README.md) | Signed MSIX installation, configuration, PC controls |
+| [Update manager](docs/updates/README.md) | OTA vs extension vs companion updates, remote approvals, recovery |
+| [Google Calendar & push](docs/calendar/README.md) | Calendar permissions, caching, reminders |
+| [Neon database](docs/neon/README.md) | Persistence, retention and verification |
+| [System Center](docs/system-center/README.md) | Diagnostics, telemetry and phone app updates |
+| [Release maintainer](companion/release/README.md) | Signing keys, CI, MSIX and extension publishing |
+| [Security](docs/security/README.md) | Trust model, credentials, repository protection |
+| [Troubleshooting](docs/troubleshooting/README.md) | Connection, permissions, Chrome, updates and builds |
 
-## Setup
+## What you can control
 
-### 1. Deploy the relay
-Any host that supports Node and WebSockets over HTTPS works (Render, Fly.io, Railway, a small VPS).
+- Music: playback, queue, search, library, playlists, Quick Mix, radio, volume boost and sleep timer.
+- Phone: installable PWA, appearance, paired phones, diagnostics and notifications.
+- Calendar: optional read-only website sync, cached events, customizable calendar layouts and colors, upcoming-event preview and live-data reminders.
+- Windows: uptime, memory, power, master volume, mute, output device, media controls, Chrome launch/close and ordinary tab management with explicit permissions.
+- Updates: review signed extension updates and request a companion MSIX update from the owner phone. The two update managers are independent.
 
-On Render: New → Web Service → connect this repo, set **Root Directory** to `server`, **Build Command** `npm install`, **Start Command** `npm start`. Free instances sleep when idle, so the first connection can take a few seconds.
+## Existing Full installations: switch your relay to main
 
-Local test: `cd server && npm install && npm start`, then open http://localhost:3000.
+In Render, edit the existing service's connected branch from `feature/windows-companion` to `main`. Keep the same service, URL, root directory `server`, build/start commands, environment variables, database and auto-deploy settings. No PC reinstallation, new permissions, certificate import, token rotation or new companion release is required. The phone will discover the new app build; the installed extension keeps its existing folder and relay address. Verify playback, Windows status and System Center after redeploying. Roll back by selecting the previous branch if needed.
 
-### 2. Install the extension
-1. Open `chrome://extensions`, enable **Developer mode**.
-2. **Load unpacked** and pick the `extension/` folder.
-3. Click the extension icon, enter your relay URL (for example `https://your-relay.onrender.com`), click **Generate token**, then **Save & connect**. The status should turn green.
-4. Keep a `music.youtube.com` tab open.
+The previous branches remain available as rollback/history and protected signing inputs; do not delete them until the deployment and signing setup have been validated. Signed releases continue through the existing protected release branch, not an ordinary merge to main.
 
-### 3. Open the phone page
-Visit your relay URL on your phone, paste the same token, and tap Connect. Use "Add to Home screen" to install it.
+## How updates differ
 
-## Security notes
-- The token is the only credential. Treat it like a password and use at least 20 random characters. Use HTTPS only.
-- Anyone with the token can control playback and see the current track title. Nothing else is exposed.
-- The server rejects unknown commands, clamps values, rate-limits commands, and caps message size.
-- The extension only requests access to `music.youtube.com` plus `storage`, `tabs` (to find the YT Music tab), `alarms` (reconnect) and `scripting` (to start itself in a YouTube Music tab that was already open).
+| Change | How it reaches your devices |
+|---|---|
+| Relay, web app or OTA payload | Deploy the server branch; phone/extension fetch the new code |
+| Chrome extension shell | Reload the unpacked extension, or use the signed extension updater |
+| Windows companion | Signed MSIX through the separate App Installer channel |
 
-## Work computers
-Check your workplace's IT policy before installing extensions or sending traffic to an external server. This project does not try to hide itself from IT or monitoring tools.
+See the [update guide](docs/updates/README.md) for what can update while Chrome is open and what requires a restart. Source changes are not proof of a published package; check [GitHub Actions](https://github.com/almogmaman12/Ytm-r/actions) and the [companion channel](https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel).
 
-## Searching and picking songs
-Type in the search box on the phone page and tap a result to play it. Tap the ⏭ button on a result to play it next; queued songs show in an "Up next" list with ✕ to remove. The search runs inside the YT Music tab on the PC using your own signed-in session there, so it respects your region and account. Both the extension (v1.4.0 or newer) and the relay need updating for this to work.
+## Security
 
-## Updating
-After the first install, updates are manual:
-1. The relay redeploys itself when you push to GitHub (Render). Update it first.
-2. Replace the `extension` folder with the new one and press the reload icon on the extension in `chrome://extensions`. It loads itself into any open YouTube Music tab, so you normally do not need to reload the tab. If something still does not respond, reload the tab once.
-3. The phone page updates the next time you open it.
+Use your own trusted relay, strong access codes, protected GitHub and hosting accounts, and reviewed signed releases. OTA code runs on signed-in browser pages; its hashes do not protect against a compromised relay. Remote PC controls are owner-only and require local opt-in. Read [security](docs/security/README.md) before deployment.
 
-## If something goes wrong
-- **"PC offline" on the phone:** Chrome must be running on the PC with the extension enabled, and both sides must use the same token. The extension's settings page shows its connection status.
-- **"Another computer connected with this token":** two computers cannot share a token. Click Save & connect on the one you want to use, and give the other one its own token.
-- **"YouTube Music is not open on the PC":** open `music.youtube.com` in Chrome.
-- **Relay on a free plan:** it sleeps after about 15 minutes idle, so the first connection can take up to a minute. Both sides reconnect on their own.
+## Repository layout
 
-## Known limitations
-- Needs Chrome 116 or newer on the PC.
-- Updating the extension is manual (replace the folder, then reload it). For automatic updates from your own server, see the `feature/ota-remote-loader` branch.
-- YT Music's page structure changes occasionally. If a button stops working, the selectors in `extension/content.js` may need updating.
-- Search and tap-to-play rely on YT Music internals (its search API and page router), which Google can change without notice.
-- "Play next" first tries YT Music's own queue (it sends the same command as the site's menu and checks that the queue grew). If that does not work, the song goes into a fallback "Up next" list kept by this extension; that list does not appear in YT Music's own queue, is cleared if the tab is reloaded, and plays when the current song ends or when you press next on the phone. The phone's status line says which one was used.
-- Chrome may suspend the extension's service worker. It reconnects automatically within about a minute.
-- Run tests with `cd server && npm test`.
+- `server/`: relay, phone PWA and OTA payloads (`public/ota/`).
+- `extension/`: unpacked Chrome MV3 shell.
+- `companion/`: Windows tray application and updater.
+- `companion/release/`: release requests and signing/packaging scripts.
+- `.github/workflows/`: build, test and signed release automation.
+
+Run server tests with `cd server && npm install && npm test`. Windows build instructions are in the companion guide.
 
 ## License
+
 MIT
+
+## License
+
+Project-owned source and documentation are available under the [MIT License](LICENSE). Third-party dependencies and any upstream materials retain their own licenses. YouTube and Google names and trademarks are not licensed by this project.

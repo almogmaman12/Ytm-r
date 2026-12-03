@@ -1,0 +1,142 @@
+using YtmCompanion;
+
+if (args.Length == 1 && args[0] == "updater") { await UpdaterTests.Run(); return; }
+if (args.Length == 1 && args[0] == "native")
+{
+    if(!NativeMonitor.CanAccelerateRetry(0)||NativeMonitor.CanAccelerateRetry(4003)||NativeMonitor.CanAccelerateRetry(4008))throw new Exception("Resume must preserve authentication and suspension cooldowns.");
+    if(NativeMonitor.RetrySeconds(1)!=3||NativeMonitor.RetrySeconds(2)!=6||NativeMonitor.RetrySeconds(6)!=120||NativeMonitor.RetrySeconds(1,4003)!=900)throw new Exception("Reconnect backoff or auth cooldown incorrect.");
+    var credentials = new NativeCredentials("abcdefghijklmnopqrstuvwx_1234", "test-only-pc-code", "https://relay.example.com:8443");
+    var encrypted = credentials.Protect();
+    if (encrypted.Contains(credentials.Token) || NativeCredentials.Unprotect(encrypted) != credentials)
+        throw new Exception("Native credential round trip failed.");
+    var nonce = "0123456789abcdef0123456789abcdef";
+    var expected = Convert.ToHexString(System.Security.Cryptography.HMACSHA256.HashData(
+        System.Text.Encoding.UTF8.GetBytes(credentials.PcCode),
+        System.Text.Encoding.UTF8.GetBytes(credentials.Token + "|native|" + nonce))).ToLowerInvariant();
+    if (credentials.Proof(nonce) != expected) throw new Exception("Native challenge proof mismatch.");
+    bool rejected = false;
+    try { new NativeCredentials("short","weak","https://relay.example.com").Protect(); } catch (ArgumentException) { rejected = true; }
+    if (!rejected) throw new Exception("Invalid native credentials accepted.");
+    if (credentials.SocketUri().AbsoluteUri != "wss://relay.example.com:8443/ws?role=native&token="+credentials.Token)
+        throw new Exception("Configurable relay URI mismatch.");
+    foreach (var invalid in new[]{"http://relay.example.com","https://user:pass@relay.example.com","https://relay.example.com/path","https://relay.example.com/?q=1","https://relay.example.com/#fragment","wss://relay.example.com",""})
+    {
+        bool blocked=false;
+        try { NativeCredentials.NormalizeRelay(invalid); } catch(ArgumentException) { blocked=true; }
+        if(!blocked)throw new Exception("Unsafe relay accepted.");
+    }
+    if(NativeCredentials.NormalizeRelay(" https://relay.example.com/ ")!="https://relay.example.com")throw new Exception("Relay normalization failed.");
+    bool Valid(string action,string json) { using var doc=System.Text.Json.JsonDocument.Parse(json); return WindowsControls.Valid(action,doc.RootElement); }
+    if (!Valid("volume","0") || !Valid("volume","100") || Valid("volume","101") || Valid("volume","50.5") ||
+        !Valid("mute","true") || Valid("mute","1") || !Valid("output","\""+new string('a',32)+"\"") ||
+        Valid("output","\"arbitrary-path\"") || !Valid("media_next","null") || !Valid("chrome_open","null") ||
+        !Valid("chrome_close","null") || Valid("chrome_open","\"https://example.com\"") ||
+        Valid("powershell","null") || Valid("shutdown","null"))
+        throw new Exception("Windows action allowlist failed.");
+    if(!Valid("chrome_profile_open","{\"profile\":\"Profile 2\",\"site\":\"calendar\"}") ||
+        !Valid("chrome_profile_open","{\"profile\":\"Default\",\"site\":\"ytm\"}") ||
+        Valid("chrome_profile_open","{\"profile\":\"../Default\",\"site\":\"chrome\"}") ||
+        Valid("chrome_profile_open","{\"profile\":\"Guest Profile\",\"site\":\"chrome\"}") ||
+        Valid("chrome_profile_open","{\"profile\":\"Default\",\"site\":\"https://example.com\"}"))
+        throw new Exception("Chrome profile launch allowlist failed.");
+    if(!Valid("chrome_open_minimized","null") || !Valid("chrome_open_minimized","\"Profile 2\"") ||
+        !Valid("chrome_open_minimized","\"Default\"") || Valid("chrome_open_minimized","\"../Default\"") ||
+        Valid("chrome_open_minimized","true") || Valid("chrome_open_minimized","{}") ||
+        Valid("chrome_open_minimized","\"--incognito\""))
+        throw new Exception("Minimized Chrome action allowlist failed.");
+    var fixture=Path.Combine(Path.GetTempPath(),"ytmr-profile-test-"+Guid.NewGuid().ToString("N"));
+    try
+    {
+        Directory.CreateDirectory(Path.Combine(fixture,"Default"));
+        Directory.CreateDirectory(Path.Combine(fixture,"Profile 2"));
+        Directory.CreateDirectory(Path.Combine(fixture,"Profile 3"));
+        File.WriteAllText(Path.Combine(fixture,"Local State"),"""{"profile":{"info_cache":{"Default":{"name":"Personal","user_name":"private@example.com"},"Profile 2":{"name":"Music"},"Profile 3":{"name":"Hidden","is_omitted":true},"Profile 4":{"name":"Missing"},"Guest Profile":{"name":"Guest"},"../Other":{"name":"Unsafe"}}}}""");
+        var profiles=WindowsControls.ReadChromeProfiles(fixture);
+        if(profiles.Length!=2||profiles[0].id!="Default"||profiles[0].name!="Personal"||profiles[1].id!="Profile 2"||profiles[1].name!="Music")throw new Exception("Chrome profile discovery failed.");
+        if(WindowsControls.ProfileSite("calendar")!="https://calendar.google.com/calendar/u/0/r/schedule")throw new Exception("Unexpected Calendar target.");
+    }
+    finally { if(Directory.Exists(fixture))Directory.Delete(fixture,true); }
+    var feed=CompanionUpdater.Feed;
+    var descriptor=$"""<AppInstaller xmlns="http://schemas.microsoft.com/appx/appinstaller/2018" Version="0.1.0.8" Uri="{feed}"><MainPackage Name="YtmRemote.Companion" Publisher="CN=YTM Remote Companion" Version="0.1.0.8" ProcessorArchitecture="x64" Uri="{CompanionUpdater.BaseUrl}YtmCompanion-0.1.0.8.msix"/><UpdateSettings/></AppInstaller>""";
+    if(CompanionUpdater.ParseFeed(descriptor)!=new Version(0,1,0,8))throw new Exception("Companion feed version mismatch");
+    foreach(var invalid in new[]{descriptor.Replace("CN=YTM Remote Companion","CN=Other"),descriptor.Replace("YtmCompanion-0.1.0.8.msix","other.msix"),descriptor.Replace("0.1.0.8","0.1.0.65536"),descriptor.Replace("<UpdateSettings/>","<OptionalPackages/>")})
+    {
+        bool blocked=false;
+        try { CompanionUpdater.ParseFeed(invalid); } catch(InvalidDataException) { blocked=true; }
+        if(!blocked)throw new Exception("Invalid companion feed accepted");
+    }
+    Console.WriteLine("PASS: native DPAPI credentials, authentication proof, Windows action allowlist and companion feed validation");
+    return;
+}
+if (args.Length != 2) throw new ArgumentException("Expected mode and isolated settings path.");
+var path = Path.GetFullPath(args[1]);
+if (string.Equals(path, Path.Combine(Store.Folder,"settings.json"), StringComparison.OrdinalIgnoreCase))
+    throw new ArgumentException("Do not use production settings for tests.");
+const string password = "test-only-password";
+void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+if (args[0] == "write")
+{
+    Check(!File.Exists(path), "Expected new temporary settings file");
+    var s = new Settings { ExtensionFolder = @"C:\Example\Extension", PublicKey = PublisherTrust.PublicKey ?? "",
+        AutomaticUpdates = true, StartWithWindows = true };
+    Store.SetPassword(s,password);
+    Store.SaveTo(s,path);
+    Console.WriteLine("PASS: settings saved");
+}
+else if (args[0] == "read")
+{
+    var s = Store.LoadFrom(path);
+    Check(s.ExtensionFolder == @"C:\Example\Extension","Folder did not persist");
+    Check(s.AutomaticUpdates && s.StartWithWindows,"Options did not persist");
+    Check(Store.Verify(s,password) && !Store.Verify(s,"incorrect"),"Password verification failed");
+    int prompts=0;
+    Check(!Store.AuthorizeTrayExit(s,false,()=>{prompts++;return false;}),"Cancelled tray exit was allowed");
+    Check(!Store.AuthorizeTrayExit(s,false,()=>{prompts++;return Store.Verify(s,"incorrect");}),"Wrong password allowed tray exit");
+    Check(Store.AuthorizeTrayExit(s,false,()=>{prompts++;return Store.Verify(s,password);}),"Correct password did not authorize tray exit");
+    Check(prompts==3,"Tray exit did not require fresh authentication");
+    Check(!Store.AuthorizeTrayExit(s,true,()=>throw new Exception("Unreadable settings must not authenticate")),"Unreadable settings allowed tray exit");
+    Check(Store.AuthorizeTrayExit(new Settings(),false,()=>throw new Exception("Unconfigured app has no password")),"Unconfigured setup cannot exit");
+    Console.WriteLine("PASS: tray exit password policy (cancel, incorrect, correct, unreadable settings and unconfigured setup)");
+    var oldHash=s.PasswordHash;
+    s.AutomaticUpdates=false;
+    Store.SaveTo(s,path);
+    var updated=Store.LoadFrom(path);
+    Check(!updated.AutomaticUpdates && updated.StartWithWindows,"Atomic replacement failed");
+    Check(updated.PasswordHash==oldHash && Store.Verify(updated,password),"Password changed unexpectedly");
+    Check(updated.SchemaVersion==Store.CurrentSchema,"Schema missing");
+    var mirror=Store.MirrorPath(path);
+    Check(File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(mirror)),"Mirror is not current");
+    Store.BackupBeforeUpdate(path);
+    Check(File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(Store.UpdateBackupPath(path))),"Pre-update snapshot mismatch");
+    var config=new NativeCredentials("abcdefghijklmnopqrstuvwx_1234","test-only-pc-code","https://relay.example.com").Protect();
+    updated.NativeConfig=config;
+    updated.NativeControls=true;updated.NativeRemoteUpdates=true;updated.NativeCompanionUpdates=true;
+    Store.SaveTo(updated,path);
+    updated.NativeControls=false;updated.NativeRemoteUpdates=false;updated.NativeCompanionUpdates=false;
+    Store.SaveTo(updated,path);
+    File.WriteAllText(path,"{invalid");
+    var recovered=Store.LoadFrom(path,out bool restored);
+    Check(restored&&recovered.NativeConfig==config&&!recovered.NativeControls&&!recovered.NativeRemoteUpdates&&!recovered.NativeCompanionUpdates,"Recovery resurrected disabled permissions or lost credentials");
+    Check(recovered.PasswordHash==oldHash&&Store.Verify(recovered,password),"Recovery changed password");
+    Check(Directory.GetFiles(Path.GetDirectoryName(path)!,"settings.json.corrupt-*").Any(f=>File.ReadAllText(f)=="{invalid"),"Damaged file was not retained");
+    File.Delete(path);
+    Check(Store.LoadFrom(path,out restored).NativeConfig==config&&restored,"Missing primary recovery failed");
+    var legacy=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+    legacy.Remove("SchemaVersion");
+    File.WriteAllText(path,legacy.ToJsonString());
+    Check(Store.LoadFrom(path).SchemaVersion==Store.CurrentSchema,"Legacy schema migration failed");
+    Check(File.ReadAllText(path).Contains("\"SchemaVersion\":1"),"Migration was not persisted");
+    legacy["SchemaVersion"]=Store.CurrentSchema+1;
+    var future=legacy.ToJsonString();
+    File.WriteAllText(path,future);
+    bool rejected=false;
+    try { Store.LoadFrom(path); } catch(NotSupportedException) { rejected=true; }
+    Check(rejected&&File.ReadAllText(path)==future,"Future schema was silently overwritten");
+    File.WriteAllText(path,"{invalid");
+    File.WriteAllText(mirror,"{invalid mirror");
+    rejected=false;
+    try { Store.LoadFrom(path); } catch { rejected=true; }
+    Check(rejected&&File.ReadAllText(path)=="{invalid"&&File.ReadAllText(mirror)=="{invalid mirror","Both damaged files must be preserved; stale backup cannot be auto-restored");
+    Console.WriteLine("PASS: settings persistence, schema migration, current mirror, pre-update backup, corruption recovery and fail-closed handling");
+}
+else throw new ArgumentException("Unknown test mode.");
