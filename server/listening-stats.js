@@ -1,7 +1,27 @@
 'use strict';
 const {randomUUID,createHash}=require('node:crypto');
 const DEFAULT={enabled:false,includeYoutube:false,allowPaired:false,retentionDays:0};
-const DAY=86400000;
+const DAY=86400000,SESSION_GAP=5*60000,HISTORY_GAP=15*60000;
+function cleanArtwork(value){
+  if(typeof value!=='string'||value.length>1000)return '';
+  try{const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password||u.port||!['ytimg.com','googleusercontent.com','ggpht.com'].some(h=>u.hostname===h||u.hostname.endsWith('.'+h)))return '';return u.href;}catch{return '';}
+}
+function sameTrack(a,b){
+  if(!a||!b||a.site!==b.site)return false;
+  const x=a.videoId||a.video_id,y=b.videoId||b.video_id;
+  if(x&&y)return x===y;
+  return !!a.title&&a.title===b.title&&(a.artist||'')===(b.artist||'')&&(!a.duration||!b.duration||Math.abs(a.duration-b.duration)<=3);
+}
+function groupHistory(rows){
+  const out=[];
+  for(const source of rows||[]){
+    const r={...source,segments:1},p=out.at(-1),gap=p?Number(p.started)-Number(r.ended):Infinity;
+    if(p&&sameTrack(p,r)&&gap>=0&&gap<=HISTORY_GAP&&dayOf(Number(p.started))===dayOf(Number(r.started))){
+      p.started=Math.min(Number(p.started),Number(r.started));p.ended=Math.max(Number(p.ended),Number(r.ended));p.ms=Number(p.ms||0)+Number(r.ms||0);p.plays=Number(p.plays||0)+Number(r.plays||0);p.short=Number(p.short||0)+Number(r.short||0);p.segments++;p.art=p.art||r.art||'';p.video_id=p.video_id||r.video_id||'';
+    }else out.push(r);
+  }
+  return out;
+}
 const dayOf=ms=>new Date(ms).toISOString().slice(0,10);
 const validScope=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const dateValid=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&dayOf(Date.parse(s))===s;
@@ -18,7 +38,7 @@ function trackOf(s){
   const site=s.site==='yt'?'yt':'ytm',title=String(s.title).slice(0,300),artist=String(s.artist||'').slice(0,300);
   const id=/^[A-Za-z0-9_-]{11}$/.test(s.videoId||'')?s.videoId:'';
   const key=site+':'+(id||createHash('sha256').update(JSON.stringify([title,artist,Math.round(s.duration)])).digest('hex'));
-  return {key,site,title,artist,videoId:id,duration:Math.round(s.duration)};
+  return {key,site,title,artist,videoId:id,duration:Math.round(s.duration),art:cleanArtwork(s.art)};
 }
 // Count only observed forward playback, not wall-clock gaps, buffering or seek jumps.
 function observedMs(prev,next,elapsed){
@@ -37,6 +57,7 @@ function createListeningStore(query,now=Date.now){
     if(!initialized)initialized=(async()=>{
       await query("CREATE TABLE IF NOT EXISTS ytmr_listening_settings_v1 (room text PRIMARY KEY, data jsonb NOT NULL)");
       await query("CREATE TABLE IF NOT EXISTS ytmr_listening_sessions_v1 (room text NOT NULL, id uuid NOT NULL, day date NOT NULL, track text NOT NULL, title text NOT NULL, artist text NOT NULL, site text NOT NULL, video_id text NOT NULL, duration integer NOT NULL, started bigint NOT NULL, ended bigint NOT NULL, listened bigint NOT NULL, plays integer NOT NULL, short integer NOT NULL, PRIMARY KEY(room,id,day))");
+      await query("ALTER TABLE ytmr_listening_sessions_v1 ADD COLUMN IF NOT EXISTS art text NOT NULL DEFAULT ''");
       await query("CREATE INDEX IF NOT EXISTS ytmr_listening_room_day_v1 ON ytmr_listening_sessions_v1(room,day DESC,started DESC)");
       const rows=await query("SELECT room,data::text AS data FROM ytmr_listening_settings_v1");
       for(const r of rows){try{if(validScope(r.room))settings.set(r.room,cleanSettings(JSON.parse(r.data)));}catch{}}
@@ -54,6 +75,7 @@ function createListeningStore(query,now=Date.now){
     const a=active.get(scope);active.delete(scope);
     if(a?.row&&a.total>0&&!a.qualified){a.row.short=1;queue(a.row);}
   }
+  function suspend(scope){const a=active.get(scope);if(a)a.suspended=true;}
   function add(a,scope,from,to,ms){
     // UTC day boundaries are split before persisting; integer milliseconds are conserved.
     let remaining=ms;
@@ -61,7 +83,7 @@ function createListeningStore(query,now=Date.now){
       const day=dayOf(from),boundary=Date.parse(day)+DAY,until=Math.min(to,boundary);
       const part=until===to?remaining:Math.min(remaining,Math.round(ms*(until-from)/(to-a.prevAt)));
       if(part>0){
-        if(!a.row||a.row.day!==day)a.row={room:scope,id:a.id,day,track:a.track.key,title:a.track.title,artist:a.track.artist,site:a.track.site,video_id:a.track.videoId,duration:a.track.duration,started:from,ended:until,listened:0,plays:0,short:0};
+        if(!a.row||a.row.day!==day)a.row={room:scope,id:a.id,day,track:a.track.key,title:a.track.title,artist:a.track.artist,site:a.track.site,video_id:a.track.videoId,art:a.track.art||'',duration:a.track.duration,started:from,ended:until,listened:0,plays:0,short:0};
         a.row.ended=until;a.row.listened+=part;a.total+=part;
         if(!a.qualified&&a.total>=Math.min(30000,a.track.duration*500)){a.qualified=true;a.row.plays=1;}
         queue(a.row);
@@ -72,15 +94,22 @@ function createListeningStore(query,now=Date.now){
   function observe(scope,s,at=now()){
     if(!query||!validScope(scope))return;
     const p=prefs(scope),t=trackOf(s);
-    if(!p.enabled||!t||(t.site==='yt'&&!p.includeYoutube)){end(scope);return;}
+    if(!p.enabled||(t?.site==='yt'&&!p.includeYoutube)){end(scope);return;}
+    if(!t){suspend(scope);return;}
     let a=active.get(scope);
-    const repeat=a&&a.track.key===t.key&&a.prev.position>=a.track.duration-3&&s.position<=3&&a.prev.position-s.position>5;
-    if(a&&(a.track.key!==t.key||at-a.prevAt>25000||repeat||(!a.prev.playing&&at-a.lastPlaying>900000))){
+    const matching=a&&sameTrack(a.track,t),repeat=matching&&a.prev.position>=a.track.duration-3&&s.position<=3&&a.prev.position-s.position>5;
+    if(a&&(!matching||at-a.prevAt>SESSION_GAP||repeat||(!a.prev.playing&&at-a.lastPlaying>900000))){
       end(scope);a=null;
       if(at-lastFlush>=10000)void flush();
     }
     if(!a){if(active.size>=1000)return;a={id:randomUUID(),track:t,prev:s,prevAt:at,lastPlaying:at,total:0,qualified:false,row:null};active.set(scope,a);return;}
-    const ms=observedMs(a.prev,s,at-a.prevAt);
+    // Metadata becoming available must not create a second session. Keep the
+    // original session key, while improving the stored metadata in place.
+    if(t.art&&t.art!==a.track.art||t.videoId&&!a.track.videoId){
+      a.track.art=t.art||a.track.art;a.track.videoId=t.videoId||a.track.videoId;
+      if(a.row){a.row.art=a.track.art||'';a.row.video_id=a.track.videoId;queue(a.row);}
+    }
+    const ms=a.suspended?0:observedMs(a.prev,s,at-a.prevAt);a.suspended=false;
     if(ms>0)add(a,scope,a.prevAt,at,ms);
     a.prev=s;a.prevAt=at;if(s.playing)a.lastPlaying=at;
   }
@@ -89,7 +118,7 @@ function createListeningStore(query,now=Date.now){
     const batch=[...pending.entries()].slice(0,1000);
     try{
       await init();
-      await query("INSERT INTO ytmr_listening_sessions_v1(room,id,day,track,title,artist,site,video_id,duration,started,ended,listened,plays,short) SELECT room,id,day,track,title,artist,site,video_id,duration,started,ended,listened,plays,short FROM jsonb_to_recordset($1::jsonb) AS r(room text,id uuid,day date,track text,title text,artist text,site text,video_id text,duration integer,started bigint,ended bigint,listened bigint,plays integer,short integer) ON CONFLICT(room,id,day) DO UPDATE SET ended=GREATEST(ytmr_listening_sessions_v1.ended,EXCLUDED.ended),listened=GREATEST(ytmr_listening_sessions_v1.listened,EXCLUDED.listened),plays=GREATEST(ytmr_listening_sessions_v1.plays,EXCLUDED.plays),short=GREATEST(ytmr_listening_sessions_v1.short,EXCLUDED.short)",[JSON.stringify(batch.map(([,r])=>r))]);
+      await query("INSERT INTO ytmr_listening_sessions_v1(room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short) SELECT room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short FROM jsonb_to_recordset($1::jsonb) AS r(room text,id uuid,day date,track text,title text,artist text,site text,video_id text,art text,duration integer,started bigint,ended bigint,listened bigint,plays integer,short integer) ON CONFLICT(room,id,day) DO UPDATE SET ended=GREATEST(ytmr_listening_sessions_v1.ended,EXCLUDED.ended),listened=GREATEST(ytmr_listening_sessions_v1.listened,EXCLUDED.listened),plays=GREATEST(ytmr_listening_sessions_v1.plays,EXCLUDED.plays),short=GREATEST(ytmr_listening_sessions_v1.short,EXCLUDED.short),art=coalesce(nullif(EXCLUDED.art,''),ytmr_listening_sessions_v1.art),video_id=coalesce(nullif(EXCLUDED.video_id,''),ytmr_listening_sessions_v1.video_id)",[JSON.stringify(batch.map(([,r])=>r))]);
       for(const [k,r] of batch)if(pending.get(k)===r)pending.delete(k);
       lastFlush=now();writeFailed=false;
     }catch{writeFailed=true;throw Error('Listening history could not be saved');}
@@ -100,7 +129,9 @@ function createListeningStore(query,now=Date.now){
     return serial(async()=>{try{await write();}catch{}finally{flushQueued=false;}});
   }
   async function prune(){
-    if(!query||now()-lastPrune<DAY)return;
+    if(!query)return;
+    for(const [scope,a] of active)if(now()-a.prevAt>SESSION_GAP)end(scope);
+    if(now()-lastPrune<DAY)return;
     return serial(async()=>{try{await init();await query("DELETE FROM ytmr_listening_sessions_v1 s USING ytmr_listening_settings_v1 p WHERE s.room=p.room AND (p.data->>'retentionDays')::int>0 AND s.day < CURRENT_DATE-((p.data->>'retentionDays')::int-1)");lastPrune=now();}catch{}});
   }
   async function request(scope,action,value,paired=false){
@@ -129,20 +160,30 @@ function createListeningStore(query,now=Date.now){
       await write();
       const params=[scope,from,to];
       if(action==='read'){
-        const rows=await query("WITH r AS (SELECT * FROM ytmr_listening_sessions_v1 WHERE room=$1 AND day BETWEEN $2::date AND $3::date), tracks AS (SELECT track,max(title) title,max(artist) artist,max(video_id) video_id,sum(listened) ms,sum(plays) plays FROM r GROUP BY track ORDER BY ms DESC,track LIMIT 10), artists AS (SELECT artist,sum(listened) ms,sum(plays) plays FROM r GROUP BY artist ORDER BY ms DESC,artist LIMIT 10), days AS (SELECT day,sum(listened) ms,sum(plays) plays FROM r GROUP BY day ORDER BY day DESC LIMIT 366), history AS (SELECT id,min(started) started,max(ended) ended,max(title) title,max(artist) artist,max(site) site,max(video_id) video_id,sum(listened) ms,sum(plays) plays,sum(short) short FROM r GROUP BY id ORDER BY ended DESC LIMIT 100) SELECT jsonb_build_object('ms',coalesce(sum(listened),0),'plays',coalesce(sum(plays),0),'short',coalesce(sum(short),0),'tracks',count(DISTINCT track),'artists',count(DISTINCT nullif(artist,'')),'days',count(DISTINCT day),'topTracks',coalesce((SELECT jsonb_agg(to_jsonb(tracks) ORDER BY ms DESC,track) FROM tracks),'[]'::jsonb),'topArtists',coalesce((SELECT jsonb_agg(to_jsonb(artists) ORDER BY ms DESC,artist) FROM artists),'[]'::jsonb),'daily',coalesce((SELECT jsonb_agg(to_jsonb(days) ORDER BY day) FROM days),'[]'::jsonb),'history',coalesce((SELECT jsonb_agg(to_jsonb(history) ORDER BY ended DESC) FROM history),'[]'::jsonb))::text AS data FROM r",params);
-        return {stats:JSON.parse(rows[0].data),settings:paired?{enabled:p.enabled}:p,writeFailed};
+        const rows=await query("WITH r AS (SELECT * FROM ytmr_listening_sessions_v1 WHERE room=$1 AND day BETWEEN $2::date AND $3::date), tracks AS (SELECT CASE WHEN video_id<>'' THEN site||':'||video_id ELSE track END track,max(title) title,max(artist) artist,max(site) site,max(video_id) video_id,max(art) art,sum(listened) ms,sum(plays) plays FROM r GROUP BY 1 ORDER BY ms DESC,track LIMIT 10), artists AS (SELECT artist,(array_agg(art ORDER BY listened DESC) FILTER (WHERE art<>''))[1] art,(array_agg(video_id ORDER BY listened DESC) FILTER (WHERE video_id<>''))[1] video_id,sum(listened) ms,sum(plays) plays FROM r GROUP BY artist ORDER BY ms DESC,artist LIMIT 10), days AS (SELECT day,sum(listened) ms,sum(plays) plays FROM r GROUP BY day ORDER BY day DESC LIMIT 366), history AS (SELECT id,min(started) started,max(ended) ended,max(title) title,max(artist) artist,max(site) site,max(video_id) video_id,max(art) art,max(duration) duration,sum(listened) ms,sum(plays) plays,sum(short) short FROM r GROUP BY id ORDER BY ended DESC LIMIT 100) SELECT jsonb_build_object('ms',coalesce(sum(listened),0),'plays',coalesce(sum(plays),0),'short',coalesce(sum(short),0),'tracks',count(DISTINCT CASE WHEN video_id<>'' THEN site||':'||video_id ELSE track END),'artists',count(DISTINCT nullif(artist,'')),'days',count(DISTINCT day),'topTracks',coalesce((SELECT jsonb_agg(to_jsonb(tracks) ORDER BY ms DESC,track) FROM tracks),'[]'::jsonb),'topArtists',coalesce((SELECT jsonb_agg(to_jsonb(artists) ORDER BY ms DESC,artist) FROM artists),'[]'::jsonb),'daily',coalesce((SELECT jsonb_agg(to_jsonb(days) ORDER BY day) FROM days),'[]'::jsonb),'history',coalesce((SELECT jsonb_agg(to_jsonb(history) ORDER BY ended DESC) FROM history),'[]'::jsonb))::text AS data FROM r",params);
+        const stats=JSON.parse(rows[0].data);
+        // Reuse artwork already saved by another session in this result, without
+        // external requests or guesses about historical songs.
+        const all=[...(stats.topTracks||[]),...(stats.history||[])];
+        for(const item of all){
+          if(!item.art){const match=all.find(r=>r.art&&sameTrack(item,r));if(match)item.art=match.art;}
+          if(!item.video_id){const ids=[...new Set(all.filter(r=>r.video_id&&sameTrack(item,r)).map(r=>r.video_id))];if(ids.length===1)item.video_id=ids[0];}
+        }
+        for(const item of stats.topArtists||[]){if(!item.art&&!item.video_id){const match=all.find(r=>r.artist===item.artist&&(r.art||r.video_id));if(match){item.art=match.art;item.video_id=match.video_id;}}}
+        stats.history=groupHistory(stats.history);
+        return {stats,settings:paired?{enabled:p.enabled}:p,writeFailed};
       }
       if(action==='export'){
         if(paired)throw Error('Owner only');
         const cursor=value.cursor;
         if(cursor&&(!dateValid(cursor.day)||typeof cursor.id!=='string'||!/^[a-f0-9-]{36}$/.test(cursor.id)))throw Error('Invalid export cursor');
-        const rows=await query("SELECT id::text,day::text,track,title,artist,site,video_id,duration,started,ended,listened,plays,short FROM ytmr_listening_sessions_v1 WHERE room=$1 AND day BETWEEN $2::date AND $3::date AND ($4::date IS NULL OR (day,id)>($4::date,$5::uuid)) ORDER BY day,id LIMIT 201",[...params,cursor?.day||null,cursor?.id||null]);
+        const rows=await query("SELECT id::text,day::text,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short FROM ytmr_listening_sessions_v1 WHERE room=$1 AND day BETWEEN $2::date AND $3::date AND ($4::date IS NULL OR (day,id)>($4::date,$5::uuid)) ORDER BY day,id LIMIT 201",[...params,cursor?.day||null,cursor?.id||null]);
         const page=rows.slice(0,200),last=page.at(-1);
         return {rows:page,next:rows.length>200?{day:last.day,id:last.id}:null};
       }
       throw Error('Unknown listening action');
     });
   }
-  return {init,observe,end,flush,prune,request,prefs,pendingCount:()=>pending.size};
+  return {init,observe,end,suspend,flush,prune,request,prefs,pendingCount:()=>pending.size};
 }
-module.exports={createListeningStore,observedMs,trackOf,cleanSettings,cleanRange};
+module.exports={createListeningStore,observedMs,trackOf,cleanSettings,cleanRange,cleanArtwork,sameTrack,groupHistory};
