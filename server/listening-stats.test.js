@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {createListeningStore,observedMs,trackOf,cleanSettings,cleanRange}=require('./listening-stats');
+const {createListeningStore,observedMs,trackOf,cleanSettings,cleanRange,cleanArtwork,sameTrack,groupHistory}=require('./listening-stats');
 const scope='a'.repeat(64),other='b'.repeat(64);
 const enabled={enabled:true,includeYoutube:false,allowPaired:false,retentionDays:0};
 const at=Date.parse('2026-12-03T23:59:50Z');
@@ -16,10 +16,20 @@ assert.notEqual(trackOf(song(0)).key,trackOf(song(0,{videoId:'12345678901'})).ke
 assert.equal(trackOf(song(0,{videoId:''})).key,trackOf(song(3,{videoId:''})).key);
 assert.throws(()=>cleanSettings({...enabled,retentionDays:1}));
 assert.throws(()=>cleanRange({from:'2026-02-30',to:'2026-03-03'}));
+const cover='https://lh3.googleusercontent.com/sample-art=w120-h120';
+assert.equal(cleanArtwork(cover),cover);
+assert.equal(cleanArtwork('https://googleusercontent.com.evil.example/image'),'');
+assert.equal(cleanArtwork('http://i.ytimg.com/a'),'');
+assert.equal(cleanArtwork('https://name@i.ytimg.com/a'),'');
+assert(sameTrack(trackOf(song(0,{videoId:''})),trackOf(song(1))));
+assert(!sameTrack(trackOf(song(0)),trackOf(song(0,{videoId:'12345678901'}))));
+const base={title:'Test song',artist:'Artist',site:'ytm',video_id:'abcdefghijk',duration:180};
+const grouped=groupHistory([{...base,started:at+120000,ended:at+180000,ms:60000,plays:1},{...base,started:at+30000,ended:at+60000,ms:30000,plays:1,art:cover},{...base,video_id:'12345678901',started:at+10000,ended:at+20000,ms:10000}]);
+assert.equal(grouped.length,2);assert.equal(grouped[0].segments,2);assert.equal(grouped[0].ms,90000);assert.equal(grouped[0].plays,2);assert.equal(grouped[0].art,cover);
 (async()=>{
   let clock=at,fail=false;const db=new Map(),prefs=new Map();
   const query=async(q,p=[])=>{
-    if(q.startsWith('CREATE'))return [];
+    if(q.startsWith('CREATE')||q.startsWith('ALTER TABLE'))return [];
     if(q.startsWith('SELECT room,data'))return [...prefs].map(([room,data])=>({room,data}));
     if(q.startsWith('INSERT INTO ytmr_listening_settings')){prefs.set(p[0],p[1]);return [];}
     if(q.startsWith('INSERT INTO ytmr_listening_sessions')){
@@ -60,6 +70,9 @@ assert.throws(()=>cleanRange({from:'2026-02-30',to:'2026-03-03'}));
   await assert.rejects(()=>store.request(scope,'clear',{confirm:true},true));
   const isolated=await store.request(other,'export',{from:'2026-12-03',to:'2026-12-04'});assert.equal(isolated.rows.length,0);
   await store.request(scope,'clear',{confirm:true});await store.flush();assert.equal(db.size,0);
+  const start=at+180000;store.observe(scope,song(0,{videoId:''}),start);store.observe(scope,song(10,{videoId:'',art:cover}),start+10000);
+  store.suspend(scope);store.observe(scope,song(50,{art:cover}),start+50000);store.observe(scope,song(60,{art:cover}),start+60000);await store.flush();
+  assert.equal(db.size,1,'Metadata changes and reconnect must not split the session');const resumed=[...db.values()][0];assert.equal(resumed.listened,20000,'Disconnected playback gap must not count');assert.equal(resumed.art,cover);assert.equal(resumed.video_id,'abcdefghijk');
   const restarted=createListeningStore(query);await restarted.init();assert.equal(restarted.prefs(scope).enabled,true);
   console.log('PASS: listening opt-in, real playback, seeks, pause, speed, ads, UTC split, retry, isolation, clear and persisted preferences');
 })().catch(e=>{console.error(e);process.exitCode=1;});
