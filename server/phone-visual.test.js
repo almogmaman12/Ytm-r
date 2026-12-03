@@ -11,11 +11,13 @@ const chrome=[process.env.CHROME_BIN,'/usr/bin/google-chrome','/usr/bin/google-c
 assert(chrome,'Chromium/Chrome is required for phone layout checks');
 const html=fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<link\b[^>]*>/gi,'');
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-phone-'));
-const child=spawn(chrome,['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+let chromeErrors='';
+const child=spawn(chrome,['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
+child.stderr.on('data',chunk=>{chromeErrors=(chromeErrors+String(chunk)).slice(-6000);});
 async function connect(){
   let port;
   for(let i=0;i<300;i++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];break;}catch{await delay(100);}}
-  assert(port,'Chrome did not start');
+  assert(port,'Chrome did not start: '+chromeErrors);
   const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   const socket=new WebSocket(targets.find(t=>t.type==='page').webSocketDebuggerUrl);
   await new Promise((resolve,reject)=>{socket.once('open',resolve);socket.once('error',reject);});
@@ -24,6 +26,36 @@ async function connect(){
   const send=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject});socket.send(JSON.stringify({id:n,method,params}));});
   return {send,socket};
 }
+const rawPhone=fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8');
+const insightCode=rawPhone.slice(rawPhone.indexOf('function insightIcon(name)'),rawPhone.indexOf('function listeningDownload(rows,format)'));
+const motionCode=rawPhone.slice(rawPhone.indexOf('let expandedSeeking=false'),rawPhone.indexOf('function miniExpandedDraw(){'));
+const dragCode=rawPhone.split('// BEGIN mini player drag')[1]?.split('// END mini player drag')[0];
+const demoStats={ms:88700000,plays:347,short:12,tracks:126,artists:48,days:7,topTracks:[{title:'Midnight Drive',artist:'Afterglow',ms:18500000},{title:'Night Lights',artist:'Afterglow',ms:9600000}],topArtists:[{artist:'Afterglow',ms:28100000}],history:[{title:'Midnight Drive',artist:'Afterglow',started:Date.parse('2026-12-03T12:00:00Z'),ms:185000}],daily:Array.from({length:7},(_,i)=>({day:'2026-12-'+String(i+1).padStart(2,'0'),ms:((i*19)%90+10)*180000}))};
+function insightFixture(){
+  const $=id=>document.getElementById(id);
+  const sysEl=(tag,cls,txt)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(txt!=null)el.textContent=txt;return el;};
+  const listeningPeriod='7',listeningRange=()=>({from:'2026-12-01',to:'2026-12-07'}),listeningDate=ms=>new Date(ms).toISOString().slice(0,10),listeningTime=ms=>Math.floor((Number(ms)||0)/3600000)+'h '+Math.floor((Number(ms)||0)/60000)%60+'m';
+  return { $,sysEl,listeningPeriod,listeningRange,listeningDate,listeningTime };
+}
+async function drawActualInsights(send){
+  const script='(()=>{const {$,sysEl,listeningPeriod,listeningRange,listeningDate,listeningTime}=('+insightFixture.toString()+')();'+insightCode+';listeningDraw('+JSON.stringify(demoStats)+');const bars=[...$("listeningDaily").querySelectorAll("button")];bars[0].click();return {bars:bars.length,selected:bars[0].getAttribute("aria-pressed"),cells:$("listeningHeatmap").querySelectorAll(".insight-heat-cell").length,highlights:$("listeningHighlights").children.length,ring:!!$("listeningMetrics").querySelector(".insight-ring"),label:$("listeningChartDetail").textContent}})()';
+  const reply=await send('Runtime.evaluate',{expression:script,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));assert.equal(reply.result.value.bars,7);assert.equal(reply.result.value.cells,7);assert.equal(reply.result.value.highlights,2);assert.equal(reply.result.value.selected,'true');assert.equal(reply.result.value.ring,true);console.log('PASS: production insights render with real date selections and heatmap');
+}
+async function inspectMiniMotion(send){
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  const tree=await send('Page.getFrameTree');await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;};
+  await evaluate('(()=>{const $=id=>document.getElementById(id);$("app").hidden=false;$("setup").hidden=true;$("mini").hidden=false;const phoneRead=()=>"1",buzz=()=>{},cmd=()=>{},miniExpandedDraw=()=>{},miniExpandedNext=()=>{},tick=()=>{};'+motionCode+';'+dragCode+';window.miniTest={open:openMiniExpanded,close:closeMiniExpanded};$("expandedHandle").onclick=()=>{if(Date.now()>=miniSuppressClick)closeMiniExpanded();};})()');
+  const touch=async(type,x,y)=>{await send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y,id:1}]});await delay(45);};
+  await evaluate('miniTest.open()');await delay(450);
+  const center=()=>evaluate('(()=>{const r=document.getElementById("expandedHandle").getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
+  let p=await center();await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+20);await delay(100);
+  assert(await evaluate('document.getElementById("miniExpanded").style.transform.includes("20px")'),'Sheet should follow drag');await touch('touchEnd');await delay(350);assert(await evaluate('document.getElementById("miniExpanded").open'),'Short swipe snaps back');
+  p=await center();await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+65);await touch('touchMove',p.x,p.y+150);await touch('touchEnd');await delay(400);assert.equal(await evaluate('document.getElementById("miniExpanded").open'),false,'Long swipe dismisses sheet');
+  await send('Emulation.setTouchEmulationEnabled',{enabled:false});console.log('PASS: mini player follows drag, snaps back and dismisses');
+}
+
 function inspect(width){
   const $=id=>document.getElementById(id), issues=[];
   const show=id=>{$(id).hidden=false;};
@@ -135,6 +167,7 @@ async function inspectSliderGestures(send){
       assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));
       const result=reply.result.value;assert.deepEqual(result.issues,[],JSON.stringify(result));
       console.log('PASS: phone shell and dialog layout at '+width+' × '+height);
+      await drawActualInsights(send);
       if(width===390&&process.env.PHONE_SCREENSHOTS){
         const dir=path.resolve(process.env.PHONE_SCREENSHOTS);fs.mkdirSync(dir,{recursive:true});
         const prepare=()=>{
@@ -178,6 +211,7 @@ async function inspectSliderGestures(send){
         }
       }
     }
+    await inspectMiniMotion(send);
     await inspectSliderGestures(send);
   }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
 })().catch(e=>{console.error(e);process.exitCode=1;});
