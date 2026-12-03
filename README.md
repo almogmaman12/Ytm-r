@@ -30,6 +30,9 @@ The playback relay, Windows companion and remote Chrome tab controls support you
 
 ## Quick start
 
+New phone users can open **First-time setup guide** on the relay's connection screen. The wizard walks through relay deployment, Chrome extension installation, optional signed Windows companion setup, and owner or guest pairing. Existing phones may open it from Settings → System Center without replacing saved credentials. The initial PC installation and security approvals are still performed by the new PC's owner.
+
+
 1. Fork the repository and deploy the chosen branch's `server/` directory to your HTTPS WebSocket host. Set strong, separate `ACCESS_CODE` and `PC_CODE`. Follow [relay setup](server/README.md).
 2. Load the `extension/` folder in Chrome developer mode. Enable Allow User Scripts, set your local settings password, enter your relay and PC code, generate a room token and save. Follow [extension setup](extension/README.md).
 3. Open YouTube Music on the PC. Open your relay on the phone and connect with the same token and phone access code. Install the web app if desired. Follow [phone setup](docs/phone/README.md).

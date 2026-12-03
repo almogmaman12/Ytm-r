@@ -399,23 +399,23 @@
     }
   },
   "phone": {
-    "title": "Customizable phone dashboard",
+    "title": "Guided setup and improved phone installation",
     "changes": [
       [
         "New",
-        "Optional Home dashboard with live music, Windows, Chrome, calendar and relay status."
-      ],
-      [
-        "New",
-        "Customize card order, size, visibility, quick actions, navigation order and default landing page."
+        "Optional first-time setup guide for relay, Chrome, Windows and phone, with existing credentials preserved."
       ],
       [
         "Improvement",
-        "Search settings by individual control labels; keep all existing controls and permissions."
+        "Android, maskable and iOS installation icons based on the existing logo."
+      ],
+      [
+        "Improvement",
+        "Feature-organized phone source files; the offline shell and update flow remain compatible."
       ],
       [
         "New",
-        "Owner-only Neon save and restore for dashboard layouts; local preferences remain available offline."
+        "Guided connection diagnosis and explicit command retry feedback, with no automatic replay."
       ]
     ]
   }

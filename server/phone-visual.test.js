@@ -173,6 +173,14 @@ async function inspectCommandFeedback(send){
   const result=await evaluate('(()=>{const $=id=>document.getElementById(id),phoneT=x=>x,getToken=()=> "room",getDevice=()=>"",getCode=()=>"",phoneTrackKey=()=>"song",toast=()=>{},reqId=()=>"request1";let phonePaused=false,ws=null,helperOn=true,sent=[];'+code+';cmd("next");const offline=!$("commandFeedback").hidden&&!$("commandRetry").hidden;ws={readyState:1,phoneAuthed:true,bufferedAmount:0,send:x=>sent.push(JSON.parse(x))};$("app").dataset.pc="on";const noReplay=sent.length===0;$("commandRetry").click();const once=sent.length===1;commandReceive({request:"request1",status:"received"});cmd("next");commandDisconnect();const unknown=!$("commandFeedback").hidden&&$("commandRetry").hidden;commandClearFeedback();return {offline,noReplay,once,unknown};})()');
   assert.deepEqual(result,{offline:true,noReplay:true,once:true,unknown:true});console.log('PASS: offline feedback, explicit retry only, no replay and unknown delivery safety');
 }
+async function inspectSetupGuide(send){
+  await send('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+  const tree=await send('Page.getFrameTree');await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+  const code=fs.readFileSync(path.join(__dirname,'phone/js/setup-guide.js'),'utf8');
+  const evaluate=async expression=>{const reply=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));return reply.result.value;};
+  const result=await evaluate('(()=>{const $=id=>document.getElementById(id),phoneT=x=>x;let configured=false,pairs=0;const getToken=()=>configured?"owner":"",getDevice=()=>"";const location={origin:"https://example.invalid"};$("pairToggle").onclick=()=>{$("pairBox").hidden=false;pairs++};'+code+';setupGuideOpen();const ownerStart=$("setupGuideStep").textContent;$("setupGuideNext").click();const relay=!$("setupGuideDlg").querySelector("[data-guide-step=relay]").hidden;$("setupGuideNext").click();$("setupGuideNext").click();$("setupGuideNext").click();const ownerFinish=$("setupGuideStep").textContent;setupGuideFinish();setupGuideOpen();const guest=$("setupGuideDlg").querySelector("input[value=guest]");guest.checked=true;guest.onchange();$("setupGuideNext").click();const guestStep=$("setupGuideStep").textContent;setupGuideFinish();const paired=pairs===1;configured=true;setupGuideOpen();const existing=$("setupGuideDlg").querySelector("input[value=existing]").checked;$("setupGuideNext").click();const note=!$("setupGuideExistingNote").hidden;setupGuideFinish();return {ownerStart,relay,ownerFinish,guestStep,paired,existing,note,untouched:pairs===1};})()');
+  assert.deepEqual(result,{ownerStart:'Step 1 of 5',relay:true,ownerFinish:'Step 5 of 5',guestStep:'Step 2 of 2',paired:true,existing:true,note:true,untouched:true});console.log('PASS: first-time setup wizard owner/guest routes and existing device preservation');
+}
 async function inspectHebrew(send){
   const source=require('./phone-shell').readPhoneShell();
   const locale=source.split('// BEGIN phone localization')[1]?.split('// END phone localization')[0];
@@ -252,6 +260,7 @@ async function inspectHebrew(send){
     }
     await inspectMiniMotion(send);
     await inspectCommandFeedback(send);
+    await inspectSetupGuide(send);
     await inspectHebrew(send);
     await inspectSliderGestures(send);
   }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}

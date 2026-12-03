@@ -13,7 +13,8 @@ const cssFiles=[
   "editorial.css",
   "studio.css",
   "listening.css",
-  "rtl.css"
+  "rtl.css",
+  "setup-guide.css"
 ];
 const jsFiles=[
   "localization.js",
@@ -29,6 +30,7 @@ const jsFiles=[
   "preferences.js",
   "mini-player.js",
   "listening.js",
+  "setup-guide.js",
   "bootstrap.js"
 ];
 function readGroup(kind,files){return files.map(name=>fs.readFileSync(path.join(root,'phone',kind,name),'utf8')).join('');}
