@@ -2426,6 +2426,58 @@
   @media(prefers-reduced-motion:reduce){#miniExpanded::backdrop,#miniCard,#miniExpanded button{transition:none!important}#expandedState i,.listening-bar-fill,.insight-loading{animation:none!important}}
   @media(max-width:350px){.listening-metric:first-child{grid-template-columns:minmax(0,1fr) 83px;padding:13px;gap:8px}.insight-feature{min-height:140px}.insight-feature strong{font-size:14px}}
 
+
+  /* The fixed mini container is itself a scroll ancestor on some Android
+     browsers. Reserve gestures on the container AND the card, not just a child. */
+  #mini,#miniCard,#miniCard *{touch-action:none}
+  #miniCard button{touch-action:manipulation}
+  #miniCard{position:relative;padding-top:10px;overflow:visible}
+  .mini-grab{position:absolute;left:50%;top:3px;width:27px;height:3px;border-radius:6px;background:var(--muted);opacity:.58;transform:translateX(-50%);pointer-events:none}
+  #miniExpanded .mini-sheet-kicker,#miniExpanded .mini-sheet-head,#miniExpanded .mini-sheet-head .txt,#expandedArt,#expandedHandle{touch-action:none}
+  #miniExpanded .mini-sheet-handle{height:34px;flex-direction:column;gap:4px;color:var(--muted);font-size:9px;letter-spacing:.045em;opacity:.85}
+  #miniExpanded .mini-sheet-handle::before{flex:none;width:38px;height:4px}
+  #miniExpanded .mini-sheet-handle span{pointer-events:none}
+  #miniExpanded .mini-sheet-head{position:relative;padding:10px 8px;border-radius:22px;background:linear-gradient(130deg,color-mix(in srgb,var(--accent) 12%,transparent),transparent 75%)}
+  #miniExpanded .mini-sheet-head .t{letter-spacing:-.045em}
+  #miniExpanded .mini-sheet-controls #expandedToggle{width:69px;height:69px}
+  #miniExpanded .mini-sheet-next{min-height:62px}
+  #miniExpanded .mini-next-icon{background-position:center;background-size:cover}
+  #miniExpanded .mini-next-icon[data-art=true] .i{visibility:hidden}
+  #miniExpanded .mini-sheet-next .mini-next-copy strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #miniExpanded[data-moving=true] .mini-sheet-handle{opacity:1}
+  #miniCard[data-moving=true] .mini-grab{background:var(--accent);opacity:1}
+  @media(max-width:350px){#miniExpanded .mini-sheet-controls #expandedToggle{width:55px;height:55px}}
+  .insight-feature-grid{gap:10px}
+  .insight-feature{min-height:190px;border-radius:22px;padding:14px}
+  .insight-feature:after{background:linear-gradient(0deg,#11101df5 4%,#11101ddc 27%,#11101d1c 80%)}
+  .insight-feature-cover .i{width:76px;height:76px;transform:translateY(-13px) rotate(-10deg);opacity:.8}
+  .insight-feature small{font-size:12px}
+  .insight-feature-label{backdrop-filter:blur(8px)}
+  .insight-story{display:grid;gap:10px;border-radius:22px;padding:15px;background:linear-gradient(140deg,color-mix(in srgb,var(--accent) 12%,var(--phone-panel)),var(--phone-panel) 75%);border:1px solid var(--line)}
+  .insight-story-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .insight-story-head strong{font-size:19px;letter-spacing:-.04em}
+  .insight-story-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .insight-story-tile{padding:12px;border-radius:15px;background:var(--surface);min-width:0;display:grid;gap:6px}
+  .insight-story-tile .i{color:var(--accent);width:19px;height:19px}
+  .insight-story-tile small{color:var(--muted);font-size:10px}
+  .insight-story-tile strong{font-size:17px;line-height:1.2;overflow-wrap:anywhere;letter-spacing:-.025em}
+  .insight-story-tile span{font-size:10px;color:var(--muted)}
+  .insight-share-bar{height:13px;border-radius:9px;overflow:hidden;display:flex;gap:2px;background:var(--surface-2)}
+  .insight-share-bar i{height:100%;min-width:0;display:block;border-radius:4px}
+  .insight-share-legend{display:grid;gap:7px}.insight-share-row{display:flex;align-items:center;gap:7px;font-size:11px;min-width:0}.insight-share-row i{flex:none;width:9px;height:9px;border-radius:3px}.insight-share-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.insight-share-row strong{font-variant-numeric:tabular-nums;color:var(--muted);font-size:11px}
+  .insight-subhead{color:var(--muted);font-size:11px;line-height:1.4}
+  .insight-heat-cell{border:0;min-height:0;padding:0;display:block;cursor:pointer;transition:transform .12s}
+  .insight-heat-cell[aria-pressed=true]{outline:2px solid var(--ink);outline-offset:2px}
+  .insight-heat-cell:active{transform:scale(.88)}
+  .insight-chart-detail{min-height:44px}
+  .insight-heatmap{max-width:300px;margin-inline:auto}
+  .insight-heat-label{font-size:10px}
+  .listening-bar-row{min-height:158px}
+  .listening-bar-track{height:116px}
+  .listening-intro-icon{width:77px;height:77px;border-radius:23px}
+  .listening-intro-icon .i{width:40px;height:40px}
+  .insight-ring{box-shadow:0 0 28px color-mix(in srgb,var(--accent) 12%,transparent)}
+  @media(max-width:350px){.insight-feature{min-height:155px;padding:10px}.insight-feature-cover .i{width:60px;height:60px}.insight-story{padding:12px}}
 </style>
 </head>
 <body data-view="playing">
@@ -2617,7 +2669,7 @@
   </section>
 
   <div id="mini" hidden>
-    <div class="card" id="miniCard">
+    <div class="card" id="miniCard"><span class="mini-grab" aria-hidden="true"></span>
       <div id="miniArt"></div>
       <div class="txt"><div id="miniTitle">Nothing playing</div><div id="miniArtist"></div></div>
       <button id="miniToggle" class="icon-btn" aria-label="Play or pause"><svg class="i"><use id="miniToggleIcon" href="#i-play"/></svg></button>
@@ -2762,7 +2814,7 @@
   </div>
 </dialog>
 <dialog id="miniExpanded" aria-label="Expanded mini player">
-  <button id="expandedHandle" class="mini-sheet-handle" type="button" aria-label="Collapse mini player"></button>
+  <button id="expandedHandle" class="mini-sheet-handle" type="button" aria-label="Collapse mini player"><span>Swipe down to close</span></button>
   <div class="mini-sheet-kicker"><span id="expandedSource"><svg class="i" aria-hidden="true"><use href="#i-srcytm"/></svg> YouTube Music</span><span id="expandedState"><i></i> Ready</span></div><div class="mini-sheet-head"><div id="expandedArt"></div><div class="txt"><div id="expandedTitle" class="t">Nothing playing</div><div id="expandedArtist" class="s"></div></div><button id="expandedLike" class="icon-btn" aria-label="Like song" aria-pressed="false"><svg class="i"><use href="#i-heart"/></svg></button></div>
   <input id="expandedSeek" type="range" min="0" max="100" value="0" aria-label="Playback position">
   <div class="mini-sheet-time"><span id="expandedCurrent">0:00</span><span id="expandedDuration">0:00</span></div>
@@ -2777,7 +2829,7 @@
     <div class="listening-intro"><span class="page-eyebrow">THE SOUND OF YOUR DAYS</span><h2 id="listeningTitle">Listening<br>insights<span class="headline-dot">.</span></h2><span class="listening-intro-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span></div><div id="listeningStatus" class="listening-status" role="status">Loading…</div><button id="listeningPrivacyJump" class="listening-privacy-jump" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Set up listening history <span aria-hidden="true">›</span></button>
     <div class="listening-periods" id="listeningPeriods" role="group" aria-label="Date range"><button class="chip" data-period="1" aria-pressed="false">Today</button><button class="chip" data-period="7" aria-pressed="true">Week</button><button class="chip" data-period="30" aria-pressed="false">Month</button><button class="chip" data-period="365" aria-pressed="false">Year</button><button class="chip" data-period="all" aria-pressed="false">All time</button><button class="chip" data-period="custom" aria-pressed="false">Custom</button></div>
     <div class="listening-dates" id="listeningDates" hidden><label>From (UTC)<input id="listeningFrom" type="date"></label><label>To (UTC)<input id="listeningTo" type="date"></label><button id="listeningApplyDates" class="secondary" type="button">Apply dates</button></div>
-    <div id="listeningMetrics" class="listening-grid"></div><div id="listeningHighlights" class="insight-feature-grid" hidden></div>
+    <div id="listeningMetrics" class="listening-grid"></div><div id="listeningHighlights" class="insight-feature-grid" hidden></div><section id="listeningStory" class="insight-story" hidden></section>
     <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">YOUR RHYTHM</span><h3>Daily listening</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg></span></div><div id="listeningChartDetail" class="insight-chart-detail" hidden></div><div id="listeningDaily" class="listening-chart"></div><div id="listeningHeatmap" hidden></div></section>
     <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">ON REPEAT</span><h3>Top songs</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span></div><div id="listeningTracks" class="listening-list"></div></section>
     <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">YOUR FAVORITES</span><h3>Top artists</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg></span></div><div id="listeningArtists" class="listening-list"></div></section>
@@ -2825,7 +2877,7 @@
       <label class="lbl">List density</label>
       <div class="appearance-row" id="phoneDensities" role="group" aria-label="List density"><button data-density="normal">Comfortable</button><button data-density="compact">Compact</button></div>
       <label class="optrow"><input type="checkbox" id="phoneHaptics"><span>Haptic feedback<small>When supported by this phone.</small></span></label>
-      <label class="optrow"><input type="checkbox" id="phoneGestures"><span>Player swipe gestures<small>Swipe left or right on artwork or mini player to skip; swipe up on the mini player to expand.</small></span></label>
+      <label class="optrow"><input type="checkbox" id="phoneGestures"><span>Player swipe gestures<small>Swipe left or right on artwork or mini player to skip; swipe up to expand and down on the expanded artwork or header to close.</small></span></label>
     </details>
     <details>
       <summary>Do-not-play list</summary>
@@ -6309,7 +6361,7 @@ function miniExpandedTick(pos,duration){
 }
 function miniExpandedNext(){
   const next=siteItems[0]||waitingItems[0]||autoItems[0];
-  $('expandedNextTitle').textContent=next?.title||'Queue is empty';$('expandedNextArtist').textContent=next?.subtitle||'';
+  $('expandedNextTitle').textContent=next?.title||'Queue is empty';$('expandedNextArtist').textContent=next?.subtitle||next?.artist||'';const art=$('miniExpanded').querySelector('.mini-next-icon'),url=next?.thumb||next?.art||'';art.style.backgroundImage=url?cssUrl(url):'';art.dataset.art=String(!!url);
 }
 $('expandedHandle').onclick=()=>{if(Date.now()>=miniSuppressClick)closeMiniExpanded();};
 $('expandedFull').onclick=()=>closeMiniExpanded(false,()=>setView('playing'));
@@ -6328,53 +6380,82 @@ $('miniExpanded').addEventListener('close',()=>{expandedSeeking=false;if(!$('min
 $('miniExpanded').addEventListener('cancel',e=>{e.preventDefault();closeMiniExpanded();});
 $('miniExpanded').addEventListener('click',e=>{if(e.target!==$('miniExpanded'))return;const r=e.target.getBoundingClientRect();if(e.clientY<r.top||e.clientX<r.left||e.clientX>r.right)closeMiniExpanded();});
 // BEGIN mini player drag
-let miniDown=null,miniCardDrag=null;
+// Touch listeners are intentionally non-passive on the initial hit area.
+// Pointer capture alone is not reliable when Android's viewport claims a pan.
 const miniHandle=$('expandedHandle'),miniDialog=$('miniExpanded'),miniCardEl=$('miniCard');
-function miniRelease(e,cancelled=false){
-  if(!miniDown||miniDown.id!==e.pointerId)return;
-  const g=miniDown;miniDown=null;delete miniDialog.dataset.moving;
-  if(g.dy>8)miniSuppressClick=Date.now()+450;
-  const velocity=g.dy/Math.max(1,performance.now()-g.at);
-  if(!cancelled&&(g.dy>Math.min(120,miniDialog.offsetHeight*.24)||(g.dy>35&&velocity>.65))){closeMiniExpanded();return;}
+let miniGesture=null;
+function miniGestureStart(kind,id,x,y){
+  if(miniGesture||miniClosing)return false;
+  if(kind==='sheet'){
+    miniMotion?.cancel();miniMotion=null;miniDialog.style.transform='';
+  }
+  miniGesture={kind,id,x,y,dx:0,dy:0,axis:'',at:performance.now()};return true;
+}
+function miniGestureMove(id,x,y){
+  const g=miniGesture;if(!g||g.id!==id)return false;
+  g.dx=x-g.x;g.dy=y-g.y;
+  if(!g.axis&&Math.max(Math.abs(g.dx),Math.abs(g.dy))>=7)g.axis=Math.abs(g.dx)>Math.abs(g.dy)*1.15?'x':Math.abs(g.dy)>Math.abs(g.dx)*1.15?'y':'';
+  if(!g.axis)return false;
+  if(g.kind==='card'){
+    miniCardEl.dataset.moving='true';
+    if(!miniReducedMotion())miniCardEl.style.transform=g.axis==='y'?'translateY('+Math.min(0,g.dy*.72)+'px)':'translateX('+g.dx*.40+'px)';
+    return true;
+  }
+  if(g.axis==='x')return false;
+  const dy=Math.max(0,g.dy),ratio=Math.min(1,dy/Math.max(1,miniDialog.offsetHeight));miniDialog.dataset.moving='true';
+  if(!miniReducedMotion())miniDialog.style.transform='translateY('+dy+'px)';
+  miniDialog.style.setProperty('--mini-dim',String(.62*(1-ratio)));miniDialog.style.setProperty('--mini-blur',(5*(1-ratio))+'px');return true;
+}
+function miniGestureEnd(id,x,y,cancelled=false){
+  const g=miniGesture;if(!g||g.id!==id)return;
+  if(!cancelled&&Number.isFinite(x)&&Number.isFinite(y))miniGestureMove(id,x,y);
+  miniGesture=null;
+  if(Math.max(Math.abs(g.dx),Math.abs(g.dy))>8)miniSuppressClick=Date.now()+450;
+  if(g.kind==='card'){
+    delete miniCardEl.dataset.moving;miniCardEl.style.transform='';
+    if(cancelled)return;
+    if(g.axis==='y'&&g.dy<-34){buzz();openMiniExpanded(-g.dy);}
+    else if(g.axis==='x'&&Math.abs(g.dx)>52&&phoneRead('gestures','1')!=='0'){buzz();cmd(g.dx<0?'next':'previous');}
+    return;
+  }
+  delete miniDialog.dataset.moving;
+  const dy=Math.max(0,g.dy),velocity=dy/Math.max(1,performance.now()-g.at);
+  if(!cancelled&&g.axis==='y'&&(dy>Math.min(90,miniDialog.offsetHeight*.20)||(dy>35&&velocity>.55))){closeMiniExpanded();return;}
   miniDialog.style.removeProperty('--mini-dim');miniDialog.style.removeProperty('--mini-blur');
-  if(g.dy>0)miniAnimate('translateY('+g.dy+'px)','translateY(0)',250,()=>{miniDialog.style.transform='';});
+  if(dy>0)miniAnimate('translateY('+dy+'px)','translateY(0)',230,()=>{miniDialog.style.transform='';});
 }
-miniHandle.addEventListener('pointerdown',e=>{
-  if(!e.isPrimary||e.button!==0||miniClosing||phoneRead('gestures','1')==='0')return;
-  miniMotion?.cancel();miniMotion=null;miniDialog.style.transform='';miniDown={id:e.pointerId,y:e.clientY,dy:0,at:performance.now()};
-  try{miniHandle.setPointerCapture(e.pointerId);}catch{}
-});
-miniHandle.addEventListener('pointermove',e=>{
-  if(!miniDown||miniDown.id!==e.pointerId)return;
-  miniDown.dy=Math.max(0,e.clientY-miniDown.y);const dy=miniDown.dy,ratio=Math.min(1,dy/Math.max(1,miniDialog.offsetHeight));
-  miniDialog.dataset.moving='true';if(!miniReducedMotion())miniDialog.style.transform='translateY('+dy+'px)';
-  miniDialog.style.setProperty('--mini-dim',String(.62*(1-ratio)));miniDialog.style.setProperty('--mini-blur',(5*(1-ratio))+'px');
-});
-miniHandle.addEventListener('pointerup',e=>miniRelease(e));
-miniHandle.addEventListener('pointercancel',e=>miniRelease(e,true));
-miniHandle.addEventListener('lostpointercapture',e=>miniRelease(e,true));
-miniCardEl.classList.add('queue-swipe');
-miniCardEl.addEventListener('pointerdown',e=>{
-  if(e.pointerType==='mouse'||!e.isPrimary||e.target.closest('button')||phoneRead('gestures','1')==='0')return;
-  miniCardDrag={id:e.pointerId,x:e.clientX,y:e.clientY,dx:0,dy:0,at:performance.now(),axis:''};
-  try{miniCardEl.setPointerCapture(e.pointerId);}catch{}
-});
-miniCardEl.addEventListener('pointermove',e=>{
-  const g=miniCardDrag;if(!g||g.id!==e.pointerId)return;g.dx=e.clientX-g.x;g.dy=e.clientY-g.y;
-  if(!g.axis&&Math.max(Math.abs(g.dx),Math.abs(g.dy))>9)g.axis=Math.abs(g.dx)>Math.abs(g.dy)*1.3?'x':Math.abs(g.dy)>Math.abs(g.dx)*1.3?'y':'';
-  if(!g.axis)return;miniCardEl.dataset.moving='true';
-  if(!miniReducedMotion())miniCardEl.style.transform=g.axis==='y'?'translateY('+Math.min(0,g.dy*.72)+'px) scale('+Math.min(1.035,1+Math.max(0,-g.dy)/3000)+')':'translateX('+g.dx*.35+'px)';
-});
-function miniCardRelease(e,cancelled=false){
-  const g=miniCardDrag;if(!g||g.id!==e.pointerId)return;miniCardDrag=null;delete miniCardEl.dataset.moving;miniCardEl.style.transform='';
-  if(Math.max(Math.abs(g.dx),Math.abs(g.dy))>10)miniSuppressClick=Date.now()+450;
-  if(cancelled)return;
-  if(g.axis==='y'&&g.dy<-45){buzz();openMiniExpanded(-g.dy);}
-  else if(g.axis==='x'&&Math.abs(g.dx)>65){buzz();cmd(g.dx<0?'next':'previous');}
+function miniGestureTarget(target){
+  if(miniDialog.open){
+    // Make the entire artwork/header draggable, not only the tiny handle.
+    if(target.closest('#expandedHandle,.mini-sheet-kicker,.mini-sheet-head')&&!target.closest('#expandedLike'))return 'sheet';
+    return '';
+  }
+  if(target.closest('#miniCard')&&!target.closest('button'))return 'card';return '';
 }
-miniCardEl.addEventListener('pointerup',e=>miniCardRelease(e));
-miniCardEl.addEventListener('pointercancel',e=>miniCardRelease(e,true));
-miniCardEl.addEventListener('lostpointercapture',e=>miniCardRelease(e,true));
+document.addEventListener('touchstart',e=>{
+  if(e.touches.length!==1){if(miniGesture)miniGestureEnd(miniGesture.id,NaN,NaN,true);return;}
+  const kind=miniGestureTarget(e.target);if(!kind)return;
+  const t=e.changedTouches[0];miniGestureStart(kind,'t'+t.identifier,t.clientX,t.clientY);
+},{capture:true,passive:true});
+document.addEventListener('touchmove',e=>{
+  if(!miniGesture||!String(miniGesture.id).startsWith('t'))return;
+  const t=Array.from(e.changedTouches).find(t=>'t'+t.identifier===miniGesture.id);if(!t)return;
+  if(miniGestureMove('t'+t.identifier,t.clientX,t.clientY)&&e.cancelable)e.preventDefault();
+},{capture:true,passive:false});
+document.addEventListener('touchend',e=>{
+  if(!miniGesture)return;const t=Array.from(e.changedTouches).find(t=>'t'+t.identifier===miniGesture.id);if(!t)return;
+  const g=miniGesture,moved=Math.max(Math.abs(t.clientX-g.x),Math.abs(t.clientY-g.y))>8;
+  if(moved&&e.cancelable)e.preventDefault();miniGestureEnd('t'+t.identifier,t.clientX,t.clientY);
+},{capture:true,passive:false});
+document.addEventListener('touchcancel',e=>{if(miniGesture&&String(miniGesture.id).startsWith('t'))miniGestureEnd(miniGesture.id,NaN,NaN,true);},{capture:true,passive:true});
+document.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='touch'||!e.isPrimary||e.button!==0)return;
+  const kind=miniGestureTarget(e.target);if(kind)miniGestureStart(kind,'p'+e.pointerId,e.clientX,e.clientY);
+},{capture:true});
+document.addEventListener('pointermove',e=>{if(e.pointerType!=='touch'&&miniGestureMove('p'+e.pointerId,e.clientX,e.clientY)&&e.cancelable)e.preventDefault();},{capture:true});
+document.addEventListener('pointerup',e=>{if(e.pointerType!=='touch')miniGestureEnd('p'+e.pointerId,e.clientX,e.clientY);},{capture:true});
+document.addEventListener('pointercancel',e=>{if(e.pointerType!=='touch')miniGestureEnd('p'+e.pointerId,NaN,NaN,true);},{capture:true});
+document.addEventListener('click',e=>{if(Date.now()<miniSuppressClick&&(e.target.closest('#miniCard')||e.target.closest('#expandedHandle,.mini-sheet-kicker,.mini-sheet-head'))){e.preventDefault();e.stopImmediatePropagation();}},true);
 // END mini player drag
 /* ---------- listening statistics ---------- */
 let listeningPeriod='7',listeningPending=null,listeningTimer=null,listeningExport=null;
@@ -6397,7 +6478,7 @@ function openListening(){
   if(!$('listeningDlg').open)$('listeningDlg').showModal();
   $('listeningSettings').hidden=!getToken()||!getCode();$('listeningPrivacyJump').hidden=true;$('listeningStatus').dataset.active='false';$('listeningDlg').scrollTop=0;
   if(!$('listeningFrom').value)$('listeningFrom').value=listeningDate(Date.now()-6*86400000);if(!$('listeningTo').value)$('listeningTo').value=listeningDate(Date.now());
-  for(const id of ['listeningMetrics','listeningDaily','listeningTracks','listeningArtists','listeningHistory','listeningHighlights','listeningHeatmap'])$(id).replaceChildren();$('listeningHighlights').hidden=true;$('listeningHeatmap').hidden=true;$('listeningChartDetail').hidden=true;for(let i=0;i<5;i++)$('listeningMetrics').append(sysEl('div','insight-loading'));
+  for(const id of ['listeningMetrics','listeningDaily','listeningTracks','listeningArtists','listeningHistory','listeningHighlights','listeningHeatmap','listeningStory'])$(id).replaceChildren();$('listeningHighlights').hidden=true;$('listeningStory').hidden=true;$('listeningHeatmap').hidden=true;$('listeningChartDetail').hidden=true;for(let i=0;i<5;i++)$('listeningMetrics').append(sysEl('div','insight-loading'));
   if(!listeningRefresh()){$('listeningMetrics').replaceChildren();$('listeningStatus').textContent='Relay unavailable. Reconnect and refresh.';}
 }
 function listeningTime(ms){const m=Math.floor((Number(ms)||0)/60000);return m>=60?Math.floor(m/60)+'h '+m%60+'m':m+'m';}
@@ -6434,6 +6515,20 @@ function listeningDraw(d){
   for(const [r,kind,label] of [[d.topTracks?.[0],'track','TOP SONG'],[d.topArtists?.[0],'artist','TOP ARTIST']]){
     if(!r)continue;const feature=sysEl('div','insight-feature');feature.append(insightArtwork(r,kind,'insight-feature-cover'),sysEl('span','insight-feature-label',label),sysEl('strong','',kind==='artist'?r.artist||'Unknown artist':r.title||'Unknown song'),sysEl('small','',listeningTime(r.ms)+(kind==='track'&&r.artist?' · '+r.artist:'')));highlights.append(feature);
   }highlights.hidden=!highlights.children.length;
+  const story=$('listeningStory');story.replaceChildren();story.hidden=!(total>0);
+  if(total>0){
+    const head=sysEl('div','insight-story-head'),title=sysEl('div');title.append(sysEl('span','page-eyebrow','YOUR LISTENING MIX'),sysEl('strong','','How you listen'));head.append(title,insightIcon('pulse'));story.append(head);
+    const tiles=sysEl('div','insight-story-tiles'),artists=(d.topArtists||[]).filter(r=>Number(r.ms)>0),top=artists[0],topShare=top?Math.min(100,Math.round(100*Number(top.ms)/total)):0;
+    for(const [label,value,sub,ic] of [['Average active day',listeningTime(total/Math.max(1,active)),active+' days with music','clock'],['Top artist share',topShare+'%',top?.artist||'Unknown artist','user']]){
+      const tile=sysEl('div','insight-story-tile');tile.append(insightIcon(ic),sysEl('small','',label),sysEl('strong','',value),sysEl('span','',sub));tiles.append(tile);
+    }
+    story.append(tiles);
+    const colors=['var(--accent)','#5ecac0','#e6ad73','#d898d8','#85a6ec'],parts=artists.slice(0,4).map((r,i)=>({label:r.artist||'Unknown artist',ms:Number(r.ms),color:colors[i]})),remaining=Math.max(0,total-parts.reduce((n,r)=>n+r.ms,0));
+    if(remaining>0)parts.push({label:'Other listening',ms:remaining,color:'var(--muted)'});
+    const bar=sysEl('div','insight-share-bar'),legend=sysEl('div','insight-share-legend');bar.setAttribute('aria-label','Listening time by artist');
+    for(const p of parts){const share=Math.max(0,Math.min(100,p.ms/total*100)),segment=sysEl('i'),row=sysEl('div','insight-share-row'),dot=sysEl('i');segment.style.flex=String(share);segment.style.background=p.color;segment.title=p.label+' · '+Math.round(share)+'%';dot.style.background=p.color;row.append(dot,sysEl('span','',p.label),sysEl('strong','',Math.round(share)+'%'));bar.append(segment);legend.append(row);}
+    story.append(sysEl('div','insight-subhead','Share of listening time by artist'),bar,legend);
+  }
   const list=(id,rows,kind)=>{
     const root=$(id);root.replaceChildren();if(!rows?.length){insightEmpty(root,kind==='artist'?'user':kind==='history'?'clock':'bars','Your '+(kind==='artist'?'favorite artists':kind==='history'?'recent listening':'top songs')+' will appear here.');return;}
     const max=Math.max(1,...rows.map(r=>Number(r.ms)||0));
@@ -6456,7 +6551,7 @@ function listeningDraw(d){
   const max=Math.max(1,...rows.map(r=>r.ms));if(!rows.some(r=>r.ms>0)){insightEmpty(chart,'pulse','No listening recorded in the last '+rows.length+' days of this period.');return;}
   function selectDay(r,button){
     for(const b of chart.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===button));
-    detail.replaceChildren(sysEl('span','',new Date(r.day+'T12:00:00Z').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'})),sysEl('strong','',listeningTime(r.ms)));detail.hidden=false;
+    detail.replaceChildren(sysEl('span','',new Date(r.day+'T12:00:00Z').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'})),sysEl('strong','',listeningTime(r.ms)));detail.hidden=false;for(const c of heat.querySelectorAll('.insight-heat-cell'))c.setAttribute('aria-pressed',String(c.dataset.day===r.day));
   }
   let best=null;
   for(const r of rows){const row=sysEl('button','listening-bar-row'),track=sysEl('div','listening-bar-track'),fill=sysEl('div','listening-bar-fill');row.type='button';row.setAttribute('aria-pressed','false');row.setAttribute('aria-label',r.day+' UTC: '+listeningTime(r.ms));fill.style.height=100*r.ms/max+'%';track.append(fill);row.append(sysEl('span','listening-bar-value',r.ms?listeningTime(r.ms):'—'),track,sysEl('span','',r.day.slice(5)));row.onclick=()=>selectDay(r,row);chart.append(row);if(!best||r.ms>=best.r.ms)best={r,row};}
@@ -6466,7 +6561,7 @@ function listeningDraw(d){
   const offset=(new Date(rows[0].day+'T12:00:00Z').getUTCDay()+6)%7;
   for(const day of ['M','T','W','T','F','S','S'])grid.append(sysEl('span','insight-heat-label',day));
   for(let i=0;i<offset;i++)grid.append(sysEl('span',''));
-  for(const r of rows){const cell=sysEl('span','insight-heat-cell');cell.style.setProperty('--heat',r.ms?Math.round(22+78*r.ms/max):0);cell.title=r.day+' · '+listeningTime(r.ms);cell.setAttribute('aria-label',cell.title);grid.append(cell);}
+  for(const [i,r] of rows.entries()){const cell=sysEl('button','insight-heat-cell');cell.type='button';cell.dataset.day=r.day;cell.style.setProperty('--heat',r.ms?Math.round(22+78*r.ms/max):0);cell.title=r.day+' · '+listeningTime(r.ms);cell.setAttribute('aria-label',cell.title);cell.setAttribute('aria-pressed',String(r===best?.r));cell.onclick=()=>{for(const c of grid.querySelectorAll('button'))c.setAttribute('aria-pressed',String(c===cell));const b=chart.children[i];selectDay(r,b);b?.scrollIntoView({block:'nearest',inline:'nearest'});};grid.append(cell);}
   const scale=sysEl('span');scale.append(sysEl('small','','Less'));for(const n of [0,25,50,75,100]){const box=sysEl('i');box.style.setProperty('--heat',n);scale.append(box);}scale.append(sysEl('small','','More'));legend.append(sysEl('span','','Activity calendar · UTC'),scale);heat.append(grid,legend);heat.hidden=false;
 }
 function listeningDownload(rows,format){
