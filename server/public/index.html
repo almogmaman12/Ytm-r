@@ -68,7 +68,7 @@
            display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   #artist { margin: 6px 0 0; color: var(--muted); font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.35em; }
 
-  #seek { position: relative; height: 28px; margin-top: 14px; cursor: pointer; touch-action: none; }
+  #seek { position: relative; height: 28px; margin-top: 14px; cursor: pointer; touch-action: pan-y pinch-zoom; }
   #seek .track { position: absolute; left: 0; right: 0; top: 11px; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
   #fill { height: 100%; width: 0; background: var(--accent); border-radius: 3px; }
   .times { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted);
@@ -93,6 +93,13 @@
           border-radius: 50%; background: var(--ink); border: 0; }
   input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--surface-2); }
   input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: var(--ink); border: 0; }
+  .phone-range { position:relative; display:inline-flex; flex:1; min-width:0; align-items:center; vertical-align:middle; }
+  .phone-range > input[type=range] { width:100%; min-width:0; }
+  .phone-range-hit { display:none; position:absolute; inset:0; cursor:pointer; touch-action:pan-y pinch-zoom; }
+  @media (any-pointer:coarse) {
+    .phone-range > input[type=range] { pointer-events:none; }
+    .phone-range-hit { display:block; }
+  }
 
   /* ---- Search + lists ---- */
   .searchbar { position: sticky; top: 0; z-index: 5; margin: -16px -20px 8px; padding: 16px 20px 10px;
@@ -3303,11 +3310,91 @@ function phoneEndScrub(commit){
   const value=phoneScrub,key=phoneScrubTrack;phoneScrub=null;phoneScrubId=null;$('seek').dataset.scrubbing='false';
   if(commit&&value!==null&&last&&key===phoneTrackKey()&&cmd('seek',value)){last.position=value;lastAt=Date.now();buzz();}tick();
 }
-$('seek').addEventListener('pointerdown',e=>{if(!e.isPrimary||e.button!==0||!last||!last.duration||$('app').dataset.pc!=='on')return;phoneScrubId=e.pointerId;phoneScrubTrack=phoneTrackKey();phoneScrub=phoneSeekPosition(e.clientX);$('seek').dataset.scrubbing='true';try{$('seek').setPointerCapture(e.pointerId);}catch{}tick();});
-$('seek').addEventListener('pointermove',e=>{if(phoneScrubId===e.pointerId&&last&&phoneTrackKey()===phoneScrubTrack){phoneScrub=phoneSeekPosition(e.clientX);tick();}});
-$('seek').addEventListener('pointerup',e=>{if(phoneScrubId===e.pointerId){if(last&&phoneTrackKey()===phoneScrubTrack)phoneScrub=phoneSeekPosition(e.clientX);phoneEndScrub(true);}});
-$('seek').addEventListener('pointercancel',e=>{if(phoneScrubId===e.pointerId)phoneEndScrub(false);});
-$('seek').addEventListener('lostpointercapture',e=>{if(phoneScrubId===e.pointerId)phoneEndScrub(false);});
+// BEGIN phone slider gestures
+// Native range controls can change value on touch-down before a scroll is recognized.
+// The touch hit surface defers input until a tap or intentional horizontal drag.
+function phoneSliderDirection(dx,dy){
+  const x=Math.abs(dx),y=Math.abs(dy);
+  if(Math.max(x,y)<8)return 'pending';
+  if(x>y*1.25)return 'horizontal';
+  if(y>=x||Math.max(x,y)>=16)return 'vertical';
+  return 'pending';
+}
+function phoneSliderGesture(el,handlers){
+  let g=null;
+  const finish=(e,cancelled)=>{
+    if(!g||g.id!==e.pointerId)return;
+    const p=g;g=null;delete el.dataset.sliderActive;
+    if(cancelled||p.mode==='vertical'){if(p.mode==='horizontal')handlers.cancel?.();return;}
+    if(p.mode==='pending'){
+      const dir=phoneSliderDirection(e.clientX-p.x,e.clientY-p.y);
+      if(dir==='vertical'||(dir==='pending'&&Math.max(Math.abs(e.clientX-p.x),Math.abs(e.clientY-p.y))>=8)||!handlers.enabled())return;
+      if(handlers.start(e)===false)return;
+    }
+    handlers.end(e);
+  };
+  el.addEventListener('pointerdown',e=>{
+    if(g||!e.isPrimary||e.button!==0||!handlers.enabled())return;
+    g={id:e.pointerId,x:e.clientX,y:e.clientY,mode:'pending'};
+    el.dataset.sliderActive='true';handlers.prepare?.();
+    try{el.setPointerCapture(e.pointerId);}catch{}
+    if(e.pointerType==='mouse'){
+      e.preventDefault();g.mode='horizontal';
+      if(handlers.start(e)===false){g=null;delete el.dataset.sliderActive;}
+    }
+  });
+  el.addEventListener('pointermove',e=>{
+    if(!g||g.id!==e.pointerId||g.mode==='vertical')return;
+    if(g.mode==='pending'){
+      const dir=phoneSliderDirection(e.clientX-g.x,e.clientY-g.y);
+      if(dir==='pending')return;
+      g.mode=dir;
+      if(dir==='vertical'){delete el.dataset.sliderActive;return;}
+      if(!handlers.enabled()||handlers.start(e)===false){g.mode='vertical';delete el.dataset.sliderActive;return;}
+      buzz();
+    }
+    handlers.move(e);
+  });
+  el.addEventListener('pointerup',e=>finish(e,false));
+  el.addEventListener('pointercancel',e=>finish(e,true));
+  el.addEventListener('lostpointercapture',e=>finish(e,true));
+}
+function phoneProtectRange(range){
+  const wrap=document.createElement('span'),hit=document.createElement('span');
+  wrap.className='phone-range';hit.className='phone-range-hit';hit.setAttribute('aria-hidden','true');
+  if(range.id==='volMax'||range.style.width==='100%')wrap.style.width='100%';
+  if(range.parentNode)range.replaceWith(wrap);
+  wrap.append(range,hit);
+  let initial='';
+  const update=e=>{
+    if(range.disabled||!range.isConnected)return;
+    const rect=range.getBoundingClientRect(),min=range.min===''?0:Number(range.min),max=range.max===''?100:Number(range.max);
+    const inset=Math.min(11,rect.width/2),width=Math.max(1,rect.width-inset*2);
+    let fraction=Math.max(0,Math.min(1,(e.clientX-rect.left-inset)/width));
+    if(getComputedStyle(range).direction==='rtl')fraction=1-fraction;
+    const old=range.value;range.value=String(min+(max-min)*fraction);
+    if(range.value!==old)range.dispatchEvent(new Event('input',{bubbles:true}));
+  };
+  phoneSliderGesture(hit,{
+    enabled:()=>!range.disabled&&range.isConnected,
+    start:e=>{initial=range.value;if(e.pointerType==='mouse')range.focus({preventScroll:true});update(e);},
+    move:update,
+    end:e=>{update(e);if(range.value!==initial&&range.isConnected)range.dispatchEvent(new Event('change',{bubbles:true}));},
+    cancel:()=>{if(range.isConnected&&range.value!==initial){range.value=initial;range.dispatchEvent(new Event('input',{bubbles:true}));}}
+  });
+  return wrap;
+}
+// END phone slider gestures
+for(const id of ['vol','volMax','studioSlider'])phoneProtectRange($(id));
+let phoneSeekGestureTrack='';
+phoneSliderGesture($('seek'),{
+  enabled:()=>!!(last&&last.duration&&$('app').dataset.pc==='on'),
+  prepare:()=>{phoneSeekGestureTrack=phoneTrackKey();},
+  start:e=>{if(phoneSeekGestureTrack!==phoneTrackKey())return false;phoneScrubId=e.pointerId;phoneScrubTrack=phoneSeekGestureTrack;phoneScrub=phoneSeekPosition(e.clientX);$('seek').dataset.scrubbing='true';tick();},
+  move:e=>{if(phoneScrubId===e.pointerId&&last&&phoneTrackKey()===phoneScrubTrack){phoneScrub=phoneSeekPosition(e.clientX);tick();}},
+  end:e=>{if(phoneScrubId===e.pointerId){if(last&&phoneTrackKey()===phoneScrubTrack)phoneScrub=phoneSeekPosition(e.clientX);phoneEndScrub(true);}},
+  cancel:()=>phoneEndScrub(false)
+});
 function togglePlay() {
   buzz();
   if (!cmd('toggle')) return;
@@ -5139,6 +5226,7 @@ function nativeReceive(m){
   drawNative(m,$('systemResults'),$('systemStatus'),nativeAction);
 }
 function drawNative(m,root,status,act){
+  if(root.querySelector('[data-slider-active]'))return;
   root.textContent='';
   if(m.error){status.textContent=m.error;return;}
   const d=m.data||{},s=d.state;
@@ -5184,7 +5272,7 @@ function drawNative(m,root,status,act){
       const card=sysEl('div','system-metric'),label=sysEl('strong','',a.volume+'%'),range=sysEl('input');
       range.type='range';range.min='0';range.max='100';range.step='1';range.value=String(a.volume);range.style.width='100%';range.setAttribute('aria-label','Windows master volume');
       range.oninput=()=>label.textContent=range.value+'%';range.onchange=()=>act('volume',Number(range.value));
-      card.append(sysEl('small','','Master volume'),label,range);root.append(card);
+      card.append(sysEl('small','','Master volume'),label,phoneProtectRange(range));root.append(card);
       const actions=sysEl('div','ops-actions');if(typeof a.muted==='boolean')opsButton(actions,a.muted?'Unmute':'Mute',()=>act('mute',!a.muted));root.append(actions);
       if(Array.isArray(a.devices)&&a.devices.length){
         const output=sysEl('select');output.style.cssText='width:100%;padding:12px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px';output.setAttribute('aria-label','Default Windows audio output');
@@ -5261,6 +5349,7 @@ function pcConnection(id,ready,label){const e=$(id);e.dataset.ready=String(ready
 function pcVersionCompare(a,b){if(!a||!b)return null;const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<4;i++){const q=(x[i]||0)-(y[i]||0);if(q)return Math.sign(q);}return 0;}
 function drawPcDashboard(m){
   const root=$('pcResults'),status=$('pcStatusText');
+  if(root.querySelector('[data-slider-active]'))return;
   if(m.error){status.textContent=m.error;return;}
   const data=m.data||{},s=data.state,u=s?.extensionUpdate,cu=s?.companionUpdate,bu=data.browserUpdate,ota=data.ota;
   pcLastData=data;
@@ -5288,7 +5377,7 @@ function drawPcDashboard(m){
   if(controls&&a&&Number.isFinite(a.volume)){
     const audio=card('overview','Audio output',a.muted?'Muted':'Windows');audio.dataset.feature='audio';
     const label=sysEl('div','pc-big-value',a.volume+'%'),range=sysEl('input');range.type='range';range.min='0';range.max='100';range.value=String(a.volume);range.style.width='100%';range.setAttribute('aria-label','Windows master volume');
-    range.oninput=()=>label.textContent=range.value+'%';range.onchange=()=>pcAction('volume',Number(range.value));audio.append(label,range);
+    range.oninput=()=>label.textContent=range.value+'%';range.onchange=()=>pcAction('volume',Number(range.value));audio.append(label,phoneProtectRange(range));
     if(typeof a.muted==='boolean')actions(audio,[[a.muted?'Unmute':'Mute',()=>pcAction('mute',!a.muted)]]);
     if(a.devices?.length){const output=sysEl('select','pc-version-input');output.setAttribute('aria-label','Audio output');const placeholder=sysEl('option','','Select output');placeholder.value='';placeholder.disabled=true;output.append(placeholder);for(const dev of a.devices){const op=sysEl('option','',dev.name||'Audio device');op.value=dev.id;output.append(op);}output.value=a.devices.some(d=>d.id===a.device)?a.device:'';output.onchange=()=>pcAction('output',output.value);audio.append(output);}
   }
@@ -5464,7 +5553,7 @@ function pcTabsReceive(m){
   for(const t of tabs){const row=sysEl('div','system-metric');row.append(sysEl('strong','',t.title||'Web tab'),sysEl('small','',(t.active?'Active · ':'')+(t.muted?'Muted':t.audible?'Playing audio':'Window '+t.windowId)));const actions=sysEl('div','ops-actions');opsButton(actions,'Switch to',()=>pcTabsRequest('activate',t.id));if(m.advanced)opsButton(actions,t.muted?'Unmute':'Mute',()=>pcTabsRequest(t.muted?'unmute':'mute',t.id));opsButton(actions,'Close',()=>pcTabsRequest('close',t.id));row.append(actions);list.append(row);}
 }
 $('pcRefresh').onclick=()=>pcRequest();$('pcTabRefresh').onclick=()=>pcTabsRequest();$('pcRecent').onclick=()=>pcTabsRequest('recent');$('pcExtensions').onclick=()=>pcTabsRequest('extensions');$('pcNavigate').onclick=()=>pcTabsRequest('navigate',$('pcNavigateUrl').value.trim());
-setInterval(()=>{if(view==='pc'&&!document.hidden&&!phonePaused&&!pcId&&Date.now()>=pcNextPollAt&&getToken()&&getCode()&&!document.activeElement?.matches('#pcResults input,#pcResults select,#pcBrowserTabs input'))pcRequest();},5000);
+setInterval(()=>{if(view==='pc'&&!document.hidden&&!phonePaused&&!pcId&&Date.now()>=pcNextPollAt&&getToken()&&getCode()&&!$('pcResults').querySelector('[data-slider-active]')&&!document.activeElement?.matches('#pcResults input,#pcResults select,#pcBrowserTabs input'))pcRequest();},5000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view==='pc'&&!phonePaused&&!pcId&&Date.now()>=pcNextPollAt)pcRequest();});
 function systemReceive(m){
   if(m.request!==systemId||m.type!=='system_'+systemTab||!getToken())return;
