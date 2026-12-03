@@ -61,6 +61,51 @@ function inspect(width){
   }
   return {width,innerWidth,issues};
 }
+// Exercise the actual production gesture helpers with browser-generated touch events.
+async function inspectSliderGestures(send){
+  const source=fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8');
+  const gestures=source.split('// BEGIN phone slider gestures')[1]?.split('// END phone slider gestures')[0];
+  const styles=source.match(/  \.phone-range \{[\s\S]*?@media \(any-pointer:coarse\) \{[\s\S]*?\n  \}/)?.[0];
+  assert(gestures&&styles,'Production gesture helpers and touch styles must exist');
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+  const tree=await send('Page.getFrameTree');
+  await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;height:2100px}#fixture{margin:500px 20px 0}input[type=range]{height:44px;margin:0;appearance:none;background:#aaa}#seek{height:44px;background:#aaa;touch-action:pan-y pinch-zoom;margin-top:30px}'+styles+'</style><div id="fixture"><input id="volume" type="range" min="20" max="100" step="5" value="50" style="width:100%"><div id="seek"></div></div>'});
+  const evaluate=async expression=>{const reply=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));return reply.result.value;};
+  await evaluate('function buzz(){};'+gestures+';window.events=[];window.seekEvents=[];const volume=document.getElementById("volume");phoneProtectRange(volume);volume.oninput=()=>events.push(["input",+volume.value]);volume.onchange=()=>events.push(["change",+volume.value]);phoneSliderGesture(document.getElementById("seek"),{enabled:()=>true,start:()=>seekEvents.push("start"),move:()=>seekEvents.push("move"),end:()=>seekEvents.push("end"),cancel:()=>seekEvents.push("cancel")});window.scrollTo(0,250);');
+  assert(await evaluate('matchMedia("(any-pointer:coarse)").matches && getComputedStyle(document.querySelector(".phone-range-hit")).display==="block"'),'Touch hit layer must be active');
+  const position=selector=>evaluate('(()=>{const r=document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect();return {x:r.left,y:r.top+r.height/2,w:r.width}})()');
+  const snapshot=()=>evaluate('({value:+volume.value,events:[...events],seekEvents:[...seekEvents],scroll:scrollY})');
+  const touch=async(type,x,y)=>{await send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'||type==='touchCancel'?[]:[{x,y,id:1}]});await delay(35);};
+  let p=await position('.phone-range-hit'),x=p.x+p.w*.82,y=p.y;
+  await touch('touchStart',x,y);assert.deepEqual((await snapshot()).events,[],'Touch-down must not change volume');
+  for(let i=1;i<=5;i++)await touch('touchMove',x,y-22*i);
+  await touch('touchEnd');await delay(250);
+  let state=await snapshot();assert.equal(state.value,50);assert.deepEqual(state.events,[]);assert(state.scroll>250,'Vertical swipe should scroll the page');
+  await evaluate('window.scrollTo(0,250)');await delay(80);
+  p=await position('.phone-range-hit');x=p.x+p.w*.8;y=p.y;
+  await touch('touchStart',x,y);assert.equal((await snapshot()).value,50);await touch('touchEnd');
+  state=await snapshot();assert(state.value>=80&&state.value<=90);assert.deepEqual(state.events.map(e=>e[0]),['input','change']);assert.equal(state.value%5,0);
+  await evaluate('events.length=0;volume.value=50');
+  x=p.x+p.w*.3;await touch('touchStart',x,y);
+  for(let i=1;i<=5;i++)await touch('touchMove',x+i*30,y+1);
+  await touch('touchEnd');state=await snapshot();assert(state.value>=70);assert.equal(state.events.filter(e=>e[0]==='change').length,1);assert(state.events.some(e=>e[0]==='input'));
+  await evaluate('events.length=0;volume.value=50');await touch('touchStart',x,y);await touch('touchCancel');
+  state=await snapshot();assert.equal(state.value,50);assert.deepEqual(state.events,[]);
+  await evaluate('volume.disabled=true');await touch('touchStart',x,y);await touch('touchEnd');assert.deepEqual((await snapshot()).events,[]);
+  await evaluate('volume.disabled=false;window.scrollTo(0,250)');await delay(80);
+  p=await position('#seek');x=p.x+p.w*.5;y=p.y;await touch('touchStart',x,y);
+  for(let i=1;i<=5;i++)await touch('touchMove',x,y-20*i);
+  await touch('touchEnd');await delay(200);assert.deepEqual((await snapshot()).seekEvents,[],'Vertical seek-bar swipe must not seek');
+  await evaluate('window.scrollTo(0,250)');await delay(80);p=await position('#seek');x=p.x+p.w*.5;y=p.y;
+  await touch('touchStart',x,y);await touch('touchEnd');assert.deepEqual((await snapshot()).seekEvents,['start','end']);
+  await send('Emulation.setTouchEmulationEnabled',{enabled:false});
+  await evaluate('volume.focus();events.length=0;volume.value=50');
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+  await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+  assert.equal((await snapshot()).value,55,'Native keyboard range behavior must be preserved');
+  console.log('PASS: vertical scroll, tap, horizontal drag, cancellation, disabled slider, seek and keyboard');
+}
 (async()=>{
   let connection;
   try{
@@ -116,5 +161,6 @@ function inspect(width){
         }
       }
     }
+    await inspectSliderGestures(send);
   }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
 })().catch(e=>{console.error(e);process.exitCode=1;});
