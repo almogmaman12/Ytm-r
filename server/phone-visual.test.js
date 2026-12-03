@@ -163,6 +163,27 @@ async function inspectSliderGestures(send){
   assert.equal((await snapshot()).value,55,'Native keyboard range behavior must be preserved');
   console.log('PASS: vertical scroll, tap, horizontal drag, cancellation, disabled slider, seek and keyboard');
 }
+
+async function inspectHebrew(send){
+  const source=fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8');
+  const locale=source.split('// BEGIN phone localization')[1]?.split('// END phone localization')[0];
+  assert(locale,'Production phone localization must exist');
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  const tree=await send('Page.getFrameTree');
+  await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+  const evaluate=async expression=>{const reply=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));return reply.result.value;};
+  await evaluate('(()=>{const localStorage={getItem:()=> "he",setItem:()=>{}};'+locale+';phoneLocaleStart();window.testPhoneT=phoneT;})()');
+  const initial=await evaluate('({lang:document.documentElement.lang,dir:document.documentElement.dir,nav:document.querySelector("#tabs [data-view=search]").textContent.trim(),setting:document.getElementById("phoneLanguage").value,range:getComputedStyle(document.getElementById("vol")).direction,setup:document.getElementById("saveToken").textContent.trim()})');
+  assert.deepEqual(initial,{lang:'he',dir:'rtl',nav:'חיפוש',setting:'he',range:'ltr',setup:'התחברות'});
+  await evaluate('document.getElementById("status").textContent="PC connected";document.getElementById("title").textContent="Home";document.getElementById("listeningMetrics").innerHTML="<small>Qualified plays</small>"');
+  await delay(50);
+  const dynamic=await evaluate('({status:document.getElementById("status").textContent,title:document.getElementById("title").textContent,metric:document.getElementById("listeningMetrics").textContent,unknown:testPhoneT("Non-UI track name")})');
+  assert.deepEqual(dynamic,{status:'המחשב מחובר',title:'Home',metric:'נגינות שנכללו',unknown:'Non-UI track name'});
+  const result=await evaluate('('+inspect.toString()+')(390)');
+  assert.deepEqual(result.issues,[],JSON.stringify(result));
+  console.log('PASS: Hebrew RTL phone shell, language preference, dynamic labels and untouched media titles');
+}
+
 (async()=>{
   let connection;
   try{
@@ -221,6 +242,7 @@ async function inspectSliderGestures(send){
       }
     }
     await inspectMiniMotion(send);
+    await inspectHebrew(send);
     await inspectSliderGestures(send);
   }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
 })().catch(e=>{console.error(e);process.exitCode=1;});
