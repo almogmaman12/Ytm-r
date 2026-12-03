@@ -46,6 +46,31 @@ let port;
   await wait(100);
   assert(pc.msgs.some((m) => m.cmd === 'next'), 'next forwarded');
 
+  phone.send(JSON.stringify({type:'cmd',cmd:'next',receipt:'delivery1',expiresAt:Date.now()+10000}));
+  await wait(80);
+  const delivered=pc.msgs.find(m=>m.cmd==='next'&&m.receipt);
+  assert(delivered,'tracked command forwarded');
+  phone.send(JSON.stringify({type:'command_receipt',id:delivered.receipt}));
+  await wait(30);
+  assert(!phone.msgs.some(m=>m.type==='command_receipt'&&m.request==='delivery1'),'phone cannot forge tab receipt');
+  pc.send(JSON.stringify({type:'command_receipt',id:delivered.receipt}));
+  await wait(80);
+  assert(phone.msgs.some(m=>m.type==='command_receipt'&&m.request==='delivery1'&&m.status==='received'),'tab receipt confirmed');
+  assert(!other.msgs.some(m=>m.type==='command_receipt'),'receipt isolated');
+  phone.send(JSON.stringify({type:'cmd',cmd:'next',receipt:'expired1',expiresAt:Date.now()-1000}));
+  await wait(80);
+  assert(phone.msgs.some(m=>m.type==='command_receipt'&&m.request==='expired1'&&m.status==='expired'),'expired command not sent');
+  assert.equal(pc.msgs.filter(m=>m.cmd==='next').length,2);
+  phone.send(JSON.stringify({type:'cmd',cmd:'connection_check',value:{request:'check1'}}));
+  await wait(80);
+  const probe=pc.msgs.find(m=>m.type==='connection_probe');
+  assert(probe,'live tab probe sent');
+  pc.send(JSON.stringify({type:'connection_probe_result',id:probe.id,pageReady:true,player:true,site:'ytm'}));
+  await wait(80);
+  assert(phone.msgs.some(m=>m.type==='connection_check'&&m.request==='check1'&&m.stage==='snapshot'&&m.pc),'relay snapshot returned');
+  assert(phone.msgs.some(m=>m.type==='connection_check'&&m.request==='check1'&&m.tab==='ready'),'live tab confirmed');
+  await wait(1100);
+
   // Volume clamped
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'volume', value: 500 }));
   await wait(100);

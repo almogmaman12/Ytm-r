@@ -416,10 +416,23 @@ function cleanTracks(list, limit = 20) {
 
 function send(ws, obj) {
   if (ws && ws.readyState === 1) {
-    try { ws.send(JSON.stringify(obj)); } catch { /* socket is going away */ }
+    try { ws.send(JSON.stringify(obj)); return true; } catch { /* socket is going away */ }
   }
 }
 
+// Receipts are ephemeral, scoped to the exact tab and originating phone.
+const remoteReceipts=new Map();
+function remoteProbe(room,phone,request,kind,out){
+  const pc=room.pc,type=kind==='diagnostic'?'connection_check':'command_receipt';
+  const reply=data=>send(phone,{type,request,...data});
+  if(pc?.readyState!==1)return reply(kind==='diagnostic'?{tab:'offline'}:{status:'not_sent'});
+  if(remoteReceipts.size>=256)return reply(kind==='diagnostic'?{tab:'unknown'}:{status:'not_sent'});
+  const id=crypto.randomBytes(16).toString('hex');
+  const finish=data=>{const p=remoteReceipts.get(id);if(!p)return;remoteReceipts.delete(id);clearTimeout(p.timer);reply(data);};
+  const timer=setTimeout(()=>finish(kind==='diagnostic'?{tab:'unknown'}:{status:'unknown'}),5000);timer.unref();
+  remoteReceipts.set(id,{pc,room,kind,finish,timer});
+  if(!send(pc,kind==='diagnostic'?{type:'connection_probe',id}:{...out,receipt:id}))finish(kind==='diagnostic'?{tab:'offline'}:{status:'not_sent'});
+}
 function plain(res, code, text, extra) {
   res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS, ...extra });
   res.end(text);
@@ -612,7 +625,7 @@ wss.on('connection', async (ws, info) => {
       if (room.lastYtQueue) send(ws, room.lastYtQueue);
       if (room.pc) send(room.pc, { type: 'cmd', cmd: 'get_state' });
     }
-    send(ws, { type: 'authed', guarded: !!codeFor(role), calendar: calendarReader(), ...(viaDevice?{profile:profileOf(viaDevice)}:{}), ...(calendarOwner() ? { pushKey: push.publicKey } : {}) });
+    send(ws, { type: 'authed', serverTime:Date.now(), guarded: !!codeFor(role), calendar: calendarReader(), ...(viaDevice?{profile:profileOf(viaDevice)}:{}), ...(calendarOwner() ? { pushKey: push.publicKey } : {}) });
     if(calendarReader())send(ws,calendarFor(room,token));
   };
 
@@ -768,7 +781,17 @@ wss.on('connection', async (ws, info) => {
 
     if (role === 'phone') {
       if (raw.length > MAX_PHONE_MSG_BYTES || msg.type !== 'cmd') return;
-      if (overLimit(MAX_CMDS_PER_SEC)) return;
+      const receipt=typeof msg.receipt==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(msg.receipt)?msg.receipt:'';
+      const receiptReply=status=>{if(receipt)send(ws,{type:'command_receipt',request:receipt,status});};
+      if(receipt&&(!Number.isFinite(msg.expiresAt)||msg.expiresAt<Date.now()||msg.expiresAt>Date.now()+20000))return receiptReply('expired');
+      if (overLimit(MAX_CMDS_PER_SEC)) return receiptReply('not_sent');
+      if(msg.cmd==='connection_check'){
+        const request=String(msg.value?.request||'');
+        if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        const owner=calendarOwner(),state=owner?nativeView(room):null;
+        send(ws,{type:'connection_check',request,stage:'snapshot',helper:room.agent?.readyState===1,pc:room.pc?.readyState===1,companion:owner?room.native?.readyState===1:null,companionFresh:owner?!!state.state:null,build:APP_VERSION,browserUpdate:state?.browserUpdate||null,ota:state?.ota||null,windows:state?.state?{version:state.state.version,extensionUpdate:state.state.extensionUpdate,companionUpdate:state.state.companionUpdate}:null});
+        return remoteProbe(room,ws,request,'diagnostic');
+      }
       if(msg.cmd==='listening_stats'){
         const request=msg.value?.request,action=msg.value?.action;
         if(!calendarSecure()||typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request)||!['settings','configure','read','clear','export'].includes(action))return;
@@ -782,7 +805,7 @@ wss.on('connection', async (ws, info) => {
         finally{listeningBusy=false;}
         return;
       }
-      if(viaDevice&&!profileAllows(viaDevice,msg.cmd))return send(ws,{type:'status',message:'Your phone permission profile does not allow this action.'});
+      if(viaDevice&&!profileAllows(viaDevice,msg.cmd)){receiptReply('denied');return send(ws,{type:'status',message:'Your phone permission profile does not allow this action.'});}
       if(msg.cmd==='phone_layout'){
         if(!calendarOwner())return;
         const request=msg.value?.request,action=msg.value?.action;
@@ -998,10 +1021,10 @@ wss.on('connection', async (ws, info) => {
       if (msg.cmd === 'open_music') {
         // Ask the extension to reopen YouTube Music when no tab is connected. At most once per 10 s.
         const now = Date.now();
-        if (room.pc || !room.agent || now - room.lastWake < 10000) return;
+        if (room.pc || !room.agent || now - room.lastWake < 10000) return receiptReply('not_sent');
         room.lastWake = now;
         if (LOG_COMMANDS) log(rid, `command open_music  from ${who}`);
-        send(room.agent, { type: 'wake' });
+        receiptReply(send(room.agent, { type: 'wake' })?'forwarded':'not_sent');
         return;
       }
       if (msg.cmd === 'open_site') {
@@ -1009,10 +1032,10 @@ wss.on('connection', async (ws, info) => {
         const v = String(msg.value);
         const m = /^(swap_)?(ytm|yt)$/.exec(v);
         const now = Date.now();
-        if (!m || !room.agent || now - room.lastSite < 2000) return;
+        if (!m || !room.agent || now - room.lastSite < 2000) return receiptReply('not_sent');
         room.lastSite = now;
         if (LOG_COMMANDS) log(rid, `command open_site ${v}  from ${who}`);
-        send(room.agent, { type: 'site', site: m[2], swap: !!m[1] });
+        receiptReply(send(room.agent, { type: 'site', site: m[2], swap: !!m[1] })?'forwarded':'not_sent');
         return;
       }
       if (!ALLOWED_CMDS.has(msg.cmd)) { if (LOG_COMMANDS) log(rid, `unknown command ${clean(msg.cmd, 30)} refused  from ${who}`); return; }
@@ -1101,7 +1124,7 @@ wss.on('connection', async (ws, info) => {
         if (v !== 'end' && v !== 'off' && !(/^\d{1,3}$/.test(v) && Number(v) >= 1 && Number(v) <= 720)) return;
         out.value = v;
       }
-      if (out.cmd === 'boost') room.boost = out.value;      // remembered here and re-sent to every PC tab that connects
+      if (out.cmd === 'boost' && room.pc?.readyState===1) room.boost = out.value;      // remembered here and re-sent to every PC tab that connects
       if (TAG_CMDS.has(out.cmd)) out.by = name || device;
       if (LOG_COMMANDS && (process.env.LOG_ALL === '1' || !QUIET_CMDS.has(out.cmd))) {
         log(rid, `command ${out.cmd}${out.value != null && out.value !== '' ? ' ' + clean(out.value) : ''}  from ${who}${room.pc ? '' : '  (PC offline, not delivered)'}`);
@@ -1110,12 +1133,20 @@ wss.on('connection', async (ws, info) => {
         const kind=['play','pause','toggle','next','previous','play_video','play_collection','yt_jump','radio','artist_radio','seek','skip'].includes(out.cmd)?'playback':['play_next','queue_end','queue_remove','yt_remove','yt_reorder','yt_remove_many','yt_move_many','queue_clear','queue_restore','collection_next','collection_end'].includes(out.cmd)?'queue':['volume','boost'].includes(out.cmd)?'volume':['save_playlist','add_to_playlist'].includes(out.cmd)?'playlist':'';
         if(kind&&Date.now()-(actionLogged.get(kind)||0)>=30000){actionLogged.set(kind,Date.now());activity.record(token,viaDevice,kind);}
       }
+      if(receipt)return remoteProbe(room,ws,receipt,'command',out);
       send(room.pc, out);
       return;
     }
 
     // From here on the sender is the PC.
     if (overLimit(MAX_PC_MSGS_PER_SEC)) return;
+    if(msg.type==='command_receipt'||msg.type==='connection_probe_result'){
+      const p=remoteReceipts.get(msg.id);
+      if(!p||p.pc!==ws||p.room!==room||room.pc!==ws)return;
+      if(msg.type==='command_receipt'&&p.kind==='command')p.finish({status:'received'});
+      if(msg.type==='connection_probe_result'&&p.kind==='diagnostic')p.finish({tab:msg.pageReady===true?'ready':'page_unavailable',site:msg.site==='yt'?'yt':'ytm',player:msg.player===true});
+      return;
+    }
     if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
       if(room.pc!==ws)return;
       const s = msg.state;

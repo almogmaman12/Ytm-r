@@ -123,7 +123,13 @@
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg && msg.type === 'challenge') { answerChallenge(s, msg.nonce); return; }
       if (msg && msg.type === 'authed') { report(true); sendWs({ type: 'version', version: String(CFG.version || '') }); toPage('get_state'); return; }  // the relay accepted our code
-      if (msg && msg.type === 'cmd') run(msg.cmd, msg.value, msg.by).catch(() => {});
+      if(msg?.type==='connection_probe'&&/^[a-f0-9]{32}$/.test(msg.id||'')){
+        pageReady().then(ready=>{if(sock===s)sendWs({type:'connection_probe_result',id:msg.id,pageReady:ready,site:IS_YT?'yt':'ytm',player:!!video()});}).catch(()=>{});return;
+      }
+      if (msg && msg.type === 'cmd') {
+        if(/^[a-f0-9]{32}$/.test(msg.receipt||''))sendWs({type:'command_receipt',id:msg.receipt});
+        run(msg.cmd, msg.value, msg.by).catch(() => {});
+      }
     };
     s.onclose = (ev) => {
       if (sock !== s) return;
