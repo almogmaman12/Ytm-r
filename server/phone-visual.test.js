@@ -38,22 +38,31 @@ function insightFixture(){
   return { $,sysEl,listeningPeriod,listeningRange,listeningDate,listeningTime };
 }
 async function drawActualInsights(send){
-  const script='(()=>{const {$,sysEl,listeningPeriod,listeningRange,listeningDate,listeningTime}=('+insightFixture.toString()+')();'+insightCode+';listeningDraw('+JSON.stringify(demoStats)+');const bars=[...$("listeningDaily").querySelectorAll("button")];bars[0].click();return {bars:bars.length,selected:bars[0].getAttribute("aria-pressed"),cells:$("listeningHeatmap").querySelectorAll(".insight-heat-cell").length,highlights:$("listeningHighlights").children.length,ring:!!$("listeningMetrics").querySelector(".insight-ring"),label:$("listeningChartDetail").textContent}})()';
-  const reply=await send('Runtime.evaluate',{expression:script,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));assert.equal(reply.result.value.bars,7);assert.equal(reply.result.value.cells,7);assert.equal(reply.result.value.highlights,2);assert.equal(reply.result.value.selected,'true');assert.equal(reply.result.value.ring,true);console.log('PASS: production insights render with real date selections and heatmap');
+  const script='(()=>{const {$,sysEl,listeningPeriod,listeningRange,listeningDate,listeningTime}=('+insightFixture.toString()+')();'+insightCode+';listeningDraw('+JSON.stringify(demoStats)+');const bars=[...$("listeningDaily").querySelectorAll("button")];bars[0].click();return {bars:bars.length,selected:bars[0].getAttribute("aria-pressed"),cells:$("listeningHeatmap").querySelectorAll(".insight-heat-cell").length,highlights:$("listeningHighlights").children.length,ring:!!$("listeningMetrics").querySelector(".insight-ring"),mix:!!$("listeningStory").querySelector(".insight-share-bar"),label:$("listeningChartDetail").textContent}})()';
+  const reply=await send('Runtime.evaluate',{expression:script,returnByValue:true});assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));assert.equal(reply.result.value.bars,7);assert.equal(reply.result.value.cells,7);assert.equal(reply.result.value.highlights,2);assert.equal(reply.result.value.selected,'true');assert.equal(reply.result.value.ring,true);assert.equal(reply.result.value.mix,true);console.log('PASS: production insights render with real date selections and heatmap');
 }
 async function inspectMiniMotion(send){
   await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
   const tree=await send('Page.getFrameTree');await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;};
-  await evaluate('(()=>{const $=id=>document.getElementById(id);$("app").hidden=false;$("setup").hidden=true;$("mini").hidden=false;const phoneRead=()=>"1",buzz=()=>{},cmd=()=>{},miniExpandedDraw=()=>{},miniExpandedNext=()=>{},tick=()=>{};'+motionCode+';'+dragCode+';window.miniTest={open:openMiniExpanded,close:closeMiniExpanded};$("expandedHandle").onclick=()=>{if(Date.now()>=miniSuppressClick)closeMiniExpanded();};})()');
-  const touch=async(type,x,y)=>{await send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y,id:1}]});await delay(45);};
-  await evaluate('miniTest.open()');await delay(450);
-  const center=()=>evaluate('(()=>{const r=document.getElementById("expandedHandle").getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
-  let p=await center();await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+20);await delay(100);
-  assert(await evaluate('document.getElementById("miniExpanded").style.transform.includes("20px")'),'Sheet should follow drag');await touch('touchEnd');await delay(350);assert(await evaluate('document.getElementById("miniExpanded").open'),'Short swipe snaps back');
-  p=await center();await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+65);await touch('touchMove',p.x,p.y+150);await touch('touchEnd');await delay(400);assert.equal(await evaluate('document.getElementById("miniExpanded").open'),false,'Long swipe dismisses sheet');
-  await send('Emulation.setTouchEmulationEnabled',{enabled:false});console.log('PASS: mini player follows drag, snaps back and dismisses');
+  await evaluate('(()=>{const $=id=>document.getElementById(id);$("app").hidden=false;$("setup").hidden=true;$("mini").hidden=false;document.body.dataset.view="search";$("v-search").hidden=false;window.miniCommands=[];const phoneRead=()=>"1",buzz=()=>{},cmd=c=>miniCommands.push(c),miniExpandedDraw=()=>{},miniExpandedNext=()=>{},tick=()=>{};'+motionCode+';'+dragCode+';window.miniTest={open:openMiniExpanded,close:closeMiniExpanded};$("expandedHandle").onclick=()=>{if(Date.now()>=miniSuppressClick)closeMiniExpanded();};$("miniCard").onclick=e=>{if(!e.target.closest("button")&&Date.now()>=miniSuppressClick)openMiniExpanded();};})()');
+  const touch=async(type,x,y)=>{await send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'||type==='touchCancel'?[]:[{x,y,id:1}]});await delay(45);};
+  const center=selector=>evaluate('(()=>{const r=document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()');
+  const opened=()=>evaluate('document.getElementById("miniExpanded").open');
+  let p=await center('#miniArt');
+  await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y-24);
+  assert(await evaluate('document.getElementById("miniCard").dataset.moving==="true"'),'Collapsed card follows upward touch');
+  await touch('touchMove',p.x,p.y-100);await touch('touchEnd');await delay(450);assert(await opened(),'Swipe up from collapsed album art expands player');
+  p=await center('#expandedArt');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+20);await delay(100);
+  assert(await evaluate('document.getElementById("miniExpanded").style.transform.includes("20px")'),'Sheet should follow artwork drag');
+  await touch('touchEnd');await delay(350);assert(await opened(),'Short swipe snaps back');
+  p=await center('#expandedArt');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+65);await touch('touchMove',p.x,p.y+150);await touch('touchEnd');await delay(400);assert.equal(await opened(),false,'Long swipe from artwork dismisses sheet');
+  p=await center('#miniArt');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x+90,p.y);await touch('touchEnd');await delay(100);assert.deepEqual(await evaluate('miniCommands'),['previous'],'Horizontal swipe preserves skip action');assert.equal(await opened(),false);
+  await delay(450);p=await center('#miniArt');await touch('touchStart',p.x,p.y);await touch('touchEnd');await delay(450);assert(await opened(),'Tap still opens the mini player');
+  p=await center('#expandedHandle');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+100);await touch('touchCancel');await delay(300);assert(await opened(),'Cancelled touch restores the sheet');
+  p=await center('#expandedHandle');await touch('touchStart',p.x,p.y);await touch('touchMove',p.x,p.y+110);await touch('touchEnd');await delay(400);assert.equal(await opened(),false,'Swipe down on handle dismisses sheet');
+  await send('Emulation.setTouchEmulationEnabled',{enabled:false});console.log('PASS: collapsed swipe up, artwork swipe down, handle dismissal, tap, snap back, cancellation and horizontal skip');
 }
 
 function inspect(width){
