@@ -709,7 +709,11 @@
     lastVol = vol;
     post({ type: 'volume', value: vol });
   }
-  const volTimer = setInterval(() => reportVolume(false), 1000);
+  let lastPlayingIdentity='';
+  function publishPlayingIdentity(){
+    try{const d=getPlayer()?.getVideoData?.();const id=ID_RE.test(d?.video_id||'')?d.video_id:'',title=String(d?.title||'');const key=JSON.stringify([id,title]);if(key===lastPlayingIdentity)return;lastPlayingIdentity=key;post({type:'playing_identity',videoId:id,title});}catch{}
+  }
+  const volTimer = setInterval(() => {reportVolume(false);publishPlayingIdentity();}, 1000);
   ac.signal.addEventListener('abort', () => clearInterval(volTimer));
   document.addEventListener('volumechange', () => reportVolume(false), { capture: true, ...sig });
 
@@ -1591,5 +1595,6 @@
   post({ type: 'hello' });
   publishQueue();
   reportVolume(true);
+  publishPlayingIdentity();
 })();
 
