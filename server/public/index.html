@@ -2293,6 +2293,7 @@
   .mini-sheet-controls .i{width:23px;height:23px}
   .mini-sheet-time{display:flex;justify-content:space-between;color:var(--muted);font-size:12px}
   #miniExpanded .phone-range{width:100%}
+  #miniExpanded button[aria-pressed=true]{color:var(--accent)}
   .mini-sheet-next{padding:12px 14px;margin:15px 0;border:1px solid var(--line);border-radius:16px;display:grid;gap:4px}
   .mini-sheet-next strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #expandedFull{width:100%;min-height:44px}
@@ -2654,7 +2655,7 @@
 </dialog>
 <dialog id="miniExpanded" aria-label="Expanded mini player">
   <button id="expandedHandle" class="mini-sheet-handle" type="button" aria-label="Collapse mini player"></button>
-  <div class="mini-sheet-head"><div id="expandedArt"></div><div class="txt"><div id="expandedTitle" class="t">Nothing playing</div><div id="expandedArtist" class="s"></div></div><button id="expandedLike" class="icon-btn" aria-label="Like song" aria-pressed="false"><svg class="i"><use href="#i-like"/></svg></button></div>
+  <div class="mini-sheet-head"><div id="expandedArt"></div><div class="txt"><div id="expandedTitle" class="t">Nothing playing</div><div id="expandedArtist" class="s"></div></div><button id="expandedLike" class="icon-btn" aria-label="Like song" aria-pressed="false"><svg class="i"><use href="#i-heart"/></svg></button></div>
   <input id="expandedSeek" type="range" min="0" max="100" value="0" aria-label="Playback position">
   <div class="mini-sheet-time"><span id="expandedCurrent">0:00</span><span id="expandedDuration">0:00</span></div>
   <div class="mini-sheet-controls"><button id="expandedShuffle" aria-label="Shuffle" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg></button><button id="expandedPrev" aria-label="Previous"><svg class="i"><use href="#i-prev"/></svg></button><button id="expandedToggle" aria-label="Play or pause"><svg class="i"><use id="expandedToggleIcon" href="#i-play"/></svg></button><button id="expandedNext" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button><button id="expandedRepeat" aria-label="Repeat"><svg class="i"><use href="#i-repeat"/></svg></button></div>
@@ -2918,6 +2919,7 @@ document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { b
 $('miniCard').onclick = (e) => { if (!e.target.closest('button')) openMiniExpanded(); };
 
 function show() {
+  if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded();
   token = getToken() || (getDevice() ? 'paired' : null);
   $('setup').hidden = !!token;
   $('app').hidden = !token;
@@ -5119,6 +5121,7 @@ new MutationObserver(()=>{if($('studioDlg').open)studioSync();$('settingsCalenda
 new MutationObserver(()=>{$('settingsCalendar').hidden=$('calendarBtn').hidden;}).observe($('calendarBtn'),{attributes:true,attributeFilter:['hidden']});
 $('settingsCalendar').hidden=$('calendarBtn').hidden;
 function phoneSetPaused(paused){
+  if(paused){if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded();}
   if(paused){
     phonePaused=true;rememberPause(true);$('status').textContent='Device paused';$('waking').classList.remove('on');
     $('app').hidden=true;$('glow').hidden=true;
@@ -6148,7 +6151,7 @@ setInterval(()=>healTick(),15000);document.addEventListener('visibilitychange',(
 
 
 /* ---------- expandable mini player ---------- */
-let expandedSeeking=false,expandedTrack='';
+let expandedSeeking=false,expandedTrack='',expandedGestureTrack='';
 function openMiniExpanded(){
   const dlg=$('miniExpanded');if(dlg.open)return;
   miniExpandedDraw();miniExpandedNext();dlg.showModal();tick();
@@ -6186,9 +6189,10 @@ $('expandedLike').onclick=()=>$('likeBtn').click();
 $('expandedShuffle').onclick=()=>$('shuffleBtn').click();
 $('expandedRepeat').onclick=()=>$('repeatBtn').click();
 $('expandedVolume').oninput=()=>{const el=$('vol');el.value=$('expandedVolume').value;$('expandedVolumeLabel').textContent=el.value+'%';el.dispatchEvent(new Event('input',{bubbles:true}));};
-$('expandedSeek').oninput=()=>{if(!expandedSeeking){expandedTrack=phoneTrackKey();expandedSeeking=true;}$('expandedCurrent').textContent=fmt(Number($('expandedSeek').value));};
+$('expandedSeek').closest('.phone-range').addEventListener('pointerdown',()=>{expandedGestureTrack=phoneTrackKey();},true);
+$('expandedSeek').oninput=()=>{if(!expandedSeeking){expandedTrack=expandedGestureTrack||phoneTrackKey();expandedSeeking=true;}$('expandedCurrent').textContent=fmt(Number($('expandedSeek').value));};
 $('expandedSeek').onchange=()=>{if(expandedSeeking&&expandedTrack===phoneTrackKey()&&cmd('seek',Number($('expandedSeek').value))&&last){last.position=Number($('expandedSeek').value);lastAt=Date.now();}expandedSeeking=false;tick();};
-$('expandedSeek').closest('.phone-range').addEventListener('pointercancel',()=>{expandedSeeking=false;tick();});
+for(const event of ['pointerup','pointercancel','lostpointercapture'])$('expandedSeek').closest('.phone-range').addEventListener(event,()=>{expandedSeeking=false;expandedGestureTrack='';tick();});
 $('miniExpanded').addEventListener('close',()=>{expandedSeeking=false;tick();});
 $('miniExpanded').addEventListener('click',e=>{if(e.target!==$('miniExpanded'))return;const r=e.target.getBoundingClientRect();if(e.clientY<r.top||e.clientX<r.left||e.clientX>r.right)closeMiniExpanded();});
 let miniDown=null;
@@ -6215,7 +6219,7 @@ function listeningRefresh(){return listeningRequest('read',listeningRange());}
 function openListening(){
   if(!$('listeningDlg').open)$('listeningDlg').showModal();
   $('listeningSettings').hidden=!getToken()||!getCode();
-  $('listeningFrom').value=listeningDate(Date.now()-6*86400000);$('listeningTo').value=listeningDate(Date.now());
+  if(!$('listeningFrom').value)$('listeningFrom').value=listeningDate(Date.now()-6*86400000);if(!$('listeningTo').value)$('listeningTo').value=listeningDate(Date.now());
   for(const id of ['listeningMetrics','listeningDaily','listeningTracks','listeningArtists','listeningHistory'])$(id).replaceChildren();
   listeningRefresh();
 }
@@ -6270,6 +6274,7 @@ function listeningReceive(m){
 }
 $('dashListening').onclick=openListening;$('libListening').onclick=openListening;
 $('listeningClose').onclick=()=>$('listeningDlg').close();
+$('listeningDlg').addEventListener('close',()=>{listeningPending=null;listeningExport=null;clearTimeout(listeningTimer);});
 $('listeningPeriods').onclick=e=>{const b=e.target.closest('[data-period]');if(!b||listeningPending)return;listeningPeriod=b.dataset.period;$('listeningDates').hidden=listeningPeriod!=='custom';for(const x of $('listeningPeriods').querySelectorAll('button'))x.setAttribute('aria-pressed',String(x===b));if(listeningPeriod!=='custom')listeningRefresh();};
 $('listeningApplyDates').onclick=()=>{const r=listeningRange();if(!r.from||!r.to||r.from>r.to){$('listeningStatus').textContent='Choose a valid date range.';return;}listeningRefresh();};
 $('listeningSave').onclick=()=>listeningRequest('configure',{settings:{enabled:$('listeningEnabled').checked,includeYoutube:$('listeningYoutube').checked,allowPaired:$('listeningPaired').checked,retentionDays:Number($('listeningRetention').value)}});
