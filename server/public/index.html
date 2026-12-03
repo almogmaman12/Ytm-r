@@ -2358,6 +2358,74 @@
   @media(max-width:600px){#listeningDlg{width:100%;max-width:100%;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0}.listening-header{padding-top:max(12px,env(safe-area-inset-top))}}
   @media(max-width:350px){#miniExpanded{padding-inline:12px}.mini-sheet-controls #expandedToggle{width:56px;height:56px}.mini-sheet-controls{gap:1px}.listening-intro-icon{width:64px;height:64px}.listening-body{padding-inline:12px}}
 
+
+  /* Gesture-driven mini player and visual listening stories */
+  #miniExpanded[open]{animation:none;will-change:transform;overflow-x:hidden}
+  #miniExpanded::backdrop{background:rgba(0,0,0,var(--mini-dim,.62));backdrop-filter:blur(var(--mini-blur,5px));transition:background .22s ease,backdrop-filter .22s ease}
+  #miniExpanded[data-moving=true]::backdrop{transition:none}
+  #miniExpanded[data-closing=true]::backdrop{background:transparent;backdrop-filter:blur(0)}
+  #miniExpanded .mini-sheet-head,#miniExpanded .mini-sheet-controls,#miniExpanded .mini-sheet-next,#miniExpanded .mini-volume{transform-origin:center bottom}
+  #miniExpanded .mini-sheet-handle{height:32px;cursor:grab}
+  #miniExpanded .mini-sheet-handle:active{cursor:grabbing}
+  #miniExpanded button:not(.mini-sheet-handle){transition:transform .17s cubic-bezier(.2,.8,.2,1),background .2s,color .2s}
+  #miniExpanded button:not(.mini-sheet-handle):active{transform:scale(.88)}
+  #miniCard{transition:transform .2s cubic-bezier(.2,.8,.2,1),opacity .2s}
+  #miniCard[data-moving=true]{transition:none}
+  #miniCard[data-expanded=true]{opacity:0}
+  #expandedState{min-height:16px}
+  #expandedState[data-playing=true] i{animation:miniHeartbeat 2s infinite}
+  @keyframes miniHeartbeat{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 20%,transparent)}}
+  .listening-intro{min-height:90px}
+  .listening-intro h2{font-size:clamp(32px,9vw,44px);line-height:1}
+  .listening-intro-icon{width:67px;height:67px;right:9px;bottom:9px}
+  .listening-intro-icon .i{width:34px;height:34px}
+  #listeningMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .listening-metric:first-child{display:grid;grid-template-columns:minmax(0,1fr) 100px;align-items:center;gap:12px;min-height:154px;background:radial-gradient(ellipse at 100% 0,color-mix(in srgb,var(--accent) 35%,var(--phone-panel)),transparent 70%),var(--phone-panel);padding:16px}
+  .listening-metric:first-child:after{display:none}
+  .listening-metric:first-child .insight-metric-copy{display:grid;gap:6px;min-width:0}
+  .listening-metric:first-child strong{font-size:clamp(32px,10vw,48px)}
+  .insight-metric-copy>span{font-size:11px;color:var(--muted);line-height:1.35}
+  .insight-ring{position:relative;aspect-ratio:1;width:100%;border-radius:50%;background:conic-gradient(var(--accent) var(--share,0%),var(--surface-2) 0);display:grid;place-items:center}
+  .insight-ring:before{content:'';position:absolute;inset:8px;background:var(--phone-panel);border-radius:50%}
+  .insight-ring-copy{position:relative;display:grid;text-align:center;gap:3px;z-index:1}
+  #listeningMetrics .insight-ring-copy strong{font-size:20px;letter-spacing:-.04em}#listeningMetrics .insight-ring-copy small{font-size:9px;font-weight:500;color:var(--muted)}
+  .listening-metric:not(:first-child){padding:13px;min-height:95px;gap:5px}
+  .insight-tile-head{display:flex;align-items:center;justify-content:space-between;gap:5px}
+  .insight-tile-head small{font-weight:650}
+  .insight-tile-icon{display:grid;place-items:center;flex:none;width:27px;height:27px;border-radius:9px;color:var(--accent);background:color-mix(in srgb,var(--accent) 15%,var(--phone-panel))}
+  .insight-tile-icon .i{width:14px;height:14px}
+  .insight-mini-track{height:4px;border-radius:8px;overflow:hidden;background:var(--surface-2);margin-top:4px}.insight-mini-track i{display:block;height:100%;background:var(--accent);border-radius:8px}
+  .insight-feature-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+  .insight-feature{position:relative;overflow:hidden;min-width:0;border-radius:20px;min-height:164px;background:linear-gradient(145deg,var(--tint),var(--phone-panel));border:1px solid var(--line);display:flex;flex-direction:column;justify-content:flex-end;padding:12px;isolation:isolate}
+  .insight-feature-cover{position:absolute;inset:0;z-index:-2;overflow:hidden;display:grid;place-items:center}
+  .insight-feature-cover img{width:100%;height:100%;object-fit:cover}
+  .insight-feature-cover .i{width:54px;height:54px;color:var(--accent);opacity:.8;transform:rotate(-12deg)}
+  .insight-feature:after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,#0000 8%,#1010185c 35%,#101018f5 83%);z-index:-1}
+  .insight-feature .insight-feature-label{position:absolute;left:10px;top:10px;background:#16151cc9;color:#fff;font-size:9px;font-weight:800;letter-spacing:.06em;padding:6px 8px;border-radius:9px}
+  .insight-feature strong,.insight-feature small{color:#fff;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.2}
+  .insight-feature strong{font-size:16px;font-weight:800;letter-spacing:-.03em}.insight-feature small{font-size:11px;opacity:.85;margin-top:5px}
+  .listening-row{grid-template-columns:44px minmax(0,1fr) auto;gap:10px}
+  .insight-row-art{width:44px;height:44px;position:relative;display:grid;place-items:center;overflow:hidden;border-radius:11px;background:linear-gradient(145deg,var(--tint),var(--phone-panel));color:var(--accent)}
+  .insight-row-art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .insight-row-art .i{width:22px;height:22px}.insight-row-art[data-kind=artist]{border-radius:50%}
+  .insight-row-art .insight-rank-badge{position:absolute;left:0;bottom:0;padding:2px 5px;background:#15141de6;color:#fff;font-size:9px;font-weight:800;border-radius:0 7px 0 0}
+  .listening-chart{gap:7px;padding:7px 1px 5px;align-items:stretch}
+  .listening-bar-row{appearance:none;background:none;border:0;padding:0;flex:1 0 32px;min-width:0;justify-content:flex-end;cursor:pointer;color:var(--muted);border-radius:8px;min-height:142px}
+  .listening-bar-row[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--ink)}
+  .listening-bar-track{height:100px;width:clamp(13px,4vw,25px);border-radius:7px}
+  .listening-bar-fill{transform-origin:bottom;animation:insightBar .55s cubic-bezier(.2,.8,.25,1) both}
+  @keyframes insightBar{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+  .insight-chart-detail{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:1px 0 5px;padding:10px;border-radius:12px;background:var(--surface);font-size:11px;color:var(--muted)}.insight-chart-detail strong{color:var(--accent);font-size:14px}
+  .insight-heatmap{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:12px 0 8px}
+  .insight-heat-cell{aspect-ratio:1;border-radius:5px;background:color-mix(in srgb,var(--accent) calc(var(--heat,0)*1%),var(--surface));min-width:0}
+  .insight-heat-label{font-size:9px;color:var(--muted);text-align:center}.insight-heat-legend{display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--muted);font-size:10px}.insight-heat-legend>span{display:flex;gap:4px;align-items:center}.insight-heat-legend i{width:12px;height:12px;border-radius:3px;display:block;background:color-mix(in srgb,var(--accent) calc(var(--heat)*1%),var(--surface))}
+  .insight-empty-visual{display:grid;place-items:center;gap:8px;padding:20px 10px;color:var(--muted);text-align:center;font-size:12px;line-height:1.4;width:100%;margin:0}.insight-empty-visual .i{width:32px;height:32px;color:var(--accent);opacity:.7}
+  .insight-loading{height:95px;border-radius:19px;background:linear-gradient(100deg,var(--phone-panel) 30%,var(--surface-2) 50%,var(--phone-panel) 70%);background-size:250% 100%;animation:insightShimmer 1.3s infinite}
+  .insight-loading:first-child{grid-column:1/-1;height:150px}
+  @keyframes insightShimmer{to{background-position:-170% 0}}
+  @media(prefers-reduced-motion:reduce){#miniExpanded::backdrop,#miniCard,#miniExpanded button{transition:none!important}#expandedState i,.listening-bar-fill,.insight-loading{animation:none!important}}
+  @media(max-width:350px){.listening-metric:first-child{grid-template-columns:minmax(0,1fr) 83px;padding:13px;gap:8px}.insight-feature{min-height:140px}.insight-feature strong{font-size:14px}}
+
 </style>
 </head>
 <body data-view="playing">
@@ -2709,8 +2777,8 @@
     <div class="listening-intro"><span class="page-eyebrow">THE SOUND OF YOUR DAYS</span><h2 id="listeningTitle">Listening<br>insights<span class="headline-dot">.</span></h2><span class="listening-intro-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span></div><div id="listeningStatus" class="listening-status" role="status">Loading…</div><button id="listeningPrivacyJump" class="listening-privacy-jump" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg> Set up listening history <span aria-hidden="true">›</span></button>
     <div class="listening-periods" id="listeningPeriods" role="group" aria-label="Date range"><button class="chip" data-period="1" aria-pressed="false">Today</button><button class="chip" data-period="7" aria-pressed="true">Week</button><button class="chip" data-period="30" aria-pressed="false">Month</button><button class="chip" data-period="365" aria-pressed="false">Year</button><button class="chip" data-period="all" aria-pressed="false">All time</button><button class="chip" data-period="custom" aria-pressed="false">Custom</button></div>
     <div class="listening-dates" id="listeningDates" hidden><label>From (UTC)<input id="listeningFrom" type="date"></label><label>To (UTC)<input id="listeningTo" type="date"></label><button id="listeningApplyDates" class="secondary" type="button">Apply dates</button></div>
-    <div id="listeningMetrics" class="listening-grid"></div>
-    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">YOUR RHYTHM</span><h3>Daily listening</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg></span></div><div id="listeningDaily" class="listening-chart"></div></section>
+    <div id="listeningMetrics" class="listening-grid"></div><div id="listeningHighlights" class="insight-feature-grid" hidden></div>
+    <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">YOUR RHYTHM</span><h3>Daily listening</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg></span></div><div id="listeningChartDetail" class="insight-chart-detail" hidden></div><div id="listeningDaily" class="listening-chart"></div><div id="listeningHeatmap" hidden></div></section>
     <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">ON REPEAT</span><h3>Top songs</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg></span></div><div id="listeningTracks" class="listening-list"></div></section>
     <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">YOUR FAVORITES</span><h3>Top artists</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg></span></div><div id="listeningArtists" class="listening-list"></div></section>
     <section class="listening-panel"><div class="listening-panel-head"><div><span class="page-eyebrow">TIMELINE</span><h3>Recent listening</h3></div><span class="listening-panel-icon"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></span></div><div id="listeningHistory" class="listening-list"></div></section>
@@ -2956,10 +3024,10 @@ function setView(name) {
   if(name==='search'){$('musicSearchClear').hidden=!$('q').value;if(!phoneBrowse&&!$('q').value&&!$('results').children.length)drawSuggest();}
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { buzz(); setView(b.dataset.view); }; });
-$('miniCard').onclick = (e) => { if (!e.target.closest('button')) openMiniExpanded(); };
+$('miniCard').onclick = (e) => { if (!e.target.closest('button')&&Date.now()>=miniSuppressClick) openMiniExpanded(); };
 
 function show() {
-  if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded();
+  if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded(true);
   token = getToken() || (getDevice() ? 'paired' : null);
   $('setup').hidden = !!token;
   $('app').hidden = !token;
@@ -5001,7 +5069,7 @@ function attachPhoneSwipe(el,action,queue=false){
   el.addEventListener('click',e=>{if(Date.now()<suppress){e.preventDefault();e.stopImmediatePropagation();}},true);
 }
 attachPhoneSwipe($('art'),dir=>{if(dir!=='up'){buzz();cmd(dir==='left'?'next':'previous');}});
-attachPhoneSwipe($('miniCard'),dir=>{if(dir==='up')openMiniExpanded();else{buzz();cmd(dir==='left'?'next':'previous');}});
+// Mini player uses its own drag-aware gesture below.
 $('queueNowOpen').onclick=()=>setView('playing');
 $('seek').addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();skipBy(e.key==='ArrowLeft'?-5:5);}});
 $('musicSearchClear').onclick=()=>{$('q').value='';$('q').dispatchEvent(new Event('input',{bubbles:true}));$('q').focus();};
@@ -5161,7 +5229,7 @@ new MutationObserver(()=>{if($('studioDlg').open)studioSync();$('settingsCalenda
 new MutationObserver(()=>{$('settingsCalendar').hidden=$('calendarBtn').hidden;}).observe($('calendarBtn'),{attributes:true,attributeFilter:['hidden']});
 $('settingsCalendar').hidden=$('calendarBtn').hidden;
 function phoneSetPaused(paused){
-  if(paused){if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded();}
+  if(paused){if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded(true);}
   if(paused){
     phonePaused=true;rememberPause(true);$('status').textContent='Device paused';$('waking').classList.remove('on');
     $('app').hidden=true;$('glow').hidden=true;
@@ -6192,15 +6260,37 @@ setInterval(()=>healTick(),15000);document.addEventListener('visibilitychange',(
 
 /* ---------- expandable mini player ---------- */
 let expandedSeeking=false,expandedTrack='',expandedGestureTrack='';
-function openMiniExpanded(){
-  const dlg=$('miniExpanded');if(dlg.open)return;
-  miniExpandedDraw();miniExpandedNext();dlg.showModal();tick();
+let miniMotion=null,miniSuppressClick=0,miniClosing=false,miniTrackIdentity='',miniPlayingState=null;
+const miniReducedMotion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
+function miniAnimate(from,to,duration,done){
+  miniMotion?.cancel();miniMotion=null;
+  const dlg=$('miniExpanded');
+  if(miniReducedMotion()||!dlg.animate){dlg.style.transform=to;done?.();return;}
+  dlg.style.transform=to;
+  const a=dlg.animate([{transform:from},{transform:to}],{duration,easing:'cubic-bezier(.18,.78,.26,1)'});
+  miniMotion=a;a.onfinish=()=>{if(miniMotion===a){miniMotion=null;done?.();}};
 }
-function closeMiniExpanded(){if($('miniExpanded').open)$('miniExpanded').close();}
+function miniReset(){
+  const dlg=$('miniExpanded');miniMotion?.cancel();miniMotion=null;miniClosing=false;delete dlg.dataset.closing;delete dlg.dataset.moving;dlg.style.transform='';dlg.style.removeProperty('--mini-dim');dlg.style.removeProperty('--mini-blur');$('miniCard').removeAttribute('data-expanded');
+}
+function openMiniExpanded(offset=0){
+  const dlg=$('miniExpanded');if(dlg.open)return;
+  miniReset();miniExpandedDraw();miniExpandedNext();dlg.showModal();$('miniCard').dataset.expanded='true';tick();
+  const start=Math.max(0,dlg.getBoundingClientRect().height-Math.max(30,Number(offset)||0));
+  miniAnimate('translateY('+start+'px) scale(.97)','translateY(0) scale(1)',360,()=>{dlg.style.transform='';});
+}
+function closeMiniExpanded(immediate=false,after){
+  const dlg=$('miniExpanded');if(!dlg.open){after?.();return;}
+  if(immediate===true){dlg.close();miniReset();after?.();return;}
+  if(miniClosing)return;miniClosing=true;dlg.dataset.closing='true';delete dlg.dataset.moving;
+  const from=getComputedStyle(dlg).transform;
+  miniAnimate(from==='none'?'translateY(0)':from,'translateY('+(dlg.offsetHeight+24)+'px) scale(.97)',260,()=>{dlg.close();miniReset();after?.();});
+}
 function miniExpandedDraw(){
   const s=last||{};
   $('expandedTitle').textContent=s.title||'Nothing playing';$('expandedArtist').textContent=s.artist||'';
   $('expandedArt').style.backgroundImage=s.art?cssUrl(s.art):'';
+  const key=phoneTrackKey(s),open=$('miniExpanded').open;if(open&&key!==miniTrackIdentity&&!miniReducedMotion()){for(const id of ['expandedArt','expandedTitle','expandedArtist'])$(id).animate([{opacity:.35,transform:'translateY(6px)'},{opacity:1,transform:'translateY(0)'}],{duration:260,easing:'ease-out'});}if(open&&miniPlayingState!==null&&miniPlayingState!==!!s.playing&&!miniReducedMotion())$('expandedToggleIcon').parentElement.animate([{transform:'scale(.78)',opacity:.5},{transform:'scale(1)',opacity:1}],{duration:200,easing:'ease-out'});miniTrackIdentity=key;miniPlayingState=!!s.playing;
   $('expandedSource').querySelector('use').setAttribute('href',s.site==='yt'?'#i-srcyt':'#i-srcytm');$('expandedSource').lastChild.textContent=s.site==='yt'?' YouTube':' YouTube Music';$('expandedState').dataset.playing=String(!!s.playing);$('expandedState').lastChild.textContent=s.playing?' Playing':s.title?' Paused':' Ready';
   $('expandedToggleIcon').setAttribute('href',s.playing?'#i-pause':'#i-play');
   $('expandedToggle').setAttribute('aria-label',s.playing?'Pause':'Play');
@@ -6221,8 +6311,8 @@ function miniExpandedNext(){
   const next=siteItems[0]||waitingItems[0]||autoItems[0];
   $('expandedNextTitle').textContent=next?.title||'Queue is empty';$('expandedNextArtist').textContent=next?.subtitle||'';
 }
-$('expandedHandle').onclick=closeMiniExpanded;
-$('expandedFull').onclick=()=>{closeMiniExpanded();setView('playing');};
+$('expandedHandle').onclick=()=>{if(Date.now()>=miniSuppressClick)closeMiniExpanded();};
+$('expandedFull').onclick=()=>closeMiniExpanded(false,()=>setView('playing'));
 $('expandedToggle').onclick=togglePlay;
 $('expandedPrev').onclick=()=>$('prev').click();
 $('expandedNext').onclick=()=>$('next').click();
@@ -6234,12 +6324,58 @@ $('expandedSeek').closest('.phone-range').addEventListener('pointerdown',()=>{ex
 $('expandedSeek').oninput=()=>{if(!expandedSeeking){expandedTrack=expandedGestureTrack||phoneTrackKey();expandedSeeking=true;}$('expandedCurrent').textContent=fmt(Number($('expandedSeek').value));$('expandedSeek').style.setProperty('--mini-pct',100*Number($('expandedSeek').value)/Math.max(1,Number($('expandedSeek').max))+'%');};
 $('expandedSeek').onchange=()=>{if(expandedSeeking&&expandedTrack===phoneTrackKey()&&cmd('seek',Number($('expandedSeek').value))&&last){last.position=Number($('expandedSeek').value);lastAt=Date.now();}expandedSeeking=false;tick();};
 for(const event of ['pointerup','pointercancel','lostpointercapture'])$('expandedSeek').closest('.phone-range').addEventListener(event,()=>{expandedSeeking=false;expandedGestureTrack='';tick();});
-$('miniExpanded').addEventListener('close',()=>{expandedSeeking=false;tick();});
+$('miniExpanded').addEventListener('close',()=>{expandedSeeking=false;if(!$('miniExpanded').open)miniReset();tick();});
+$('miniExpanded').addEventListener('cancel',e=>{e.preventDefault();closeMiniExpanded();});
 $('miniExpanded').addEventListener('click',e=>{if(e.target!==$('miniExpanded'))return;const r=e.target.getBoundingClientRect();if(e.clientY<r.top||e.clientX<r.left||e.clientX>r.right)closeMiniExpanded();});
-let miniDown=null;
-$('expandedHandle').addEventListener('pointerdown',e=>{miniDown={id:e.pointerId,y:e.clientY};try{e.target.setPointerCapture(e.pointerId);}catch{}});
-$('expandedHandle').addEventListener('pointerup',e=>{if(miniDown?.id===e.pointerId&&e.clientY-miniDown.y>30)closeMiniExpanded();miniDown=null;});
-$('expandedHandle').addEventListener('pointercancel',()=>miniDown=null);
+// BEGIN mini player drag
+let miniDown=null,miniCardDrag=null;
+const miniHandle=$('expandedHandle'),miniDialog=$('miniExpanded'),miniCardEl=$('miniCard');
+function miniRelease(e,cancelled=false){
+  if(!miniDown||miniDown.id!==e.pointerId)return;
+  const g=miniDown;miniDown=null;delete miniDialog.dataset.moving;
+  if(g.dy>8)miniSuppressClick=Date.now()+450;
+  const velocity=g.dy/Math.max(1,performance.now()-g.at);
+  if(!cancelled&&(g.dy>Math.min(120,miniDialog.offsetHeight*.24)||(g.dy>35&&velocity>.65))){closeMiniExpanded();return;}
+  miniDialog.style.removeProperty('--mini-dim');miniDialog.style.removeProperty('--mini-blur');
+  if(g.dy>0)miniAnimate('translateY('+g.dy+'px)','translateY(0)',250,()=>{miniDialog.style.transform='';});
+}
+miniHandle.addEventListener('pointerdown',e=>{
+  if(!e.isPrimary||e.button!==0||miniClosing||phoneRead('gestures','1')==='0')return;
+  miniMotion?.cancel();miniMotion=null;miniDialog.style.transform='';miniDown={id:e.pointerId,y:e.clientY,dy:0,at:performance.now()};
+  try{miniHandle.setPointerCapture(e.pointerId);}catch{}
+});
+miniHandle.addEventListener('pointermove',e=>{
+  if(!miniDown||miniDown.id!==e.pointerId)return;
+  miniDown.dy=Math.max(0,e.clientY-miniDown.y);const dy=miniDown.dy,ratio=Math.min(1,dy/Math.max(1,miniDialog.offsetHeight));
+  miniDialog.dataset.moving='true';if(!miniReducedMotion())miniDialog.style.transform='translateY('+dy+'px)';
+  miniDialog.style.setProperty('--mini-dim',String(.62*(1-ratio)));miniDialog.style.setProperty('--mini-blur',(5*(1-ratio))+'px');
+});
+miniHandle.addEventListener('pointerup',e=>miniRelease(e));
+miniHandle.addEventListener('pointercancel',e=>miniRelease(e,true));
+miniHandle.addEventListener('lostpointercapture',e=>miniRelease(e,true));
+miniCardEl.classList.add('queue-swipe');
+miniCardEl.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='mouse'||!e.isPrimary||e.target.closest('button')||phoneRead('gestures','1')==='0')return;
+  miniCardDrag={id:e.pointerId,x:e.clientX,y:e.clientY,dx:0,dy:0,at:performance.now(),axis:''};
+  try{miniCardEl.setPointerCapture(e.pointerId);}catch{}
+});
+miniCardEl.addEventListener('pointermove',e=>{
+  const g=miniCardDrag;if(!g||g.id!==e.pointerId)return;g.dx=e.clientX-g.x;g.dy=e.clientY-g.y;
+  if(!g.axis&&Math.max(Math.abs(g.dx),Math.abs(g.dy))>9)g.axis=Math.abs(g.dx)>Math.abs(g.dy)*1.3?'x':Math.abs(g.dy)>Math.abs(g.dx)*1.3?'y':'';
+  if(!g.axis)return;miniCardEl.dataset.moving='true';
+  if(!miniReducedMotion())miniCardEl.style.transform=g.axis==='y'?'translateY('+Math.min(0,g.dy*.72)+'px) scale('+Math.min(1.035,1+Math.max(0,-g.dy)/3000)+')':'translateX('+g.dx*.35+'px)';
+});
+function miniCardRelease(e,cancelled=false){
+  const g=miniCardDrag;if(!g||g.id!==e.pointerId)return;miniCardDrag=null;delete miniCardEl.dataset.moving;miniCardEl.style.transform='';
+  if(Math.max(Math.abs(g.dx),Math.abs(g.dy))>10)miniSuppressClick=Date.now()+450;
+  if(cancelled)return;
+  if(g.axis==='y'&&g.dy<-45){buzz();openMiniExpanded(-g.dy);}
+  else if(g.axis==='x'&&Math.abs(g.dx)>65){buzz();cmd(g.dx<0?'next':'previous');}
+}
+miniCardEl.addEventListener('pointerup',e=>miniCardRelease(e));
+miniCardEl.addEventListener('pointercancel',e=>miniCardRelease(e,true));
+miniCardEl.addEventListener('lostpointercapture',e=>miniCardRelease(e,true));
+// END mini player drag
 /* ---------- listening statistics ---------- */
 let listeningPeriod='7',listeningPending=null,listeningTimer=null,listeningExport=null;
 function listeningDate(ms){return new Date(ms).toISOString().slice(0,10);}
@@ -6253,7 +6389,7 @@ function listeningRequest(action,extra={}){
   const request=reqId();
   if(!rawCmd('listening_stats',{request,action,...extra}))return false;
   listeningPending={request,action};$('listeningStatus').textContent=action==='export'?'Preparing export…':'Loading…';
-  clearTimeout(listeningTimer);listeningTimer=setTimeout(()=>{listeningPending=null;listeningExport=null;$('listeningStatus').textContent='Request timed out. Try again.';},25000);
+  clearTimeout(listeningTimer);listeningTimer=setTimeout(()=>{listeningPending=null;listeningExport=null;if($('listeningMetrics').querySelector('.insight-loading'))$('listeningMetrics').replaceChildren();$('listeningStatus').textContent='Request timed out. Try again.';},25000);
   return true;
 }
 function listeningRefresh(){return listeningRequest('read',listeningRange());}
@@ -6261,37 +6397,77 @@ function openListening(){
   if(!$('listeningDlg').open)$('listeningDlg').showModal();
   $('listeningSettings').hidden=!getToken()||!getCode();$('listeningPrivacyJump').hidden=true;$('listeningStatus').dataset.active='false';$('listeningDlg').scrollTop=0;
   if(!$('listeningFrom').value)$('listeningFrom').value=listeningDate(Date.now()-6*86400000);if(!$('listeningTo').value)$('listeningTo').value=listeningDate(Date.now());
-  for(const id of ['listeningMetrics','listeningDaily','listeningTracks','listeningArtists','listeningHistory'])$(id).replaceChildren();
-  listeningRefresh();
+  for(const id of ['listeningMetrics','listeningDaily','listeningTracks','listeningArtists','listeningHistory','listeningHighlights','listeningHeatmap'])$(id).replaceChildren();$('listeningHighlights').hidden=true;$('listeningHeatmap').hidden=true;$('listeningChartDetail').hidden=true;for(let i=0;i<5;i++)$('listeningMetrics').append(sysEl('div','insight-loading'));
+  if(!listeningRefresh()){$('listeningMetrics').replaceChildren();$('listeningStatus').textContent='Relay unavailable. Reconnect and refresh.';}
 }
 function listeningTime(ms){const m=Math.floor((Number(ms)||0)/60000);return m>=60?Math.floor(m/60)+'h '+m%60+'m':m+'m';}
 function listeningSettingsDraw(p){
   if(!p||!getToken())return;
   $('listeningEnabled').checked=!!p.enabled;$('listeningYoutube').checked=!!p.includeYoutube;$('listeningPaired').checked=!!p.allowPaired;$('listeningRetention').value=String(p.retentionDays||0);
 }
+function insightIcon(name){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS('http://www.w3.org/2000/svg','use');svg.setAttribute('class','i');svg.setAttribute('aria-hidden','true');use.setAttribute('href','#i-'+name);svg.append(use);return svg;
+}
+function insightArtwork(row,kind,cls){
+  const art=sysEl('div',cls);art.dataset.kind=kind;art.append(insightIcon(kind==='artist'?'user':'bars'));
+  // Only use validated IDs already returned by the authenticated listening query.
+  if(kind!=='artist'&&/^[A-Za-z0-9_-]{11}$/.test(row?.video_id||'')){
+    const img=document.createElement('img');img.alt='';img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';img.onerror=()=>img.remove();img.src='https://i.ytimg.com/vi/'+row.video_id+'/mqdefault.jpg';art.append(img);
+  }
+  return art;
+}
+function insightEmpty(root,icon,message){const box=sysEl('div','insight-empty-visual');box.append(insightIcon(icon),sysEl('span','',message));root.append(box);}
 function listeningDraw(d){
   const metrics=$('listeningMetrics');metrics.replaceChildren();
   const range=listeningRange(),days=Math.max(1,Math.round((Date.parse(range.to)-Date.parse(range.from))/86400000)+1);
-  const avg=Number(d.ms||0)/(listeningPeriod==='all'?Math.max(1,Number(d.days||0)):days);
-  for(const [label,value] of [['Listening time',listeningTime(d.ms)],['Qualified plays',d.plays],['Unique songs',d.tracks],['Unique artists',d.artists],['Daily average',listeningTime(avg)],['Short listens',d.short]]){
-    const card=sysEl('div','listening-metric');card.append(sysEl('small','',label),sysEl('strong','',String(value||0)));if(label==='Listening time')card.append(sysEl('span','listening-metric-icon','TOTAL TIME'));metrics.append(card);
+  const active=Math.max(0,Number(d.days)||0),plays=Math.max(0,Number(d.plays)||0),short=Math.max(0,Number(d.short)||0),total=Math.max(0,Number(d.ms)||0);
+  const avg=total/(listeningPeriod==='all'?Math.max(1,active):days);
+  const hero=sysEl('div','listening-metric'),copy=sysEl('div','insight-metric-copy'),ring=sysEl('div','insight-ring'),ringCopy=sysEl('div','insight-ring-copy');
+  copy.append(sysEl('small','','Total listening time'),sysEl('strong','',listeningTime(total)),sysEl('span','',active+' active '+(active===1?'day':'days')+' · '+listeningTime(avg)+' average'));
+  const ratio=listeningPeriod==='all'?(plays+short?plays/(plays+short):0):Math.min(1,active/days);
+  ring.style.setProperty('--share',Math.round(100*ratio)+'%');
+  ringCopy.append(sysEl('strong','',Math.round(100*ratio)+'%'),sysEl('small','',listeningPeriod==='all'?'qualified':'active days'));ring.append(ringCopy);hero.append(copy,ring);metrics.append(hero);
+  for(const [label,value,ic,share] of [['Qualified plays',plays,'play',plays/(plays+short||1)],['Unique songs',d.tracks,'bars',null],['Unique artists',d.artists,'user',null],['Short listens',short,'next',short/(plays+short||1)]]){
+    const card=sysEl('div','listening-metric'),head=sysEl('div','insight-tile-head'),badge=sysEl('span','insight-tile-icon');badge.append(insightIcon(ic));head.append(sysEl('small','',label),badge);card.append(head,sysEl('strong','',Number(value||0).toLocaleString()));if(share!==null){const rail=sysEl('div','insight-mini-track'),fill=sysEl('i');fill.style.width=Math.round(100*share)+'%';rail.append(fill);card.append(rail);}metrics.append(card);
   }
+  const highlights=$('listeningHighlights');highlights.replaceChildren();
+  for(const [r,kind,label] of [[d.topTracks?.[0],'track','TOP SONG'],[d.topArtists?.[0],'artist','TOP ARTIST']]){
+    if(!r)continue;const feature=sysEl('div','insight-feature');feature.append(insightArtwork(r,kind,'insight-feature-cover'),sysEl('span','insight-feature-label',label),sysEl('strong','',kind==='artist'?r.artist||'Unknown artist':r.title||'Unknown song'),sysEl('small','',listeningTime(r.ms)+(kind==='track'&&r.artist?' · '+r.artist:'')));highlights.append(feature);
+  }highlights.hidden=!highlights.children.length;
   const list=(id,rows,kind)=>{
-    const root=$(id);root.replaceChildren();
-    if(!rows?.length){root.append(sysEl('p','listening-empty','No listening activity recorded for this period yet.'));return;}
+    const root=$(id);root.replaceChildren();if(!rows?.length){insightEmpty(root,kind==='artist'?'user':kind==='history'?'clock':'bars','Your '+(kind==='artist'?'favorite artists':kind==='history'?'recent listening':'top songs')+' will appear here.');return;}
     const max=Math.max(1,...rows.map(r=>Number(r.ms)||0));
     for(const [i,r] of rows.entries()){
-      const row=sysEl('div','listening-row'),left=sysEl('div');
+      const row=sysEl('div','listening-row'),left=sysEl('div'),art=insightArtwork(r,kind,'insight-row-art');
+      if(kind!=='history')art.append(sysEl('span','insight-rank-badge',String(i+1)));
       left.append(sysEl('strong','',kind==='artist'?r.artist||'Unknown artist':r.title||'Unknown song'));
       if(kind!=='artist')left.append(sysEl('small','',r.artist||'Unknown artist'));
       if(kind==='history')left.append(sysEl('small','',new Date(Number(r.started)).toLocaleString()));
-      if(kind!=='history'){const progress=sysEl('div','listening-row-progress'),fill=sysEl('i');fill.style.width=100*Math.max(0,Number(r.ms)||0)/max+'%';progress.append(fill);left.append(progress);}row.append(sysEl('span','listening-rank',kind==='history'?'♪':String(i+1).padStart(2,'0')),left,sysEl('span','',listeningTime(r.ms)));root.append(row);
+      if(kind!=='history'){const progress=sysEl('div','listening-row-progress'),fill=sysEl('i');fill.style.width=100*Math.max(0,Number(r.ms)||0)/max+'%';progress.append(fill);left.append(progress);}row.append(art,left,sysEl('span','',listeningTime(r.ms)));root.append(row);
     }
   };
   list('listeningTracks',d.topTracks,'track');list('listeningArtists',d.topArtists,'artist');list('listeningHistory',d.history,'history');
-  const chart=$('listeningDaily');chart.replaceChildren();const rows=(d.daily||[]).slice(-31),max=Math.max(1,...rows.map(x=>Number(x.ms)||0));
-  if(!rows.length)chart.append(sysEl('p','listening-empty','Your daily listening chart will appear here.'));
-  for(const r of rows){const row=sysEl('div','listening-bar-row'),track=sysEl('div','listening-bar-track'),fill=sysEl('div','listening-bar-fill');fill.style.height=100*Number(r.ms)/max+'%';track.append(fill);row.title=String(r.day)+' · '+listeningTime(r.ms);row.append(sysEl('span','listening-bar-value',listeningTime(r.ms)),track,sysEl('span','',String(r.day).slice(5,10)));chart.append(row);}
+  const chart=$('listeningDaily'),detail=$('listeningChartDetail'),heat=$('listeningHeatmap');chart.replaceChildren();detail.replaceChildren();heat.replaceChildren();detail.hidden=true;heat.hidden=true;
+  // The server returns at most 366 active days. Only fill calendar gaps within
+  // a bounded 31-day window where the complete set is known.
+  const byDay=new Map((d.daily||[]).map(r=>[String(r.day),Number(r.ms)||0]));
+  const end=Date.parse(range.to),begin=Math.max(Date.parse(range.from),end-30*86400000);
+  const rows=Number.isFinite(begin)&&Number.isFinite(end)?Array.from({length:Math.max(0,Math.min(31,Math.round((end-begin)/86400000)+1))},(_,i)=>{const day=listeningDate(begin+i*86400000);return {day,ms:byDay.get(day)||0};}):[];
+  const max=Math.max(1,...rows.map(r=>r.ms));if(!rows.some(r=>r.ms>0)){insightEmpty(chart,'pulse','No listening recorded in the last '+rows.length+' days of this period.');return;}
+  function selectDay(r,button){
+    for(const b of chart.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===button));
+    detail.replaceChildren(sysEl('span','',new Date(r.day+'T12:00:00Z').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'})),sysEl('strong','',listeningTime(r.ms)));detail.hidden=false;
+  }
+  let best=null;
+  for(const r of rows){const row=sysEl('button','listening-bar-row'),track=sysEl('div','listening-bar-track'),fill=sysEl('div','listening-bar-fill');row.type='button';row.setAttribute('aria-pressed','false');row.setAttribute('aria-label',r.day+' UTC: '+listeningTime(r.ms));fill.style.height=100*r.ms/max+'%';track.append(fill);row.append(sysEl('span','listening-bar-value',r.ms?listeningTime(r.ms):'—'),track,sysEl('span','',r.day.slice(5)));row.onclick=()=>selectDay(r,row);chart.append(row);if(!best||r.ms>=best.r.ms)best={r,row};}
+  if(best)selectDay(best.r,best.row);
+  chart.scrollLeft=chart.scrollWidth;
+  const grid=sysEl('div','insight-heatmap'),legend=sysEl('div','insight-heat-legend');
+  const offset=(new Date(rows[0].day+'T12:00:00Z').getUTCDay()+6)%7;
+  for(const day of ['M','T','W','T','F','S','S'])grid.append(sysEl('span','insight-heat-label',day));
+  for(let i=0;i<offset;i++)grid.append(sysEl('span',''));
+  for(const r of rows){const cell=sysEl('span','insight-heat-cell');cell.style.setProperty('--heat',r.ms?Math.round(22+78*r.ms/max):0);cell.title=r.day+' · '+listeningTime(r.ms);cell.setAttribute('aria-label',cell.title);grid.append(cell);}
+  const scale=sysEl('span');scale.append(sysEl('small','','Less'));for(const n of [0,25,50,75,100]){const box=sysEl('i');box.style.setProperty('--heat',n);scale.append(box);}scale.append(sysEl('small','','More'));legend.append(sysEl('span','','Activity calendar · UTC'),scale);heat.append(grid,legend);heat.hidden=false;
 }
 function listeningDownload(rows,format){
   const keys=['day','title','artist','site','video_id','duration','started','ended','listened','plays','short'];
@@ -6303,7 +6479,7 @@ function listeningDownload(rows,format){
 function listeningReceive(m){
   if(!listeningPending||m.request!==listeningPending.request)return;
   const action=listeningPending.action;listeningPending=null;clearTimeout(listeningTimer);
-  if(m.error){listeningExport=null;$('listeningStatus').textContent=m.error;return;}
+  if(m.error){listeningExport=null;if($('listeningMetrics').querySelector('.insight-loading'))$('listeningMetrics').replaceChildren();$('listeningStatus').textContent=m.error;return;}
   if(m.settings)listeningSettingsDraw(m.settings);
   if(action==='export'){
     if(!listeningExport)return;listeningExport.rows.push(...(m.rows||[]));
@@ -6311,7 +6487,7 @@ function listeningReceive(m){
     if(m.next){listeningExport=null;$('listeningStatus').textContent='Export too large. Select a shorter date range.';return;}
     listeningDownload(listeningExport.rows,listeningExport.format);listeningExport=null;$('listeningStatus').textContent='Export ready.';return;
   }
-  if(m.stats){listeningDraw(m.stats);$('listeningStatus').dataset.active=String(!!m.settings?.enabled);$('listeningPrivacyJump').hidden=!!m.settings?.enabled||$('listeningSettings').hidden;$('listeningStatus').textContent=m.settings?.enabled?'Tracking enabled · UTC dates · recent 31 active days shown':'Tracking is off. Enable it to begin your listening history.';}
+  if(m.stats){listeningDraw(m.stats);$('listeningStatus').dataset.active=String(!!m.settings?.enabled);$('listeningPrivacyJump').hidden=!!m.settings?.enabled||$('listeningSettings').hidden;$('listeningStatus').textContent=m.settings?.enabled?'Tracking enabled · charts show the last 31 calendar days of your selected period (UTC)':'Tracking is off. Enable it to begin your listening history.';}
   else{$('listeningStatus').textContent=m.cleared?'History cleared.':'Settings saved.';setTimeout(()=>{if($('listeningDlg').open)listeningRefresh();},550);}
 }
 $('dashListening').onclick=openListening;$('libListening').onclick=openListening;
