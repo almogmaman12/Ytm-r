@@ -179,6 +179,8 @@ internal sealed class NativeMonitor : IDisposable
     private async Task ReceiveControls(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, CancellationToken ct)
     {
         var browser=new FilePreview();
+        var previousPolicy=filePolicy();
+        var seenFileRequests=new HashSet<string>();
         while (ws.State == WebSocketState.Open)
         {
             using var readTimeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -199,14 +201,17 @@ internal sealed class NativeMonitor : IDisposable
                     var request=m.GetProperty("request").GetString()??"";
                     var key=m.GetProperty("key").GetString()??"";
                     if(!Regex.IsMatch(fileId,@"\A[0-9a-f]{32}\z")||!Regex.IsMatch(request,@"\A[A-Za-z0-9_-]{1,32}\z")||key.Length>180)continue;
+                    if(seenFileRequests.Count>=2048)seenFileRequests.Clear();
+                    if(!seenFileRequests.Add(fileId))continue;
                     using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
                     deadline.CancelAfter(TimeSpan.FromSeconds(25));
                     var policy=filePolicy();
+                    if(policy!=previousPolicy){browser=new FilePreview();previousPolicy=policy;}
                     var payload=await browser.Read(m,policy,deadline.Token);
                     foreach(var part in FilePreview.Seal(request,fileId,key,payload))
                     {
                         ct.ThrowIfCancellationRequested();
-                        if(policy.Enabled && !filePolicy().Enabled)break;
+                        if(policy!=filePolicy())break;
                         await gate.WaitAsync(ct);
                         try{await Send(ws,part,ct);}finally{gate.Release();}
                         await Task.Delay(35,ct);

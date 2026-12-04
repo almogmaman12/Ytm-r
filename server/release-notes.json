@@ -293,6 +293,23 @@
         ]
       ],
       "important": "A brief startup flash is possible; the companion checks whether the window actually minimized."
+    },
+    "0.1.0.25": {
+      "title": "Private read-only PC files",
+      "changes": [
+        [
+          "New",
+          "View Desktop Word, PDF, text and supported images in PC > Files."
+        ],
+        [
+          "Security",
+          "Read-only owner access with folder controls, bounded encrypted previews and path/linked-file checks. Desktop is enabled by default for configured owner connections."
+        ],
+        [
+          "Limitation",
+          "Word layout is approximate; Excel and PowerPoint are text previews. The configured relay must remain trusted."
+        ]
+      ]
     }
   },
   "extension": {
