@@ -6,3 +6,6 @@ devices.json
 devices.json.tmp
 calendar-cache.json
 calendar-cache.json.tmp
+
+# Generated public website and demo captures
+/site-dist/

@@ -1,0 +1,14 @@
+name: Feature request
+description: Suggest a feature or usability improvement.
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: request
+    attributes:
+      label: What should change, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Installation types, expected behavior and safety considerations

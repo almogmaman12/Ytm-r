@@ -2,6 +2,12 @@
 
 Self-hosted remote for YouTube Music, YouTube and Windows. Use a phone web app to control music, browse your library, see Google Calendar events and manage your PC. No Google sign-in is needed on the phone.
 
+## Explore and install
+
+- [Public website and demo (once Pages is enabled)](https://almogmaman12.github.io/Ytm-r/)
+- [Installation decision guide](docs/INSTALL.md)
+- [Contributing](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Release history](https://github.com/almogmaman12/Ytm-r/releases)
+
 ## Downloads
 
 [![Windows companion](https://img.shields.io/badge/Windows-Companion-0078D4?logo=windows&logoColor=white)](https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel)
@@ -97,10 +103,6 @@ Use your own trusted relay, strong access codes, protected GitHub and hosting ac
 - `.github/workflows/`: build, test and signed release automation.
 
 Run server tests with `cd server && npm install && npm test`. Windows build instructions are in the companion guide.
-
-## License
-
-MIT
 
 ## License
 

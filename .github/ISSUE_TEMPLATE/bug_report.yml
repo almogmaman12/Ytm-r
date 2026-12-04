@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a reproducible problem without sharing credentials or private information.
+title: "[Bug]: "
+body:
+  - type: dropdown
+    id: setup
+    attributes:
+      label: Installation type
+      options:
+        - Basic
+        - OTA
+        - Full
+        - Public demo
+        - Unknown
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include component versions and expected versus actual behavior. Remove tokens, codes, private file names and personal data.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or screenshots (optional)
