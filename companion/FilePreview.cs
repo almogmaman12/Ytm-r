@@ -19,8 +19,9 @@ internal sealed class FilePreview
     private readonly Dictionary<(string Root,string Path),string> entryIds = new();
     private readonly Func<FileAccessPolicy,Dictionary<string,string>> rootProvider;
     private readonly bool nativeWord;
+    private readonly Func<byte[],CancellationToken,Task<WordPageRenderer.Result>> wordRender;
     private byte[]? wordHash,wordPdf;
-    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true) { rootProvider=roots??Roots;this.nativeWord=nativeWord; }
+    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true,Func<byte[],CancellationToken,Task<WordPageRenderer.Result>>? wordRender=null) { rootProvider=roots??Roots;this.nativeWord=nativeWord;this.wordRender=wordRender??WordPageRenderer.Render; }
     private void ClearEntries(){entries.Clear();entryIds.Clear();wordHash=null;wordPdf=null;}
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
         {".docx",".xlsx",".pptx",".txt",".pdf",".png",".jpg",".jpeg",".gif",".webp"};
@@ -182,16 +183,17 @@ internal sealed class FilePreview
                 if(wordHash==null||!hash.SequenceEqual(wordHash))
                 {
                     wordHash=null;wordPdf=null;
-                    var pdf=await WordPageRenderer.Render(bytes,ct);
-                    if(pdf!=null){wordHash=hash;wordPdf=pdf;}
+                    var rendered=await wordRender(bytes,ct);
+                    if(rendered.Pdf==null)return new{error=rendered.Error??WordPageRenderer.Explain(1),exactWord=true};
+                    wordHash=hash;wordPdf=rendered.Pdf;
                 }
                 if(wordPdf!=null)
                 {
                     try{using var pdf=new MemoryStream(wordPdf,false);return await RenderPdf(pdf,page,ct);}
                     catch(OperationCanceledException){throw;}
-                    catch{wordHash=null;wordPdf=null;}
+                    catch{wordHash=null;wordPdf=null;return new{error="Word exported the document, but its PDF page could not be displayed.",exactWord=true};}
                 }
-                using var fallback=new MemoryStream(bytes,false);return WordPreview.Read(fallback,ct);
+                return new{error=WordPageRenderer.Explain(1),exactWord=true};
             }
             return WordPreview.Read(f,ct);
         }

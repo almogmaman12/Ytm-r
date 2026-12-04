@@ -33,6 +33,18 @@ internal static class FilePreviewTests
                 }
                 unsafeDoc.Position=0;Check(!WordPageRenderer.CanRender(unsafeDoc),"External relationship was accepted for native rendering.");
             }
+            static MemoryStream FieldFixture(string instruction)
+            {
+                var ms=new MemoryStream();
+                using(var zip=new ZipArchive(ms,ZipArchiveMode.Create,true))
+                using(var w=new StreamWriter(zip.CreateEntry("word/document.xml").Open()))
+                    w.Write("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>"""+System.Security.SecurityElement.Escape(instruction)+"""</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:body></w:document>""");
+                ms.Position=0;return ms;
+            }
+            using(var safe=FieldFixture(@" PAGE \* MERGEFORMAT "))Check(WordPageRenderer.CanRender(safe),"Safe page counter rejected.");
+            using(var unsafeField=FieldFixture("INCLUDETEXT private.txt"))Check(!WordPageRenderer.CanRender(unsafeField),"External field accepted.");
+            var physical=WordPageRenderer.PhysicalPath(word);
+            Check(File.Exists(physical)&&File.ReadAllBytes(physical).SequenceEqual(File.ReadAllBytes(word)),"Physical preview path failed.");
             var original=SHA256.HashData(File.ReadAllBytes(word));
             var browser=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}},nativeWord:false);
             var on=new FileAccessPolicy(true,false,false);var off=new FileAccessPolicy(false,false,false);
@@ -50,6 +62,14 @@ internal static class FilePreviewTests
             Check(doc.GetProperty("kind").GetString()=="word"&&doc.GetProperty("blocks")[0].GetProperty("rtl").GetBoolean(),"Word RTL preview failed.");
             Check(doc.GetProperty("blocks")[0].GetProperty("runs")[0].GetProperty("bold").GetBoolean(),"Word formatting failed.");
             Check(SHA256.HashData(File.ReadAllBytes(word)).SequenceEqual(original),"Original Word file changed.");
+            // Inject a failed native renderer and ensure the exact-preview path
+            // never silently substitutes the inaccurate HTML/OOXML layout.
+            var exact=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}},wordRender:(_,_)=>Task.FromResult(new WordPageRenderer.Result(null,"test native error")));
+            var exactList=JsonSerializer.SerializeToElement(await exact.Read(JsonSerializer.SerializeToElement(new{action="list",entry="desktop",page=0}),on,CancellationToken.None));
+            var exactId=exactList.GetProperty("items").EnumerateArray().Single(x=>x.GetProperty("name").GetString()=="document.docx").GetProperty("id").GetString();
+            var exactError=JsonSerializer.SerializeToElement(await exact.Read(JsonSerializer.SerializeToElement(new{action="preview",entry=exactId,page=0}),on,CancellationToken.None));
+            Check(exactError.GetProperty("exactWord").GetBoolean()&&exactError.GetProperty("error").GetString()=="test native error"&&!exactError.TryGetProperty("blocks",out _),"Exact Word failure silently fell back.");
+            Check(SHA256.HashData(File.ReadAllBytes(word)).SequenceEqual(original),"Exact preview modified original file.");
             Check((await Request("preview",Id("linked.txt"))).TryGetProperty("error",out _),"Hardlinked file exposed.");
             foreach(var action in new[]{"delete","write","rename","move","upload"})
                 Check((await Request(action,Id("note.txt"))).TryGetProperty("error",out _),"Mutation accepted.");

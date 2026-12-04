@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.26",
-  "reason": "Full-page document reader, local Word print-layout conversion and improved fallback pagination; signed release gates validate source"
+  "version": "0.1.0.27",
+  "reason": "Fix MSIX temporary-copy path for native Word export; exact-layout only with explicit diagnostics and safe page-field validation"
 }

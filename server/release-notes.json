@@ -327,6 +327,23 @@
           "Never pass the original path to Word. Reject active or externally linked packages for native rendering."
         ]
       ]
+    },
+    "0.1.0.27": {
+      "title": "Original Word print layout",
+      "changes": [
+        [
+          "Fix",
+          "Resolve physical temporary file paths for Word outside MSIX."
+        ],
+        [
+          "Fix",
+          "Use Word's original PDF export, allow safe page counters, and attempt a separate automation instance even if Word is open."
+        ],
+        [
+          "Improvement",
+          "Show a specific error instead of inaccurate Word pages; no original document changes."
+        ]
+      ]
     }
   },
   "extension": {

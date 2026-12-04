@@ -44,14 +44,16 @@ async function fileReceive(m){
     const all=new Uint8Array(p.parts.reduce((n,b)=>n+b.length,0));let pos=0;for(const b of p.parts){all.set(b,pos);pos+=b.length;}
     const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:fileBytes(p.iv),additionalData:new TextEncoder().encode(p.request)},key,all);
     if(filePending!==p||!fileVisible()||fileEpoch!==p.epoch)return;
-    filePending=null;const d=JSON.parse(new TextDecoder().decode(clear));if(d.error){if(d.error==='File access is disabled on Windows.')fileClear();fileStatus(d.error);return;}
+    filePending=null;const d=JSON.parse(new TextDecoder().decode(clear));if(d.error){if(d.error==='File access is disabled on Windows.')fileClear();else if(d.exactWord&&p.record){fileShowWordError(d.error,p.record,p.page);return;}fileStatus(d.error);return;}
     if(d.kind==='roots'){
       const root=$('pcFilesRoots');root.replaceChildren();
       for(const id of d.roots||[])if(fileLabels[id])root.append(fileButton(fileLabels[id],()=>{fileStack=[{id,name:fileLabels[id]}];fileOpenFolder(0);}));
       fileStatus('Choose a folder. Files are read only.');
     }else if(d.kind==='list'){
       filePage=d.page;fileView=d;fileRows=d.items||[];fileRender();
-    }else if(d.kind==='text'||d.kind==='image'||d.kind==='word'){
+    }else if(d.kind==='word'&&p.record){
+      fileShowWordError('Update the Windows companion for exact Word page rendering.',p.record,p.page);
+    }else if(d.kind==='text'||d.kind==='image'){
       if(p.record){fileRecents=[p.record,...fileRecents.filter(x=>x.id!==p.record.id)].slice(0,12);fileShowPreview(d,p.record);}
     }
   }catch{fail();}
@@ -143,10 +145,20 @@ function fileWordBlock(parent,b){
   }
   parent.append(p);
 }
+function fileShowWordError(message,r,page=0){
+  const s=fileOpenReader(r);if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;
+  s.paper=null;s.localPages=null;s.frame.replaceChildren();s.frame.style.width='100%';s.frame.style.height='auto';s.frame.style.overflow='visible';
+  s.prev.disabled=true;s.next.disabled=true;s.label.textContent='—';s.note.textContent='';
+  const card=fileNode('div','pc-reader-error');
+  card.append(fileNode('strong','',phoneT('Original Word layout unavailable')),fileNode('p','',phoneT(message)),
+    fileNode('p','',phoneT('No approximate document is shown. The original file was not changed.')),
+    fileButton('Retry',()=>fileRequest('preview',r.id,page,r)));
+  s.frame.append(card);$('pcFilesStatus').textContent=phoneT(message);
+}
 function fileShowPreview(d,r){
   const s=fileOpenReader(r);
   if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;
-  s.localPages=null;s.documentPage=d.kind==='word'||d.documentPage===true;s.note.textContent='';s.frame.replaceChildren();
+  s.localPages=null;s.documentPage=d.kind==='word'||d.documentPage===true;s.note.textContent='';s.frame.style.overflow='hidden';s.frame.replaceChildren();
   if(d.kind==='word'){
     s.note.textContent=phoneT('Approximate layout · original Word print layout unavailable');
     fileMakeWordPages(d,s);fileReaderPage(0);

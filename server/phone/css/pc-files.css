@@ -42,3 +42,5 @@
 .pc-file-reader .pc-word-table{border-collapse:collapse;width:100%;table-layout:fixed;margin:8px 0}
 .pc-file-reader .pc-word-table td{border:1px solid #b5b5b5;padding:4px;vertical-align:top;min-width:0;white-space:normal;overflow-wrap:break-word;word-break:normal}
 .pc-file-reader .pc-word-table td p{margin:0}
+
+.pc-reader-error{max-width:480px;margin:24px auto;padding:20px;background:var(--surface,#17181b);color:var(--ink,#fff);border-radius:16px;text-align:center;line-height:1.5;overflow-wrap:break-word;direction:inherit}.pc-reader-error p{color:var(--muted,#aaa);margin:12px 0}.pc-reader-error button{min-height:44px;margin-top:8px}
