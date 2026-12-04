@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.27",
-  "reason": "Fix MSIX temporary-copy path for native Word export; exact-layout only with explicit diagnostics and safe page-field validation"
+  "version": "0.1.0.28",
+  "reason": "Persist owner file favorites locally with DPAPI protection, folder-policy checks and reload regression tests"
 }

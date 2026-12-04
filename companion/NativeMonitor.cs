@@ -167,7 +167,7 @@ internal sealed class NativeMonitor : IDisposable
         };
         preferenceSend=sendPreferences;
         var sender = Snapshots(ws, gate, controlsEnabled, session.Token);
-        var receiver = ReceiveControls(ws, gate, controlsEnabled, session.Token);
+        var receiver = ReceiveControls(ws, gate, controlsEnabled, FileFavorites.ForRoom(config), session.Token);
         try { await await Task.WhenAny(sender, receiver); }
         finally
         {
@@ -176,9 +176,9 @@ internal sealed class NativeMonitor : IDisposable
             try { await Task.WhenAll(sender, receiver); } catch { }
         }
     }
-    private async Task ReceiveControls(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, CancellationToken ct)
+    private async Task ReceiveControls(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, FileFavorites favorites, CancellationToken ct)
     {
-        var browser=new FilePreview();
+        var browser=new FilePreview(favorites:favorites);
         var previousPolicy=filePolicy();
         var seenFileRequests=new HashSet<string>();
         while (ws.State == WebSocketState.Open)
@@ -206,7 +206,7 @@ internal sealed class NativeMonitor : IDisposable
                     using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
                     deadline.CancelAfter(TimeSpan.FromSeconds(25));
                     var policy=filePolicy();
-                    if(policy!=previousPolicy){browser=new FilePreview();previousPolicy=policy;}
+                    if(policy!=previousPolicy){browser=new FilePreview(favorites:favorites);previousPolicy=policy;}
                     var payload=await browser.Read(m,policy,deadline.Token);
                     foreach(var part in FilePreview.Seal(request,fileId,key,payload))
                     {
@@ -328,6 +328,7 @@ internal sealed class NativeMonitor : IDisposable
             startupState = await StartupState(ct),
             controls = controlsEnabled,
             filesEnabled = filePolicy().Enabled,
+            fileFavorites = true,
             extensionUpdate = updateSnapshot(),
             companionUpdate = companionSnapshot(),
             chromeRunning = WindowsControls.ChromeRunning(),

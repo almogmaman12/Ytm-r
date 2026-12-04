@@ -20,8 +20,9 @@ internal sealed class FilePreview
     private readonly Func<FileAccessPolicy,Dictionary<string,string>> rootProvider;
     private readonly bool nativeWord;
     private readonly Func<byte[],CancellationToken,Task<WordPageRenderer.Result>> wordRender;
+    private readonly FileFavorites? favorites;
     private byte[]? wordHash,wordPdf;
-    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true,Func<byte[],CancellationToken,Task<WordPageRenderer.Result>>? wordRender=null) { rootProvider=roots??Roots;this.nativeWord=nativeWord;this.wordRender=wordRender??WordPageRenderer.Render; }
+    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true,Func<byte[],CancellationToken,Task<WordPageRenderer.Result>>? wordRender=null,FileFavorites? favorites=null) { rootProvider=roots??Roots;this.nativeWord=nativeWord;this.wordRender=wordRender??WordPageRenderer.Render;this.favorites=favorites; }
     private void ClearEntries(){entries.Clear();entryIds.Clear();wordHash=null;wordPdf=null;}
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
         {".docx",".xlsx",".pptx",".txt",".pdf",".png",".jpg",".jpeg",".gif",".webp"};
@@ -125,7 +126,7 @@ internal sealed class FilePreview
         if(entries.Count>=5000)ClearEntries();
         var id=Guid.NewGuid().ToString("N");entries[id]=(root,path);entryIds[(root,path)]=id;return id;
     }
-    private object List(string root,string path,int page)
+    private object List(string root,string path,int page,FileFavorites.Bookmark[] bookmarks)
     {
         if(!SafePath(root,path)||!Directory.Exists(path)||page<0||page>30)throw new IOException();
         using var guard=new DirectoryGuard(root,path);
@@ -142,7 +143,24 @@ internal sealed class FilePreview
         }
         var ordered=items.OrderByDescending(x=>x.Folder).ThenBy(x=>Path.GetFileName(x.Path),StringComparer.CurrentCultureIgnoreCase).ToList();
         return new {kind="list",page,more=ordered.Count>(page+1)*50,limited=items.Count>=MaxEntries,
-            items=ordered.Skip(page*50).Take(50).Select(x=>new {id=Remember(root,x.Path),name=Path.GetFileName(x.Path),folder=x.Folder,size=x.Size,modified=x.Modified,ext=x.Folder?"":Path.GetExtension(x.Path).ToLowerInvariant()}).ToArray()};
+            items=ordered.Skip(page*50).Take(50).Select(x=>new {id=Remember(root,x.Path),name=Path.GetFileName(x.Path),folder=x.Folder,size=x.Size,modified=x.Modified,ext=x.Folder?"":Path.GetExtension(x.Path).ToLowerInvariant(),favorite=!x.Folder&&bookmarks.Any(b=>FileFavorites.Same(b,new(root,x.Path)))}).ToArray()};
+    }
+    private object FavoriteList(Dictionary<string,string> roots,FileFavorites.Bookmark[] bookmarks)
+    {
+        var rows=new List<object>();
+        foreach(var b in bookmarks)
+        {
+            if(!roots.Values.Contains(b.Root,StringComparer.OrdinalIgnoreCase))continue;
+            try
+            {
+                // Revalidate each bookmark on every listing. Never use a saved path
+                // to bypass the same read-only checks as an ordinary preview.
+                using var input=OpenRead(b.Root,b.Path);
+                rows.Add(new {id=Remember(b.Root,b.Path),name=Path.GetFileName(b.Path),folder=false,size=input.Length,
+                    modified=new DateTimeOffset(File.GetLastWriteTimeUtc(b.Path)).ToUnixTimeMilliseconds(),ext=Path.GetExtension(b.Path).ToLowerInvariant(),favorite=true});
+            }catch{}
+        }
+        return new {kind="favorites",items=rows.ToArray()};
     }
     private static string OfficeText(Stream stream,string ext)
     {
@@ -237,7 +255,7 @@ internal sealed class FilePreview
     internal static bool ValidRequest(string action,string entry,int page)
     {
         bool id=Regex.IsMatch(entry,@"\A[0-9a-f]{32}\z");
-        return action switch {"roots"=>entry.Length==0&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview"=>id&&page>=0&&page<=10000,_=>false};
+        return action switch {"roots" or "favorites"=>entry.Length==0&&page==0,"favorite_add" or "favorite_remove"=>id&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview"=>id&&page>=0&&page<=10000,_=>false};
     }
     internal async Task<object> Read(JsonElement request,FileAccessPolicy policy,CancellationToken ct)
     {
@@ -246,10 +264,27 @@ internal sealed class FilePreview
         {
             var roots=rootProvider(policy);var action=Field(request,"action");var id=Field(request,"entry");var page=Number(request,"page");
             if(!request.TryGetProperty("page",out var pageValue)||pageValue.ValueKind!=JsonValueKind.Number||!pageValue.TryGetInt32(out page)||!ValidRequest(action,id,page))throw new IOException();
-            if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray()};
-            if(action=="list"&&roots.TryGetValue(id,out var root))return List(root,root,page);
+            if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray(),favoritesSupported=favorites!=null};
+            if(action=="favorites"||action=="favorite_add"||action=="favorite_remove")
+            {
+                if(favorites==null)return new{error="Update the Windows companion to save favorites."};
+                try
+                {
+                    if(action=="favorites")return FavoriteList(roots,favorites.Read());
+                    if(!entries.TryGetValue(id,out var target)||!roots.Values.Contains(target.Root,StringComparer.OrdinalIgnoreCase))throw new IOException();
+                    using var input=OpenRead(target.Root,target.Path);
+                    ct.ThrowIfCancellationRequested();
+                    return FavoriteList(roots,favorites.Set(new(target.Root,target.Path),action=="favorite_add"));
+                }
+                catch(OperationCanceledException){throw;}
+                catch(InvalidOperationException){return new{error="Favorites limit reached (100 files)."};}
+                catch{return new{error="Could not save or load favorites. The original files were not changed."};}
+            }
+            FileFavorites.Bookmark[] bookmarks=Array.Empty<FileFavorites.Bookmark>();
+            if(action=="list"){try{bookmarks=favorites?.Read()??bookmarks;}catch{}}
+            if(action=="list"&&roots.TryGetValue(id,out var root))return List(root,root,page,bookmarks);
             if(!entries.TryGetValue(id,out var e)||!roots.Values.Contains(e.Root,StringComparer.OrdinalIgnoreCase))throw new IOException();
-            if(action=="list")return List(e.Root,e.Path,page);
+            if(action=="list")return List(e.Root,e.Path,page,bookmarks);
             if(action=="preview")return await Preview(e.Root,e.Path,page,ct);
             return new{error="Unsupported file request."};
         }

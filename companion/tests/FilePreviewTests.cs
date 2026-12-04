@@ -46,7 +46,8 @@ internal static class FilePreviewTests
             var physical=WordPageRenderer.PhysicalPath(word);
             Check(File.Exists(physical)&&File.ReadAllBytes(physical).SequenceEqual(File.ReadAllBytes(word)),"Physical preview path failed.");
             var original=SHA256.HashData(File.ReadAllBytes(word));
-            var browser=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}},nativeWord:false);
+            var favoritePath=Path.Combine(work,"favorites.bin");
+            var browser=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}},nativeWord:false,favorites:new FileFavorites(favoritePath));
             var on=new FileAccessPolicy(true,false,false);var off=new FileAccessPolicy(false,false,false);
             async Task<JsonElement> Request(string action,string entry="",int page=0,FileAccessPolicy? policy=null)
             {
@@ -58,6 +59,25 @@ internal static class FilePreviewTests
             string Id(string name)=>items.EnumerateArray().Single(x=>x.GetProperty("name").GetString()==name).GetProperty("id").GetString()!;
             Check(!items.EnumerateArray().Any(x=>x.GetProperty("name").GetString()=="hidden.txt"),"Hidden file exposed.");
             Check((await Request("preview",Id("note.txt"))).GetProperty("text").GetString()=="שלום original","Text preview failed.");
+            var saved=await Request("favorite_add",Id("note.txt"));
+            Check(saved.GetProperty("items").GetArrayLength()==1,"Favorite add failed.");
+            Check((await Request("favorite_add",Id("note.txt"))).GetProperty("items").GetArrayLength()==1,"Duplicate favorite.");
+            Check((await Request("list","desktop")).GetProperty("items").EnumerateArray().Single(x=>x.GetProperty("name").GetString()=="note.txt").GetProperty("favorite").GetBoolean(),"Favorite listing flag missing.");
+            var restarted=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}},nativeWord:false,favorites:new FileFavorites(favoritePath));
+            async Task<JsonElement> Reload(string action,string entry="",FileAccessPolicy? policy=null)=>JsonSerializer.SerializeToElement(await restarted.Read(JsonSerializer.SerializeToElement(new{action,entry,page=0}),policy??on,CancellationToken.None));
+            var favorites=await Reload("favorites");
+            Check(favorites.GetProperty("items").GetArrayLength()==1,"Favorite lost after reconnect.");
+            var newId=favorites.GetProperty("items")[0].GetProperty("id").GetString()!;
+            Check(newId!=Id("note.txt")&&(await Reload("preview",newId)).GetProperty("text").GetString()=="שלום original","Favorite did not receive a fresh usable ID.");
+            Check((await Reload("favorites",policy:off)).TryGetProperty("error",out _),"Disabled access exposed favorites.");
+            Check((await Reload("favorites")).GetProperty("items").GetArrayLength()==1,"Disabling access erased favorites.");
+            var hiddenRoots=new FilePreview(_=>new Dictionary<string,string>(),favorites:new FileFavorites(favoritePath));
+            var filtered=JsonSerializer.SerializeToElement(await hiddenRoots.Read(JsonSerializer.SerializeToElement(new{action="favorites",entry="",page=0}),on,CancellationToken.None));
+            Check(filtered.GetProperty("items").GetArrayLength()==0,"Disabled root exposed saved favorite.");
+            var refreshed=await Reload("favorites");newId=refreshed.GetProperty("items")[0].GetProperty("id").GetString()!;
+            Check((await Reload("favorite_remove",newId)).GetProperty("items").GetArrayLength()==0,"Favorite remove failed.");
+            Check(new FileFavorites(favoritePath).Read().Length==0,"Favorite removal not persisted.");
+            Check(File.ReadAllText(file)=="שלום original","Favorite modified original document.");
             var doc=await Request("preview",Id("document.docx"));
             Check(doc.GetProperty("kind").GetString()=="word"&&doc.GetProperty("blocks")[0].GetProperty("rtl").GetBoolean(),"Word RTL preview failed.");
             Check(doc.GetProperty("blocks")[0].GetProperty("runs")[0].GetProperty("bold").GetBoolean(),"Word formatting failed.");

@@ -344,6 +344,19 @@
           "Show a specific error instead of inaccurate Word pages; no original document changes."
         ]
       ]
+    },
+    "0.1.0.28": {
+      "title": "Persistent file favorites",
+      "changes": [
+        [
+          "Fix",
+          "File favorites survive refreshes, reconnects and Companion restarts."
+        ],
+        [
+          "Security",
+          "Bookmark metadata is encrypted for the Windows user and isolated by relay and room. No original files or document contents are saved by favoriting."
+        ]
+      ]
     }
   },
   "extension": {
