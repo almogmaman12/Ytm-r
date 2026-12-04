@@ -310,6 +310,23 @@
           "Word layout is approximate; Excel and PowerPoint are text previews. The configured relay must remain trusted."
         ]
       ]
+    },
+    "0.1.0.26": {
+      "title": "Full-page document reader",
+      "changes": [
+        [
+          "Fix",
+          "Fixed-size document pages, page navigation, zoom and a dedicated full-screen reader."
+        ],
+        [
+          "New",
+          "Try local Microsoft Word print-layout rendering on a temporary read-only copy; otherwise use improved page-based layout."
+        ],
+        [
+          "Security",
+          "Never pass the original path to Word. Reject active or externally linked packages for native rendering."
+        ]
+      ]
     }
   },
   "extension": {

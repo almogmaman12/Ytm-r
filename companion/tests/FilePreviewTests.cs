@@ -25,8 +25,16 @@ internal static class FilePreviewTests
             using(var zip=ZipFile.Open(word,ZipArchiveMode.Create))
             using(var writer=new StreamWriter(zip.CreateEntry("word/document.xml").Open()))
                 writer.Write("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>שלום</w:t></w:r></w:p></w:body></w:document>""");
+            using(var safe=File.OpenRead(word))Check(WordPageRenderer.CanRender(safe),"Safe Word fixture rejected.");
+            using(var unsafeDoc=new MemoryStream()){
+                using(var zip=new ZipArchive(unsafeDoc,ZipArchiveMode.Create,true)){
+                    using(var w=new StreamWriter(zip.CreateEntry("word/document.xml").Open()))w.Write("<document/>");
+                    using(var w=new StreamWriter(zip.CreateEntry("word/_rels/document.xml.rels").Open()))w.Write("<Relationships><Relationship TargetMode=\"External\" Target=\"https://example.invalid/\"/></Relationships>");
+                }
+                unsafeDoc.Position=0;Check(!WordPageRenderer.CanRender(unsafeDoc),"External relationship was accepted for native rendering.");
+            }
             var original=SHA256.HashData(File.ReadAllBytes(word));
-            var browser=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}});
+            var browser=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}},nativeWord:false);
             var on=new FileAccessPolicy(true,false,false);var off=new FileAccessPolicy(false,false,false);
             async Task<JsonElement> Request(string action,string entry="",int page=0,FileAccessPolicy? policy=null)
             {

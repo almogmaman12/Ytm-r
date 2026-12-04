@@ -1,13 +1,13 @@
 
 /* Owner-only ephemeral read-only file viewer; no localStorage, IndexedDB or downloads. */
-let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileEpoch=0,fileAutoLoaded=false,fileAllowed=null;
+let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileEpoch=0,fileAutoLoaded=false,fileAllowed=null,fileReader=null,fileReaderState=null;
 const fileLabels={desktop:'Desktop',documents:'Documents',downloads:'Downloads'};
 function fileNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
 function fileButton(label,fn){const b=fileNode('button','secondary',phoneT(label));b.type='button';b.onclick=fn;return b;}
-function fileStatus(s){$('pcFilesStatus').textContent=phoneT(s);}
+function fileStatus(s){$('pcFilesStatus').textContent=phoneT(s);if(fileReaderState&&s!=='Read-only preview. Original file unchanged.')fileReaderState.note.textContent=phoneT(s);}
 function fileClear(){
   fileAutoLoaded=false;fileAllowed=null;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
-  if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;fileStack=[];fileRows=[];fileView=null;fileRecents=[];fileFavorites.clear();
+  fileClosePreview();fileStack=[];fileRows=[];fileView=null;fileRecents=[];fileFavorites.clear();
   $('pcFilesList').replaceChildren();$('pcFilesPreview').replaceChildren();$('pcFilesRoots').replaceChildren();$('pcFilesSearch').value='';fileStatus('Open a permitted folder to view files.');
 }
 function fileVisible(){return view==='pc'&&pcSection==='files'&&!!getToken()&&!!getCode()&&!phonePaused&&!document.hidden&&ws?.readyState===1&&ws.phoneAuthed;}
@@ -19,7 +19,7 @@ async function fileRequest(action,entry='',page=0,record=null){
   if(action==='roots')fileAutoLoaded=true;
   const epoch=fileEpoch;const request=reqId();const p={request,action,record,page,parts:[],epoch};filePending=p;
   fileStatus('Loading from your PC…');
-  p.timer=setTimeout(()=>{if(filePending===p){filePending=null;fileStatus('No response. Check the companion version or connection.');}},45000);
+  p.timer=setTimeout(()=>{if(filePending===p){filePending=null;fileStatus('No response. Check the companion version or connection.');if(fileReaderState){fileReaderState.index=fileReaderState.loaded;fileReaderState.label.textContent=(fileReaderState.loaded+1)+' / '+fileReaderState.pages;}}},45000);
   try{
     p.keys=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveBits']);
     const key=fileB64(new Uint8Array(await crypto.subtle.exportKey('spki',p.keys.publicKey)));
@@ -30,7 +30,7 @@ async function fileRequest(action,entry='',page=0,record=null){
 async function fileReceive(m){
   const p=filePending;if(!p||m.request!==p.request||!fileVisible())return;
   function fail(){if(filePending===p){clearTimeout(p.timer);filePending=null;fileStatus('Could not open this preview securely.');}}
-  if(m.error){clearTimeout(p.timer);filePending=null;if(m.error==='File access is disabled on Windows.')fileClear();fileStatus(m.error);return;}
+  if(m.error){clearTimeout(p.timer);filePending=null;if(fileReaderState){fileReaderState.index=fileReaderState.loaded;fileReaderState.label.textContent=(fileReaderState.loaded+1)+' / '+fileReaderState.pages;}if(m.error==='File access is disabled on Windows.')fileClear();fileStatus(m.error);return;}
   try{
     if(!Number.isInteger(m.total)||m.total<1||m.total>101||m.index!==p.parts.length||typeof m.data!=='string'||m.data.length>40000)throw Error();
     if(m.index===0){p.total=m.total;p.key=m.key;p.iv=m.iv;}
@@ -56,12 +56,78 @@ async function fileReceive(m){
     }
   }catch{fail();}
 }
-function fileClosePreview(){if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;$('pcFilesPreview').replaceChildren();}
+function fileClosePreview(){
+  if(filePending?.action==='preview'){clearTimeout(filePending.timer);filePending=null;fileEpoch++;}
+  if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;
+  if(fileReader){if(fileReader.open)fileReader.close();fileReader.remove();fileReader=null;}
+  fileReaderState=null;$('pcFilesPreview').replaceChildren();
+}
+function fileReaderLayout(){
+  const s=fileReaderState;if(!s||!s.paper)return;
+  const width=Math.max(100,s.viewport.clientWidth-16);
+  const fit=Math.min(1,width/s.width);
+  const scale=fit*s.zoom;
+  s.paper.style.transform='scale('+scale+')';
+  s.frame.style.width=Math.ceil(s.width*scale)+'px';
+  s.frame.style.height=Math.ceil(s.paper.offsetHeight*scale)+'px';
+  s.zoomText.textContent=Math.round(s.zoom*100)+'%';
+}
+function fileReaderPage(index){
+  const s=fileReaderState;if(!s||filePending||index<0||index>=s.pages)return;
+  s.index=index;s.label.textContent=String(index+1)+' / '+s.pages;
+  s.prev.disabled=index===0;s.next.disabled=index>=s.pages-1;
+  if(s.localPages){s.paper=s.localPages[index];s.frame.replaceChildren(s.paper);fileReaderLayout();s.viewport.scrollTo(0,0);}
+  else if(index!==s.loaded){s.label.textContent=phoneT('Loading page…');fileRequest('preview',s.record.id,index,s.record);}
+}
+function fileOpenReader(r){
+  if(fileReader&&fileReaderState?.record.id===r.id)return fileReaderState;
+  fileClosePreview();const dialog=fileNode('dialog','pc-file-reader');fileReader=dialog;
+  dialog.setAttribute('aria-label',r.name);
+  const top=fileNode('div','pc-reader-top'),name=fileNode('strong','',r.name);
+  const close=fileButton('Close preview',fileClosePreview);top.append(name,close);
+  const tools=fileNode('div','pc-reader-tools'),prev=fileButton('‹',()=>fileReaderPage(fileReaderState.index-1)),next=fileButton('›',()=>fileReaderPage(fileReaderState.index+1)),label=fileNode('span','pc-reader-page','1 / 1');
+  prev.setAttribute('aria-label',phoneT('Previous page'));next.setAttribute('aria-label',phoneT('Next page'));
+  const minus=fileButton('−',()=>{const s=fileReaderState;s.zoom=Math.max(1,s.zoom-.25);fileReaderLayout();}),plus=fileButton('+',()=>{const s=fileReaderState;s.zoom=Math.min(3,s.zoom+.25);fileReaderLayout();}),zoomText=fileButton('100%',()=>{fileReaderState.zoom=1;fileReaderLayout();});
+  minus.setAttribute('aria-label',phoneT('Zoom out'));plus.setAttribute('aria-label',phoneT('Zoom in'));zoomText.setAttribute('aria-label',phoneT('Fit page'));
+  tools.append(prev,label,next,minus,zoomText,plus);
+  const note=fileNode('div','pc-reader-note'),viewport=fileNode('div','pc-reader-viewport'),frame=fileNode('div','pc-reader-frame');viewport.append(frame);
+  dialog.append(top,tools,note,viewport);document.body.append(dialog);dialog.addEventListener('cancel',e=>{e.preventDefault();fileClosePreview();});
+  fileReaderState={record:r,viewport,frame,note,label,prev,next,zoomText,zoom:1,index:0,pages:1,loaded:0,width:816,paper:null,localPages:null};
+  dialog.showModal();return fileReaderState;
+}
+function fileMakeWordPages(d,s){
+  const p=d.paper||{},width=Math.max(480,Math.min(1667,Number(p.width)||794)),height=Math.max(480,Math.min(2334,Number(p.height)||1123));
+  const margins=[p.top,p.right,p.bottom,p.left].map(v=>Number.isFinite(v)?Math.max(0,Math.min(160,v)):72);
+  s.width=width;s.localPages=[];
+  const make=()=>{const el=fileNode('div','pc-file-paper');el.style.width=width+'px';el.style.minHeight=height+'px';el.style.padding=margins.map(n=>n+'px').join(' ');s.frame.replaceChildren(el);s.localPages.push(el);return el;};
+  let page=make();
+  const full=()=>page.scrollHeight>height+2;
+  for(const b of d.blocks||[]){
+    if(b.pageBreak&&page.children.length)page=make();
+    fileWordBlock(page,b);
+    const last=page.lastElementChild;if(!last)continue;
+    if(full()&&page.children.length>1){last.remove();page=make();page.append(last);}
+    // Split oversized tables between rows where possible, never squeeze columns.
+    if(full()&&last.tagName==='TABLE'&&last.rows.length>1){
+      const rows=Array.from(last.rows);const template=last.cloneNode(false);const cols=last.querySelector('colgroup');if(cols)template.append(cols.cloneNode(true));
+      for(const row of rows)row.remove();
+      let table=last;
+      for(const row of rows){
+        table.append(row);
+        if(full()&&table.rows.length>1){row.remove();page=make();table=template.cloneNode(true);page.append(table);table.append(row);}
+      }
+    }
+  }
+  if(!s.localPages.length)make();s.pages=s.localPages.length;s.index=0;
+}
+window.addEventListener('resize',fileReaderLayout);
+
 function fileOpenFolder(page=0){if(filePending||!fileStack.length)return;fileClosePreview();fileRequest('list',fileStack.at(-1).id,page);}
 function fileWordBlock(parent,b){
   if(!b||typeof b!=='object')return;
   if(b.kind==='table'){
-    const table=fileNode('table','pc-word-table');
+    const table=fileNode('table','pc-word-table');table.dir=b.rtl?'rtl':'auto';
+    if(Array.isArray(b.columns)&&b.columns.length){const group=fileNode('colgroup');const sum=b.columns.reduce((a,n)=>a+(Number(n)||1),0);for(const n of b.columns){const col=fileNode('col');col.style.width=(100*(Number(n)||1)/sum)+'%';group.append(col);}table.append(group);}
     for(const row of b.rows||[]){const tr=fileNode('tr');for(const cell of row){const td=fileNode('td');for(const item of cell)fileWordBlock(td,item);tr.append(td);}table.append(tr);}parent.append(table);return;
   }
   const p=fileNode('p','pc-word-paragraph');p.dir=b.rtl?'rtl':'auto';if(['left','right','center','justify'].includes(b.align))p.style.textAlign=b.align;
@@ -77,20 +143,24 @@ function fileWordBlock(parent,b){
   parent.append(p);
 }
 function fileShowPreview(d,r){
-  fileClosePreview();const box=$('pcFilesPreview');
-  const heading=fileNode('div','pc-files-heading');heading.append(fileNode('strong','',r.name),fileButton('Close preview',fileClosePreview));box.append(heading);
+  const s=fileOpenReader(r);
+  if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;
+  s.localPages=null;s.note.textContent='';s.frame.replaceChildren();
   if(d.kind==='word'){
-    box.append(fileNode('p','hint',phoneT('Reflowed Word preview; page layout may differ.')));
-    const paper=fileNode('div','pc-file-paper');for(const block of d.blocks||[])fileWordBlock(paper,block);box.append(paper);
+    s.note.textContent=phoneT('Approximate layout · original Word print layout unavailable');
+    fileMakeWordPages(d,s);fileReaderPage(0);
   }else if(d.kind==='text'){
-    if(d.approximate)box.append(fileNode('p','hint',phoneT('Text preview; original formatting may differ.')));
-    const pre=fileNode('pre','pc-file-text',d.text);pre.dir='auto';box.append(pre);
+    s.note.textContent=d.approximate?phoneT('Text preview; original formatting may differ.'):'';
+    const pre=fileNode('pre','pc-file-text',d.text);pre.dir='auto';s.paper=pre;s.width=794;pre.style.width=s.width+'px';s.frame.append(pre);s.pages=1;s.loaded=0;fileReaderPage(0);fileReaderLayout();
   }else if(['image/jpeg','image/png','image/gif','image/webp'].includes(d.mime)){
     fileUrl=URL.createObjectURL(new Blob([fileBytes(d.data)],{type:d.mime}));
-    const img=fileNode('img','pc-file-image');img.src=fileUrl;img.alt=r.name;box.append(img);
-    if(d.pages>1){const nav=fileNode('div','ops-actions');if(d.page>0)nav.append(fileButton('Previous page',()=>fileRequest('preview',r.id,d.page-1,r)));nav.append(fileNode('span','',String(d.page+1)+' / '+d.pages));if(d.page+1<d.pages)nav.append(fileButton('Next page',()=>fileRequest('preview',r.id,d.page+1,r)));box.append(nav);}
+    const img=fileNode('img','pc-file-image');img.src=fileUrl;img.alt=r.name;s.paper=img;s.pages=Math.max(1,Number(d.pages)||1);s.loaded=Number(d.page)||0;
+    s.note.textContent=d.documentPage?phoneT('Original page layout'):'';
+    s.width=1000;img.style.width=s.width+'px';s.frame.append(img);
+    img.onload=()=>{if(fileReaderState===s&&s.paper===img){s.width=Math.max(1,img.naturalWidth);img.style.width=s.width+'px';fileReaderLayout();}};
+    fileReaderPage(s.loaded);fileReaderLayout();s.viewport.scrollTo(0,0);
   }
-  fileStatus('Read-only preview. Original file unchanged.');box.scrollIntoView({block:'start',behavior:'smooth'});
+  fileStatus('Read-only preview. Original file unchanged.');
 }
 function fileRender(items=fileRows){
   const q=$('pcFilesSearch').value.trim().toLowerCase(),sort=$('pcFilesSort').value;

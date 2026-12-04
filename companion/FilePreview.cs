@@ -18,8 +18,10 @@ internal sealed class FilePreview
     private readonly Dictionary<string,(string Root,string Path)> entries = new();
     private readonly Dictionary<(string Root,string Path),string> entryIds = new();
     private readonly Func<FileAccessPolicy,Dictionary<string,string>> rootProvider;
-    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null) { rootProvider=roots??Roots; }
-    private void ClearEntries(){entries.Clear();entryIds.Clear();}
+    private readonly bool nativeWord;
+    private byte[]? wordHash,wordPdf;
+    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true) { rootProvider=roots??Roots;this.nativeWord=nativeWord; }
+    private void ClearEntries(){entries.Clear();entryIds.Clear();wordHash=null;wordPdf=null;}
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
         {".docx",".xlsx",".pptx",".txt",".pdf",".png",".jpg",".jpeg",".gif",".webp"};
     private static string Field(JsonElement m,string key) => m.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
@@ -170,7 +172,29 @@ internal sealed class FilePreview
         using var f=OpenRead(root,path);
         var ext=Path.GetExtension(path).ToLowerInvariant();
         ct.ThrowIfCancellationRequested();
-        if(ext==".docx")return WordPreview.Read(f,ct);
+        if(ext==".docx")
+        {
+            if(nativeWord)
+            {
+                // Use the already validated read-only handle, not a pathname reopened by Word.
+                var bytes=new byte[(int)f.Length];await f.ReadExactlyAsync(bytes,ct);
+                var hash=SHA256.HashData(bytes);
+                if(wordHash==null||!hash.SequenceEqual(wordHash))
+                {
+                    wordHash=null;wordPdf=null;
+                    var pdf=await WordPageRenderer.Render(bytes,ct);
+                    if(pdf!=null){wordHash=hash;wordPdf=pdf;}
+                }
+                if(wordPdf!=null)
+                {
+                    try{using var pdf=new MemoryStream(wordPdf,false);return await RenderPdf(pdf,page,ct);}
+                    catch(OperationCanceledException){throw;}
+                    catch{wordHash=null;wordPdf=null;}
+                }
+                using var fallback=new MemoryStream(bytes,false);return WordPreview.Read(fallback,ct);
+            }
+            return WordPreview.Read(f,ct);
+        }
         if(ext is ".xlsx" or ".pptx")
             return new{kind="text",text=OfficeText(f,ext),approximate=true};
         if(ext==".txt")
@@ -179,8 +203,14 @@ internal sealed class FilePreview
             var n=await reader.ReadBlockAsync(chars.AsMemory(),ct);
             return new{kind="text",text=new string(chars,0,n),approximate=n==MaxText};
         }
-        if(ext==".pdf")
-        {
+        if(ext==".pdf")return await RenderPdf(f,page,ct);
+        if(f.Length>MaxImage)throw new IOException();
+        var imageBytes=new byte[(int)f.Length];await f.ReadExactlyAsync(imageBytes,ct);
+        var mime=ext switch{".png"=>"image/png",".gif"=>"image/gif",".webp"=>"image/webp",_=>"image/jpeg"};
+        return new{kind="image",mime,data=Convert.ToBase64String(imageBytes),page=0,pages=1};
+    }
+    private static async Task<object> RenderPdf(Stream f,int page,CancellationToken ct)
+    {
             using var source=new Windows.Storage.Streams.InMemoryRandomAccessStream();
             using(var writer=new Windows.Storage.Streams.DataWriter(source.GetOutputStreamAt(0)))
             {
@@ -195,17 +225,12 @@ internal sealed class FilePreview
             using var image=new Windows.Storage.Streams.InMemoryRandomAccessStream();
             var size=pdfPage.Size;
             if(size.Width<=0||size.Height<=0||!double.IsFinite(size.Width)||!double.IsFinite(size.Height))throw new IOException();
-            uint width=(uint)Math.Max(1,Math.Min(1000,1600*size.Width/size.Height));
+            uint width=(uint)Math.Max(1,Math.Min(1600,2200*size.Width/size.Height));
             await pdfPage.RenderToStreamAsync(image,new Windows.Data.Pdf.PdfPageRenderOptions{DestinationWidth=width,BitmapEncoderId=Windows.Graphics.Imaging.BitmapEncoder.JpegEncoderId}).AsTask(ct);
             if(image.Size>MaxImage)throw new IOException();
             using var reader=new Windows.Storage.Streams.DataReader(image.GetInputStreamAt(0));
             var count=await reader.LoadAsync((uint)image.Size);var bytes=new byte[count];reader.ReadBytes(bytes);
-            return new{kind="image",mime="image/jpeg",data=Convert.ToBase64String(bytes),page,pages=doc.PageCount};
-        }
-        if(f.Length>MaxImage)throw new IOException();
-        var imageBytes=new byte[(int)f.Length];await f.ReadExactlyAsync(imageBytes,ct);
-        var mime=ext switch{".png"=>"image/png",".gif"=>"image/gif",".webp"=>"image/webp",_=>"image/jpeg"};
-        return new{kind="image",mime,data=Convert.ToBase64String(imageBytes),page=0,pages=1};
+            return new{kind="image",mime="image/jpeg",data=Convert.ToBase64String(bytes),page,pages=doc.PageCount,documentPage=true};
     }
     internal static bool ValidRequest(string action,string entry,int page)
     {

@@ -12,7 +12,7 @@ internal static class WordPreview
     private static readonly XNamespace R="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private static readonly XNamespace A="http://schemas.openxmlformats.org/drawingml/2006/main";
     private sealed record Run(string text,bool bold=false,bool italic=false,bool underline=false,int? size=null,string? color=null,string? image=null,string? mime=null);
-    private sealed record Block(string kind,Run[]? runs=null,bool rtl=false,string? align=null,bool heading=false,Block[][][]? rows=null);
+    private sealed record Block(string kind,Run[]? runs=null,bool rtl=false,string? align=null,bool heading=false,Block[][][]? rows=null,int[]? columns=null,bool pageBreak=false);
     private static XDocument Load(ZipArchiveEntry e)
     {
         if(e.Length>8*1024*1024)throw new IOException();
@@ -45,7 +45,8 @@ internal static class WordPreview
             if(e.Name==W+"tbl")
             {
                 var rows=e.Elements(W+"tr").Take(50).Select(row=>row.Elements(W+"tc").Take(20).Select(cell=>cell.Elements().Where(x=>x.Name==W+"p"||x.Name==W+"tbl").Select(x=>Parse(x,depth+1)).OfType<Block>().ToArray()).ToArray()).ToArray();
-                return new Block("table",rows:rows);
+                var columns=e.Element(W+"tblGrid")?.Elements(W+"gridCol").Take(40).Select(c=>int.TryParse((string?)c.Attribute(W+"w"),out var v)?Math.Clamp(v,1,30000):1).ToArray();
+                return new Block("table",rows:rows,columns:columns);
             }
             if(e.Name!=W+"p")return null;
             var props=e.Element(W+"pPr");
@@ -80,8 +81,13 @@ internal static class WordPreview
                     }
                 }
             }
-            return new Block("paragraph",rr.ToArray(),rtl,align,style?.StartsWith("Heading",StringComparison.OrdinalIgnoreCase)==true);
+            return new Block("paragraph",rr.ToArray(),rtl,align,style?.StartsWith("Heading",StringComparison.OrdinalIgnoreCase)==true,pageBreak:On(props?.Element(W+"pageBreakBefore")));
         }
-        return new {kind="word",blocks=body.Elements().Where(x=>x.Name==W+"p"||x.Name==W+"tbl").Select(e=>Parse(e,0)).OfType<Block>().ToArray(),approximate=true};
+        var section=body.Element(W+"sectPr");var size=section?.Element(W+"pgSz");var margins=section?.Element(W+"pgMar");
+        int Twips(XElement? e,string name,int fallback,int min,int max)=>int.TryParse((string?)e?.Attribute(W+name),out var v)?Math.Clamp(v,min,max):fallback;
+        var paper=new {width=Twips(size,"w",11906,7200,25000)/15.0,height=Twips(size,"h",16838,7200,35000)/15.0,
+            top=Twips(margins,"top",1440,0,3600)/15.0,bottom=Twips(margins,"bottom",1440,0,3600)/15.0,
+            left=Twips(margins,"left",1440,0,3600)/15.0,right=Twips(margins,"right",1440,0,3600)/15.0};
+        return new {kind="word",paper,blocks=body.Elements().Where(x=>x.Name==W+"p"||x.Name==W+"tbl").Select(e=>Parse(e,0)).OfType<Block>().ToArray(),approximate=true};
     }
 }
