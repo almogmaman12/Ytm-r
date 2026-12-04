@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.24",
-  "reason": "Retry signed companion 0.1.0.24 release after fixing relay test expectations for minimized Chrome launches"
+  "version": "0.1.0.25",
+  "reason": "Release read-only PC file previews with default-on Desktop access, security hardening and regression tests"
 }
