@@ -8,7 +8,7 @@
     "test": "node test.js && node calendar.test.js && node companion-backup.test.js && node browser-tools.test.js && node extension-settings.test.js && node service-profiles.test.js && node phone-dashboard.test.js && node phone-layout.test.js && node listening-stats.test.js"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.0"
   },
   "engines": {
     "node": ">=18"
