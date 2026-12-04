@@ -1,0 +1,186 @@
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml;
+using Microsoft.Win32.SafeHandles;
+
+namespace YtmCompanion;
+
+// Read-only, bounded, session-local file access. No arbitrary paths are accepted from the phone.
+internal sealed record FileAccessPolicy(bool Enabled, bool Documents, bool Downloads);
+internal sealed class FilePreview
+{
+    private const int MaxImage = 1500000, MaxText = 180000, MaxEntries = 1500;
+    private const long MaxFile = 32L * 1024 * 1024;
+    private readonly Dictionary<string,(string Root,string Path)> entries = new();
+    private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
+        {".docx",".xlsx",".pptx",".txt",".pdf",".png",".jpg",".jpeg",".gif",".webp"};
+    private static string Field(JsonElement m,string key) => m.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
+    private static int Number(JsonElement m,string key) => m.TryGetProperty(key,out var v)&&v.TryGetInt32(out var i)?i:0;
+    private static Dictionary<string,string> Roots(FileAccessPolicy p)
+    {
+        var roots=new Dictionary<string,string>{{"desktop",Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)}};
+        if(p.Documents)roots["documents"]=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if(p.Downloads)roots["downloads"]=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
+        return roots.Where(x=>!string.IsNullOrWhiteSpace(x.Value)&&Directory.Exists(x.Value)).ToDictionary(x=>x.Key,x=>Path.GetFullPath(x.Value));
+    }
+    internal static bool SafePath(string root,string path)
+    {
+        try
+        {
+            root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            path=Path.GetFullPath(path);
+            if(!path.Equals(root,StringComparison.OrdinalIgnoreCase)&&!path.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))return false;
+            // Reject junctions, symlinks, offline and hidden/system entries, including redirected ancestors.
+            for(string? part=path;part!=null;part=Path.GetDirectoryName(part))
+            {
+                var a=File.GetAttributes(part);
+                if((a&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)return false;
+                if(part.Length>=root.Length&&(a&(FileAttributes.Hidden|FileAttributes.System))!=0)return false;
+            }
+            return true;
+        }
+        catch{return false;}
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,StringBuilder path,uint length,uint flags);
+    private static FileStream OpenRead(string root,string path)
+    {
+        if(!SafePath(root,path)||!Extensions.Contains(Path.GetExtension(path)))throw new IOException();
+        var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+        try
+        {
+            var name=new StringBuilder(32768);
+            uint n=GetFinalPathNameByHandle(f.SafeFileHandle,name,(uint)name.Capacity,0);
+            string final=name.ToString();
+            if(final.StartsWith(@"\\?\UNC\",StringComparison.OrdinalIgnoreCase))final=@"\\"+final[8..];
+            else if(final.StartsWith(@"\\?\",StringComparison.Ordinal))final=final[4..];
+            if(n==0||n>=name.Capacity||!final.Equals(path,StringComparison.OrdinalIgnoreCase)||!SafePath(root,final)||f.Length>MaxFile)throw new IOException();
+            return f;
+        }
+        catch{f.Dispose();throw;}
+    }
+    private string Remember(string root,string path)
+    {
+        if(entries.Count>=5000)entries.Clear();
+        var id=Guid.NewGuid().ToString("N");entries[id]=(root,path);return id;
+    }
+    private object List(string root,string path,int page)
+    {
+        if(!SafePath(root,path)||!Directory.Exists(path)||page<0||page>30)throw new IOException();
+        var items=new List<(string Path,bool Folder,long Size,long Modified)>();
+        foreach(var child in Directory.EnumerateFileSystemEntries(path).Take(MaxEntries))
+        {
+            if(!SafePath(root,child))continue;
+            try{
+                var attr=File.GetAttributes(child);bool dir=attr.HasFlag(FileAttributes.Directory);
+                if(!dir&&!Extensions.Contains(Path.GetExtension(child)))continue;
+                var size=dir?0:new FileInfo(child).Length;
+                items.Add((child,dir,size, new DateTimeOffset(File.GetLastWriteTimeUtc(child)).ToUnixTimeMilliseconds()));
+            }catch{}
+        }
+        var ordered=items.OrderByDescending(x=>x.Folder).ThenBy(x=>Path.GetFileName(x.Path),StringComparer.CurrentCultureIgnoreCase).ToList();
+        return new {kind="list",page,more=ordered.Count>(page+1)*50,limited=items.Count>=MaxEntries,
+            items=ordered.Skip(page*50).Take(50).Select(x=>new {id=Remember(root,x.Path),name=Path.GetFileName(x.Path),folder=x.Folder,size=x.Size,modified=x.Modified,ext=x.Folder?"":Path.GetExtension(x.Path).ToLowerInvariant()}).ToArray()};
+    }
+    private static string OfficeText(Stream stream,string ext)
+    {
+        using var zip=new ZipArchive(stream,ZipArchiveMode.Read,true);
+        if(zip.Entries.Count>3000)throw new IOException();
+        var output=new StringBuilder();
+        var paths=zip.Entries.Where(e=>ext==".docx"?e.FullName=="word/document.xml":ext==".pptx"?Regex.IsMatch(e.FullName,@"^ppt/slides/slide[0-9]+\.xml$"):Regex.IsMatch(e.FullName,@"^xl/(sharedStrings\.xml|worksheets/sheet[0-9]+\.xml)$")).OrderBy(e=>e.FullName,StringComparer.Ordinal).Take(100);
+        foreach(var entry in paths)
+        {
+            if(entry.Length>8*1024*1024)throw new IOException();
+            if(ext!=".docx")output.AppendLine(entry.Name);
+            using var input=entry.Open();
+            using var reader=XmlReader.Create(input,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=8*1024*1024});
+            while(reader.Read()&&output.Length<MaxText)
+            {
+                if(reader.NodeType==XmlNodeType.Text||reader.NodeType==XmlNodeType.CDATA)output.Append(reader.Value);
+                else if(reader.NodeType==XmlNodeType.EndElement&&reader.LocalName is "p" or "row" or "si")output.AppendLine();
+                else if(reader.NodeType==XmlNodeType.EndElement&&reader.LocalName is "c" or "tc")output.Append('\t');
+            }
+            output.AppendLine();
+            if(output.Length>=MaxText)break;
+        }
+        if(output.Length>MaxText)output.Length=MaxText;
+        return output.ToString();
+    }
+    private async Task<object> Preview(string root,string path,int page,CancellationToken ct)
+    {
+        using var f=OpenRead(root,path);
+        var ext=Path.GetExtension(path).ToLowerInvariant();
+        if(ext is ".docx" or ".xlsx" or ".pptx")
+            return new{kind="text",text=OfficeText(f,ext),approximate=true};
+        if(ext==".txt")
+        {
+            using var reader=new StreamReader(f,true);var chars=new char[MaxText];
+            var n=await reader.ReadBlockAsync(chars.AsMemory(),ct);
+            return new{kind="text",text=new string(chars,0,n),approximate=n==MaxText};
+        }
+        if(ext==".pdf")
+        {
+            using var source=new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            using(var writer=new Windows.Storage.Streams.DataWriter(source.GetOutputStreamAt(0)))
+            {
+                var buffer=new byte[65536];int n;
+                while((n=await f.ReadAsync(buffer.AsMemory(),ct))>0){writer.WriteBytes(buffer[..n]);await writer.StoreAsync();}
+                writer.DetachStream();
+            }
+            source.Seek(0);
+            var doc=await Windows.Data.Pdf.PdfDocument.LoadFromStreamAsync(source);
+            if(page<0||page>=doc.PageCount)throw new IOException();
+            using var pdfPage=doc.GetPage((uint)page);
+            using var image=new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            await pdfPage.RenderToStreamAsync(image,new Windows.Data.Pdf.PdfPageRenderOptions{DestinationWidth=1000});
+            if(image.Size>MaxImage)throw new IOException();
+            using var reader=new Windows.Storage.Streams.DataReader(image.GetInputStreamAt(0));
+            var count=await reader.LoadAsync((uint)image.Size);var bytes=new byte[count];reader.ReadBytes(bytes);
+            return new{kind="image",mime="image/jpeg",data=Convert.ToBase64String(bytes),page,pages=doc.PageCount};
+        }
+        if(f.Length>MaxImage)throw new IOException();
+        var imageBytes=new byte[(int)f.Length];await f.ReadExactlyAsync(imageBytes,ct);
+        var mime=ext switch{".png"=>"image/png",".gif"=>"image/gif",".webp"=>"image/webp",_=>"image/jpeg"};
+        return new{kind="image",mime,data=Convert.ToBase64String(imageBytes),page=0,pages=1};
+    }
+    internal async Task<object> Read(JsonElement request,FileAccessPolicy policy,CancellationToken ct)
+    {
+        if(!policy.Enabled){entries.Clear();return new{error="File access is disabled on Windows."};}
+        try
+        {
+            var roots=Roots(policy);var action=Field(request,"action");var id=Field(request,"entry");var page=Number(request,"page");
+            if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray()};
+            if(action=="list"&&roots.TryGetValue(id,out var root))return List(root,root,page);
+            if(!entries.TryGetValue(id,out var e)||!roots.Values.Contains(e.Root,StringComparer.OrdinalIgnoreCase))throw new IOException();
+            if(action=="list")return List(e.Root,e.Path,page);
+            if(action=="preview")return await Preview(e.Root,e.Path,page,ct);
+            return new{error="Unsupported file request."};
+        }
+        catch(OperationCanceledException){throw;}
+        catch{return new{error="Preview unavailable. The file may be locked, unsupported, too large or outside the allowed folders."};}
+    }
+    // Encrypt each response for the requesting phone's ephemeral P-256 key.
+    // The configured relay is still trusted for endpoint authentication; it cannot passively read payloads.
+    internal static object[] Seal(string request,string id,string peerKey,object payload)
+    {
+        using var peer=ECDiffieHellman.Create();
+        var input=Convert.FromBase64String(peerKey);peer.ImportSubjectPublicKeyInfo(input,out var consumed);
+        if(consumed!=input.Length||peer.KeySize!=256)throw new CryptographicException();
+        using var sender=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        var secret=sender.DeriveRawSecretAgreement(peer.PublicKey);
+        var key=SHA256.HashData(secret);CryptographicOperations.ZeroMemory(secret);
+        var nonce=RandomNumberGenerator.GetBytes(12);
+        var plain=JsonSerializer.SerializeToUtf8Bytes(payload);
+        if(plain.Length>3000000)throw new IOException();
+        var encrypted=new byte[plain.Length+16];
+        try{using var aes=new AesGcm(key,16);aes.Encrypt(nonce,plain,encrypted.AsSpan(0,plain.Length),encrypted.AsSpan(plain.Length),Encoding.UTF8.GetBytes(request));}
+        finally{CryptographicOperations.ZeroMemory(key);CryptographicOperations.ZeroMemory(plain);}
+        var pub=Convert.ToBase64String(sender.ExportSubjectPublicKeyInfo());
+        var iv=Convert.ToBase64String(nonce);int count=(encrypted.Length+29999)/30000;
+        return Enumerable.Range(0,count).Select(i=>(object)new{type="files_result",id,index=i,total=count,key=pub,iv,data=Convert.ToBase64String(encrypted,i*30000,Math.Min(30000,encrypted.Length-i*30000))}).ToArray();
+    }
+}

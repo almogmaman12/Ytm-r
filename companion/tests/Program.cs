@@ -5,6 +5,14 @@ if (args.Length == 1 && args[0] == "native")
 {
     if(!NativeMonitor.CanAccelerateRetry(0)||NativeMonitor.CanAccelerateRetry(4003)||NativeMonitor.CanAccelerateRetry(4008))throw new Exception("Resume must preserve authentication and suspension cooldowns.");
     if(NativeMonitor.RetrySeconds(1)!=3||NativeMonitor.RetrySeconds(2)!=6||NativeMonitor.RetrySeconds(6)!=120||NativeMonitor.RetrySeconds(1,4003)!=900)throw new Exception("Reconnect backoff or auth cooldown incorrect.");
+    if(!new Settings().NativeFiles||new Settings().NativeFilesDocuments||new Settings().NativeFilesDownloads)throw new Exception("File permission defaults incorrect.");
+    var folder=Path.Combine(Path.GetTempPath(),"ytmr-files-"+Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(folder);
+    try{
+        var inside=Path.Combine(folder,"note.txt");File.WriteAllText(inside,"original");
+        if(!FilePreview.SafePath(folder,inside)||FilePreview.SafePath(folder,Path.Combine(folder,"..","outside.txt")))throw new Exception("File scope failure.");
+        if(File.ReadAllText(inside)!="original")throw new Exception("Original modified.");
+    }finally{Directory.Delete(folder,true);}
     var credentials = new NativeCredentials("abcdefghijklmnopqrstuvwx_1234", "test-only-pc-code", "https://relay.example.com:8443");
     var encrypted = credentials.Protect();
     if (encrypted.Contains(credentials.Token) || NativeCredentials.Unprotect(encrypted) != credentials)

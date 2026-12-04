@@ -14,6 +14,7 @@ const cssFiles=[
   "studio.css",
   "listening.css",
   "rtl.css",
+  "pc-files.css",
   "setup-guide.css"
 ];
 const jsFiles=[
@@ -31,6 +32,7 @@ const jsFiles=[
   "mini-player.js",
   "listening.js",
   "setup-guide.js",
+  "pc-files.js",
   "bootstrap.js"
 ];
 function readGroup(kind,files){return files.map(name=>fs.readFileSync(path.join(root,'phone',kind,name),'utf8')).join('');}

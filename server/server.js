@@ -701,6 +701,18 @@ wss.on('connection', async (ws, info) => {
       return;
     }
     if (role === 'native') {
+      if(msg.type==='files_result'){
+        const p=room.filesPending;
+        if(room.native!==ws||!calendarSecure()||!p||p.native!==ws||msg.id!==p.id||raw.length>42000||
+           !Number.isInteger(msg.total)||msg.total<1||msg.total>101||msg.index!==p.next||
+           (p.total!==null&&p.total!==msg.total)||typeof msg.data!=='string'||msg.data.length>40000||! /^[A-Za-z0-9+/]+={0,2}$/.test(msg.data)||
+           typeof msg.key!=='string'||msg.key.length>180||typeof msg.iv!=='string'||msg.iv.length!==16)return;
+        if(p.phone.readyState!==1||!p.phone.joined||p.phone.dev){clearTimeout(p.timer);room.filesPending=null;return;}
+        p.next++;p.total=msg.total;
+        send(p.phone,{type:'pc_files',request:p.request,index:msg.index,total:msg.total,key:msg.key,iv:msg.iv,data:msg.data});
+        if(p.next===p.total){clearTimeout(p.timer);room.filesPending=null;}
+        return;
+      }
       if (room.native !== ws || !calendarSecure() || raw.length > 12000 || overLimit(12)) return;
       if(msg.type==='native_result'){
         const pending=room.nativePending;
@@ -823,6 +835,20 @@ wss.on('connection', async (ws, info) => {
         catch{reply({error:'Cloud layout request failed. Local layout is unchanged.'});}
         finally{phoneLayoutBusy=false;}
         return;
+      }
+      if(msg.cmd==='pc_files'){
+        if(!calendarOwner())return;
+        const v=msg.value,request=v?.request,action=v?.action,entry=v?.entry,page=v?.page,key=v?.key;
+        if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        const reply=error=>send(ws,{type:'pc_files',request,error});
+        if(!['roots','list','preview'].includes(action)||typeof entry!=='string'||!(entry===''||['desktop','documents','downloads'].includes(entry)||/^[0-9a-f]{32}$/.test(entry))||
+           !Number.isInteger(page)||page<0||page>10000||typeof key!=='string'||key.length>180||!/^[A-Za-z0-9+/]+={0,2}$/.test(key))return reply('Invalid file request.');
+        if(room.native?.readyState!==1)return reply('Windows companion is offline.');
+        if(room.filesPending)return reply('Another file request is in progress.');
+        const id=crypto.randomBytes(16).toString('hex');
+        const timer=setTimeout(()=>{if(room.filesPending?.id!==id)return;room.filesPending=null;reply('File request timed out. Check the Windows companion.');},40000);timer.unref();
+        room.filesPending={id,request,phone:ws,native:room.native,timer,next:0,total:null};
+        send(room.native,{type:'files_request',id,request,action,entry,page,key});return;
       }
       if(msg.cmd==='chrome_tabs'){
         if(!calendarOwner())return;
@@ -1228,6 +1254,7 @@ wss.on('connection', async (ws, info) => {
 
   ws.on('close', (code) => {
     clearTimeout(authTimer);
+    const fp=room.filesPending;if(fp&&(fp.phone===ws||fp.native===ws)){room.filesPending=null;clearTimeout(fp.timer);if(fp.native===ws)send(fp.phone,{type:'pc_files',request:fp.request,error:'Windows companion disconnected.'});}
     const sp=room.settingsPending;
     if(sp&&(sp.caller===ws||sp.agent===ws)){room.settingsPending=null;clearTimeout(sp.timer);if(sp.agent===ws)send(sp.caller,{type:'extension_settings',request:sp.request,error:'Chrome disconnected. Refresh before retrying.'});}
     if (ws.joined) log(rid, `${role === 'pc' ? 'PC' : role === 'agent' ? 'PC helper' : role === 'native' ? 'Windows companion' : 'phone'} disconnected: ${who}${code === 4000 ? ' (replaced by another PC)' : ''}`);

@@ -1,0 +1,11 @@
+
+#v-pc .pc-switch {grid-template-columns:repeat(3,minmax(0,1fr));}
+#pcFiles {display:grid;gap:12px;min-width:0}
+#pcFiles[hidden]{display:none!important}
+#pcFiles .pc-file-row{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line,rgba(128,128,128,.2));padding:6px 0}
+#pcFiles .pc-file-open{flex:1;text-align:start;overflow-wrap:anywhere;white-space:normal;min-height:46px}
+#pcFiles .pc-file-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;font:inherit;max-height:70vh;overflow:auto;padding:14px;border-radius:12px;background:var(--phone-soft)}
+#pcFiles .pc-file-image{width:100%;height:auto;object-fit:contain;border-radius:10px;background:white}
+#pcFiles .pc-files-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;overflow-wrap:anywhere}
+#pcFiles #pcFilesRoots{display:flex;flex-wrap:wrap;gap:8px}
+#pcFiles input,#pcFiles select{min-width:0;max-width:100%}
