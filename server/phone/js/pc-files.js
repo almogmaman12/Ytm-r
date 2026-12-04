@@ -1,12 +1,12 @@
 
 /* Owner-only ephemeral read-only file viewer; no localStorage, IndexedDB or downloads. */
-let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileEpoch=0,fileAutoLoaded=false;
+let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileEpoch=0,fileAutoLoaded=false,fileAllowed=null;
 const fileLabels={desktop:'Desktop',documents:'Documents',downloads:'Downloads'};
 function fileNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
 function fileButton(label,fn){const b=fileNode('button','secondary',phoneT(label));b.type='button';b.onclick=fn;return b;}
 function fileStatus(s){$('pcFilesStatus').textContent=phoneT(s);}
 function fileClear(){
-  fileAutoLoaded=false;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
+  fileAutoLoaded=false;fileAllowed=null;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
   if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;fileStack=[];fileRows=[];fileView=null;fileRecents=[];fileFavorites.clear();
   $('pcFilesList').replaceChildren();$('pcFilesPreview').replaceChildren();$('pcFilesRoots').replaceChildren();$('pcFilesSearch').value='';fileStatus('Open a permitted folder to view files.');
 }
@@ -113,5 +113,5 @@ $('pcFilesSearch').oninput=()=>fileRender();
 $('pcFilesSort').onchange=()=>fileRender();
 $('pcFilesRecent').onclick=()=>fileRender(fileRecents);
 $('pcFilesFavorites').onclick=()=>fileRender([...fileFavorites.values()]);
-function fileSectionChanged(section){if(section==='files'){if(!document.hidden&&fileVisible()&&!fileAutoLoaded&&!filePending)fileRequest('roots');}else fileClear();}
+function fileSectionChanged(section){if(section==='files'){if(!document.hidden&&fileVisible()&&fileAllowed!==false&&!fileAutoLoaded&&!filePending)fileRequest('roots');}else fileClear();}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)fileClear();else if(view==='pc'&&pcSection==='files')fileSectionChanged('files');});

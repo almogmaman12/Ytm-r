@@ -52,7 +52,7 @@ internal sealed class FilePreview
     }
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,StringBuilder path,uint length,uint flags);
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
     private static extern SafeFileHandle CreateFileW(string name,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
     [StructLayout(LayoutKind.Sequential)]
     private struct HandleInfo
@@ -170,7 +170,7 @@ internal sealed class FilePreview
         using var f=OpenRead(root,path);
         var ext=Path.GetExtension(path).ToLowerInvariant();
         ct.ThrowIfCancellationRequested();
-        if(ext==".docx")return WordPreview.Read(f);
+        if(ext==".docx")return WordPreview.Read(f,ct);
         if(ext is ".xlsx" or ".pptx")
             return new{kind="text",text=OfficeText(f,ext),approximate=true};
         if(ext==".txt")

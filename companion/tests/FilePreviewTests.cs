@@ -7,7 +7,7 @@ using YtmCompanion;
 
 internal static class FilePreviewTests
 {
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateHardLinkW(string link,string existing,IntPtr reserved);
     private static void Check(bool b,string message){if(!b)throw new Exception(message);}
