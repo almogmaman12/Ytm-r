@@ -1,0 +1,72 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Runtime.InteropServices;
+using YtmCompanion;
+
+internal static class FilePreviewTests
+{
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string link,string existing,IntPtr reserved);
+    private static void Check(bool b,string message){if(!b)throw new Exception(message);}
+    internal static async Task Run()
+    {
+        var work=Path.Combine(Path.GetTempPath(),"ytmr-file-tests-"+Guid.NewGuid().ToString("N"));
+        var root=Path.Combine(work,"desktop");Directory.CreateDirectory(root);
+        try
+        {
+            var file=Path.Combine(root,"note.txt");File.WriteAllText(file,"שלום original");
+            var outside=Path.Combine(work,"private.txt");File.WriteAllText(outside,"private");
+            var link=Path.Combine(root,"linked.txt");Check(CreateHardLinkW(link,outside,IntPtr.Zero),"Cannot create hardlink test fixture.");
+            var hidden=Path.Combine(root,"hidden.txt");File.WriteAllText(hidden,"hidden");File.SetAttributes(hidden,FileAttributes.Hidden);
+            var word=Path.Combine(root,"document.docx");
+            using(var zip=ZipFile.Open(word,ZipArchiveMode.Create))
+            using(var writer=new StreamWriter(zip.CreateEntry("word/document.xml").Open()))
+                writer.Write("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>שלום</w:t></w:r></w:p></w:body></w:document>""");
+            var original=SHA256.HashData(File.ReadAllBytes(word));
+            var browser=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}});
+            var on=new FileAccessPolicy(true,false,false);var off=new FileAccessPolicy(false,false,false);
+            async Task<JsonElement> Request(string action,string entry="",int page=0,FileAccessPolicy? policy=null)
+            {
+                var result=await browser.Read(JsonSerializer.SerializeToElement(new{action,entry,page}),policy??on,CancellationToken.None);
+                return JsonSerializer.SerializeToElement(result);
+            }
+            var list=await Request("list","desktop");
+            Check(list.TryGetProperty("items",out var items),"Directory listing failed.");
+            string Id(string name)=>items.EnumerateArray().Single(x=>x.GetProperty("name").GetString()==name).GetProperty("id").GetString()!;
+            Check(!items.EnumerateArray().Any(x=>x.GetProperty("name").GetString()=="hidden.txt"),"Hidden file exposed.");
+            Check((await Request("preview",Id("note.txt"))).GetProperty("text").GetString()=="שלום original","Text preview failed.");
+            var doc=await Request("preview",Id("document.docx"));
+            Check(doc.GetProperty("kind").GetString()=="word"&&doc.GetProperty("blocks")[0].GetProperty("rtl").GetBoolean(),"Word RTL preview failed.");
+            Check(doc.GetProperty("blocks")[0].GetProperty("runs")[0].GetProperty("bold").GetBoolean(),"Word formatting failed.");
+            Check(SHA256.HashData(File.ReadAllBytes(word)).SequenceEqual(original),"Original Word file changed.");
+            Check((await Request("preview",Id("linked.txt"))).TryGetProperty("error",out _),"Hardlinked file exposed.");
+            foreach(var action in new[]{"delete","write","rename","move","upload"})
+                Check((await Request(action,Id("note.txt"))).TryGetProperty("error",out _),"Mutation accepted.");
+            Check((await Request("preview","../private.txt")).TryGetProperty("error",out _),"Traversal accepted.");
+            Check((await Request("preview",Id("note.txt"),policy:off)).TryGetProperty("error",out _),"Disabled read accepted.");
+            Check((await Request("preview",Id("note.txt"))).TryGetProperty("error",out _),"Revoked ID survived.");
+            Check(File.ReadAllText(file)=="שלום original"&&File.ReadAllText(outside)=="private","Original text changed.");
+            using var phone=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+            var key=Convert.ToBase64String(phone.ExportSubjectPublicKeyInfo());
+            var result=FilePreview.Seal("testrequest",new string('a',32),key,new{kind="text",text="private Hebrew שלום"});
+            var frame=JsonSerializer.SerializeToElement(result[0]);
+            using var peer=ECDiffieHellman.Create();
+            peer.ImportSubjectPublicKeyInfo(Convert.FromBase64String(frame.GetProperty("key").GetString()!),out _);
+            var shared=SHA256.HashData(phone.DeriveRawSecretAgreement(peer.PublicKey));
+            var cipher=Convert.FromBase64String(frame.GetProperty("data").GetString()!);
+            var iv=Convert.FromBase64String(frame.GetProperty("iv").GetString()!);
+            var clear=new byte[cipher.Length-16];
+            using var aes=new AesGcm(shared,16);
+            aes.Decrypt(iv,cipher.AsSpan(0,clear.Length),cipher.AsSpan(clear.Length),clear,Encoding.UTF8.GetBytes("testrequest"));
+            Check(JsonDocument.Parse(clear).RootElement.GetProperty("text").GetString()=="private Hebrew שלום","Encrypted round trip failed.");
+            bool rejected=false;
+            try{aes.Decrypt(iv,cipher.AsSpan(0,clear.Length),cipher.AsSpan(clear.Length),clear,Encoding.UTF8.GetBytes("wrongrequest"));}catch(CryptographicException){rejected=true;}
+            Check(rejected,"Wrong request authentication accepted.");
+            Console.WriteLine("PASS: file previews, read-only integrity, hardlink and traversal rejection, revocation, encrypted round trip");
+        }
+        finally{Directory.Delete(work,true);}
+    }
+}

@@ -379,6 +379,7 @@ function drawPcDashboard(m){
   if(m.error){status.textContent=m.error;return;}
   const data=m.data||{},s=data.state,u=s?.extensionUpdate,cu=s?.companionUpdate,bu=data.browserUpdate,ota=data.ota;
   pcLastData=data;
+  if(pcSection==='files'){const allowed=data.online&&s?.filesEnabled===true;if(!allowed){if(fileAllowed!==false)fileClear();fileAllowed=false;fileAutoLoaded=true;fileStatus(s?.filesEnabled===false?'File access is disabled on Windows.':data.online?'Update the Windows companion to enable file previews.':'Windows companion is offline.');}else if(fileAllowed!==true){fileAllowed=true;fileAutoLoaded=false;}}
   const online=data.online===true,ready=online&&!!s,browser=data.browserOnline===true,controls=ready&&s.controls===true;
   $('pcOnline').dataset.online=String(ready||browser);$('pcOnline').textContent=ready?'Connected':online?'Connecting':browser?'Browser only':'Offline';
   pcConnection('pcWindowsState',ready,ready?'Windows connected':online?'Windows connecting':'Windows offline');

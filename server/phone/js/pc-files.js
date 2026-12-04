@@ -1,16 +1,16 @@
 
 /* Owner-only ephemeral read-only file viewer; no localStorage, IndexedDB or downloads. */
-let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileEpoch=0,fileAutoLoaded=false;
+let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileEpoch=0,fileAutoLoaded=false,fileAllowed=null;
 const fileLabels={desktop:'Desktop',documents:'Documents',downloads:'Downloads'};
 function fileNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
 function fileButton(label,fn){const b=fileNode('button','secondary',phoneT(label));b.type='button';b.onclick=fn;return b;}
 function fileStatus(s){$('pcFilesStatus').textContent=phoneT(s);}
 function fileClear(){
-  fileAutoLoaded=false;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
+  fileAutoLoaded=false;fileAllowed=null;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
   if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;fileStack=[];fileRows=[];fileView=null;fileRecents=[];fileFavorites.clear();
   $('pcFilesList').replaceChildren();$('pcFilesPreview').replaceChildren();$('pcFilesRoots').replaceChildren();$('pcFilesSearch').value='';fileStatus('Open a permitted folder to view files.');
 }
-function fileVisible(){return view==='pc'&&pcSection==='files'&&!!getToken()&&!!getCode()&&!phonePaused&&ws?.readyState===1&&ws.phoneAuthed;}
+function fileVisible(){return view==='pc'&&pcSection==='files'&&!!getToken()&&!!getCode()&&!phonePaused&&!document.hidden&&ws?.readyState===1&&ws.phoneAuthed;}
 function fileB64(bytes){let s='';for(const x of bytes)s+=String.fromCharCode(x);return btoa(s);}
 function fileBytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 async function fileRequest(action,entry='',page=0,record=null){
@@ -21,7 +21,7 @@ async function fileRequest(action,entry='',page=0,record=null){
   fileStatus('Loading from your PC…');
   p.timer=setTimeout(()=>{if(filePending===p){filePending=null;fileStatus('No response. Check the companion version or connection.');}},45000);
   try{
-    p.keys=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);
+    p.keys=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveBits']);
     const key=fileB64(new Uint8Array(await crypto.subtle.exportKey('spki',p.keys.publicKey)));
     if(filePending!==p||!fileVisible())throw Error('Cancelled');
     if(!rawCmd('pc_files',{request,action,entry,page,key}))throw Error('Not connected');
@@ -30,7 +30,7 @@ async function fileRequest(action,entry='',page=0,record=null){
 async function fileReceive(m){
   const p=filePending;if(!p||m.request!==p.request||!fileVisible())return;
   function fail(){if(filePending===p){clearTimeout(p.timer);filePending=null;fileStatus('Could not open this preview securely.');}}
-  if(m.error){clearTimeout(p.timer);filePending=null;fileStatus(m.error);return;}
+  if(m.error){clearTimeout(p.timer);filePending=null;if(m.error==='File access is disabled on Windows.')fileClear();fileStatus(m.error);return;}
   try{
     if(!Number.isInteger(m.total)||m.total<1||m.total>101||m.index!==p.parts.length||typeof m.data!=='string'||m.data.length>40000)throw Error();
     if(m.index===0){p.total=m.total;p.key=m.key;p.iv=m.iv;}
@@ -44,7 +44,7 @@ async function fileReceive(m){
     const all=new Uint8Array(p.parts.reduce((n,b)=>n+b.length,0));let pos=0;for(const b of p.parts){all.set(b,pos);pos+=b.length;}
     const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:fileBytes(p.iv),additionalData:new TextEncoder().encode(p.request)},key,all);
     if(filePending!==p||!fileVisible()||fileEpoch!==p.epoch)return;
-    filePending=null;const d=JSON.parse(new TextDecoder().decode(clear));if(d.error){fileStatus(d.error);return;}
+    filePending=null;const d=JSON.parse(new TextDecoder().decode(clear));if(d.error){if(d.error==='File access is disabled on Windows.')fileClear();fileStatus(d.error);return;}
     if(d.kind==='roots'){
       const root=$('pcFilesRoots');root.replaceChildren();
       for(const id of d.roots||[])if(fileLabels[id])root.append(fileButton(fileLabels[id],()=>{fileStack=[{id,name:fileLabels[id]}];fileOpenFolder(0);}));
@@ -113,5 +113,5 @@ $('pcFilesSearch').oninput=()=>fileRender();
 $('pcFilesSort').onchange=()=>fileRender();
 $('pcFilesRecent').onclick=()=>fileRender(fileRecents);
 $('pcFilesFavorites').onclick=()=>fileRender([...fileFavorites.values()]);
-function fileSectionChanged(section){if(section==='files'){if(!document.hidden&&fileVisible()&&!fileAutoLoaded&&!filePending)fileRequest('roots');}else fileClear();}
+function fileSectionChanged(section){if(section==='files'){if(!document.hidden&&fileVisible()&&fileAllowed!==false&&!fileAutoLoaded&&!filePending)fileRequest('roots');}else fileClear();}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)fileClear();else if(view==='pc'&&pcSection==='files')fileSectionChanged('files');});

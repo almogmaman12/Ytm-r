@@ -16,6 +16,10 @@ internal sealed class FilePreview
     private const int MaxImage = 1500000, MaxText = 180000, MaxEntries = 1500;
     private const long MaxFile = 32L * 1024 * 1024;
     private readonly Dictionary<string,(string Root,string Path)> entries = new();
+    private readonly Dictionary<(string Root,string Path),string> entryIds = new();
+    private readonly Func<FileAccessPolicy,Dictionary<string,string>> rootProvider;
+    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null) { rootProvider=roots??Roots; }
+    private void ClearEntries(){entries.Clear();entryIds.Clear();}
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
         {".docx",".xlsx",".pptx",".txt",".pdf",".png",".jpg",".jpeg",".gif",".webp"};
     private static string Field(JsonElement m,string key) => m.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
@@ -33,6 +37,7 @@ internal sealed class FilePreview
         {
             root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
             path=Path.GetFullPath(path);
+            if(root.StartsWith(@"\\",StringComparison.Ordinal)||path.StartsWith(@"\\",StringComparison.Ordinal)||path.Length<3||path[1]!=':'||path[2]!='\\'||path[3..].Contains(':'))return false;
             if(!path.Equals(root,StringComparison.OrdinalIgnoreCase)&&!path.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))return false;
             // Reject junctions, symlinks, offline and hidden/system entries, including redirected ancestors.
             for(string? part=path;part!=null;part=Path.GetDirectoryName(part))
@@ -47,37 +52,87 @@ internal sealed class FilePreview
     }
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,StringBuilder path,uint length,uint flags);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    private static extern SafeFileHandle CreateFileW(string name,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HandleInfo
+    {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created,Accessed,Written;
+        public uint VolumeSerial,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;
+    }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle,out HandleInfo info);
+    private static void VerifyHandle(SafeFileHandle handle,string expected,bool directory)
+    {
+        if(!GetFileInformationByHandle(handle,out var info))throw new IOException();
+        var attr=(FileAttributes)info.Attributes;
+        if((attr&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0||attr.HasFlag(FileAttributes.Directory)!=directory||(!directory&&(info.Links!=1||(attr&(FileAttributes.Hidden|FileAttributes.System))!=0)))throw new IOException();
+        var name=new StringBuilder(32768);
+        uint n=GetFinalPathNameByHandle(handle,name,(uint)name.Capacity,0);
+        string final=name.ToString();
+        if(!final.StartsWith(@"\\?\",StringComparison.Ordinal)||final.StartsWith(@"\\?\UNC\",StringComparison.OrdinalIgnoreCase))throw new IOException();
+        final=Path.TrimEndingDirectorySeparator(final[4..]);
+        if(n==0||n>=name.Capacity||!final.Equals(Path.TrimEndingDirectorySeparator(expected),StringComparison.OrdinalIgnoreCase))throw new IOException();
+    }
+    // Open ancestors from the drive root downward without following a reparse point.
+    // Hold handles without FILE_SHARE_DELETE until enumeration/open completes, so a
+    // concurrent rename cannot substitute a junction between validation and access.
+    private sealed class DirectoryGuard:IDisposable
+    {
+        private readonly List<SafeFileHandle> handles=new();
+        internal DirectoryGuard(string root,string directory)
+        {
+            if(!SafePath(root,directory))throw new IOException();
+            var paths=new Stack<string>();
+            for(string? part=directory;part!=null;part=Path.GetDirectoryName(part))paths.Push(part);
+            try
+            {
+                foreach(var path in paths)
+                {
+                    var handle=CreateFileW(path,0x80,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+                    if(handle.IsInvalid){handle.Dispose();throw new IOException();}
+                    handles.Add(handle);
+                    VerifyHandle(handle,path,true);
+                }
+                if(!SafePath(root,directory))throw new IOException();
+            }
+            catch{Dispose();throw;}
+        }
+        public void Dispose(){for(int i=handles.Count-1;i>=0;i--)handles[i].Dispose();handles.Clear();}
+    }
     private static FileStream OpenRead(string root,string path)
     {
         if(!SafePath(root,path)||!Extensions.Contains(Path.GetExtension(path)))throw new IOException();
-        var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+        using var guard=new DirectoryGuard(root,Path.GetDirectoryName(path)??throw new IOException());
+        // Read-only and no delete access. Sharing read/write permits ordinary open documents.
+        var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
         try
         {
-            var name=new StringBuilder(32768);
-            uint n=GetFinalPathNameByHandle(f.SafeFileHandle,name,(uint)name.Capacity,0);
-            string final=name.ToString();
-            if(final.StartsWith(@"\\?\UNC\",StringComparison.OrdinalIgnoreCase))final=@"\\"+final[8..];
-            else if(final.StartsWith(@"\\?\",StringComparison.Ordinal))final=final[4..];
-            if(n==0||n>=name.Capacity||!final.Equals(path,StringComparison.OrdinalIgnoreCase)||!SafePath(root,final)||f.Length>MaxFile)throw new IOException();
+            VerifyHandle(f.SafeFileHandle,path,false);
+            if(!SafePath(root,path)||f.Length>MaxFile)throw new IOException();
             return f;
         }
         catch{f.Dispose();throw;}
     }
     private string Remember(string root,string path)
     {
-        if(entries.Count>=5000)entries.Clear();
-        var id=Guid.NewGuid().ToString("N");entries[id]=(root,path);return id;
+        if(entryIds.TryGetValue((root,path),out var previous))return previous;
+        if(entries.Count>=5000)ClearEntries();
+        var id=Guid.NewGuid().ToString("N");entries[id]=(root,path);entryIds[(root,path)]=id;return id;
     }
     private object List(string root,string path,int page)
     {
         if(!SafePath(root,path)||!Directory.Exists(path)||page<0||page>30)throw new IOException();
+        using var guard=new DirectoryGuard(root,path);
         var items=new List<(string Path,bool Folder,long Size,long Modified)>();
         foreach(var child in Directory.EnumerateFileSystemEntries(path).Take(MaxEntries))
         {
             if(!SafePath(root,child))continue;
             try{
                 var attr=File.GetAttributes(child);bool dir=attr.HasFlag(FileAttributes.Directory);
-                if(!dir&&!Extensions.Contains(Path.GetExtension(child)))continue;
+                if(!dir&&(!Extensions.Contains(Path.GetExtension(child))||Path.GetFileName(child).StartsWith("~$",StringComparison.Ordinal)))continue;
                 var size=dir?0:new FileInfo(child).Length;
                 items.Add((child,dir,size, new DateTimeOffset(File.GetLastWriteTimeUtc(child)).ToUnixTimeMilliseconds()));
             }catch{}
@@ -114,7 +169,8 @@ internal sealed class FilePreview
     {
         using var f=OpenRead(root,path);
         var ext=Path.GetExtension(path).ToLowerInvariant();
-        if(ext==".docx")return WordPreview.Read(f);
+        ct.ThrowIfCancellationRequested();
+        if(ext==".docx")return WordPreview.Read(f,ct);
         if(ext is ".xlsx" or ".pptx")
             return new{kind="text",text=OfficeText(f,ext),approximate=true};
         if(ext==".txt")
@@ -129,15 +185,18 @@ internal sealed class FilePreview
             using(var writer=new Windows.Storage.Streams.DataWriter(source.GetOutputStreamAt(0)))
             {
                 var buffer=new byte[65536];int n;
-                while((n=await f.ReadAsync(buffer.AsMemory(),ct))>0){writer.WriteBytes(buffer[..n]);await writer.StoreAsync();}
+                long read=0;while((n=await f.ReadAsync(buffer.AsMemory(),ct))>0){read+=n;if(read>MaxFile)throw new IOException();writer.WriteBytes(buffer[..n]);await writer.StoreAsync();}
                 writer.DetachStream();
             }
             source.Seek(0);
-            var doc=await Windows.Data.Pdf.PdfDocument.LoadFromStreamAsync(source);
+            var doc=await Windows.Data.Pdf.PdfDocument.LoadFromStreamAsync(source).AsTask(ct);
             if(page<0||page>=doc.PageCount)throw new IOException();
             using var pdfPage=doc.GetPage((uint)page);
             using var image=new Windows.Storage.Streams.InMemoryRandomAccessStream();
-            await pdfPage.RenderToStreamAsync(image,new Windows.Data.Pdf.PdfPageRenderOptions{DestinationWidth=1000,BitmapEncoderId=Windows.Graphics.Imaging.BitmapEncoder.JpegEncoderId});
+            var size=pdfPage.Size;
+            if(size.Width<=0||size.Height<=0||!double.IsFinite(size.Width)||!double.IsFinite(size.Height))throw new IOException();
+            uint width=(uint)Math.Max(1,Math.Min(1000,1600*size.Width/size.Height));
+            await pdfPage.RenderToStreamAsync(image,new Windows.Data.Pdf.PdfPageRenderOptions{DestinationWidth=width,BitmapEncoderId=Windows.Graphics.Imaging.BitmapEncoder.JpegEncoderId}).AsTask(ct);
             if(image.Size>MaxImage)throw new IOException();
             using var reader=new Windows.Storage.Streams.DataReader(image.GetInputStreamAt(0));
             var count=await reader.LoadAsync((uint)image.Size);var bytes=new byte[count];reader.ReadBytes(bytes);
@@ -148,12 +207,18 @@ internal sealed class FilePreview
         var mime=ext switch{".png"=>"image/png",".gif"=>"image/gif",".webp"=>"image/webp",_=>"image/jpeg"};
         return new{kind="image",mime,data=Convert.ToBase64String(imageBytes),page=0,pages=1};
     }
+    internal static bool ValidRequest(string action,string entry,int page)
+    {
+        bool id=Regex.IsMatch(entry,@"\A[0-9a-f]{32}\z");
+        return action switch {"roots"=>entry.Length==0&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview"=>id&&page>=0&&page<=10000,_=>false};
+    }
     internal async Task<object> Read(JsonElement request,FileAccessPolicy policy,CancellationToken ct)
     {
-        if(!policy.Enabled){entries.Clear();return new{error="File access is disabled on Windows."};}
+        if(!policy.Enabled){ClearEntries();return new{error="File access is disabled on Windows."};}
         try
         {
-            var roots=Roots(policy);var action=Field(request,"action");var id=Field(request,"entry");var page=Number(request,"page");
+            var roots=rootProvider(policy);var action=Field(request,"action");var id=Field(request,"entry");var page=Number(request,"page");
+            if(!request.TryGetProperty("page",out var pageValue)||pageValue.ValueKind!=JsonValueKind.Number||!pageValue.TryGetInt32(out page)||!ValidRequest(action,id,page))throw new IOException();
             if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray()};
             if(action=="list"&&roots.TryGetValue(id,out var root))return List(root,root,page);
             if(!entries.TryGetValue(id,out var e)||!roots.Values.Contains(e.Root,StringComparer.OrdinalIgnoreCase))throw new IOException();
@@ -170,7 +235,7 @@ internal sealed class FilePreview
     {
         using var peer=ECDiffieHellman.Create();
         var input=Convert.FromBase64String(peerKey);peer.ImportSubjectPublicKeyInfo(input,out var consumed);
-        if(consumed!=input.Length||peer.KeySize!=256)throw new CryptographicException();
+        if(consumed!=input.Length||peer.KeySize!=256||peer.ExportParameters(false).Curve.Oid.Value!=ECCurve.NamedCurves.nistP256.Oid.Value)throw new CryptographicException();
         using var sender=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
         var secret=sender.DeriveRawSecretAgreement(peer.PublicKey);
         var key=SHA256.HashData(secret);CryptographicOperations.ZeroMemory(secret);

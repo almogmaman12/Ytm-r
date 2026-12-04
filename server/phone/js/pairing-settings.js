@@ -52,7 +52,7 @@ function rawCmd(c, value) {   // like cmd(), but works while the PC is offline
   if(c==='native_action'&&value?.action==='chrome_open'&&chosenChromeProfile())value={...value,action:'chrome_profile_open',value:{profile:chosenChromeProfile(),site:'chrome'}};
   if(phonePaused)return false;
   if (!ws || ws.readyState !== 1 || !ws.phoneAuthed) { if(c==='native_action')commandFailure(c,'not_sent',null);else toast('Not connected. Reconnecting…');return false; }
-  try{const expiresAt=Date.now()+(ws.serverOffset||0)+10000;ws.send(JSON.stringify({type:'cmd',cmd:c,value,...(['native_action','chrome_tabs'].includes(c)?{expiresAt}:{})}));return true;}catch{if(c==='native_action')commandFailure(c,'not_sent',null);return false;}
+  try{const expiresAt=Date.now()+(ws.serverOffset||0)+10000;ws.send(JSON.stringify({type:'cmd',cmd:c,value,...(['native_action','chrome_tabs','pc_files'].includes(c)?{expiresAt}:{})}));return true;}catch{if(c==='native_action')commandFailure(c,'not_sent',null);return false;}
 }
 let pairTimer = null;
 function showPairCode(m) {

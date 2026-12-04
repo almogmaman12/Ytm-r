@@ -21,7 +21,7 @@ internal static class WordPreview
         return XDocument.Load(reader);
     }
     private static bool On(XElement? e)=>e!=null&&(string?)e.Attribute(W+"val") is not ("0" or "false" or "off");
-    internal static object Read(Stream f)
+    internal static object Read(Stream f,CancellationToken ct=default)
     {
         using var zip=new ZipArchive(f,ZipArchiveMode.Read,true);
         if(zip.Entries.Count>3000)throw new IOException();
@@ -40,6 +40,7 @@ internal static class WordPreview
         int budget=140000,imageBudget=600000,blocks=0,runs=0;
         Block? Parse(XElement e,int depth)
         {
+            ct.ThrowIfCancellationRequested();
             if(depth>4||blocks++>=500||budget<=0||runs>=3000)return null;
             if(e.Name==W+"tbl")
             {
@@ -56,7 +57,7 @@ internal static class WordPreview
             var rr=new List<Run>();
             foreach(var r in e.Descendants(W+"r"))
             {
-                if(runs++>=3000||budget<=0)break;
+                ct.ThrowIfCancellationRequested();if(runs++>=3000||budget<=0)break;
                 var rp=r.Element(W+"rPr");bool bold=On(rp?.Element(W+"b"))||On(rp?.Element(W+"bCs"));
                 bool italic=On(rp?.Element(W+"i"))||On(rp?.Element(W+"iCs"));
                 bool underline=rp?.Element(W+"u") is XElement u&&(string?)u.Attribute(W+"val")!="none";
