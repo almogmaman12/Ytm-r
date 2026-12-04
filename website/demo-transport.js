@@ -41,7 +41,7 @@ class WebSocket {
   else if(c==='repeat')demoRepeat=demoRepeat==='none'?'all':demoRepeat==='all'?'one':'none';
   else if(c==='speed')demoSpeed=Number(v)||1;
   else if(c==='boost')demoBoost=Number(v)||100;
-  else if(c==='search'){this.emit({type:'results',query:v,results:demoTracks.filter(t=>(t.title+' '+t.artist).toLowerCase().includes(String(v).toLowerCase())||String(v).includes(':'))});return;}
+  else if(c==='search'){this.emit({type:'results',query:v,results:demoTracks.filter(t=>(t.title+' '+t.artist).toLowerCase().includes(String(v).replace(/^(song|album|artist|playlist)\|/,'').toLowerCase())||String(v).includes(':'))});return;}
   else if(c==='library'){this.emit({type:'library',section:v,items:demoTracks});return;}
   else if(c==='suggest'){this.emit({type:'suggest',query:v,items:[]});return;}
   else if(c==='block_list'){this.emit({type:'blocklist',items:[]});return;}

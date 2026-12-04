@@ -1,0 +1,9 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /server
+    schedule:
+      interval: weekly
+    # Security updates are independent of this limit; routine version bumps
+    # remain manual, keeping the automated update surface very small.
+    open-pull-requests-limit: 0

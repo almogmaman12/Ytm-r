@@ -1,0 +1,28 @@
+name: Verified security update auto-merge
+on:
+  workflow_run:
+    workflows: [Installation compatibility]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fail closed unless the security patch and required checks are verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/security-automerge.cjs

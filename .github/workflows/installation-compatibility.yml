@@ -1,0 +1,87 @@
+name: Installation compatibility
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: compatibility-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  modes:
+    name: ${{ matrix.mode }} installation contract
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [basic, ota]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/installation-compatibility.cjs "${{ matrix.mode }}"
+  shared:
+    name: Shared relay, phone and real demo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --prefix server --ignore-scripts
+      - run: npm test --prefix server
+      - run: node server/phone-visual.test.js
+      - run: node website/build.cjs site-dist
+      - run: node website/capture.cjs site-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-site-preview
+          path: site-dist/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.event.repository.has_pages == true
+        with:
+          path: site-dist/
+  full:
+    name: Full Windows companion
+    uses: ./.github/workflows/companion-build.yml
+    permissions:
+      contents: read
+  gate:
+    name: Compatibility gate
+    if: always()
+    needs: [modes, shared, full]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every installation test
+        env:
+          MODES: ${{ needs.modes.result }}
+          SHARED: ${{ needs.shared.result }}
+          FULL: ${{ needs.full.result }}
+        run: test "$MODES" = success && test "$SHARED" = success && test "$FULL" = success
+  pages:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.event.repository.has_pages == true
+    needs: [gate]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy public site only after compatibility succeeds
+        id: deployment
+        uses: actions/deploy-pages@v4
