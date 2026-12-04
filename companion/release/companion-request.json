@@ -1,4 +1,4 @@
 {
   "version": "0.1.0.29",
-  "reason": "Retry live document sync 0.1.0.29 after correcting WordLiveProbe CS0136 stream variable conflict"
+  "reason": "Retry 0.1.0.29 with explicit MSIX upgrade assertions for default-off unsaved Word permission and opt-in UI"
 }

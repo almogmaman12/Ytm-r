@@ -484,8 +484,10 @@ internal sealed class CompanionContext : ApplicationContext
                 if(tabs.TabPages.Cast<TabPage>().Any(p=>p.Controls.Count!=1))
                     throw new InvalidOperationException("Settings page missing its content.");
                 var connection=Descendants(tabs.TabPages[1]).ToArray();
+                var unsaved=connection.OfType<CheckBox>().Single(x=>x.Text=="Allow live unsaved Word previews (owner phone)");
                 if(connection.OfType<TextBox>().Count(x=>x.UseSystemPasswordChar)!=2||
-                    !connection.OfType<CheckBox>().Where(x=>x.Text.StartsWith("Allow")||x.Text.StartsWith("Share Windows")).All(x=>x.Checked))
+                    unsaved.Checked!=context.settings.NativeFilesUnsavedWord||!unsaved.Enabled||
+                    !connection.OfType<CheckBox>().Where(x=>x!=unsaved&&(x.Text.StartsWith("Allow")||x.Text.StartsWith("Share Windows"))).All(x=>x.Checked))
                     throw new InvalidOperationException("Saved connection permissions or credential masking not reflected.");
                 var general=Descendants(tabs.TabPages[0]).ToArray();
                 if(!general.OfType<CheckBox>().Any(x=>x.Text.StartsWith("Automatically restart")&&x.Checked)||
@@ -493,6 +495,17 @@ internal sealed class CompanionContext : ApplicationContext
                     throw new InvalidOperationException("Saved recovery or password controls missing.");
                 if(!Descendants(tabs.TabPages[4]).OfType<TextBox>().Any(x=>x.UseSystemPasswordChar))
                     throw new InvalidOperationException("Backup password field missing.");
+            }
+            if(context.settings.NativeFilesUnsavedWord)throw new InvalidOperationException("Legacy settings must not opt in to unsaved Word access.");
+            context.settings.NativeFilesUnsavedWord=true;
+            using(var optedIn=context.BuildSettingsWindow())
+            {
+                var connection=Descendants(Tabs(optedIn).TabPages[1]).OfType<CheckBox>().ToArray();
+                var unsaved=connection.Single(x=>x.Text=="Allow live unsaved Word previews (owner phone)");
+                if(!unsaved.Checked||!unsaved.Enabled)throw new InvalidOperationException("Explicit unsaved preview permission was not reflected.");
+                var files=connection.Single(x=>x.Text.StartsWith("Read-only desktop files"));
+                files.Checked=false;
+                if(unsaved.Checked||unsaved.Enabled)throw new InvalidOperationException("Disabling files must revoke unsaved preview consent in the UI.");
             }
             context.settings=new Settings();
             using(var fresh=context.BuildSettingsWindow())
