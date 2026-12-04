@@ -78,7 +78,7 @@ internal static class FilePreviewTests
             Check((await Reload("favorite_remove",newId)).GetProperty("items").GetArrayLength()==0,"Favorite remove failed.");
             Check(new FileFavorites(favoritePath).Read().Length==0,"Favorite removal not persisted.");
             Check(File.ReadAllText(file)=="שלום original","Favorite modified original document.");
-            Check(!new Settings().NativeFilesUnsavedWord,"Unsaved access must be locally opt-in.");
+            Check(new Settings().NativeFilesUnsavedWord,"Unsaved Word previews must default to enabled.");
             var liveId=Id("note.txt");
             async Task<JsonElement> LiveText(string revision="")=>JsonSerializer.SerializeToElement(await browser.Read(JsonSerializer.SerializeToElement(new{action="live",entry=liveId,page=0,revision}),on,CancellationToken.None));
             var live=await LiveText();var rev=live.GetProperty("revision").GetString()!;

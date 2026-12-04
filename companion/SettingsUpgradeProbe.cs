@@ -33,7 +33,8 @@ internal static class SettingsUpgradeProbe
                 // Recreate an actual pre-schema settings file with no backup, as shipped before this change.
                 var legacy=JsonNode.Parse(File.ReadAllText(path))!.AsObject();
                 legacy.Remove("SchemaVersion");
-                legacy.Remove("NativeFilesUnsavedWord");
+                legacy["NativeFilesUnsavedWord"]=false;
+                legacy.Remove("NativeFilesLiveDefaultApplied");
                 File.WriteAllText(path,legacy.ToJsonString());
                 File.Delete(Store.MirrorPath(path));
                 CompanionRestart.ScheduleTest(new Version(0,1,0,2),Path.Combine(Path.GetDirectoryName(result)!,"verify-result.txt"));
@@ -45,7 +46,7 @@ internal static class SettingsUpgradeProbe
                 var s=Store.Load();
                 if(s.SchemaVersion!=Store.CurrentSchema||s.ExtensionFolder!=@"C:\CI\Extension"||
                     !s.AutomaticUpdates||!s.StartWithWindows||!s.AutomaticCrashRecovery||!s.NativeControls||!s.NativeRemoteUpdates||
-                    !s.NativeCompanionUpdates||s.NativeFilesUnsavedWord||!Store.Verify(s,Password)||NativeCredentials.Unprotect(s.NativeConfig)!=Credentials||
+                    !s.NativeCompanionUpdates||!s.NativeFilesUnsavedWord||!s.NativeFilesLiveDefaultApplied||!Store.Verify(s,Password)||NativeCredentials.Unprotect(s.NativeConfig)!=Credentials||
                     CloudAutoState.Open(s.CloudAutoConfig).RecoveryPassword!="test-only-cloud-recovery")
                     throw new InvalidDataException("Settings did not survive the actual package upgrade.");
                 if(!File.Exists(Store.MirrorPath(path)))throw new InvalidDataException("Mirror missing after migration.");
@@ -53,7 +54,7 @@ internal static class SettingsUpgradeProbe
                 if(!File.Exists(Store.UpdateBackupPath(path)))throw new InvalidDataException("Pre-update snapshot missing.");
                 File.WriteAllText(path,"{corrupt");
                 var recovered=Store.Load();
-                if(!Store.RecoveredOnLoad||recovered.NativeFilesUnsavedWord||!Store.Verify(recovered,Password)||NativeCredentials.Unprotect(recovered.NativeConfig)!=Credentials)
+                if(!Store.RecoveredOnLoad||!recovered.NativeFilesUnsavedWord||!recovered.NativeFilesLiveDefaultApplied||!Store.Verify(recovered,Password)||NativeCredentials.Unprotect(recovered.NativeConfig)!=Credentials)
                     throw new InvalidDataException("Packaged settings recovery failed.");
                 CompanionContext.VerifySettingsUi();
                 File.WriteAllText(result,"PASS verify "+version);

@@ -42,7 +42,8 @@ internal sealed class Settings
     public bool NativeFiles { get; set; } = true;
     public bool NativeFilesDocuments { get; set; }
     public bool NativeFilesDownloads { get; set; }
-    public bool NativeFilesUnsavedWord { get; set; } // Explicit local opt-in
+    public bool NativeFilesUnsavedWord { get; set; } = true;
+    public bool NativeFilesLiveDefaultApplied { get; set; } // One-time 0.1.0.30 default migration
     public bool NativeControls { get; set; } // Off by default, including existing installs
 }
 
@@ -116,6 +117,9 @@ internal static class Store
         var s = JsonSerializer.Deserialize<Settings>(raw) ?? throw new InvalidDataException("Invalid companion settings.");
         // Legacy v0 had all current fields except SchemaVersion. Preserve each existing field.
         migrated = schema != CurrentSchema;
+        // One-time default change, including settings written by 0.1.0.29.
+        // Keep the schema compatible with older packages and preserve later opt-outs.
+        if(!s.NativeFilesLiveDefaultApplied){s.NativeFilesUnsavedWord=true;s.NativeFilesLiveDefaultApplied=true;migrated=true;}
         s.SchemaVersion = CurrentSchema;
         Validate(s);
         return s;
@@ -133,6 +137,7 @@ internal static class Store
     internal static void SaveTo(Settings s, string path)
     {
         if (s.SchemaVersion == 0) s.SchemaVersion = CurrentSchema;
+        s.NativeFilesLiveDefaultApplied=true;
         Validate(s);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(s);
         var mirror = MirrorPath(path);
@@ -271,7 +276,7 @@ internal sealed class CompanionContext : ApplicationContext
     {
         backgroundLaunch = background;
         _ = dispatcher.Handle; // Marshal remote updater work onto the same UI thread as the tray updater.
-        native = new NativeMonitor(RemoteSnapshot, CompanionSnapshot, DispatchRemoteUpdate, ()=>new FileAccessPolicy(!settingsUnreadable && settings.NativeFiles && !string.IsNullOrEmpty(settings.NativeConfig),settings.NativeFilesDocuments,settings.NativeFilesDownloads,settings.NativeFilesUnsavedWord));
+        native = new NativeMonitor(RemoteSnapshot, CompanionSnapshot, DispatchRemoteUpdate, ()=>new FileAccessPolicy(!settingsUnreadable && settings.NativeFiles && !string.IsNullOrEmpty(settings.NativeConfig),settings.NativeFilesDocuments,settings.NativeFilesDownloads,settings.NativeFiles&&settings.NativeFilesUnsavedWord&&!settingsUnreadable&&!string.IsNullOrEmpty(settings.NativeConfig)));
         try
         {
             settings = Store.Load();
@@ -496,7 +501,7 @@ internal sealed class CompanionContext : ApplicationContext
                 if(!Descendants(tabs.TabPages[4]).OfType<TextBox>().Any(x=>x.UseSystemPasswordChar))
                     throw new InvalidOperationException("Backup password field missing.");
             }
-            if(context.settings.NativeFilesUnsavedWord)throw new InvalidOperationException("Legacy settings must not opt in to unsaved Word access.");
+            if(!context.settings.NativeFilesUnsavedWord||!context.settings.NativeFilesLiveDefaultApplied)throw new InvalidOperationException("Legacy live Word default migration failed.");
             context.settings.NativeFilesUnsavedWord=true;
             using(var optedIn=context.BuildSettingsWindow())
             {
@@ -506,6 +511,12 @@ internal sealed class CompanionContext : ApplicationContext
                 var files=connection.Single(x=>x.Text.StartsWith("Read-only desktop files"));
                 files.Checked=false;
                 if(unsaved.Checked||unsaved.Enabled)throw new InvalidOperationException("Disabling files must revoke unsaved preview consent in the UI.");
+            }
+            context.settings.NativeFilesUnsavedWord=false;
+            using(var optedOut=context.BuildSettingsWindow())
+            {
+                var unsaved=Descendants(Tabs(optedOut).TabPages[1]).OfType<CheckBox>().Single(x=>x.Text=="Allow live unsaved Word previews (owner phone)");
+                if(unsaved.Checked||!unsaved.Enabled)throw new InvalidOperationException("Saved opt-out was not reflected.");
             }
             context.settings=new Settings();
             using(var fresh=context.BuildSettingsWindow())

@@ -374,6 +374,19 @@
           "Word availability, rendering time and ROT visibility affect updates. Foreground is not proof of reading."
         ]
       ]
+    },
+    "0.1.0.30": {
+      "title": "Live Word previews enabled by default",
+      "changes": [
+        [
+          "Improvement",
+          "Enable unsaved Word previews on new and existing installations with a one-time migration."
+        ],
+        [
+          "Settings",
+          "Later manual opt-outs persist; existing master file permissions and owner authentication remain unchanged."
+        ]
+      ]
     }
   },
   "extension": {

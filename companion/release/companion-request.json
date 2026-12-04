@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.29",
-  "reason": "Retry 0.1.0.29 with explicit MSIX upgrade assertions for default-off unsaved Word permission and opt-in UI"
+  "version": "0.1.0.30",
+  "reason": "Enable live unsaved Word previews by default, migrate existing installations once, preserve master file-access policy and later opt-outs"
 }
