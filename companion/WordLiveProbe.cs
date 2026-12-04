@@ -77,7 +77,7 @@ internal static class WordLiveProbe
             }
             if(!seen.Contains("/word/document.xml")||!seen.Contains("/_rels/.rels"))throw new IOException();
             var content=zip.CreateEntry("[Content_Types].xml");content.LastWriteTime=new DateTimeOffset(2000,1,1,0,0,0,TimeSpan.Zero);
-            using var stream=content.Open();types.Save(stream,SaveOptions.DisableFormatting);
+            using var contentStream=content.Open();types.Save(contentStream,SaveOptions.DisableFormatting);
         }
         if(output.Length>MaxPackage)throw new IOException();
         output.Position=0;if(!WordPageRenderer.CanRender(output))throw new IOException();

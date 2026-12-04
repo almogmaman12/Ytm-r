@@ -1,4 +1,4 @@
 {
   "version": "0.1.0.29",
-  "reason": "Live saved-file refresh, selected Word document presence and opt-in unsaved snapshots"
+  "reason": "Retry live document sync 0.1.0.29 after correcting WordLiveProbe CS0136 stream variable conflict"
 }
