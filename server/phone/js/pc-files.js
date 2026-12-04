@@ -65,7 +65,8 @@ function fileClosePreview(){
 function fileReaderLayout(){
   const s=fileReaderState;if(!s||!s.paper)return;
   const width=Math.max(100,s.viewport.clientWidth-16);
-  const fit=Math.min(1,width/s.width);
+  const paperHeight=Math.max(1,s.paper.offsetHeight);
+  const fit=Math.min(1,width/s.width,s.documentPage?Math.max(100,s.viewport.clientHeight-16)/paperHeight:1);
   const scale=fit*s.zoom;
   s.paper.style.transform='scale('+scale+')';
   s.frame.style.width=Math.ceil(s.width*scale)+'px';
@@ -145,7 +146,7 @@ function fileWordBlock(parent,b){
 function fileShowPreview(d,r){
   const s=fileOpenReader(r);
   if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;
-  s.localPages=null;s.note.textContent='';s.frame.replaceChildren();
+  s.localPages=null;s.documentPage=d.kind==='word'||d.documentPage===true;s.note.textContent='';s.frame.replaceChildren();
   if(d.kind==='word'){
     s.note.textContent=phoneT('Approximate layout · original Word print layout unavailable');
     fileMakeWordPages(d,s);fileReaderPage(0);

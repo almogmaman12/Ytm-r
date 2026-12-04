@@ -87,8 +87,17 @@ internal static class WordPageRenderer
             try{if(Directory.Exists(dir))Directory.Delete(dir,true);}catch{}
         }
     }
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    private static bool NewlyStartedWord(DateTime start)
+    {
+        using var current=Process.GetCurrentProcess();
+        var processes=Process.GetProcessesByName("WINWORD");
+        try
+        {
+            var inSession=processes.Where(p=>p.SessionId==current.SessionId).ToArray();
+            return inSession.Length==1&&inSession[0].StartTime.ToUniversalTime()>=start.AddSeconds(-1);
+        }
+        finally{foreach(var p in processes)p.Dispose();}
+    }
     internal static int RunWorker(string id)
     {
         if(!Id(id))return 1;
@@ -99,16 +108,13 @@ internal static class WordPageRenderer
             if(!File.Exists(input)||File.Exists(output)||WordRunning())return 1;
             using(var stream=File.OpenRead(input)){if(stream.Length>Limit||!CanRender(stream))return 1;}
             var type=Type.GetTypeFromProgID("Word.Application");if(type==null)return 1;
+            var start=DateTime.UtcNow;
             appObject=Activator.CreateInstance(type);if(appObject==null)return 1;
             dynamic app=appObject;
             // Never hide, close or alter an existing interactive Word instance.
-            if(Convert.ToBoolean(app.Visible))return 1;
-            GetWindowThreadProcessId(new IntPtr(Convert.ToInt64(app.Hwnd)),out var pid);
-            if(pid==0)return 1;
+            if(Convert.ToBoolean(app.Visible)||!NewlyStartedWord(start))return 1;
             docsObject=app.Documents;dynamic docs=docsObject;
             if(Convert.ToInt32(docs.Count)!=0)return 1;
-            using(var p=Process.GetProcessById((int)pid))
-                if(DateTime.UtcNow-p.StartTime.ToUniversalTime()>TimeSpan.FromSeconds(10))return 1;
             own=true;
             app.AutomationSecurity=3; // msoAutomationSecurityForceDisable
             app.DisplayAlerts=0;
@@ -122,7 +128,7 @@ internal static class WordPageRenderer
         finally
         {
             if(docObject!=null){try{((dynamic)docObject).Close(0);}catch{}try{Marshal.FinalReleaseComObject(docObject);}catch{}}
-            if(own&&appObject!=null&&docsObject!=null){try{if(Convert.ToInt32(((dynamic)docsObject).Count)==0)((dynamic)appObject).Quit(0);}catch{}}
+            if(own&&appObject!=null&&docsObject!=null){try{if(!Convert.ToBoolean(((dynamic)appObject).Visible)&&Convert.ToInt32(((dynamic)docsObject).Count)==0)((dynamic)appObject).Quit(0);}catch{}}
             if(docsObject!=null)try{Marshal.FinalReleaseComObject(docsObject);}catch{}
             if(appObject!=null)try{Marshal.FinalReleaseComObject(appObject);}catch{}
         }

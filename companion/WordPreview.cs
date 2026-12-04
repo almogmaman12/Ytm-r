@@ -46,7 +46,7 @@ internal static class WordPreview
             {
                 var rows=e.Elements(W+"tr").Take(50).Select(row=>row.Elements(W+"tc").Take(20).Select(cell=>cell.Elements().Where(x=>x.Name==W+"p"||x.Name==W+"tbl").Select(x=>Parse(x,depth+1)).OfType<Block>().ToArray()).ToArray()).ToArray();
                 var columns=e.Element(W+"tblGrid")?.Elements(W+"gridCol").Take(40).Select(c=>int.TryParse((string?)c.Attribute(W+"w"),out var v)?Math.Clamp(v,1,30000):1).ToArray();
-                return new Block("table",rows:rows,columns:columns);
+                return new Block("table",rtl:On(e.Element(W+"tblPr")?.Element(W+"bidiVisual")),rows:rows,columns:columns);
             }
             if(e.Name!=W+"p")return null;
             var props=e.Element(W+"pPr");

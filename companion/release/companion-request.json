@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.25",
-  "reason": "Release read-only PC file previews with default-on Desktop access, security hardening and regression tests"
+  "version": "0.1.0.26",
+  "reason": "Full-page document reader, local Word print-layout conversion and improved fallback pagination; signed release gates validate source"
 }

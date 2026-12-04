@@ -258,6 +258,7 @@ async function inspectHebrew(send){
         }
       }
     }
+    await inspectDocumentReader(send);
     await inspectMiniMotion(send);
     await inspectCommandFeedback(send);
     await inspectSetupGuide(send);
@@ -265,3 +266,19 @@ async function inspectHebrew(send){
     await inspectSliderGestures(send);
   }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+
+async function inspectDocumentReader(send){
+  const code=fs.readFileSync(path.join(__dirname,'phone/js/pc-files.js'),'utf8');
+  for(const width of [320,390,430]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:740,deviceScaleFactor:1,mobile:true});
+    const expression='(()=>{document.querySelectorAll("dialog[open]").forEach(d=>d.close());const $=id=>document.getElementById(id),phoneT=x=>x;'+code+
+      ';const row=Array.from({length:7},(_,i)=>[{kind:"paragraph",rtl:true,runs:[{text:"שלום מסמך טבלה "+i}]}]);'+
+      'const d={kind:"word",paper:{width:794,height:1123,top:60,right:60,bottom:60,left:60},blocks:[{kind:"table",columns:[150,150,150,150,150,150,150],rows:[row,row,row]},{kind:"paragraph",pageBreak:true,runs:[{text:"Second page"}]}]};'+
+      'fileShowPreview(d,{id:"test",name:"Hebrew.docx"});const s=fileReaderState,table=s.paper.querySelector("table"),before={pageWidth:s.paper.offsetWidth,tableWidth:table.offsetWidth,pages:s.pages,frameWidth:s.frame.offsetWidth,viewportWidth:s.viewport.clientWidth,visible:s.frame.offsetHeight<=s.viewport.clientHeight,dialog:!!fileReader.open};'+
+      'fileReaderPage(1);before.next=s.index===1&&s.paper.textContent.includes("Second page");s.zoom=2;fileReaderLayout();before.zoom=s.frame.offsetWidth>0;fileClosePreview();before.closed=!document.querySelector(".pc-file-reader");return before;})()';
+    const result=await send('Runtime.evaluate',{expression,returnByValue:true});assert(!result.exceptionDetails,JSON.stringify(result.exceptionDetails));
+    const v=result.result.value;assert.equal(v.pageWidth,794);assert(v.tableWidth>600,'Word table was squeezed to handset width');assert.equal(v.pages,2);assert(v.frameWidth<=v.viewportWidth&&v.visible&&v.dialog&&v.next&&v.zoom&&v.closed,JSON.stringify(v));
+  }
+  console.log('PASS: fixed-width Word page reader on narrow phones, page navigation and cleanup');
+}
