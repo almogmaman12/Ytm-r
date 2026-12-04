@@ -4,7 +4,7 @@ Self-hosted remote for YouTube Music, YouTube and Windows. Use a phone web app t
 
 ## Explore and install
 
-- [Public website and demo (once Pages is enabled)](https://almogmaman12.github.io/Ytm-r/)
+- [Public website and demo](https://almogmaman12.github.io/Ytm-r/)
 - [Installation decision guide](docs/INSTALL.md)
 - [Contributing](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Release history](https://github.com/almogmaman12/Ytm-r/releases)
 
