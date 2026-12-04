@@ -114,7 +114,8 @@ internal sealed class FilePreview
     {
         using var f=OpenRead(root,path);
         var ext=Path.GetExtension(path).ToLowerInvariant();
-        if(ext is ".docx" or ".xlsx" or ".pptx")
+        if(ext==".docx")return WordPreview.Read(f);
+        if(ext is ".xlsx" or ".pptx")
             return new{kind="text",text=OfficeText(f,ext),approximate=true};
         if(ext==".txt")
         {
@@ -136,7 +137,7 @@ internal sealed class FilePreview
             if(page<0||page>=doc.PageCount)throw new IOException();
             using var pdfPage=doc.GetPage((uint)page);
             using var image=new Windows.Storage.Streams.InMemoryRandomAccessStream();
-            await pdfPage.RenderToStreamAsync(image,new Windows.Data.Pdf.PdfPageRenderOptions{DestinationWidth=1000});
+            await pdfPage.RenderToStreamAsync(image,new Windows.Data.Pdf.PdfPageRenderOptions{DestinationWidth=1000,BitmapEncoderId=Windows.Graphics.Imaging.BitmapEncoder.JpegEncoderId});
             if(image.Size>MaxImage)throw new IOException();
             using var reader=new Windows.Storage.Streams.DataReader(image.GetInputStreamAt(0));
             var count=await reader.LoadAsync((uint)image.Size);var bytes=new byte[count];reader.ReadBytes(bytes);

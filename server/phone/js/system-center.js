@@ -324,7 +324,7 @@ function selectPcSection(section){
   document.querySelectorAll('#pcResults .pc-panel').forEach(p=>p.hidden=p.dataset.section!==section);
   $('pcBrowserTabs').hidden=section!=='browser'||pcLastData?.browserOnline!==true;
   $('pcExtensionSettings').hidden=section!=='settings';
-  const files=$('pcFiles');const changed=files.hidden!==(section!=='files');files.hidden=section!=='files';if(changed)fileSectionChanged(section);
+  const files=$('pcFiles');const changed=files.hidden!==(section!=='files');files.hidden=section!=='files';if(section==='files'||changed)fileSectionChanged(section);
 }
 document.querySelectorAll('[data-pc-section]').forEach(b=>b.onclick=()=>selectPcSection(b.dataset.pcSection));
 let pcLastData=null,pcCheckQueue=[],pcServiceId='',pcServiceTimer=null,pcServiceResult=null;

@@ -9,3 +9,10 @@
 #pcFiles .pc-files-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;overflow-wrap:anywhere}
 #pcFiles #pcFilesRoots{display:flex;flex-wrap:wrap;gap:8px}
 #pcFiles input,#pcFiles select{min-width:0;max-width:100%}
+
+#pcFiles .pc-file-paper{background:#fff;color:#1b1b1b;padding:clamp(12px,4vw,24px);border-radius:12px;overflow:auto;font:16px/1.6 Arial,sans-serif}
+#pcFiles .pc-word-paragraph{margin:0 0 .65em;white-space:pre-wrap;overflow-wrap:anywhere;min-height:1em}
+#pcFiles .pc-word-heading{font-size:1.3em;font-weight:700}
+#pcFiles .pc-word-image{max-width:100%;height:auto;display:block;margin:6px auto}
+#pcFiles .pc-word-table{border-collapse:collapse;max-width:100%;margin:10px 0;table-layout:auto}
+#pcFiles .pc-word-table td{border:1px solid #bbb;padding:6px;vertical-align:top;min-width:35px}

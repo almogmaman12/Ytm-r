@@ -201,11 +201,12 @@ internal sealed class NativeMonitor : IDisposable
                     if(!Regex.IsMatch(fileId,@"\A[0-9a-f]{32}\z")||!Regex.IsMatch(request,@"\A[A-Za-z0-9_-]{1,32}\z")||key.Length>180)continue;
                     using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
                     deadline.CancelAfter(TimeSpan.FromSeconds(25));
-                    var payload=await browser.Read(m,filePolicy(),deadline.Token);
+                    var policy=filePolicy();
+                    var payload=await browser.Read(m,policy,deadline.Token);
                     foreach(var part in FilePreview.Seal(request,fileId,key,payload))
                     {
                         ct.ThrowIfCancellationRequested();
-                        if(!filePolicy().Enabled && m.GetProperty("action").GetString()!="roots")break;
+                        if(policy.Enabled && !filePolicy().Enabled)break;
                         await gate.WaitAsync(ct);
                         try{await Send(ws,part,ct);}finally{gate.Release();}
                         await Task.Delay(35,ct);
@@ -321,6 +322,7 @@ internal sealed class NativeMonitor : IDisposable
             type = "native_snapshot",
             startupState = await StartupState(ct),
             controls = controlsEnabled,
+            filesEnabled = filePolicy().Enabled,
             extensionUpdate = updateSnapshot(),
             companionUpdate = companionSnapshot(),
             chromeRunning = WindowsControls.ChromeRunning(),
