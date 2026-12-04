@@ -701,6 +701,18 @@ wss.on('connection', async (ws, info) => {
       return;
     }
     if (role === 'native') {
+      if(msg.type==='files_result'){
+        const p=room.filesPending;
+        if(room.native!==ws||!calendarSecure()||!p||p.native!==ws||msg.id!==p.id||raw.length>50000||
+           !Number.isInteger(msg.total)||msg.total<1||msg.total>101||msg.index!==p.next||
+           (p.total!==null&&p.total!==msg.total)||typeof msg.data!=='string'||msg.data.length>40000||! /^[A-Za-z0-9+/]+={0,2}$/.test(msg.data)||
+           typeof msg.key!=='string'||msg.key.length>180||typeof msg.iv!=='string'||msg.iv.length!==16)return;
+        if(p.phone.readyState!==1||!p.phone.joined||p.phone.dev){clearTimeout(p.timer);room.filesPending=null;return;}
+        p.next++;p.total=msg.total;
+        send(p.phone,{type:'pc_files',request:p.request,index:msg.index,total:msg.total,key:msg.key,iv:msg.iv,data:msg.data});
+        if(p.next===p.total){clearTimeout(p.timer);room.filesPending=null;}
+        return;
+      }
       if (room.native !== ws || !calendarSecure() || raw.length > 12000 || overLimit(12)) return;
       if(msg.type==='native_result'){
         const pending=room.nativePending;
@@ -725,7 +737,7 @@ wss.on('connection', async (ws, info) => {
       const cu=msg.companionUpdate, msixVersion=v=>typeof v==='string'&&/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){3}$/.test(v)&&v.split('.').every(n=>Number(n)<=65535)?v:null;
       const companionUpdate=cu&&typeof cu==='object'?{supported:cu.supported===true,enabled:controls&&cu.supported===true&&cu.enabled===true,current:msixVersion(cu.current),latest:msixVersion(cu.latest),status:text(cu.status,240),diagnostics:cu.diagnostics&&typeof cu.diagnostics==="object"?{settingsMirror:cu.diagnostics.settingsMirror===true,preUpdateBackup:cu.diagnostics.preUpdateBackup===true,schema:integer(cu.diagnostics.schema,0,100),recovered:cu.diagnostics.recovered===true,cloudBackupAt:integer(cu.diagnostics.cloudBackupAt,0,Date.now()),cloudStatus:text(cu.diagnostics.cloudStatus,120),crashRecovery:text(cu.diagnostics.crashRecovery,80),crashRecoveryEnabled:cu.diagnostics.crashRecoveryEnabled===true,crashRecoveryLast:text(cu.diagnostics.crashRecoveryLast,200),heartbeatAge:integer(cu.diagnostics.heartbeatAge,0,864000),recoveryRepairs:integer(cu.diagnostics.recoveryRepairs,0,1000000),lastResumeAt:integer(cu.diagnostics.lastResumeAt,0,Date.now()),relayStatus:['Off','Invalid saved credentials','Connecting','Connected','Authentication cooldown','Reconnecting'].includes(cu.diagnostics.relayStatus)?cu.diagnostics.relayStatus:null,restart:text(cu.diagnostics.restart,200),history:Array.isArray(cu.diagnostics.history)?cu.diagnostics.history.slice(0,6).filter(x=>x&&integer(x.at,0,Date.now()+60000)!==null&&typeof x.eventName==="string").map(x=>({at:x.at,eventName:text(x.eventName,80)})):[]}:null}:null;
       const chromeProfiles=controls&&Array.isArray(msg.chromeProfiles)?msg.chromeProfiles.slice(0,24).filter(p=>p&&typeof p.id==='string'&&/^(?:Default|Profile [1-9][0-9]{0,5})$/.test(p.id)&&typeof p.name==='string').map(p=>({id:p.id,name:text(p.name,64)||p.id})):[];
-      room.nativeState={controls,extensionUpdate,companionUpdate,chromeProfiles,canLaunchChromeMinimized:controls&&msg.canLaunchChromeMinimized===true,startupState:['Enabled','EnabledByPolicy','Disabled','DisabledByUser','DisabledByPolicy','Unknown','Unpackaged'].includes(msg.startupState)?msg.startupState:'Unknown',nowPlaying:media,chromeRunning:typeof msg.chromeRunning==='boolean'?msg.chromeRunning:null,chromeOpen:typeof msg.chromeOpen==='boolean'?msg.chromeOpen:null,audio:nativeAudio,at:Date.now(),version:/^\d{1,5}(\.\d{1,5}){3}$/.test(String(msg.version))?String(msg.version):'',uptime:integer(msg.uptime,0,3155760000),ramTotal,ramAvailable,battery:integer(msg.battery,0,100),power:['ac','battery','unknown'].includes(msg.power)?msg.power:'unknown'};
+      room.nativeState={controls,...(typeof msg.filesEnabled==='boolean'?{filesEnabled:msg.filesEnabled}:{}),extensionUpdate,companionUpdate,chromeProfiles,canLaunchChromeMinimized:controls&&msg.canLaunchChromeMinimized===true,startupState:['Enabled','EnabledByPolicy','Disabled','DisabledByUser','DisabledByPolicy','Unknown','Unpackaged'].includes(msg.startupState)?msg.startupState:'Unknown',nowPlaying:media,chromeRunning:typeof msg.chromeRunning==='boolean'?msg.chromeRunning:null,chromeOpen:typeof msg.chromeOpen==='boolean'?msg.chromeOpen:null,audio:nativeAudio,at:Date.now(),version:/^\d{1,5}(\.\d{1,5}){3}$/.test(String(msg.version))?String(msg.version):'',uptime:integer(msg.uptime,0,3155760000),ramTotal,ramAvailable,battery:integer(msg.battery,0,100),power:['ac','battery','unknown'].includes(msg.power)?msg.power:'unknown'};
       return;
     }
     // The helper only keeps the connection alive; it sends nothing else.
@@ -823,6 +835,22 @@ wss.on('connection', async (ws, info) => {
         catch{reply({error:'Cloud layout request failed. Local layout is unchanged.'});}
         finally{phoneLayoutBusy=false;}
         return;
+      }
+      if(msg.cmd==='pc_files'){
+        if(!calendarOwner())return;
+        const v=msg.value,request=v?.request,action=v?.action,entry=v?.entry,page=v?.page,key=v?.key;
+        if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
+        const reply=error=>send(ws,{type:'pc_files',request,error});
+        if(!['roots','list','preview'].includes(action)||typeof entry!=='string'||!(entry===''||['desktop','documents','downloads'].includes(entry)||/^[0-9a-f]{32}$/.test(entry))||
+           !Number.isInteger(page)||page<0||page>10000||typeof key!=='string'||key.length>180||!/^[A-Za-z0-9+/]+={0,2}$/.test(key))return reply('Invalid file request.');
+        if(room.native?.readyState!==1)return reply('Windows companion is offline.');
+        if(room.nativeState?.filesEnabled===false)return reply('File access is disabled on Windows.');
+        if(room.nativeState?.filesEnabled!==true)return reply('Update the Windows companion to enable file previews.');
+        if(room.filesPending)return reply('Another file request is in progress.');
+        const id=crypto.randomBytes(16).toString('hex');
+        const timer=setTimeout(()=>{if(room.filesPending?.id!==id)return;room.filesPending=null;reply('File request timed out. Check the Windows companion.');},40000);timer.unref();
+        room.filesPending={id,request,phone:ws,native:room.native,timer,next:0,total:null};
+        send(room.native,{type:'files_request',id,request,action,entry,page,key});return;
       }
       if(msg.cmd==='chrome_tabs'){
         if(!calendarOwner())return;
@@ -1228,6 +1256,7 @@ wss.on('connection', async (ws, info) => {
 
   ws.on('close', (code) => {
     clearTimeout(authTimer);
+    const fp=room.filesPending;if(fp&&(fp.phone===ws||fp.native===ws)){room.filesPending=null;clearTimeout(fp.timer);if(fp.native===ws)send(fp.phone,{type:'pc_files',request:fp.request,error:'Windows companion disconnected.'});}
     const sp=room.settingsPending;
     if(sp&&(sp.caller===ws||sp.agent===ws)){room.settingsPending=null;clearTimeout(sp.timer);if(sp.agent===ws)send(sp.caller,{type:'extension_settings',request:sp.request,error:'Chrome disconnected. Refresh before retrying.'});}
     if (ws.joined) log(rid, `${role === 'pc' ? 'PC' : role === 'agent' ? 'PC helper' : role === 'native' ? 'Windows companion' : 'phone'} disconnected: ${who}${code === 4000 ? ' (replaced by another PC)' : ''}`);

@@ -55,8 +55,9 @@ internal sealed class NativeMonitor : IDisposable
     private readonly Func<object> updateSnapshot;
     private readonly Func<object> companionSnapshot;
     private readonly Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> updateAction;
-    public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action)
-    { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; }
+    private readonly Func<FileAccessPolicy> filePolicy;
+    public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action, Func<FileAccessPolicy>? files=null)
+    { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; filePolicy=files??(()=>new FileAccessPolicy(false,false,false)); }
     private volatile string connectionStatus="Off";
     private int resumeRequested;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,TaskCompletionSource<JsonElement>> preferencePending=new();
@@ -177,6 +178,7 @@ internal sealed class NativeMonitor : IDisposable
     }
     private async Task ReceiveControls(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, CancellationToken ct)
     {
+        var browser=new FilePreview();
         while (ws.State == WebSocketState.Open)
         {
             using var readTimeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -188,6 +190,29 @@ internal sealed class NativeMonitor : IDisposable
             {
                 if(m.TryGetProperty("request",out var request)&&request.ValueKind==JsonValueKind.String&&preferencePending.TryGetValue(request.GetString()!,out var completion))
                     completion.TrySetResult(m.Clone());
+                continue;
+            }
+            if(type.GetString()=="files_request")
+            {
+                try{
+                    var fileId=m.GetProperty("id").GetString()??"";
+                    var request=m.GetProperty("request").GetString()??"";
+                    var key=m.GetProperty("key").GetString()??"";
+                    if(!Regex.IsMatch(fileId,@"\A[0-9a-f]{32}\z")||!Regex.IsMatch(request,@"\A[A-Za-z0-9_-]{1,32}\z")||key.Length>180)continue;
+                    using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(25));
+                    var policy=filePolicy();
+                    var payload=await browser.Read(m,policy,deadline.Token);
+                    foreach(var part in FilePreview.Seal(request,fileId,key,payload))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if(policy.Enabled && !filePolicy().Enabled)break;
+                        await gate.WaitAsync(ct);
+                        try{await Send(ws,part,ct);}finally{gate.Release();}
+                        await Task.Delay(35,ct);
+                    }
+                }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+                catch{}
                 continue;
             }
             if(type.GetString()!="native_action")continue;
@@ -297,6 +322,7 @@ internal sealed class NativeMonitor : IDisposable
             type = "native_snapshot",
             startupState = await StartupState(ct),
             controls = controlsEnabled,
+            filesEnabled = filePolicy().Enabled,
             extensionUpdate = updateSnapshot(),
             companionUpdate = companionSnapshot(),
             chromeRunning = WindowsControls.ChromeRunning(),
