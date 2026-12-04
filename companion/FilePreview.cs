@@ -10,7 +10,7 @@ using Microsoft.Win32.SafeHandles;
 namespace YtmCompanion;
 
 // Read-only, bounded, session-local file access. No arbitrary paths are accepted from the phone.
-internal sealed record FileAccessPolicy(bool Enabled, bool Documents, bool Downloads);
+internal sealed record FileAccessPolicy(bool Enabled, bool Documents, bool Downloads, bool UnsavedWord=false);
 internal sealed class FilePreview
 {
     private const int MaxImage = 1500000, MaxText = 180000, MaxEntries = 1500;
@@ -22,8 +22,12 @@ internal sealed class FilePreview
     private readonly Func<byte[],CancellationToken,Task<WordPageRenderer.Result>> wordRender;
     private readonly FileFavorites? favorites;
     private byte[]? wordHash,wordPdf;
-    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true,Func<byte[],CancellationToken,Task<WordPageRenderer.Result>>? wordRender=null,FileFavorites? favorites=null) { rootProvider=roots??Roots;this.nativeWord=nativeWord;this.wordRender=wordRender??WordPageRenderer.Render;this.favorites=favorites; }
-    private void ClearEntries(){entries.Clear();entryIds.Clear();wordHash=null;wordPdf=null;}
+    private string livePath="",liveFingerprint="",liveRevision="";
+    private long liveChangedAt;
+    private readonly Func<string,bool,CancellationToken,Task<WordLiveProbe.Result>> liveProbe;
+    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true,Func<byte[],CancellationToken,Task<WordPageRenderer.Result>>? wordRender=null,FileFavorites? favorites=null,Func<string,bool,CancellationToken,Task<WordLiveProbe.Result>>? liveProbe=null) { rootProvider=roots??Roots;this.nativeWord=nativeWord;this.wordRender=wordRender??WordPageRenderer.Render;this.favorites=favorites;this.liveProbe=liveProbe??WordLiveProbe.Read; }
+    private void ClearEntries(){entries.Clear();entryIds.Clear();ClearLive();}
+    internal void ClearLive(){wordHash=null;wordPdf=null;livePath="";liveFingerprint="";liveRevision="";liveChangedAt=0;}
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
         {".docx",".xlsx",".pptx",".txt",".pdf",".png",".jpg",".jpeg",".gif",".webp"};
     private static string Field(JsonElement m,string key) => m.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
@@ -229,7 +233,7 @@ internal sealed class FilePreview
         var mime=ext switch{".png"=>"image/png",".gif"=>"image/gif",".webp"=>"image/webp",_=>"image/jpeg"};
         return new{kind="image",mime,data=Convert.ToBase64String(imageBytes),page=0,pages=1};
     }
-    private static async Task<object> RenderPdf(Stream f,int page,CancellationToken ct)
+    private static async Task<object> RenderPdf(Stream f,int page,CancellationToken ct,bool clamp=false)
     {
             using var source=new Windows.Storage.Streams.InMemoryRandomAccessStream();
             using(var writer=new Windows.Storage.Streams.DataWriter(source.GetOutputStreamAt(0)))
@@ -240,6 +244,7 @@ internal sealed class FilePreview
             }
             source.Seek(0);
             var doc=await Windows.Data.Pdf.PdfDocument.LoadFromStreamAsync(source).AsTask(ct);
+            if(clamp&&doc.PageCount>0)page=Math.Clamp(page,0,(int)doc.PageCount-1);
             if(page<0||page>=doc.PageCount)throw new IOException();
             using var pdfPage=doc.GetPage((uint)page);
             using var image=new Windows.Storage.Streams.InMemoryRandomAccessStream();
@@ -252,10 +257,54 @@ internal sealed class FilePreview
             var count=await reader.LoadAsync((uint)image.Size);var bytes=new byte[count];reader.ReadBytes(bytes);
             return new{kind="image",mime="image/jpeg",data=Convert.ToBase64String(bytes),page,pages=doc.PageCount,documentPage=true};
     }
+    private async Task<object> Live(string root,string path,int page,string revision,FileAccessPolicy policy,CancellationToken ct)
+    {
+        using var f=OpenRead(root,path);
+        bool word=Path.GetExtension(path).Equals(".docx",StringComparison.OrdinalIgnoreCase);
+        var presence=word?await liveProbe(path,policy.UnsavedWord,ct):new WordLiveProbe.Result("not_applicable");
+        byte[]? bytes=policy.UnsavedWord&&presence.State=="open"&&presence.Dirty==true?presence.Snapshot:null;
+        string source=bytes!=null?"unsaved":"saved";
+        string fingerprint=bytes!=null?"u:"+Convert.ToHexString(SHA256.HashData(bytes)):"s:"+f.Length+":"+File.GetLastWriteTimeUtc(path).Ticks;
+        bool samePath=StringComparer.OrdinalIgnoreCase.Equals(livePath,path);
+        if(!samePath||fingerprint!=liveFingerprint)
+        {
+            liveChangedAt=samePath?DateTimeOffset.UtcNow.ToUnixTimeMilliseconds():0;
+            livePath=path;liveFingerprint=fingerprint;liveRevision=Guid.NewGuid().ToString("N");
+        }
+        object? preview=null;string? error=null;
+        if(revision!=liveRevision)
+        {
+            try
+            {
+                if(bytes!=null)
+                {
+                    var hash=SHA256.HashData(bytes);
+                    if(wordHash==null||!hash.SequenceEqual(wordHash)||wordPdf==null)
+                    {
+                        var rendered=await wordRender(bytes,ct);
+                        if(rendered.Pdf==null)error=rendered.Error??"Live Word rendering unavailable.";
+                        else{wordHash=hash;wordPdf=rendered.Pdf;}
+                    }
+                    if(error==null&&wordPdf!=null){using var pdf=new MemoryStream(wordPdf,false);preview=await RenderPdf(pdf,page,ct,true);}
+                }
+                else
+                {
+                    // A saved file can shrink in page count. Retry page one on failure.
+                    preview=await Preview(root,path,page,ct);
+                    if(page>0&&JsonSerializer.SerializeToElement(preview).TryGetProperty("error",out _))preview=await Preview(root,path,0,ct);
+                }
+            }
+            catch(OperationCanceledException){throw;}
+            catch{error="Could not refresh the document. Retrying.";}
+        }
+        // A failed snapshot must not masquerade as a current live page.
+        return new{kind="live",revision=liveRevision,source,open=presence.State,foreground=presence.Foreground,dirty=presence.Dirty,
+            unsavedAllowed=policy.UnsavedWord,snapshotFailed=presence.SnapshotFailed,changedAt=liveChangedAt,preview,error};
+    }
     internal static bool ValidRequest(string action,string entry,int page)
     {
         bool id=Regex.IsMatch(entry,@"\A[0-9a-f]{32}\z");
-        return action switch {"roots" or "favorites"=>entry.Length==0&&page==0,"favorite_add" or "favorite_remove"=>id&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview"=>id&&page>=0&&page<=10000,_=>false};
+        return action switch {"roots" or "favorites"=>entry.Length==0&&page==0,"favorite_add" or "favorite_remove"=>id&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview" or "live"=>id&&page>=0&&page<=10000,_=>false};
     }
     internal async Task<object> Read(JsonElement request,FileAccessPolicy policy,CancellationToken ct)
     {
@@ -264,7 +313,7 @@ internal sealed class FilePreview
         {
             var roots=rootProvider(policy);var action=Field(request,"action");var id=Field(request,"entry");var page=Number(request,"page");
             if(!request.TryGetProperty("page",out var pageValue)||pageValue.ValueKind!=JsonValueKind.Number||!pageValue.TryGetInt32(out page)||!ValidRequest(action,id,page))throw new IOException();
-            if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray(),favoritesSupported=favorites!=null};
+            if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray(),favoritesSupported=favorites!=null,liveSupported=true,unsavedAllowed=policy.UnsavedWord};
             if(action=="favorites"||action=="favorite_add"||action=="favorite_remove")
             {
                 if(favorites==null)return new{error="Update the Windows companion to save favorites."};
@@ -286,6 +335,10 @@ internal sealed class FilePreview
             if(!entries.TryGetValue(id,out var e)||!roots.Values.Contains(e.Root,StringComparer.OrdinalIgnoreCase))throw new IOException();
             if(action=="list")return List(e.Root,e.Path,page,bookmarks);
             if(action=="preview")return await Preview(e.Root,e.Path,page,ct);
+            if(action=="live"){
+                var revision=Field(request,"revision");if(revision.Length!=0&&!Regex.IsMatch(revision,@"\A[0-9a-f]{32}\z"))throw new IOException();
+                return await Live(e.Root,e.Path,page,revision,policy,ct);
+            }
             return new{error="Unsupported file request."};
         }
         catch(OperationCanceledException){throw;}

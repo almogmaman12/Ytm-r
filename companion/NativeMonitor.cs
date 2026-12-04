@@ -204,9 +204,9 @@ internal sealed class NativeMonitor : IDisposable
                     if(seenFileRequests.Count>=2048)seenFileRequests.Clear();
                     if(!seenFileRequests.Add(fileId))continue;
                     using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    deadline.CancelAfter(TimeSpan.FromSeconds(25));
+                    deadline.CancelAfter(TimeSpan.FromSeconds(32));
                     var policy=filePolicy();
-                    if(policy!=previousPolicy){browser=new FilePreview(favorites:favorites);previousPolicy=policy;}
+                    if(policy!=previousPolicy){if(policy.Enabled!=previousPolicy.Enabled||policy.Documents!=previousPolicy.Documents||policy.Downloads!=previousPolicy.Downloads)browser=new FilePreview(favorites:favorites);else browser.ClearLive();previousPolicy=policy;}
                     var payload=await browser.Read(m,policy,deadline.Token);
                     foreach(var part in FilePreview.Seal(request,fileId,key,payload))
                     {
@@ -329,6 +329,8 @@ internal sealed class NativeMonitor : IDisposable
             controls = controlsEnabled,
             filesEnabled = filePolicy().Enabled,
             fileFavorites = true,
+            fileLive = true,
+            fileLiveUnsaved = filePolicy().UnsavedWord,
             extensionUpdate = updateSnapshot(),
             companionUpdate = companionSnapshot(),
             chromeRunning = WindowsControls.ChromeRunning(),

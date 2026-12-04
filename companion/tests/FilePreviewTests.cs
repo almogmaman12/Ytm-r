@@ -78,6 +78,27 @@ internal static class FilePreviewTests
             Check((await Reload("favorite_remove",newId)).GetProperty("items").GetArrayLength()==0,"Favorite remove failed.");
             Check(new FileFavorites(favoritePath).Read().Length==0,"Favorite removal not persisted.");
             Check(File.ReadAllText(file)=="שלום original","Favorite modified original document.");
+            Check(!new Settings().NativeFilesUnsavedWord,"Unsaved access must be locally opt-in.");
+            var liveId=Id("note.txt");
+            async Task<JsonElement> LiveText(string revision="")=>JsonSerializer.SerializeToElement(await browser.Read(JsonSerializer.SerializeToElement(new{action="live",entry=liveId,page=0,revision}),on,CancellationToken.None));
+            var live=await LiveText();var rev=live.GetProperty("revision").GetString()!;
+            Check(live.GetProperty("preview").GetProperty("text").GetString()=="שלום original","Initial live preview failed.");
+            Check((await LiveText(rev)).GetProperty("preview").ValueKind==JsonValueKind.Null,"Unchanged file retransmitted.");
+            File.WriteAllText(file,"updated test fixture");
+            var changed=await LiveText(rev);Check(changed.GetProperty("revision").GetString()!=rev&&changed.GetProperty("preview").GetProperty("text").GetString()=="updated test fixture","Saved change not detected.");
+            File.WriteAllText(file,"שלום original");
+            string flat="""<pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage"><pkg:part pkg:name="/_rels/.rels" pkg:contentType="application/vnd.openxmlformats-package.relationships+xml"><pkg:xmlData><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships></pkg:xmlData></pkg:part><pkg:part pkg:name="/word/document.xml" pkg:contentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"><pkg:xmlData><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Unsaved snapshot</w:t></w:r></w:p></w:body></w:document></pkg:xmlData></pkg:part></pkg:package>""";
+            byte[] snapshot=WordLiveProbe.Pack(flat);using(var packed=new MemoryStream(snapshot))Check(WordPageRenderer.CanRender(packed),"Flat OPC conversion failed.");
+            bool blocked=false;try{WordLiveProbe.Pack(flat.Replace("word/document.xml","../private.xml"));}catch{blocked=true;}
+            Check(blocked,"Unsafe flat OPC path accepted.");
+            bool captured=false;
+            var liveWord=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}},wordRender:(_,_)=>Task.FromResult(new WordPageRenderer.Result(null,"test live export")),liveProbe:(_,capture,_)=>{captured=capture;return Task.FromResult(new WordLiveProbe.Result("open",true,true,capture?snapshot:null));});
+            var liveList=JsonSerializer.SerializeToElement(await liveWord.Read(JsonSerializer.SerializeToElement(new{action="list",entry="desktop",page=0}),on,CancellationToken.None));
+            var wordId=liveList.GetProperty("items").EnumerateArray().Single(x=>x.GetProperty("name").GetString()=="document.docx").GetProperty("id").GetString();
+            async Task<JsonElement> WordLive(FileAccessPolicy policy)=>JsonSerializer.SerializeToElement(await liveWord.Read(JsonSerializer.SerializeToElement(new{action="live",entry=wordId,page=0,revision=""}),policy,CancellationToken.None));
+            var savedLive=await WordLive(on);Check(!captured&&savedLive.GetProperty("source").GetString()=="saved"&&savedLive.GetProperty("foreground").GetBoolean(),"Unsaved opt-in or presence failed.");
+            var unsavedLive=await WordLive(on with{UnsavedWord=true});Check(captured&&unsavedLive.GetProperty("source").GetString()=="unsaved","Unsaved snapshot not requested after opt-in.");
+            Check(SHA256.HashData(File.ReadAllBytes(word)).SequenceEqual(original),"Live preview changed original.");
             var doc=await Request("preview",Id("document.docx"));
             Check(doc.GetProperty("kind").GetString()=="word"&&doc.GetProperty("blocks")[0].GetProperty("rtl").GetBoolean(),"Word RTL preview failed.");
             Check(doc.GetProperty("blocks")[0].GetProperty("runs")[0].GetProperty("bold").GetBoolean(),"Word formatting failed.");

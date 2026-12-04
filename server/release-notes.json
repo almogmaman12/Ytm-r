@@ -357,6 +357,23 @@
           "Bookmark metadata is encrypted for the Windows user and isolated by relay and room. No original files or document contents are saved by favoriting."
         ]
       ]
+    },
+    "0.1.0.29": {
+      "title": "Live document sync and Word presence",
+      "changes": [
+        [
+          "New",
+          "Refresh the currently viewed file automatically, with Word open/foreground and unsaved status."
+        ],
+        [
+          "New",
+          "Optional local unsaved Word snapshot access, off by default. No keyboard monitoring, original file writes or automatic saves."
+        ],
+        [
+          "Limitation",
+          "Word availability, rendering time and ROT visibility affect updates. Foreground is not proof of reading."
+        ]
+      ]
     }
   },
   "extension": {

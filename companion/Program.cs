@@ -11,6 +11,7 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if(args.Length==2&&args[0]=="--word-live-probe"){Environment.ExitCode=WordLiveProbe.Run(args[1]);return;}
         if(args.Length==2&&args[0]=="--word-preview-worker"){Environment.ExitCode=WordPageRenderer.RunWorker(args[1]);return;}
 #if SETTINGS_UPGRADE_TEST
         if (SettingsUpgradeProbe.TryRun(args)) return;
@@ -41,6 +42,7 @@ internal sealed class Settings
     public bool NativeFiles { get; set; } = true;
     public bool NativeFilesDocuments { get; set; }
     public bool NativeFilesDownloads { get; set; }
+    public bool NativeFilesUnsavedWord { get; set; } // Explicit local opt-in
     public bool NativeControls { get; set; } // Off by default, including existing installs
 }
 
@@ -269,7 +271,7 @@ internal sealed class CompanionContext : ApplicationContext
     {
         backgroundLaunch = background;
         _ = dispatcher.Handle; // Marshal remote updater work onto the same UI thread as the tray updater.
-        native = new NativeMonitor(RemoteSnapshot, CompanionSnapshot, DispatchRemoteUpdate, ()=>new FileAccessPolicy(!settingsUnreadable && settings.NativeFiles && !string.IsNullOrEmpty(settings.NativeConfig),settings.NativeFilesDocuments,settings.NativeFilesDownloads));
+        native = new NativeMonitor(RemoteSnapshot, CompanionSnapshot, DispatchRemoteUpdate, ()=>new FileAccessPolicy(!settingsUnreadable && settings.NativeFiles && !string.IsNullOrEmpty(settings.NativeConfig),settings.NativeFilesDocuments,settings.NativeFilesDownloads,settings.NativeFilesUnsavedWord));
         try
         {
             settings = Store.Load();
@@ -713,6 +715,10 @@ internal sealed class CompanionContext : ApplicationContext
             var documents = new CheckBox { Text = "Include Documents folder", AutoSize = true, Checked = settings.NativeFilesDocuments };
             var downloads = new CheckBox { Text = "Include Downloads folder", AutoSize = true, Checked = settings.NativeFilesDownloads };
             panel.Controls.Add(files); panel.Controls.Add(documents); panel.Controls.Add(downloads);
+            var unsavedWord = new CheckBox { Text = "Allow live unsaved Word previews (owner phone)", AutoSize = true, Checked = settings.NativeFilesUnsavedWord&&files.Checked, Enabled = files.Checked };
+            panel.Controls.Add(unsavedWord);
+            files.CheckedChanged+=(_,_)=>{unsavedWord.Enabled=files.Checked;if(!files.Checked)unsavedWord.Checked=false;};
+            Label("Live preview can expose unsaved document edits to the owner phone. Enable only with the consent of people using this PC. No keyboard recording or document editing.");
             Label("Files are read-only. Only these folders are exposed through your trusted relay; linked and hidden folders are excluded.");
             var updates = new CheckBox { Text = "Allow owner phone to review and install signed extension updates", AutoSize = true, Checked = settings.NativeRemoteUpdates && control.Checked, Enabled = control.Checked && enable.Checked };
             panel.Controls.Add(updates);
@@ -750,16 +756,16 @@ internal sealed class CompanionContext : ApplicationContext
                     }
                     var old = settings.NativeConfig;
                     var oldControls = settings.NativeControls;
-                    var oldFiles = settings.NativeFiles; var oldDocuments = settings.NativeFilesDocuments; var oldDownloads = settings.NativeFilesDownloads;
+                    var oldFiles = settings.NativeFiles; var oldDocuments = settings.NativeFilesDocuments; var oldDownloads = settings.NativeFilesDownloads; var oldUnsavedWord=settings.NativeFilesUnsavedWord;
                     var oldUpdates = settings.NativeRemoteUpdates;
                     var oldCompanionUpdates = settings.NativeCompanionUpdates;
                     settings.NativeConfig = config;
-                    settings.NativeFiles = files.Checked; settings.NativeFilesDocuments = documents.Checked; settings.NativeFilesDownloads = downloads.Checked;
+                    settings.NativeFiles = files.Checked; settings.NativeFilesDocuments = documents.Checked; settings.NativeFilesDownloads = downloads.Checked; settings.NativeFilesUnsavedWord=files.Checked&&enable.Checked&&unsavedWord.Checked;
                     settings.NativeControls = enable.Checked && control.Checked;
                     settings.NativeRemoteUpdates = settings.NativeControls && updates.Checked;
                     settings.NativeCompanionUpdates = settings.NativeControls && companionUpdates.Checked;
                     try { Store.Save(settings); }
-                    catch { settings.NativeFiles=oldFiles; settings.NativeFilesDocuments=oldDocuments; settings.NativeFilesDownloads=oldDownloads; settings.NativeConfig = old; settings.NativeControls = oldControls; settings.NativeRemoteUpdates = oldUpdates; settings.NativeCompanionUpdates = oldCompanionUpdates; throw; }
+                    catch { settings.NativeFilesUnsavedWord=oldUnsavedWord; settings.NativeFiles=oldFiles; settings.NativeFilesDocuments=oldDocuments; settings.NativeFilesDownloads=oldDownloads; settings.NativeConfig = old; settings.NativeControls = oldControls; settings.NativeRemoteUpdates = oldUpdates; settings.NativeCompanionUpdates = oldCompanionUpdates; throw; }
                     remotePreview = null; companionLatest = null; companionReviewUntil = DateTime.MinValue;
                     native.Start(config, settings.NativeControls); ReadCloudState();
                     prior=enable.Checked?NativeCredentials.Unprotect(config):null;token.Clear();code.Clear();

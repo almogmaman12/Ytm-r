@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.28",
-  "reason": "Persist owner file favorites locally with DPAPI protection, folder-policy checks and reload regression tests"
+  "version": "0.1.0.29",
+  "reason": "Live saved-file refresh, selected Word document presence and opt-in unsaved snapshots"
 }

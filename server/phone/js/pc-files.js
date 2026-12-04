@@ -1,30 +1,30 @@
 
 /* Owner-only ephemeral read-only file viewer; no localStorage, IndexedDB or downloads. */
-let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileMode='folder',fileFavoritesSupported=false,fileEpoch=0,fileAutoLoaded=false,fileAllowed=null,fileReader=null,fileReaderState=null;
+let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileMode='folder',fileFavoritesSupported=false,fileLiveSupported=false,fileLiveTimer=null,fileEpoch=0,fileAutoLoaded=false,fileAllowed=null,fileReader=null,fileReaderState=null;
 const fileLabels={desktop:'Desktop',documents:'Documents',downloads:'Downloads'};
 function fileNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
 function fileButton(label,fn){const b=fileNode('button','secondary',phoneT(label));b.type='button';b.onclick=fn;return b;}
 function fileStatus(s){$('pcFilesStatus').textContent=phoneT(s);if(fileReaderState&&s!=='Read-only preview. Original file unchanged.')fileReaderState.note.textContent=phoneT(s);}
 function fileClear(){
   fileAutoLoaded=false;fileAllowed=null;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
-  fileClosePreview();fileStack=[];fileRows=[];fileView=null;fileRecents=[];fileFavorites.clear();fileMode='folder';fileFavoritesSupported=false;
+  fileClosePreview();fileStack=[];fileRows=[];fileView=null;fileRecents=[];fileFavorites.clear();fileMode='folder';fileFavoritesSupported=false;fileLiveSupported=false;
   $('pcFilesList').replaceChildren();$('pcFilesPreview').replaceChildren();$('pcFilesRoots').replaceChildren();$('pcFilesSearch').value='';fileStatus('Open a permitted folder to view files.');
 }
 function fileVisible(){return view==='pc'&&pcSection==='files'&&!!getToken()&&!!getCode()&&!phonePaused&&!document.hidden&&ws?.readyState===1&&ws.phoneAuthed;}
 function fileB64(bytes){let s='';for(const x of bytes)s+=String.fromCharCode(x);return btoa(s);}
 function fileBytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
-async function fileRequest(action,entry='',page=0,record=null){
+async function fileRequest(action,entry='',page=0,record=null,revision=''){
   if(!fileVisible()){fileStatus('Connect to your Windows PC first.');return;}
   if(filePending)return;
   if(action==='roots')fileAutoLoaded=true;
   const epoch=fileEpoch;const request=reqId();const p={request,action,record,page,parts:[],epoch};filePending=p;
-  fileStatus('Loading from your PC…');
+  if(action!=='live')fileStatus('Loading from your PC…');
   p.timer=setTimeout(()=>{if(filePending===p){filePending=null;fileStatus('No response. Check the companion version or connection.');if(fileReaderState){fileReaderState.index=fileReaderState.loaded;fileReaderState.label.textContent=(fileReaderState.loaded+1)+' / '+fileReaderState.pages;}}},45000);
   try{
     p.keys=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveBits']);
     const key=fileB64(new Uint8Array(await crypto.subtle.exportKey('spki',p.keys.publicKey)));
     if(filePending!==p||!fileVisible())throw Error('Cancelled');
-    if(!rawCmd('pc_files',{request,action,entry,page,key}))throw Error('Not connected');
+    if(!rawCmd('pc_files',{request,action,entry,page,key,...(action==='live'?{revision}:{})}))throw Error('Not connected');
   }catch{if(filePending===p){clearTimeout(p.timer);filePending=null;fileStatus('Could not request files securely.');}}
 }
 async function fileReceive(m){
@@ -46,7 +46,7 @@ async function fileReceive(m){
     if(filePending!==p||!fileVisible()||fileEpoch!==p.epoch)return;
     filePending=null;const d=JSON.parse(new TextDecoder().decode(clear));if(d.error){if(d.error==='File access is disabled on Windows.')fileClear();else if(d.exactWord&&p.record){fileShowWordError(d.error,p.record,p.page);return;}fileStatus(d.error);return;}
     if(d.kind==='roots'){
-      fileFavoritesSupported=d.favoritesSupported===true;
+      fileFavoritesSupported=d.favoritesSupported===true;fileLiveSupported=d.liveSupported===true;
       const root=$('pcFilesRoots');root.replaceChildren();
       for(const id of d.roots||[])if(fileLabels[id])root.append(fileButton(fileLabels[id],()=>{fileStack=[{id,name:fileLabels[id]}];fileOpenFolder(0);}));
       fileStatus('Choose a folder. Files are read only.');
@@ -56,15 +56,18 @@ async function fileReceive(m){
       fileFavoritesSupported=true;fileFavorites=new Map((d.items||[]).map(r=>[r.id,r]));
       if(p.action==='favorites')fileMode='favorites';
       fileRender();if(p.action==='favorite_add'||p.action==='favorite_remove')fileStatus('Favorites saved on your PC.');
+    }else if(d.kind==='live'&&p.record){
+      fileApplyLive(d,p.record);
     }else if(d.kind==='word'&&p.record){
       fileShowWordError('Update the Windows companion for exact Word page rendering.',p.record,p.page);
     }else if(d.kind==='text'||d.kind==='image'){
-      if(p.record){fileRecents=[p.record,...fileRecents.filter(x=>x.id!==p.record.id)].slice(0,12);fileShowPreview(d,p.record);}
+      if(p.record){fileRecents=[p.record,...fileRecents.filter(x=>x.id!==p.record.id)].slice(0,12);fileShowPreview(d,p.record);fileLiveSchedule();}
     }
   }catch{fail();}
 }
 function fileClosePreview(){
-  if(filePending?.action==='preview'){clearTimeout(filePending.timer);filePending=null;fileEpoch++;}
+  clearTimeout(fileLiveTimer);fileLiveTimer=null;
+  if(['preview','live'].includes(filePending?.action)){clearTimeout(filePending.timer);filePending=null;fileEpoch++;}
   if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;
   if(fileReader){if(fileReader.open)fileReader.close();fileReader.remove();fileReader=null;}
   fileReaderState=null;$('pcFilesPreview').replaceChildren();
@@ -85,7 +88,7 @@ function fileReaderPage(index){
   s.index=index;s.label.textContent=String(index+1)+' / '+s.pages;
   s.prev.disabled=index===0;s.next.disabled=index>=s.pages-1;
   if(s.localPages){s.paper=s.localPages[index];s.frame.replaceChildren(s.paper);fileReaderLayout();s.viewport.scrollTo(0,0);}
-  else if(index!==s.loaded){s.label.textContent=phoneT('Loading page…');fileRequest('preview',s.record.id,index,s.record);}
+  else if(index!==s.loaded){s.label.textContent=phoneT('Loading page…');if(s.live&&fileLiveSupported)fileRequest('live',s.record.id,index,s.record,'');else{if(s.liveSource==='unsaved'){s.liveSource='';s.liveRevision='';}fileRequest('preview',s.record.id,index,s.record);}}
 }
 function fileOpenReader(r){
   if(fileReader&&fileReaderState?.record.id===r.id)return fileReaderState;
@@ -99,8 +102,11 @@ function fileOpenReader(r){
   minus.setAttribute('aria-label',phoneT('Zoom out'));plus.setAttribute('aria-label',phoneT('Zoom in'));zoomText.setAttribute('aria-label',phoneT('Fit page'));
   tools.append(prev,label,next,minus,zoomText,plus);
   const note=fileNode('div','pc-reader-note'),viewport=fileNode('div','pc-reader-viewport'),frame=fileNode('div','pc-reader-frame');viewport.append(frame);
-  dialog.append(top,tools,note,viewport);document.body.append(dialog);dialog.addEventListener('cancel',e=>{e.preventDefault();fileClosePreview();});
-  fileReaderState={record:r,viewport,frame,note,label,prev,next,zoomText,zoom:1,index:0,pages:1,loaded:0,width:816,paper:null,localPages:null};
+  const liveBar=fileNode('div','pc-reader-live'),presence=fileNode('span','pc-reader-presence','');
+  const liveToggle=fileButton('Live updates: on',()=>{const s=fileReaderState;if(!s)return;s.live=!s.live;s.liveRevision='';s.liveToggle.textContent=phoneT(s.live?'Live updates: on':'Live updates: off');if(!s.live){clearTimeout(fileLiveTimer);s.presence.textContent=phoneT('Live updates paused');}else fileLiveSchedule(0);});
+  liveBar.append(presence,liveToggle);liveBar.hidden=!fileLiveSupported;
+  dialog.append(top,tools,liveBar,note,viewport);document.body.append(dialog);dialog.addEventListener('cancel',e=>{e.preventDefault();fileClosePreview();});
+  fileReaderState={record:r,viewport,frame,note,label,prev,next,zoomText,zoom:1,index:0,pages:1,loaded:0,width:816,paper:null,localPages:null,live:true,liveRevision:'',liveSource:'',presence,liveToggle};
   dialog.showModal();return fileReaderState;
 }
 function fileMakeWordPages(d,s){
@@ -159,6 +165,40 @@ function fileShowWordError(message,r,page=0){
     fileNode('p','',phoneT('No approximate document is shown. The original file was not changed.')),
     fileButton('Retry',()=>fileRequest('preview',r.id,page,r)));
   s.frame.append(card);$('pcFilesStatus').textContent=phoneT(message);
+}
+function fileLiveSchedule(delay=2500){
+  clearTimeout(fileLiveTimer);const s=fileReaderState;
+  if(!s||!s.live||!fileLiveSupported||!fileVisible()||!fileReader?.open)return;
+  fileLiveTimer=setTimeout(()=>{
+    if(fileReaderState!==s||!s.live||!fileVisible()||!fileReader?.open)return;
+    if(!filePending)fileRequest('live',s.record.id,s.loaded,s.record,s.liveRevision);
+    fileLiveSchedule(filePending?2500:delay);
+  },delay);
+}
+function fileApplyLive(d,r){
+  const s=fileReaderState;if(!s||s.record.id!==r.id||!s.live)return;
+  const old=s.liveSource,scrollX=s.viewport.scrollLeft,scrollY=s.viewport.scrollTop;
+  const changed=Number.isFinite(d.changedAt)&&d.changedAt>0&&d.revision!==s.liveRevision;
+  if(changed)s.lastChange=Date.now();
+  let status=d.open==='open'?(d.foreground?'In foreground on PC':'Open in Word on PC'):d.open==='closed'?'Word is closed':d.open==='unknown'?'Word activity unavailable':'Saved file sync';
+  if(d.dirty===true)status+=' · '+phoneT('Unsaved changes');
+  if(s.lastChange&&Date.now()-s.lastChange<8000)status+=' · '+phoneT('Changed recently');
+  s.presence.textContent=phoneT(status.split(' · ')[0])+(status.includes(' · ')?' · '+status.split(' · ').slice(1).join(' · '):'');
+  s.presence.dataset.active=d.open==='open'?'true':'false';
+  if(d.preview?.error||d.error){
+    s.liveRevision='';s.note.textContent=phoneT(d.preview?.error||d.error);
+    if(old==='unsaved'&&d.source!=='unsaved'){fileShowWordError(d.preview?.error||d.error,r,s.loaded);s.liveSource='';}
+    fileLiveSchedule(5000);return;
+  }
+  if(d.preview){
+    const samePage=Number(d.preview.page??0)===s.loaded;
+    fileShowPreview(d.preview,r);
+    if(samePage){const restore=()=>{if(fileReaderState===s)s.viewport.scrollTo(scrollX,scrollY);};if(s.paper?.tagName==='IMG')s.paper.addEventListener('load',restore,{once:true});restore();}
+  }
+  s.liveRevision=d.revision||'';s.liveSource=d.source;
+  s.note.textContent=phoneT(d.source==='unsaved'?'Live unsaved Word snapshot':d.snapshotFailed?'Unsaved snapshot unavailable · showing saved version':d.dirty===true&&!d.unsavedAllowed?'Saved version · unsaved preview disabled on PC':'Latest saved version');
+  if(old==='unsaved'&&d.source==='saved'&&!d.preview){s.liveRevision='';}
+  fileLiveSchedule();
 }
 function fileShowPreview(d,r){
   const s=fileOpenReader(r);
