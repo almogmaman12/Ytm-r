@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="430" viewBox="0 0 1000 430" role="img" aria-labelledby="title desc">
+<title id="title">YTM Remote architecture</title><desc id="desc">The phone connects to a trusted HTTPS WebSocket relay. The relay connects to the Chrome extension, optional Windows companion and optional Neon database. Signed release assets are independent.</desc>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5 0 10Z" fill="#a49acd"/></marker></defs>
+<rect width="1000" height="430" rx="26" fill="#12111c"/>
+<g font-family="system-ui,sans-serif" fill="#f4f0ff"><text x="35" y="44" font-size="22" font-weight="700">One relay · three installation modes</text>
+<text x="35" y="69" font-size="13" fill="#b8afcb">Basic / OTA / Full share the same phone interface</text>
+<g fill="#211d30" stroke="#5e527b" stroke-width="1.5"><rect x="35" y="148" width="205" height="105" rx="15"/><rect x="351" y="148" width="240" height="105" rx="15" fill="#30264b" stroke="#b6a4ff"/><rect x="721" y="86" width="244" height="96" rx="15"/><rect x="721" y="205" width="244" height="96" rx="15"/><rect x="351" y="322" width="240" height="74" rx="15" stroke-dasharray="5 4"/></g>
+<g text-anchor="middle"><text x="137" y="188" font-size="19" font-weight="700">Phone PWA</text><text x="137" y="215" font-size="13" fill="#c5badc">Owner / paired device</text>
+<text x="471" y="188" font-size="20" font-weight="700">Node relay</text><text x="471" y="214" font-size="13" fill="#d9cbff">Authentication · routing</text><text x="471" y="232" font-size="12" fill="#d9cbff">Your trusted HTTPS host</text>
+<text x="843" y="122" font-size="18" font-weight="700">Chrome extension</text><text x="843" y="145" font-size="13" fill="#c5badc">Music / optional calendar</text><text x="843" y="162" font-size="12" fill="#c5badc">Basic or OTA shell</text>
+<text x="843" y="244" font-size="18" font-weight="700">Windows companion</text><text x="843" y="266" font-size="13" fill="#c5badc">Full · optional · local permissions</text>
+<text x="471" y="353" font-size="18" font-weight="700">Neon database</text><text x="471" y="375" font-size="13" fill="#c5badc">Optional supported persistence</text></g>
+<g stroke="#a49acd" stroke-width="2" fill="none" marker-start="url(#arr)" marker-end="url(#arr)"><path d="M245 200H346"/><path d="M596 178H650V134H716"/><path d="M596 224H650V253H716"/><path d="M471 258V317" stroke-dasharray="5 4"/></g>
+<g fill="#c5badc" font-size="11" text-anchor="middle"><text x="295" y="188">HTTPS / WSS</text><text x="660" y="122">WSS</text><text x="660" y="242">WSS</text><text x="509" y="292">DB connection</text></g>
+<text x="35" y="414" font-size="11" fill="#a99dbf">Signed extension ZIP and MSIX releases remain separate from relay delivery.</text></g></svg>

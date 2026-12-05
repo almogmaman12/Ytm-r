@@ -1,0 +1,62 @@
+name: Software bill of materials
+on:
+  push:
+    branches: [main]
+    paths: ['server/package*.json', 'companion/**', 'scripts/nuget-sbom.cjs', '.github/workflows/sbom.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '42 5 * * 1'
+permissions:
+  contents: read
+jobs:
+  node:
+    name: Relay npm SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Export lockfile dependency inventory
+        run: |
+          mkdir -p sbom
+          npm sbom --prefix server --package-lock-only --sbom-format cyclonedx > sbom/relay.cdx.json
+          node -e "const b=require('./sbom/relay.cdx.json');if(b.bomFormat!=='CycloneDX'||!b.components?.length)process.exit(1)"
+          git rev-parse HEAD > sbom/source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relay-sbom
+          path: sbom/
+          if-no-files-found: error
+          retention-days: 30
+  windows:
+    name: Windows NuGet SBOM
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Restore actual Windows x64 dependency graph
+        shell: pwsh
+        run: |
+          dotnet restore companion/YtmCompanion.csproj -r win-x64
+          if ($LASTEXITCODE -ne 0) { throw 'Companion restore failed' }
+          dotnet restore companion/restart-helper/YtmRestartHelper.csproj -r win-x64
+          if ($LASTEXITCODE -ne 0) { throw 'Restart helper restore failed' }
+          node scripts/nuget-sbom.cjs sbom/windows.cdx.json companion/obj/project.assets.json companion/restart-helper/obj/project.assets.json
+          if ($LASTEXITCODE -ne 0) { throw 'SBOM generation failed' }
+          git rev-parse HEAD | Set-Content sbom/source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-sbom
+          path: sbom/
+          if-no-files-found: error
+          retention-days: 30

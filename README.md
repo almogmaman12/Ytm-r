@@ -1,109 +1,152 @@
-# YTM Remote
+<div align="center">
+  <img src="server/public/icon.svg" width="88" alt="YTM Remote icon">
+  <h1>YTM Remote</h1>
+  <p><strong>Your music. Your PC. Your control.</strong></p>
+  <p>Self-hosted remote control for YouTube Music, YouTube and Windows, with an installable mobile web app.</p>
+  <p>
+    <a href="https://almogmaman12.github.io/Ytm-r/">Website</a> ·
+    <a href="https://almogmaman12.github.io/Ytm-r/demo.html">Live demo</a> ·
+    <a href="#downloads">Downloads</a> ·
+    <a href="docs/INSTALL.md">Installation</a> ·
+    <a href="README.he.md">עברית</a>
+  </p>
+  <p>
+    <a href="https://github.com/almogmaman12/Ytm-r/actions/workflows/installation-compatibility.yml"><img alt="Installation compatibility" src="https://github.com/almogmaman12/Ytm-r/actions/workflows/installation-compatibility.yml/badge.svg?branch=main"></a>
+    <a href="https://github.com/almogmaman12/Ytm-r/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/almogmaman12/Ytm-r/actions/workflows/codeql.yml/badge.svg?branch=main"></a>
+    <a href="https://github.com/almogmaman12/Ytm-r/releases/latest"><img alt="Latest extension release" src="https://img.shields.io/github/v/release/almogmaman12/Ytm-r?label=extension"></a>
+    <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-7464b6"></a>
+  </p>
+  <a href="https://almogmaman12.github.io/Ytm-r/demo.html"><img alt="YTM Remote interactive app preview" width="850" src="https://almogmaman12.github.io/Ytm-r/social-preview.png"></a>
+  <p><sub>Actual production phone interface, captured automatically in Chromium with fictional data. No private PC or generated interface mockups.</sub></p>
+</div>
 
-Self-hosted remote for YouTube Music, YouTube and Windows. Use a phone web app to control music, browse your library, see Google Calendar events and manage your PC. No Google sign-in is needed on the phone.
+## Explore the app
 
-## Explore and install
+<table>
+<tr>
+  <th>Music player</th><th>Search</th><th>PC dashboard</th>
+</tr>
+<tr>
+  <td><img width="245" alt="Music player" src="https://almogmaman12.github.io/Ytm-r/screenshots/playing.png"></td>
+  <td><img width="245" alt="Search results" src="https://almogmaman12.github.io/Ytm-r/screenshots/search.png"></td>
+  <td><img width="245" alt="Windows PC dashboard" src="https://almogmaman12.github.io/Ytm-r/screenshots/pc.png"></td>
+</tr>
+<tr>
+  <th>Calendar</th><th>Listening insights</th><th>File viewer</th>
+</tr>
+<tr>
+  <td><img width="245" alt="Calendar" src="https://almogmaman12.github.io/Ytm-r/screenshots/calendar.png"></td>
+  <td><img width="245" alt="Listening insights" src="https://almogmaman12.github.io/Ytm-r/screenshots/listening.png"></td>
+  <td><img width="245" alt="Sample document preview" src="https://almogmaman12.github.io/Ytm-r/screenshots/document.png"></td>
+</tr>
+</table>
 
-- [Public website and demo](https://almogmaman12.github.io/Ytm-r/)
-- [Installation decision guide](docs/INSTALL.md)
-- [Contributing](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Release history](https://github.com/almogmaman12/Ytm-r/releases)
+<details>
+<summary>Watch the animated interface walkthrough</summary>
+<p><img width="320" alt="Actual demo screen captures showing playback, search, library and PC tools" src="https://almogmaman12.github.io/Ytm-r/walkthrough.gif"></p>
+<p>The walkthrough uses real captures from the interactive demo, not recordings of a private computer. <a href="https://almogmaman12.github.io/Ytm-r/demo.html">Try it yourself.</a></p>
+</details>
+
+## Highlights
+
+| Music and phone | PC and productivity |
+|---|---|
+| Playback, search, library, playlists, radio and queue | Windows volume, output selection and media controls |
+| Expandable mini player, sleep timer and volume boost | Launch Chrome, including minimized; optional tab tools |
+| Personalized dashboard, Hebrew/English and installable PWA | Google Calendar agenda, cached events and optional reminders |
+| Optional listening insights and paired phone profiles | Read-only file previews, persistent favorites and live Word previews when supported |
+| Connection recovery, diagnostics and phone app updates | Independent signed shell and Windows companion update review |
+
+No Google sign-in is needed on the phone. The Chrome session on your PC supplies playback and any locally approved calendar access.
+
+## Choose your installation
+
+All three options use the same relay and phone interface.
+
+| Feature | Basic | OTA | Full |
+|---|:---:|:---:|:---:|
+| Music control and phone PWA | Yes | Yes | Yes |
+| Optional Calendar, Neon, listening insights | Yes | Yes | Yes |
+| Optional browser/tab tools with local permissions | Yes | Yes | Yes |
+| Bundled local playback scripts | Yes | No | No |
+| Trusted relay OTA payload updates | No | Yes | Yes |
+| Allow User Scripts required | No | Yes | Yes |
+| Windows companion and PC audio controls | No | No | Yes |
+| Read-only PC files and live Word previews | No | No | Yes |
+| Owner-phone signed shell/MSIX update management | No | No | Yes |
+
+Windows features require the companion, supported Windows/Office configuration where applicable, and the relevant local permissions. Do not install Basic over an existing OTA extension or change the managed extension directory. See the [installation decision guide](docs/INSTALL.md).
 
 ## Downloads
 
-[![Windows companion](https://img.shields.io/badge/Windows-Companion-0078D4?logo=windows&logoColor=white)](https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel)
-[![Chrome extension](https://img.shields.io/badge/Chrome-Signed%20extension-4285F4?logo=googlechrome&logoColor=white)](https://github.com/almogmaman12/Ytm-r/releases/latest)
-[![Installation guide](https://img.shields.io/badge/Setup-Installation%20guide-555555)](https://github.com/almogmaman12/Ytm-r/blob/main/companion/README.md)
-
-| Windows companion | Chrome extension |
-|---|---|
-| [Download App Installer](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/YtmCompanion.appinstaller) | [Download signed extension ZIP](https://github.com/almogmaman12/Ytm-r/releases/latest/download/extension.zip) |
-| [Publisher certificate (first install)](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/publisher.cer) | [Extension setup](https://github.com/almogmaman12/Ytm-r/blob/main/extension/README.md) |
-| [Windows installation guide](https://github.com/almogmaman12/Ytm-r/blob/main/companion/README.md) | [Update guide](https://github.com/almogmaman12/Ytm-r/blob/main/docs/updates/README.md) |
-
-**One project, three installation options.** Deploy `main` and use the same phone app and relay for every setup. The companion release channel is intentionally not marked Latest: Latest remains reserved for signed OTA extension updates.
-
-| Setup | Install | Code updates |
+| Component | Download or setup | Documentation |
 |---|---|---|
-| Basic | [Locally bundled extension](server/basic-extension/) (download ZIP from your deployed relay at `/downloads/basic-extension.zip`) | Manual, no User Scripts permission |
-| OTA | [Signed extension](https://github.com/almogmaman12/Ytm-r/releases/latest), existing `extension/` folder | Automatic payload updates from your trusted relay |
-| Full | Same OTA extension + optional [Windows companion](https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel) | OTA plus signed remote shell/companion updates |
+| Basic extension | ZIP from your own deployed relay at <code>/downloads/basic-extension.zip</code> | [Basic setup](extension/README.md) |
+| Signed OTA extension | [Download latest signed ZIP](https://github.com/almogmaman12/Ytm-r/releases/latest/download/extension.zip) | [Extension setup](extension/README.md) |
+| Windows companion | [App Installer channel](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/YtmCompanion.appinstaller) | [Windows setup](companion/README.md) |
+| Publisher certificate | [Public certificate](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/publisher.cer) (first install only) | [Trust and installation](companion/README.md) |
 
-All setups share the current phone interface, music features and optional calendar/Neon features. Windows-specific actions require an enabled companion. Optional browser tools still require separate local permission. Do not install Basic over an existing OTA extension or change the installed extension path.
+[Published versions and download statistics](https://almogmaman12.github.io/Ytm-r/releases.html) · [All GitHub releases](https://github.com/almogmaman12/Ytm-r/releases) · [What's new](CHANGELOG.md)
 
-The playback relay, Windows companion and remote Chrome tab controls support your own HTTPS relay. Configure the same URL, room token and PC code in Chrome and the companion. Remote tab management requires shell 2.4.6 and explicit opt-in for the saved relay. Never connect to a relay you do not control.
+**Important:** GitHub Latest is reserved for the signed extension. The Windows companion uses its own persistent channel. A source commit or a successful test build does not publish either signed package.
 
 ## Quick start
 
-New phone users can open **First-time setup guide** on the relay's connection screen. The wizard walks through relay deployment, Chrome extension installation, optional signed Windows companion setup, and owner or guest pairing. Existing phones may open it from Settings → System Center without replacing saved credentials. The initial PC installation and security approvals are still performed by the new PC's owner.
+1. Deploy the [relay](server/README.md) from the main branch, with root directory **server**, on an HTTPS WebSocket host you control. Configure strong separate ACCESS_CODE and PC_CODE values.
+2. Select [Basic or OTA](extension/README.md). Keep the installed extension directory fixed; grant Allow User Scripts only for OTA/Full. Set a local settings password, relay address, PC code and room token.
+3. Open YouTube Music on Chrome. On the phone open your relay URL, enter the matching token and phone access code, and optionally install the PWA. Use the built-in first-time setup guide if needed.
+4. For Full, install the [signed Windows companion](companion/README.md) and verify the publisher certificate before first-time trust. Enable only the Windows permissions you need.
+5. Optionally configure [Neon](docs/neon/README.md) and [Calendar](docs/calendar/README.md).
 
+Existing installations on main do not need to reinstall. Keep the existing relay URL, token, codes, database, extension directory and publisher certificate. [Migrating older deployments](docs/unified-setup/README.md).
 
-1. Fork the repository and deploy the `main` branch's `server/` directory to your HTTPS WebSocket host. Set strong, separate `ACCESS_CODE` and `PC_CODE`. Follow [relay setup](server/README.md).
-2. Choose Basic (extract the relay's Basic ZIP) or OTA/Full (load the existing `extension/` folder). Enable Allow User Scripts only for OTA/Full, set your local settings password, enter your relay and PC code, generate a room token and save. Follow [extension setup](extension/README.md).
-3. Open YouTube Music on the PC. Open your relay on the phone and connect with the same token and phone access code. Install the web app if desired. Follow [phone setup](docs/phone/README.md).
-4. Optionally configure [Neon](docs/neon/README.md), [calendar and notifications](docs/calendar/README.md) and the [Windows companion](companion/README.md). Download the [public publisher certificate](https://github.com/almogmaman12/Ytm-r/releases/download/companion-channel/publisher.cer) into Downloads. First-time MSIX installation requires [trusting the verified publisher certificate](companion/README.md#1-install-the-signed-windows-package) on the PC.
+## Architecture
 
-```
-Phone web app <---- HTTPS / WSS ----> Node relay <---- WSS ----> Chrome extension
-                                          |
-                                          +---- WSS ----> Windows companion (optional)
-                                          |
-                                          +---- HTTPS --> Neon database (optional)
-```
+<div align="center">
+  <img width="840" src="docs/assets/architecture.svg" alt="Phone PWA connects to Node relay over HTTPS and WebSocket; relay connects to Chrome extension, optional Windows companion and optional Neon database.">
+</div>
+
+The relay authenticates connections and routes commands; the extension acts in the browser, and the optional companion handles locally authorized Windows controls. Neon is optional for supported persistence. Read the [trust model](docs/security/README.md) before deploying.
 
 ## Documentation
 
-| Guide | What it explains |
+| Getting started | Advanced |
 |---|---|
-| [Relay server](server/README.md) | Render deployment, environment variables, local testing |
-| [Chrome extension](extension/README.md) | Installation, permissions, settings, startup reload |
-| [Phone web app](docs/phone/README.md) | Connection, playback, pairing and guest phones |
-| [Windows companion](companion/README.md) | Signed MSIX installation, configuration, PC controls |
-| [Update manager](docs/updates/README.md) | OTA vs extension vs companion updates, remote approvals, recovery |
-| [Google Calendar & push](docs/calendar/README.md) | Calendar permissions, caching, reminders |
-| [Neon database](docs/neon/README.md) | Persistence, retention and verification |
-| [System Center](docs/system-center/README.md) | Diagnostics, telemetry and phone app updates |
-| [Release maintainer](companion/release/README.md) | Signing keys, CI, MSIX and extension publishing |
-| [Security](docs/security/README.md) | Trust model, credentials, repository protection |
-| [Troubleshooting](docs/troubleshooting/README.md) | Connection, permissions, Chrome, updates and builds |
+| [Installation decision guide](docs/INSTALL.md) | [Update manager](docs/updates/README.md) |
+| [Relay setup](server/README.md) | [Calendar and push](docs/calendar/README.md) |
+| [Chrome extension](extension/README.md) | [Neon database](docs/neon/README.md) |
+| [Phone web app](docs/phone/README.md) | [System Center](docs/system-center/README.md) |
+| [Windows companion](companion/README.md) | [PC file viewer](docs/pc-files-preview.md) |
+| [FAQ](docs/FAQ.md) | [Troubleshooting](docs/troubleshooting/README.md) |
+| [Roadmap](ROADMAP.md) | [Release maintenance](docs/maintainer-public-release.md) |
 
-## What you can control
+## Updates and security
 
-- Music: playback, queue, search, library, playlists, Quick Mix, radio, volume boost and sleep timer.
-- Phone: installable PWA, appearance, paired phones, diagnostics and notifications.
-- Calendar: optional read-only website sync, cached events, customizable calendar layouts and colors, upcoming-event preview and live-data reminders.
-- Windows: uptime, memory, power, master volume, mute, output device, media controls, Chrome launch/close and ordinary tab management with explicit permissions.
-- Updates: review signed extension updates and request a companion MSIX update from the owner phone. The two update managers are independent.
-
-## Existing Full installations: switch your relay to main
-
-In Render, edit the existing service's connected branch from `feature/windows-companion` to `main`. Keep the same service, URL, root directory `server`, build/start commands, environment variables, database and auto-deploy settings. No PC reinstallation, new permissions, certificate import, token rotation or new companion release is required. The phone will discover the new app build; the installed extension keeps its existing folder and relay address. Verify playback, Windows status and System Center after redeploying. Roll back by selecting the previous branch if needed.
-
-The previous branches remain available for rollback until live deployment and signing verification. Release workflows now target `main`; repository administrators must authorize that exact branch in both existing signing environments and pass both non-publishing self-tests before archiving the older branches. Ordinary main commits do not publish signed updates.
-
-## How updates differ
-
-| Change | How it reaches your devices |
+| Component | Update path |
 |---|---|
-| Relay, web app or OTA payload | Deploy the server branch; phone/extension fetch the new code |
-| Chrome extension shell | Reload the unpacked extension, or use the signed extension updater |
-| Windows companion | Signed MSIX through the separate App Installer channel |
+| Relay, PWA, OTA payload | Deploy main to your existing relay; OTA/PWA retrieve the updated code |
+| Chrome shell | Reload the unpacked extension or approve an independently signed shell update |
+| Windows companion | Signed MSIX via its App Installer channel |
 
-See the [update guide](docs/updates/README.md) for what can update while Chrome is open and what requires a restart. Source changes are not proof of a published package; check [GitHub Actions](https://github.com/almogmaman12/Ytm-r/actions) and the [companion channel](https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel).
+Use a trusted relay, strong codes, protected accounts and verified publisher keys. OTA hashes do not defend against a compromised relay. File previews are owner-only, read-only and subject to local permissions; unsaved Word content must only be viewed with the knowledge and permission of people whose documents are open. Do not publish tokens, codes, private files or diagnostics containing personal information.
 
-## Security
+[Security policy](SECURITY.md) · [Trust model](docs/security/README.md) · [Code scanning](https://github.com/almogmaman12/Ytm-r/security/code-scanning) · [Supply-chain reports](https://github.com/almogmaman12/Ytm-r/actions/workflows/sbom.yml)
 
-Use your own trusted relay, strong access codes, protected GitHub and hosting accounts, and reviewed signed releases. OTA code runs on signed-in browser pages; its hashes do not protect against a compromised relay. Remote PC controls are owner-only and require local opt-in. Read [security](docs/security/README.md) before deployment.
+## Development
 
-## Repository layout
+The single main branch includes all installation modes. The compatibility gate runs Basic/OTA contract checks, relay integration, Chromium phone/demo checks and Windows companion tests. Public website screenshots and previews are generated from that same app build. CI test packages are never distributed as signed releases.
 
-- `server/`: relay, phone PWA and OTA payloads (`public/ota/`).
-- `extension/`: unpacked Chrome MV3 shell.
-- `companion/`: Windows tray application and updater.
-- `companion/release/`: release requests and signing/packaging scripts.
-- `.github/workflows/`: build, test and signed release automation.
+| Directory | Purpose |
+|---|---|
+| server/ | Relay, phone app, Basic bundle and OTA payload |
+| extension/ | OTA Chrome MV3 shell |
+| companion/ | Windows application, updater, release and test scripts |
+| website/ | Public site, isolated demo and screenshot generation |
+| docs/ | Installation, features and troubleshooting |
+| .github/workflows/ | Compatibility, security, build and release automation |
 
-Run server tests with `cd server && npm install && npm test`. Windows build instructions are in the companion guide.
+Run <code>node scripts/build-basic.js --check</code>, then <code>npm ci --prefix server</code> and <code>npm test --prefix server</code>. See [Contributing](CONTRIBUTING.md), [the roadmap](ROADMAP.md) and [GitHub issues](https://github.com/almogmaman12/Ytm-r/issues).
 
 ## License
 
-Project-owned source and documentation are available under the [MIT License](LICENSE). Third-party dependencies and any upstream materials retain their own licenses. YouTube and Google names and trademarks are not licensed by this project.
+Project-owned source and documentation are available under the [MIT License](LICENSE). Third-party dependencies retain their own licenses. This project is not affiliated with Google or YouTube.
