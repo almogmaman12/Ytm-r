@@ -9,6 +9,10 @@ const shell=JSON.parse(fs.readFileSync(path.join(__dirname,'../extension/manifes
 const basic=JSON.parse(fs.readFileSync(path.join(__dirname,'../server/basic-extension/manifest.json'),'utf8')).version;
 const sourceCompanion=JSON.parse(fs.readFileSync(path.join(__dirname,'../companion/release/companion-request.json'),'utf8')).version;
 const when=new Date().toISOString();
+fs.mkdirSync(path.join(out,'badges'),{recursive:true});
+function badge(name,label,message,color){fs.writeFileSync(path.join(out,'badges',name+'.json'),JSON.stringify({schemaVersion:1,label,message,color,cacheSeconds:3600})+'\n');}
+badge('extension','extension','unavailable','lightgrey');
+badge('companion','companion','unavailable','lightgrey');
 const link=(url,label)=>'<a href="'+esc(url)+'">'+esc(label)+'</a>';
 const table=(rows)=>'<div class="table-scroll"><table><thead><tr><th>Version</th><th>Package downloads</th><th>Package</th></tr></thead><tbody>'+rows.map(r=>'<tr><td>'+esc(r.version)+'</td><td>'+Number(r.downloads).toLocaleString('en-US')+'</td><td>'+link(r.url,r.label)+'</td></tr>').join('')+'</tbody></table></div>';
 function write(inner){fs.writeFileSync(path.join(out,'releases.html'),'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Published versions and downloads · YTM Remote</title><link rel="stylesheet" href="style.css"><main><a href="./">← Home</a><h1>Releases &amp; downloads</h1><p>Source versions and published release metadata are different. Download counts are asset requests, not unique users or successful installations.</p>'+inner+'<section><h2>Source at this build</h2><div class="cards"><article><h3>Basic</h3><p>Shell '+esc(basic)+'</p></article><article><h3>OTA</h3><p>Shell '+esc(shell)+'</p></article><article><h3>Full</h3><p>Companion release request '+esc(sourceCompanion)+'</p></article></div><p>Source and request versions are not proof of a signed release. See the installation and update documentation before upgrading.</p></section><p>'+link(base+'/releases','Open current GitHub releases')+' · '+link('changes.html','Source history and curated notes')+'</p></main></html>');}
@@ -30,6 +34,8 @@ function write(inner){fs.writeFileSync(path.join(out,'releases.html'),'<!doctype
    const r=await fetch(base+'/releases/download/companion-channel/YtmCompanion.appinstaller',{signal:AbortSignal.timeout(12000)});
    if(r.ok){const xml=await r.text(),match=xml.match(/<MainPackage\b[^>]*\bVersion="(\d+\.\d+\.\d+\.\d+)"/);if(match&&windows.some(x=>x.version===match[1]))current=match[1];}
   }catch{}
+  if(latestExt)badge('extension','extension',latestExt.version,'blue');
+  if(current)badge('companion','companion',current,'blue');
   const total=rows=>rows.reduce((n,r)=>n+Number(r.downloads||0),0).toLocaleString('en-US');
   write('<p class="fine">GitHub API snapshot: '+esc(when)+' · refreshed on successful site builds and weekly refreshes.</p><div class="cards"><article><h3>Latest signed extension channel</h3><p>'+esc(latestExt?.version||'Unavailable')+'</p><p>'+total(extension)+' total ZIP downloads</p>'+link(base+'/releases/latest','Latest extension release')+'</article><article><h3>Windows channel</h3><p>'+esc(current||'Descriptor version unavailable')+'</p><p>'+total(windows)+' total MSIX downloads</p>'+link(base+'/releases/tag/companion-channel','Companion release channel')+'</article><article><h3>Live release assets</h3><p>Newest available MSIX: '+esc(windows[0]?.version||'Unavailable')+'</p><p>Manifest/signature/certificate requests are excluded from package totals. The page does not verify signatures.</p></article></div><section><h2>Extension releases</h2>'+table(extension)+'</section><section><h2>Windows packages</h2>'+table(windows)+'</section>');
   console.log('PASS: GitHub release and package download inventory generated');

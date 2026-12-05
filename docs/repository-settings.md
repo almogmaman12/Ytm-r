@@ -22,4 +22,4 @@ In Settings → General → Features, enable Discussions (questions and ideas) a
 
 ## Security and maintenance
 
-The Compatibility gate is the existing strict required status check. CodeQL and SBOM have separate read-only build/scanning workflows; check their results before making them required. Do not grant workflow or bot bypass permissions. Enable private vulnerability reporting and Dependabot alerts/security updates if not yet enabled. Keep existing signing environments and release channels unchanged.
+The Compatibility gate is the existing strict required status check. CodeQL Default Setup is already enabled and must not be duplicated by an advanced workflow. Review its findings and the separate SBOM workflow before changing required checks. Do not grant workflow or bot bypass permissions. Enable private vulnerability reporting and Dependabot alerts/security updates if not yet enabled. Keep existing signing environments and release channels unchanged.

@@ -12,8 +12,10 @@
   </p>
   <p>
     <a href="https://github.com/almogmaman12/Ytm-r/actions/workflows/installation-compatibility.yml"><img alt="Installation compatibility" src="https://github.com/almogmaman12/Ytm-r/actions/workflows/installation-compatibility.yml/badge.svg?branch=main"></a>
-    <a href="https://github.com/almogmaman12/Ytm-r/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/almogmaman12/Ytm-r/actions/workflows/codeql.yml/badge.svg?branch=main"></a>
-    <a href="https://github.com/almogmaman12/Ytm-r/releases/latest"><img alt="Latest extension release" src="https://img.shields.io/github/v/release/almogmaman12/Ytm-r?label=extension"></a>
+    <a href="https://github.com/almogmaman12/Ytm-r/security/code-scanning"><img alt="CodeQL default setup" src="https://img.shields.io/badge/CodeQL-default%20setup-526cc0"></a>
+    <a href="https://github.com/almogmaman12/Ytm-r/actions/workflows/sbom.yml"><img alt="Software bill of materials" src="https://github.com/almogmaman12/Ytm-r/actions/workflows/sbom.yml/badge.svg?branch=main"></a>
+    <a href="https://github.com/almogmaman12/Ytm-r/releases/latest"><img alt="Latest extension release" src="https://img.shields.io/endpoint?url=https%3A%2F%2Falmogmaman12.github.io%2FYtm-r%2Fbadges%2Fextension.json"></a>
+    <a href="https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel"><img alt="Active Windows channel" src="https://img.shields.io/endpoint?url=https%3A%2F%2Falmogmaman12.github.io%2FYtm-r%2Fbadges%2Fcompanion.json"></a>
     <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-7464b6"></a>
   </p>
   <a href="https://almogmaman12.github.io/Ytm-r/demo.html"><img alt="YTM Remote interactive app preview" width="850" src="https://almogmaman12.github.io/Ytm-r/social-preview.png"></a>

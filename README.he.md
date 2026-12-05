@@ -4,6 +4,7 @@
 <p><strong>המוזיקה שלך. המחשב שלך. השליטה שלך.</strong></p>
 <p>שלט עצמאי ל־YouTube Music, ל־YouTube ול־Windows, עם אפליקציית אינטרנט הניתנת להתקנה בטלפון.</p>
 <p><a href="README.md">English</a> · <a href="https://almogmaman12.github.io/Ytm-r/">האתר</a> · <a href="https://almogmaman12.github.io/Ytm-r/demo.html">הדגמה</a> · <a href="docs/INSTALL.md">התקנה</a></p>
+<p><a href="https://github.com/almogmaman12/Ytm-r/actions/workflows/installation-compatibility.yml"><img alt="בדיקות תאימות" src="https://github.com/almogmaman12/Ytm-r/actions/workflows/installation-compatibility.yml/badge.svg?branch=main"></a> <a href="https://github.com/almogmaman12/Ytm-r/releases/latest"><img alt="גרסת תוסף" src="https://img.shields.io/endpoint?url=https%3A%2F%2Falmogmaman12.github.io%2FYtm-r%2Fbadges%2Fextension.json"></a> <a href="https://github.com/almogmaman12/Ytm-r/releases/tag/companion-channel"><img alt="גרסת Windows" src="https://img.shields.io/endpoint?url=https%3A%2F%2Falmogmaman12.github.io%2FYtm-r%2Fbadges%2Fcompanion.json"></a></p>
 <a href="https://almogmaman12.github.io/Ytm-r/demo.html"><img width="850" src="https://almogmaman12.github.io/Ytm-r/social-preview.png" alt="תצוגה של ממשק האפליקציה"></a>
 <p>צילומי מסך אמיתיים מהממשק, עם נתוני דוגמה בלבד.</p>
 </div>
