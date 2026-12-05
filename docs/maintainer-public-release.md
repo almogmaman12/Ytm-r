@@ -19,3 +19,11 @@ The website builds component-specific source commit history automatically and in
 ## Screenshots
 
 Never hand-draw or generate screenshots of the interface. The capture script opens the actual production phone shell with isolated example data, interacts with controls and writes PNGs at a 390px phone viewport. Use only successful CI artifacts. No real PC, calendar, tokens, albums or files are used.
+
+## Repository quality checks
+
+- The README in English and Hebrew uses current Pages screenshots. The same Chromium session composes a social card and animated walkthrough. No private UI captures are used.
+- The deterministic repository/site link check runs inside Compatibility gate; a separate scheduled job checks stable public URLs and distinguishes broken links from transient connectivity.
+- CodeQL scans JavaScript and C# in separate jobs. Passing analysis means the scanner ran, not that no findings exist.
+- The SBOM workflow publishes CycloneDX inventories of the npm lockfile and the Windows NuGet restore assets, with source commit provenance. These describe source dependency resolution, not a verified inventory of any signed package. Do not upload the test MSIX as a release.
+- See [repository settings](repository-settings.md) for About, social preview, Discussions and Projects configuration.

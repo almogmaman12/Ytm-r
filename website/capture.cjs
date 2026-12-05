@@ -1,11 +1,11 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http');
-const {spawn}=require('node:child_process'),WS=require('../server/node_modules/ws');
+const {spawn,execFileSync}=require('node:child_process'),WS=require('../server/node_modules/ws');
 const out=path.resolve(process.argv[2]||'site-dist'),delay=ms=>new Promise(r=>setTimeout(r,ms));
 const chrome=[process.env.CHROME_BIN,'/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser','/opt/google/chrome/chrome'].find(x=>x&&fs.existsSync(x));
 assert(chrome,'Chromium is required; do not publish fabricated screenshots.');
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-demo-'));
-const server=http.createServer((req,res)=>{const u=new URL(req.url,'http://localhost'),name=u.pathname==='/'?'demo-app.html':u.pathname.slice(1);if(!['demo-app.html','demo.html','style.css'].includes(name)){res.writeHead(404).end();return;}res.writeHead(200,{'Content-Type':name.endsWith('.css')?'text/css':'text/html; charset=utf-8'});res.end(fs.readFileSync(path.join(out,name)));});
+const server=http.createServer((req,res)=>{const u=new URL(req.url,'http://localhost'),name=u.pathname==='/'?'demo-app.html':u.pathname.slice(1);if(!['demo-app.html','demo.html','style.css','social-card.html'].includes(name)&&!/^screenshots\/[a-z-]+\.png$/.test(name)){res.writeHead(404).end();return;}res.writeHead(200,{'Content-Type':name.endsWith('.png')?'image/png':name.endsWith('.css')?'text/css':'text/html; charset=utf-8'});res.end(fs.readFileSync(path.join(out,name)));});
 (async()=>{
  let child,socket;
  try{
@@ -29,8 +29,8 @@ const server=http.createServer((req,res)=>{const u=new URL(req.url,'http://local
   await send('Page.navigate',{url:origin+'/demo-app.html'});
   await until('window.__demoReady===true');
   await evaluate('setView("playing")');await until('$("title").textContent==="Midnight Drive"');await shot('playing');
-  await evaluate('$("toggle").click()');await until('last.playing===false');
-  await evaluate('cmd("next")');await until('$("title").textContent==="Night Lights"');
+  await evaluate('$("toggle").click()');await until('last.playing===false');await shot('paused');
+  await evaluate('cmd("next")');await until('$("title").textContent==="Night Lights"');await shot('next');
   await evaluate('cmd("volume",35)');await until('Number($("vol").value)===35');
   await evaluate('setView("search");$("q").value="Midnight";$("searchForm").requestSubmit()');await until('$("results").textContent.includes("Midnight Drive")');await shot('search');
   await evaluate('setView("library")');await until('$("libList").textContent.includes("Midnight Drive")');await shot('library');
@@ -43,6 +43,26 @@ const server=http.createServer((req,res)=>{const u=new URL(req.url,'http://local
   await evaluate('openListening()');await until('$("listeningDlg").open&&!!$("listeningMetrics").querySelector(".insight-ring")');await shot('listening');await evaluate('$("listeningDlg").close()');
   await evaluate('$("settingsBtn").click()');await until('$("settings").open');await shot('settings');
   assert.deepEqual(external,[],'Public demo loaded external resources');
+  // The social card is a composition of actual captures, not a recreated UI.
+  fs.writeFileSync(path.join(out,'social-card.html'),fs.readFileSync(path.join(__dirname,'social-card.html'),'utf8'));
+  await send('Emulation.setDeviceMetricsOverride',{width:1280,height:640,deviceScaleFactor:1,mobile:false});
+  await send('Emulation.setTouchEmulationEnabled',{enabled:false});
+  await send('Page.navigate',{url:origin+'/social-card.html'});
+  await until('document.readyState==="complete"&&document.images.length===3&&[...document.images].every(i=>i.complete&&i.naturalWidth>0)');
+  const social=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+  const socialBytes=Buffer.from(social.data,'base64');
+  assert.equal(socialBytes.readUInt32BE(16),1280);assert.equal(socialBytes.readUInt32BE(20),640);
+  fs.writeFileSync(path.join(out,'social-preview.png'),socialBytes);
+  // A short animated walkthrough from the real interaction sequence.
+  // Repeated frames deliberately hold each screenshot for two seconds.
+  const frames=path.join(profile,'walkthrough');fs.mkdirSync(frames,{recursive:true});
+  let frame=0;
+  for(const name of ['playing','paused','next','search','library','queue','pc','files','document','calendar','listening']){
+    for(let i=0;i<4;i++)fs.copyFileSync(path.join(out,'screenshots',name+'.png'),path.join(frames,String(frame++).padStart(3,'0')+'.png'));
+  }
+  execFileSync('ffmpeg',['-v','error','-y','-framerate','2','-i',path.join(frames,'%03d.png'),'-filter_complex','scale=320:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer','-loop','0',path.join(out,'walkthrough.gif')],{stdio:'inherit'});
+  assert(fs.statSync(path.join(out,'walkthrough.gif')).size>1000,'Animated preview missing');
+  console.log('PASS: social preview and animated walkthrough built from actual screenshot sequence.');
   console.log('PASS: real phone app, simulated playback, search, library, PC, files, calendar and insights; screenshots from Chromium.');
  }finally{
   if(socket)socket.close();if(child)child.kill();server.close();await delay(300);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{}

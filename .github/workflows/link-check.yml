@@ -1,0 +1,24 @@
+name: Public link health
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 7 * * 2'
+permissions:
+  contents: read
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix server --ignore-scripts
+      - name: Build current documentation and actual demo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node website/build.cjs site-dist
+      - run: node website/capture.cjs site-dist
+      - run: node scripts/check-project-links.cjs site-dist --remote

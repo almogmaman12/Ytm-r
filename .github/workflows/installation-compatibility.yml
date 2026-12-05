@@ -5,6 +5,8 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
 permissions:
   contents: read
 concurrency:
@@ -42,8 +44,16 @@ jobs:
       - run: npm ci --prefix server --ignore-scripts
       - run: npm test --prefix server
       - run: node server/phone-visual.test.js
-      - run: node website/build.cjs site-dist
-      - run: node website/capture.cjs site-dist
+      - name: Build site and published release inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node website/build.cjs site-dist
+      - name: Capture real screenshots, animation and social preview
+        run: |
+          command -v ffmpeg
+          node website/capture.cjs site-dist
+      - name: Verify repository and site links
+        run: node scripts/check-project-links.cjs site-dist
       - uses: actions/upload-artifact@v4
         with:
           name: public-site-preview
