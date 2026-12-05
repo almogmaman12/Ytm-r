@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http');
-const {spawn,execFileSync}=require('node:child_process'),WS=require('../server/node_modules/ws');
+const {spawn}=require('node:child_process'),WS=require('../server/node_modules/ws');
 const out=path.resolve(process.argv[2]||'site-dist'),delay=ms=>new Promise(r=>setTimeout(r,ms));
 const chrome=[process.env.CHROME_BIN,'/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser','/opt/google/chrome/chrome'].find(x=>x&&fs.existsSync(x));
 assert(chrome,'Chromium is required; do not publish fabricated screenshots.');
@@ -53,14 +53,14 @@ const server=http.createServer((req,res)=>{const u=new URL(req.url,'http://local
   const socialBytes=Buffer.from(social.data,'base64');
   assert.equal(socialBytes.readUInt32BE(16),1280);assert.equal(socialBytes.readUInt32BE(20),640);
   fs.writeFileSync(path.join(out,'social-preview.png'),socialBytes);
-  // A short animated walkthrough from the real interaction sequence.
-  // Repeated frames deliberately hold each screenshot for two seconds.
-  const frames=path.join(profile,'walkthrough');fs.mkdirSync(frames,{recursive:true});
-  let frame=0;
+  // Read actual PNG captures back through Chromium at a smaller display size,
+  // then encode the resulting pixels as an animated GIF. No external encoder.
+  const frames=[],gifWidth=320,gifHeight=Math.round(844*gifWidth/390);
   for(const name of ['playing','paused','next','search','library','queue','pc','files','document','calendar','listening']){
-    for(let i=0;i<4;i++)fs.copyFileSync(path.join(out,'screenshots',name+'.png'),path.join(frames,String(frame++).padStart(3,'0')+'.png'));
+    const script='(async()=>{const img=new Image();img.src='+JSON.stringify('screenshots/'+name+'.png')+';await img.decode();const c=document.createElement("canvas");c.width='+gifWidth+';c.height='+gifHeight+';const x=c.getContext("2d");x.drawImage(img,0,0,c.width,c.height);const bytes=x.getImageData(0,0,c.width,c.height).data;let raw="";for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(raw)})()';
+    frames.push(Buffer.from(await evaluate(script),'base64'));
   }
-  execFileSync('ffmpeg',['-v','error','-y','-framerate','2','-i',path.join(frames,'%03d.png'),'-filter_complex','scale=320:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer','-loop','0',path.join(out,'walkthrough.gif')],{stdio:'inherit'});
+  require('./gif.cjs').writeGif(path.join(out,'walkthrough.gif'),gifWidth,gifHeight,frames,200);
   assert(fs.statSync(path.join(out,'walkthrough.gif')).size>1000,'Animated preview missing');
   console.log('PASS: social preview and animated walkthrough built from actual screenshot sequence.');
   console.log('PASS: real phone app, simulated playback, search, library, PC, files, calendar and insights; screenshots from Chromium.');
