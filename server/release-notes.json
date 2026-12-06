@@ -387,6 +387,15 @@
           "Later manual opt-outs persist; existing master file permissions and owner authentication remain unchanged."
         ]
       ]
+    },
+    "0.1.0.31": {
+      "title": "Preserve minimized Chrome",
+      "changes": [
+        [
+          "Fix",
+          "Keep previously minimized Chrome windows minimized during selected-profile site launches."
+        ]
+      ]
     }
   },
   "extension": {
@@ -488,6 +497,19 @@
         [
           "Permissions",
           "Requires existing Calendar and remote tab opt-ins; no new manifest permissions."
+        ]
+      ]
+    },
+    "2.4.11": {
+      "title": "Background Chrome playback",
+      "changes": [
+        [
+          "Fix",
+          "Switch between YouTube and YouTube Music even with a selected Chrome launch profile."
+        ],
+        [
+          "Fix",
+          "Avoid bringing minimized Chrome windows to the foreground for playback and remote tab commands."
         ]
       ]
     }

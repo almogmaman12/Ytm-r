@@ -205,10 +205,30 @@ internal static class WindowsControls
         var path = ChromePaths().FirstOrDefault(File.Exists) ?? throw new InvalidOperationException("Chrome was not found in a standard installation folder.");
         if(profile is null){using var original = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });return;}
         if(!ProfileId(profile))throw new ArgumentException("Invalid Chrome profile.");
-        var info = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true };
+        // An explicit browser launch stays visible. Site launches, however, should
+        // preserve an existing minimized Chrome session. Chrome may forward the
+        // command to an existing process and ignore the initial show state.
+        var before = url is null ? new List<IntPtr>() : ChromeWindowHandles();
+        var minimized = before.Where(IsIconic).ToHashSet();
+        bool keepAllMinimized = before.Count > 0 && before.Count == minimized.Count;
+        var info = new ProcessStartInfo(path) { UseShellExecute = keepAllMinimized, CreateNoWindow = !keepAllMinimized };
+        if(keepAllMinimized) info.WindowStyle = ProcessWindowStyle.Minimized;
         info.ArgumentList.Add("--profile-directory="+profile);
         if(url is not null)info.ArgumentList.Add(url);
         using var process = Process.Start(info);
+        if(minimized.Count > 0)
+        {
+            // Do not minimize previously visible Chrome windows. Only preserve
+            // windows already minimized, or new windows in an all-minimized session.
+            var timer = Stopwatch.StartNew();
+            while(timer.ElapsedMilliseconds < 2500)
+            {
+                foreach(var hwnd in ChromeWindowHandles())
+                    if((minimized.Contains(hwnd) || (keepAllMinimized && !before.Contains(hwnd))) && !IsIconic(hwnd))
+                        ShowWindowAsync(hwnd,7); // SW_SHOWMINNOACTIVE
+                System.Threading.Thread.Sleep(100);
+            }
+        }
     }
     private static string OpenChromeMinimized(string? profile)
     {

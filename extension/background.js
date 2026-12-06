@@ -16,7 +16,7 @@
 //   - a bad or unreachable download never replaces the copy that already works.
 
 const SHELL_API = 2;            // payloads that need a newer shell are not installed
-const SHELL_BUILD = '2.4.10';    // Must match manifest.version in every new shell release.
+const SHELL_BUILD = '2.4.11';    // Must match manifest.version in every new shell release.
 const SCRIPT_PREFIX = 'ytmr-';
 const YTM = 'https://music.youtube.com/*';
 const YT = 'https://www.youtube.com/*';          // optional: regular YouTube, off unless enabled in the settings
@@ -389,13 +389,15 @@ async function openSite(site, swap) {
     target = others.shift();
     await chrome.tabs.update(target.id, { url }).catch(() => {});
   } else {
+    // Selecting a tab is independent of OS window focus. A missing window
+    // should be created without stealing focus.
     try { target = await chrome.tabs.create({ url, active: true }); }
-    catch { const w = await chrome.windows.create({ url, focused: true }).catch(() => null); target = w && w.tabs && w.tabs[0]; }
+    catch { const w = await chrome.windows.create({ url, focused: false }).catch(() => null); target = w && w.tabs && w.tabs[0]; }
   }
   if (target) {
     claim(target.id);
     await chrome.tabs.update(target.id, { active: true }).catch(() => {});
-    if (target.windowId != null) await chrome.windows.update(target.windowId, { focused: true }).catch(() => {});
+    // Never explicitly focus the Chrome window for a playback command.
   }
   if (swap) for (const t of others) chrome.tabs.remove(t.id).catch(() => {});
 }
@@ -476,7 +478,16 @@ async function remoteTabsRequest(ws,m,origin,guarded) {
       let items=await recent();
       if(m.action==='restore'){
         if(typeof m.sessionId!=='string'||!items.some(t=>t.sessionId===m.sessionId)||!await allowed(true))return respond({ok:false,error:'Recently closed tab no longer available.'});
-        await chrome.sessions.restore(m.sessionId);items=await recent();
+        // Chrome's sessions API cannot restore without activation. Restore the
+        // previous minimized state when all normal browser windows were minimized.
+        const before=(await chrome.windows.getAll({windowTypes:['normal']})).filter(w=>!w.incognito);
+        const restored=await chrome.sessions.restore(m.sessionId);
+        const id=restored?.tab?.windowId??restored?.window?.id;
+        if(Number.isInteger(id)&&(before.some(w=>w.id===id&&w.state==='minimized')||
+            (before.length>0&&before.every(w=>w.state==='minimized')))){
+          await chrome.windows.update(id,{state:'minimized'});
+        }
+        items=await recent();
       }
       if(!await allowed(true))return respond({ok:false,error:'Advanced browser tools disabled.'});
       return respond({ok:true,recent:items.map(t=>({sessionId:t.sessionId,title:String(t.title||'Web tab').slice(0,120)})),total:items.length});
@@ -487,13 +498,18 @@ async function remoteTabsRequest(ws,m,origin,guarded) {
       const windows=(await chrome.windows.getAll({windowTypes:['normal']})).filter(w=>!w.incognito&&Number.isInteger(w.id));
       const target=windows.find(w=>w.focused)||windows[0];
       if(!await allowed(true))return respond({ok:false,error:'Advanced browser tools disabled.'});
-      if(target)await chrome.tabs.create({windowId:target.id,url,active:true});
-      else await chrome.windows.create({url,incognito:false,type:'normal'});
+      if(target)await chrome.tabs.create({windowId:target.id,url,active:target.state!=='minimized'});
+      else await chrome.windows.create({url,incognito:false,type:'normal',focused:false});
     }else if(m.action!=='list'){
       if(!Number.isSafeInteger(m.tabId)||m.tabId<0)return respond({ok:false,error:'Invalid tab.'});
       const t=await chrome.tabs.get(m.tabId);
       if(!ordinaryRemoteTab(t)||!await allowed(advanced))return respond({ok:false,error:'This tab is not available for remote control.'});
-      if(m.action==='activate'){await chrome.tabs.update(t.id,{active:true});await chrome.windows.update(t.windowId,{focused:true});}
+      if(m.action==='activate'){
+        const windows=await chrome.windows.getAll({windowTypes:['normal']});
+        const window=windows.find(w=>w.id===t.windowId&&!w.incognito);
+        await chrome.tabs.update(t.id,{active:true});
+        if(window&&window.state!=='minimized')await chrome.windows.update(t.windowId,{focused:true});
+      }
       else if(m.action==='mute'||m.action==='unmute')await chrome.tabs.update(t.id,{muted:m.action==='mute'});
       else await chrome.tabs.remove(t.id);
     }

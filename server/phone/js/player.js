@@ -139,10 +139,21 @@ $('picker').addEventListener('close',()=>{if(!$('picker').open){phonePickType=''
 /* ---------- open or switch YouTube and YouTube Music on the PC ---------- */
 function openSiteSheet() {
   if(chosenChromeProfile()){
-    pick('Open in selected Chrome profile',[
-      {value:'ytm',label:'Open YouTube Music',sub:'Selected Chrome profile'},
-      {value:'yt',label:'Open YouTube',sub:'Selected Chrome profile'}
-    ],null,v=>launchChosenChrome(v));return;
+    // A profile-specific Windows launch cannot replace tabs in Chrome. Switch through
+    // the connected helper, whose profile may differ from the selected launch profile.
+    const cur=last?.site;
+    const opts=[];
+    if(cur!=='ytm')opts.push({value:'swap_ytm',label:'Switch to YouTube Music',sub:'Replaces YouTube in the connected browser',disabled:!helperOn});
+    if(cur!=='yt')opts.push({value:'swap_yt',label:'Switch to YouTube',sub:'Replaces YouTube Music in the connected browser',disabled:!helperOn||!ytAllowed});
+    opts.push(
+      {value:'ytm',label:cur==='yt'?'Open YouTube Music as well':'Open YouTube Music',sub:'Selected Chrome profile'},
+      {value:'yt',label:cur==='ytm'?'Open YouTube as well':'Open YouTube',sub:'Selected Chrome profile'}
+    );
+    pick('Playback on the PC',opts,null,v=>{
+      if(v.startsWith('swap_')){
+        if(cmd('open_site',v))toast('Switching playback in the connected browser…');
+      }else launchChosenChrome(v);
+    });return;
   }
   if (!helperOn) {
     toast("The extension's helper isn't connected. Turn on “Let my phone wake YouTube Music…” in its options and reload the extension (version 2.2 or newer).");

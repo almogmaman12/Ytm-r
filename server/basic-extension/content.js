@@ -4,7 +4,7 @@
   if(!c.token||!c.relayUrl||location.hostname==='www.youtube.com'&&!c.youtube)return;
   let u;try{u=new URL(c.relayUrl);}catch{return;}
   if(u.protocol!=='https:'&&!(u.protocol==='http:'&&(c.allowHttp||['localhost','127.0.0.1','[::1]'].includes(u.hostname))))return;
-  globalThis.__YTMR_CONFIG__={relay:u.origin,token:c.token,pcCode:c.pcCode||'',version:"2.4.10"};
+  globalThis.__YTMR_CONFIG__={relay:u.origin,token:c.token,pcCode:c.pcCode||'',version:"2.4.11"};
   try{
 // ytmr-payload content.js
 // Runs in Chrome's "user script" world on music.youtube.com. It holds this PC's connection to
