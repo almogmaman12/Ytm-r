@@ -41,6 +41,10 @@ function applyColour(url) {
 }
 
 /* ---------- now playing ---------- */
+function renderPlaybackIndicator(){
+  const online=$('app').dataset.pc==='on';
+  $('playingIndicator').textContent=online?(last?.title?(last.playing?'Playing':'Paused'):'Ready'):(last?.title?'Last known playback':'Playback offline');
+}
 function render(s) {
   if(phoneScrub!==null&&phoneTrackKey(s)!==phoneScrubTrack)phoneEndScrub(false);
   last = s; lastAt = Date.now();
@@ -53,7 +57,7 @@ function render(s) {
   const title = s.title || phoneT('Nothing playing');
   $('title').textContent = title;
   $('artist').textContent = s.artist || '';
-  $('playingIndicator').textContent=s.title?(s.playing?'Playing':'Paused'):'Ready';
+  renderPlaybackIndicator();
   $('queueNow').hidden=!s.title;$('queueNowTitle').textContent=title;$('queueNowArtist').textContent=s.artist||'';
   $('miniTitle').textContent = title;
   $('miniArtist').textContent = (s.site === 'yt' ? 'YouTube' : 'YT Music') + (s.artist ? ' · ' + s.artist : '');

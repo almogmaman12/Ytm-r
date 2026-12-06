@@ -66,7 +66,7 @@ function setPc(online, wake, version, agoMs, why, helper, yt) {
   $('app').dataset.wake = !online && (wake||chosenChromeProfile()) ? 'on' : 'off';
   if (cameOnline) { scheduleAutoCheck(); cmd('block_list'); if(view==='library')loadLibrary(false); }
   if (online) finishRefresh();
-  $('status').textContent = online ? 'PC connected' : 'PC offline';browseOnline();
+  $('status').textContent = online ? 'PC connected' : helperOn ? 'Chrome connected · Player offline' : 'Playback disconnected';renderPlaybackIndicator();browseOnline();
   renderSeen();
   if (!last) {
     $('artist').textContent = online ? '' : 'Waiting for your PC. Check that YouTube Music is open in Chrome and the token matches.';
@@ -164,7 +164,7 @@ function connect() {
   sock.onclose = (ev) => {
     if (ws !== sock) return;
     commandDisconnect();connectionCheckDisconnect();clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;dashboardResetConnection();clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
-    $('app').dataset.pc = 'off';
+    $('app').dataset.pc = 'off';renderPlaybackIndicator();
     if(ev.code===4008){phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
     calendarDisconnect(ev.code===4003||ev.code===4005);
     if (ev.code === 4005) {
@@ -195,7 +195,7 @@ function connect() {
 function drop() {
   commandDisconnect();connectionCheckDisconnect();
   const s = ws;
-  ws = null;wasOnline=false;dashboardResetConnection();$('app').dataset.pc='off';
+  ws = null;wasOnline=false;dashboardResetConnection();$('app').dataset.pc='off';renderPlaybackIndicator();
   clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;
   relayHealthDisconnected();systemDisconnected();calendarDisconnect(false);
   clearTimeout(retryTimer);

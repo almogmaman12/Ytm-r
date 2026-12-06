@@ -1,4 +1,4 @@
 {
   "version": "0.1.0.31",
-  "reason": "Preserve minimized Chrome windows during selected-profile site launches and prevent remote playback focus stealing"
+  "reason": "Preserve minimized Chrome windows during selected-profile site launches and prevent remote playback focus stealing; retry after correcting canonical URL regression-test expectation"
 }
