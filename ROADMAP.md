@@ -28,3 +28,9 @@ Status is a planning aid, not a release promise. A source implementation is dist
 - [ ] Expanded bilingual documentation and smart download center.
 
 Open [an issue](https://github.com/almogmaman12/Ytm-r/issues) with the installation type, expected benefit and security considerations. Do not post credentials. New features must preserve existing installs and avoid paid requirements unless explicitly agreed.
+
+### Connection manager progress
+
+- Saved-document watch subscriptions and generic owner push alerts are implemented in source; signed companion release verification is separate.
+- Experimental owner-opted direct playback is implemented in source; physical network testing remains.
+- Backup relay authentication preflight is implemented; coordinated automatic failover and failback remain open. See [relay failover design](docs/relay-failover.md).

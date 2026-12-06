@@ -44,3 +44,50 @@ function directSend(cmd,value,receipt,expiresAt){
 $('directEnabled').onchange=()=>{const enabled=$('directEnabled').checked;if(enabled&&(!getToken()||!getCode()||!confirm(phoneT('Allow encrypted direct playback? Your trusted relay will exchange local network connection candidates.')))){$('directEnabled').checked=false;return;}phoneWrite('directPlayback',enabled?'1':'0');directNext=0;directUnavailable=false;if(!enabled)directStop();else directTick().catch(()=>{});};
 setInterval(()=>directTick().catch(()=>{}),5000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)directTick().catch(()=>{});});
+
+/* Non-invasive preflight only. A separate authenticated socket is never
+   assigned to ws or used to execute commands. No PC code is transmitted. */
+let backupProbe=null;
+function backupOrigin(raw){
+  try{const u=new URL(String(raw).trim());if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||u.pathname!=='/'||u.origin===location.origin)return '';return u.origin;}catch{return '';}
+}
+$('backupRelayUrl').value=phoneRead('backupRelayOrigin','');
+$('backupRelayUrl').oninput=()=>{$('backupRelayStatus').textContent=phoneT('Not tested');};
+$('backupRelayTest').onclick=async()=>{
+  if(backupProbe)return;
+  const origin=backupOrigin($('backupRelayUrl').value),ownerToken=getToken(),code=getCode();
+  const status=s=>{$('backupRelayStatus').textContent=phoneT(s);};
+  if(!origin)return status('Enter a different trusted HTTPS relay origin.');
+  if(!ownerToken||!code||!ws?.phoneAuthed||!ws.directGuarded)return status('Connect as owner with strong codes first.');
+  if(!confirm('Only continue if you own or trust '+origin+'. The backup receives your room token and a challenge proof. This will not change your current connection.'))return;
+  let candidate;try{const u=new URL('/ws',origin);u.protocol='wss:';u.searchParams.set('role','phone');u.searchParams.set('token',ownerToken);candidate=new WebSocket(u);}catch{return status('Backup connection could not start.');}
+  const probe={socket:candidate,challenge:false,finished:false,timer:null,pc:false};backupProbe=probe;$('backupRelayTest').disabled=true;status('Testing backup relay…');
+  function finish(message,ok=false){
+    if(probe.finished)return;probe.finished=true;clearTimeout(probe.timer);if(backupProbe===probe)backupProbe=null;
+    $('backupRelayTest').disabled=false;try{candidate.close();}catch{}
+    if(backupOrigin($('backupRelayUrl').value)!==origin)return status('Not tested');
+    if(ok)phoneWrite('backupRelayOrigin',origin);
+    status(message);
+  }
+  probe.timer=setTimeout(()=>finish('Backup did not authenticate in time.'),25000);
+  candidate.onmessage=async ev=>{
+    if(probe.finished)return;
+    let m;try{m=JSON.parse(ev.data);}catch{return;}
+    if(m?.type==='challenge'){
+      if(probe.challenge||typeof m.nonce!=='string'||!/^[a-f0-9]{32}$/.test(m.nonce))return finish('Invalid backup authentication challenge.');
+      probe.challenge=true;
+      try{
+        const enc=new TextEncoder(),key=await crypto.subtle.importKey('raw',enc.encode(code),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+        const sig=await crypto.subtle.sign('HMAC',key,enc.encode(ownerToken+'|phone|'+m.nonce));
+        const proof=Array.from(new Uint8Array(sig),x=>x.toString(16).padStart(2,'0')).join('');
+        if(!probe.finished&&getToken()===ownerToken&&getCode()===code&&candidate.readyState===1)candidate.send(JSON.stringify({type:'auth',proof}));else finish('Backup test cancelled.');
+      }catch{finish('Could not authenticate backup securely.');}
+    }else if(m?.type==='pc_status'){probe.pc=m.online===true;}
+    else if(m?.type==='authed'){
+      if(!probe.challenge||m.guarded!==true||m.calendar!==true||getToken()!==ownerToken||getCode()!==code)return finish('Backup is not using the required guarded owner configuration.');
+      finish(probe.pc?'Backup authentication passed; playback is connected. Failover is not active.':'Backup authentication passed. No playback PC connected there. Failover is not active.',true);
+    }
+  };
+  candidate.onerror=()=>finish('Backup connection failed.');
+  candidate.onclose=()=>finish('Backup closed before authentication completed.');
+};
