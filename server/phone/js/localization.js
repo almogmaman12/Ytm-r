@@ -97,3 +97,5 @@ function phoneLocaleStart(){
 }
 
 // END phone localization
+
+Object.assign(phoneHebrew,{"Watched documents":"מסמכים במעקב","Enable phone notifications":"הפעלת התראות בטלפון","Watch document":"מעקב אחר מסמך","Stop watching document":"הפסקת מעקב אחר מסמך","Clear all watches":"מחיקת כל המעקבים","A watched document has changed.":"מסמך במעקב השתנה.","Document subscriptions saved on your PC.":"המעקבים נשמרו במחשב."});

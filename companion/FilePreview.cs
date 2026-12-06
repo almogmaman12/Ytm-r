@@ -21,18 +21,19 @@ internal sealed class FilePreview
     private readonly bool nativeWord;
     private readonly Func<byte[],CancellationToken,Task<WordPageRenderer.Result>> wordRender;
     private readonly FileFavorites? favorites;
+    private readonly FileWatch? watch;
     private byte[]? wordHash,wordPdf;
     private string livePath="",liveFingerprint="",liveRevision="";
     private long liveChangedAt;
     private readonly Func<string,bool,CancellationToken,Task<WordLiveProbe.Result>> liveProbe;
-    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true,Func<byte[],CancellationToken,Task<WordPageRenderer.Result>>? wordRender=null,FileFavorites? favorites=null,Func<string,bool,CancellationToken,Task<WordLiveProbe.Result>>? liveProbe=null) { rootProvider=roots??Roots;this.nativeWord=nativeWord;this.wordRender=wordRender??WordPageRenderer.Render;this.favorites=favorites;this.liveProbe=liveProbe??WordLiveProbe.Read; }
+    internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true,Func<byte[],CancellationToken,Task<WordPageRenderer.Result>>? wordRender=null,FileFavorites? favorites=null,Func<string,bool,CancellationToken,Task<WordLiveProbe.Result>>? liveProbe=null,FileWatch? watch=null) { rootProvider=roots??Roots;this.nativeWord=nativeWord;this.wordRender=wordRender??WordPageRenderer.Render;this.favorites=favorites;this.liveProbe=liveProbe??WordLiveProbe.Read;this.watch=watch; }
     private void ClearEntries(){entries.Clear();entryIds.Clear();ClearLive();}
     internal void ClearLive(){wordHash=null;wordPdf=null;livePath="";liveFingerprint="";liveRevision="";liveChangedAt=0;}
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
         {".docx",".xlsx",".pptx",".txt",".pdf",".png",".jpg",".jpeg",".gif",".webp"};
     private static string Field(JsonElement m,string key) => m.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
     private static int Number(JsonElement m,string key) => m.TryGetProperty(key,out var v)&&v.TryGetInt32(out var i)?i:0;
-    private static Dictionary<string,string> Roots(FileAccessPolicy p)
+    internal static Dictionary<string,string> Roots(FileAccessPolicy p)
     {
         var roots=new Dictionary<string,string>{{"desktop",Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)}};
         if(p.Documents)roots["documents"]=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -124,13 +125,17 @@ internal sealed class FilePreview
         }
         catch{f.Dispose();throw;}
     }
+    internal static (long size,long written)? WatchStamp(string root,string path)
+    {
+        try{using var f=OpenRead(root,path);return (f.Length,File.GetLastWriteTimeUtc(path).Ticks);}catch{return null;}
+    }
     private string Remember(string root,string path)
     {
         if(entryIds.TryGetValue((root,path),out var previous))return previous;
         if(entries.Count>=5000)ClearEntries();
         var id=Guid.NewGuid().ToString("N");entries[id]=(root,path);entryIds[(root,path)]=id;return id;
     }
-    private object List(string root,string path,int page,FileFavorites.Bookmark[] bookmarks)
+    private object List(string root,string path,int page,FileFavorites.Bookmark[] bookmarks,FileFavorites.Bookmark[] watched)
     {
         if(!SafePath(root,path)||!Directory.Exists(path)||page<0||page>30)throw new IOException();
         using var guard=new DirectoryGuard(root,path);
@@ -147,7 +152,7 @@ internal sealed class FilePreview
         }
         var ordered=items.OrderByDescending(x=>x.Folder).ThenBy(x=>Path.GetFileName(x.Path),StringComparer.CurrentCultureIgnoreCase).ToList();
         return new {kind="list",page,more=ordered.Count>(page+1)*50,limited=items.Count>=MaxEntries,
-            items=ordered.Skip(page*50).Take(50).Select(x=>new {id=Remember(root,x.Path),name=Path.GetFileName(x.Path),folder=x.Folder,size=x.Size,modified=x.Modified,ext=x.Folder?"":Path.GetExtension(x.Path).ToLowerInvariant(),favorite=!x.Folder&&bookmarks.Any(b=>FileFavorites.Same(b,new(root,x.Path)))}).ToArray()};
+            items=ordered.Skip(page*50).Take(50).Select(x=>new {id=Remember(root,x.Path),name=Path.GetFileName(x.Path),folder=x.Folder,size=x.Size,modified=x.Modified,ext=x.Folder?"":Path.GetExtension(x.Path).ToLowerInvariant(),favorite=!x.Folder&&bookmarks.Any(b=>FileFavorites.Same(b,new(root,x.Path))),watched=!x.Folder&&watched.Any(b=>FileFavorites.Same(b,new(root,x.Path)))}).ToArray()};
     }
     private object FavoriteList(Dictionary<string,string> roots,FileFavorites.Bookmark[] bookmarks)
     {
@@ -161,10 +166,21 @@ internal sealed class FilePreview
                 // to bypass the same read-only checks as an ordinary preview.
                 using var input=OpenRead(b.Root,b.Path);
                 rows.Add(new {id=Remember(b.Root,b.Path),name=Path.GetFileName(b.Path),folder=false,size=input.Length,
-                    modified=new DateTimeOffset(File.GetLastWriteTimeUtc(b.Path)).ToUnixTimeMilliseconds(),ext=Path.GetExtension(b.Path).ToLowerInvariant(),favorite=true});
+                    modified=new DateTimeOffset(File.GetLastWriteTimeUtc(b.Path)).ToUnixTimeMilliseconds(),ext=Path.GetExtension(b.Path).ToLowerInvariant(),favorite=true,watched=watch?.Read().Any(w=>FileFavorites.Same(w,b))==true});
             }catch{}
         }
         return new {kind="favorites",items=rows.ToArray()};
+    }
+    private object WatchList(Dictionary<string,string> roots)
+    {
+        var rows=new List<object>();
+        foreach(var b in watch!.Read())
+        {
+            if(!roots.Values.Contains(b.Root,StringComparer.OrdinalIgnoreCase))continue;
+            var stamp=WatchStamp(b.Root,b.Path);if(stamp==null)continue;
+            rows.Add(new{id=Remember(b.Root,b.Path),name=Path.GetFileName(b.Path),folder=false,size=stamp.Value.size,modified=new DateTimeOffset(new DateTime(stamp.Value.written,DateTimeKind.Utc)).ToUnixTimeMilliseconds(),ext=Path.GetExtension(b.Path).ToLowerInvariant(),watched=true,changedAt=watch.LastChanged(b)});
+        }
+        return new{kind="watches",items=rows.ToArray()};
     }
     private static string OfficeText(Stream stream,string ext)
     {
@@ -304,7 +320,7 @@ internal sealed class FilePreview
     internal static bool ValidRequest(string action,string entry,int page)
     {
         bool id=Regex.IsMatch(entry,@"\A[0-9a-f]{32}\z");
-        return action switch {"roots" or "favorites"=>entry.Length==0&&page==0,"favorite_add" or "favorite_remove"=>id&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview" or "live"=>id&&page>=0&&page<=10000,_=>false};
+        return action switch {"roots" or "favorites" or "watches" or "watch_clear"=>entry.Length==0&&page==0,"favorite_add" or "favorite_remove" or "watch_add" or "watch_remove"=>id&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview" or "live"=>id&&page>=0&&page<=10000,_=>false};
     }
     internal async Task<object> Read(JsonElement request,FileAccessPolicy policy,CancellationToken ct)
     {
@@ -313,7 +329,18 @@ internal sealed class FilePreview
         {
             var roots=rootProvider(policy);var action=Field(request,"action");var id=Field(request,"entry");var page=Number(request,"page");
             if(!request.TryGetProperty("page",out var pageValue)||pageValue.ValueKind!=JsonValueKind.Number||!pageValue.TryGetInt32(out page)||!ValidRequest(action,id,page))throw new IOException();
-            if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray(),favoritesSupported=favorites!=null,liveSupported=true,unsavedAllowed=policy.UnsavedWord};
+            if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray(),favoritesSupported=favorites!=null,watchesSupported=watch!=null,liveSupported=true,unsavedAllowed=policy.UnsavedWord};
+            if(action is "watches" or "watch_add" or "watch_remove" or "watch_clear")
+            {
+                if(watch==null)return new{error="Update the companion for document notifications."};
+                if(action=="watch_clear"){watch.Clear();return WatchList(roots);}
+                if(action!="watches")
+                {
+                    if(!entries.TryGetValue(id,out var target)||!roots.Values.Contains(target.Root,StringComparer.OrdinalIgnoreCase))throw new IOException();
+                    ct.ThrowIfCancellationRequested();watch.Set(new(target.Root,target.Path),action=="watch_add");
+                }
+                return WatchList(roots);
+            }
             if(action=="favorites"||action=="favorite_add"||action=="favorite_remove")
             {
                 if(favorites==null)return new{error="Update the Windows companion to save favorites."};
@@ -331,9 +358,11 @@ internal sealed class FilePreview
             }
             FileFavorites.Bookmark[] bookmarks=Array.Empty<FileFavorites.Bookmark>();
             if(action=="list"){try{bookmarks=favorites?.Read()??bookmarks;}catch{}}
-            if(action=="list"&&roots.TryGetValue(id,out var root))return List(root,root,page,bookmarks);
+            FileFavorites.Bookmark[] watched=Array.Empty<FileFavorites.Bookmark>();
+            if(action=="list"){try{watched=watch?.Read()??watched;}catch{}}
+            if(action=="list"&&roots.TryGetValue(id,out var root))return List(root,root,page,bookmarks,watched);
             if(!entries.TryGetValue(id,out var e)||!roots.Values.Contains(e.Root,StringComparer.OrdinalIgnoreCase))throw new IOException();
-            if(action=="list")return List(e.Root,e.Path,page,bookmarks);
+            if(action=="list")return List(e.Root,e.Path,page,bookmarks,watched);
             if(action=="preview")return await Preview(e.Root,e.Path,page,ct);
             if(action=="live"){
                 var revision=Field(request,"revision");if(revision.Length!=0&&!Regex.IsMatch(revision,@"\A[0-9a-f]{32}\z"))throw new IOException();

@@ -79,6 +79,16 @@ internal static class FilePreviewTests
             Check(new FileFavorites(favoritePath).Read().Length==0,"Favorite removal not persisted.");
             Check(File.ReadAllText(file)=="שלום original","Favorite modified original document.");
             Check(new Settings().NativeFilesUnsavedWord,"Unsaved Word previews must default to enabled.");
+            var watchStore=new FileFavorites(Path.Combine(work,"watches.bin"));
+            var watcher=new FileWatch(watchStore);var bookmark=new FileFavorites.Bookmark(root,file);
+            var allowedRoots=new Dictionary<string,string>{{"desktop",root}};
+            watcher.Set(bookmark,true);Check(watcher.Poll(on,allowedRoots)==0,"Initial watch emitted a change.");
+            File.AppendAllText(file," change");Check(watcher.Poll(on,allowedRoots)==1,"Saved change not detected.");
+            Check(watcher.Poll(on,allowedRoots)==0&&watcher.LastChanged(bookmark)>0,"Duplicate change or missing time.");
+            Check(new FileWatch(watchStore).Read().Length==1,"Watch not persisted.");
+            File.WriteAllText(file,"שלום original");Check(watcher.Poll(off,allowedRoots)==0,"Disabled file access emitted notification.");
+            Check(watcher.Poll(on,allowedRoots)==0,"Re-enabled access emitted stale change.");
+            watcher.Set(bookmark,false);Check(watchStore.Read().Length==0,"Watch removal not persisted.");
             var liveId=Id("note.txt");
             async Task<JsonElement> LiveText(string revision="")=>JsonSerializer.SerializeToElement(await browser.Read(JsonSerializer.SerializeToElement(new{action="live",entry=liveId,page=0,revision}),on,CancellationToken.None));
             var live=await LiveText();var rev=live.GetProperty("revision").GetString()!;

@@ -21,3 +21,8 @@ While the owner has a visible file reader open, it requests a bounded update abo
 
 ## Live Word default (0.1.0.30)
 Unsaved Word previews now default to enabled. A one-time additive settings migration enables the option on existing installations, including those with the previous value false. It does not enable master file access, authorize another relay, change allowed folders or grant guest access. Later opt-outs persist across reloads and backups. Only use live unsaved previews with the knowledge and permission of people whose documents are open on this PC. The preview remains read-only and only runs for the selected document in the visible reader.
+
+
+## Watched documents
+
+With the updated Windows companion, use the bell beside an allowed file and the Watched documents list on the phone. No additional Windows settings are needed if file access is already enabled. Up to 25 subscriptions are stored separately from favorites using Windows DPAPI. The companion checks the size and modification timestamp of each safely opened, permitted file approximately every 15 seconds while connected. It does not watch unsaved keystrokes or opening/closing documents. Initial scans and scans after a companion restart establish a baseline, so edits while it is stopped may be missed. Last observed change times are session-memory only. Disabling file access suspends monitoring. Generic alerts use the existing shared owner Web Push subscription (enable it from the Files page); delivery depends on a connected relay and phone push support. The relay receives no file name, path or document data in the change alert. Rapid changes are rate-limited. Clear all watches removes even inaccessible subscriptions without exposing their paths.

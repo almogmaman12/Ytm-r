@@ -29,7 +29,7 @@ self.addEventListener('fetch', (e) => {
 
 self.addEventListener('push', (e) => {
   e.waitUntil(self.registration.showNotification('YTM Remote', {
-    body: 'A calendar reminder or system alert is available. Open YTM Remote to check.',
+    body: 'A calendar reminder, document change or system alert is available. Open YTM Remote to check.',
     icon: '/icon-192.png', tag: 'ytmr-notification', data: { url: '/' }
   }));
 });

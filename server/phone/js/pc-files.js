@@ -1,12 +1,13 @@
 
 /* Owner-only ephemeral read-only file viewer; no localStorage, IndexedDB or downloads. */
 let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileMode='folder',fileFavoritesSupported=false,fileLiveSupported=false,fileLiveTimer=null,fileEpoch=0,fileAutoLoaded=false,fileAllowed=null,fileReader=null,fileReaderState=null;
+let fileWatchesSupported=false,fileWatches=[];
 const fileLabels={desktop:'Desktop',documents:'Documents',downloads:'Downloads'};
 function fileNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
 function fileButton(label,fn){const b=fileNode('button','secondary',phoneT(label));b.type='button';b.onclick=fn;return b;}
 function fileStatus(s){$('pcFilesStatus').textContent=phoneT(s);if(fileReaderState&&s!=='Read-only preview. Original file unchanged.')fileReaderState.note.textContent=phoneT(s);}
 function fileClear(){
-  fileAutoLoaded=false;fileAllowed=null;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
+  fileAutoLoaded=false;fileAllowed=null;fileWatchesSupported=false;fileWatches=[];$('pcFilesWatches').hidden=true;$('pcFilesPush').hidden=true;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
   fileClosePreview();fileStack=[];fileRows=[];fileView=null;fileRecents=[];fileFavorites.clear();fileMode='folder';fileFavoritesSupported=false;fileLiveSupported=false;
   $('pcFilesList').replaceChildren();$('pcFilesPreview').replaceChildren();$('pcFilesRoots').replaceChildren();$('pcFilesSearch').value='';fileStatus('Open a permitted folder to view files.');
 }
@@ -46,7 +47,7 @@ async function fileReceive(m){
     if(filePending!==p||!fileVisible()||fileEpoch!==p.epoch)return;
     filePending=null;const d=JSON.parse(new TextDecoder().decode(clear));if(d.error){if(d.error==='File access is disabled on Windows.')fileClear();else if(d.exactWord&&p.record){fileShowWordError(d.error,p.record,p.page);return;}fileStatus(d.error);return;}
     if(d.kind==='roots'){
-      fileFavoritesSupported=d.favoritesSupported===true;fileLiveSupported=d.liveSupported===true;
+      fileWatchesSupported=d.watchesSupported===true;$('pcFilesWatches').hidden=!fileWatchesSupported;$('pcFilesPush').hidden=!fileWatchesSupported;fileFavoritesSupported=d.favoritesSupported===true;fileLiveSupported=d.liveSupported===true;
       const root=$('pcFilesRoots');root.replaceChildren();
       for(const id of d.roots||[])if(fileLabels[id])root.append(fileButton(fileLabels[id],()=>{fileStack=[{id,name:fileLabels[id]}];fileOpenFolder(0);}));
       fileStatus('Choose a folder. Files are read only.');
@@ -56,6 +57,11 @@ async function fileReceive(m){
       fileFavoritesSupported=true;fileFavorites=new Map((d.items||[]).map(r=>[r.id,r]));
       if(p.action==='favorites')fileMode='favorites';
       fileRender();if(p.action==='favorite_add'||p.action==='favorite_remove')fileStatus('Favorites saved on your PC.');
+    }else if(d.kind==='watches'){
+      fileWatches=d.items||[];
+      if(['watches','watch_clear'].includes(p.action))fileMode='watches';
+      else if(p.record){p.record.watched=p.action==='watch_add';for(const r of [...fileRows,...fileRecents,...fileFavorites.values()])if(r.id===p.record.id)r.watched=p.record.watched;}
+      fileRender();if(p.action!=='watches')fileStatus('Document subscriptions saved on your PC.');
     }else if(d.kind==='live'&&p.record){
       fileApplyLive(d,p.record);
     }else if(d.kind==='word'&&p.record){
@@ -221,23 +227,27 @@ function fileShowPreview(d,r){
   fileStatus('Read-only preview. Original file unchanged.');
 }
 function fileRender(){
-  const items=fileMode==='favorites'?[...fileFavorites.values()]:fileMode==='recent'?fileRecents:fileRows;
+  const items=fileMode==='watches'?fileWatches:fileMode==='favorites'?[...fileFavorites.values()]:fileMode==='recent'?fileRecents:fileRows;
   const q=$('pcFilesSearch').value.trim().toLowerCase(),sort=$('pcFilesSort').value;
   const root=$('pcFilesList');root.replaceChildren();
   const top=fileNode('div','ops-actions');if(fileMode==='folder'&&fileStack.length>1)top.append(fileButton('Back',()=>{if(!filePending){fileStack.pop();fileOpenFolder();}}));
-  top.append(fileNode('strong','',fileMode==='favorites'?phoneT('Favorites'):fileMode==='recent'?phoneT('Recent'):fileStack.map(x=>phoneT(x.name)).join(' / ')));root.append(top);
+  top.append(fileNode('strong','',fileMode==='watches'?phoneT('Watched documents'):fileMode==='favorites'?phoneT('Favorites'):fileMode==='recent'?phoneT('Recent'):fileStack.map(x=>phoneT(x.name)).join(' / ')));root.append(top);
   const sorted=items.filter(x=>x.name.toLowerCase().includes(q)).sort((a,b)=>Number(b.folder)-Number(a.folder)||(sort==='date'?b.modified-a.modified:sort==='size'?b.size-a.size:a.name.localeCompare(b.name)));
   for(const r of sorted){
     const row=fileNode('div','pc-file-row');const b=fileButton((r.folder?'📁 ':r.ext==='.pdf'?'PDF · ':'▤ ')+r.name,()=>{if(filePending)return;if(r.folder){fileStack.push({id:r.id,name:r.name});fileOpenFolder();}else fileRequest('preview',r.id,0,r);});
     b.classList.add('pc-file-open');row.append(b);
     if(!r.folder){const selected=fileFavorites.has(r.id);const fav=fileButton(selected?'★':'☆',()=>{if(!fileFavoritesSupported){fileStatus('Update the Windows companion to save favorites.');return;}if(!filePending)fileRequest(selected?'favorite_remove':'favorite_add',r.id);});fav.setAttribute('aria-label',phoneT(selected?'Remove from favorites':'Add to favorites'));fav.setAttribute('aria-pressed',String(selected));row.append(fav);}
+    if(!r.folder&&fileWatchesSupported){const watched=r.watched===true||fileMode==='watches';const bell=fileButton(watched?'🔔':'♧',()=>{if(filePending)return;if(!watched&&!confirm(phoneT('Watch saved changes to this document? Owner phones with notifications enabled may receive a generic alert.')))return;fileRequest(watched?'watch_remove':'watch_add',r.id,0,r);});bell.setAttribute('aria-label',phoneT(watched?'Stop watching document':'Watch document'));bell.setAttribute('aria-pressed',String(watched));row.append(bell);if(fileMode==='watches'&&r.changedAt)row.append(fileNode('small','hint',new Date(r.changedAt).toLocaleString()));}
     root.append(row);
   }
+  if(fileMode==='watches'){root.append(fileNode('p','hint',phoneT('Saved changes only. The PC must be running; recent change times reset after a companion restart.')));root.append(fileButton('Clear all watches',()=>{if(!filePending&&confirm(phoneT('Remove all document subscriptions?')))fileRequest('watch_clear');}));}
   if(!sorted.length)root.append(fileNode('p','hint',phoneT('No matching files.')));
   if(fileMode==='folder'){const nav=fileNode('div','ops-actions');if(filePage>0)nav.append(fileButton('Previous page',()=>fileOpenFolder(filePage-1)));if(fileView?.more)nav.append(fileButton('Next page',()=>fileOpenFolder(filePage+1)));root.append(nav);}
   fileStatus('Read only · '+sorted.length+' '+phoneT('items'));
 }
-$('pcFilesRefresh').onclick=()=>fileMode==='favorites'?fileRequest('favorites'):fileMode==='recent'?fileRender():fileStack.length?fileOpenFolder(filePage):fileRequest('roots');
+$('pcFilesWatches').onclick=()=>fileRequest('watches');
+$('pcFilesPush').onclick=async()=>{if(!calendarSub){if(!('Notification' in window)||!('PushManager' in window)||!('serviceWorker' in navigator)){fileStatus('Push notifications are not supported here.');return;}try{if(await Notification.requestPermission()!=='granted')return fileStatus('Notification permission was not granted.');await syncPush(true);if(!calendarSub)return fileStatus('Could not enable owner notifications.');}catch{return fileStatus('Could not enable owner notifications.');}}fileStatus('Shared owner notifications requested. Manage them in Calendar notifications.');};
+$('pcFilesRefresh').onclick=()=>fileMode==='watches'?fileRequest('watches'):fileMode==='favorites'?fileRequest('favorites'):fileMode==='recent'?fileRender():fileStack.length?fileOpenFolder(filePage):fileRequest('roots');
 $('pcFilesSearch').oninput=()=>fileRender();
 $('pcFilesSort').onchange=()=>fileRender();
 $('pcFilesRecent').onclick=()=>{if(!filePending){fileMode='recent';fileRender();}};

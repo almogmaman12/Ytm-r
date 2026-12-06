@@ -112,10 +112,11 @@ internal sealed class NativeMonitor : IDisposable
     private async Task Run(NativeCredentials config, bool controlsEnabled, CancellationToken ct)
     {
         int failures=0;
+        var watch=new FileWatch(FileFavorites.ForRoom(config,true));
         while (!ct.IsCancellationRequested)
         {
             int code=0;
-            try { connectionStatus="Connecting";await Session(config,controlsEnabled,ct,()=>{failures=0;connectionStatus="Connected";Interlocked.Exchange(ref resumeRequested,0);}); if(!ct.IsCancellationRequested)DiagnosticLog.Add("Relay session ended"); }
+            try { connectionStatus="Connecting";await Session(config,controlsEnabled,watch,ct,()=>{failures=0;connectionStatus="Connected";Interlocked.Exchange(ref resumeRequested,0);}); if(!ct.IsCancellationRequested)DiagnosticLog.Add("Relay session ended"); }
             catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
             catch(RelayClosedException e){code=e.Code;DiagnosticLog.Add(code==4003?"Relay authentication rejected":code==4000?"Waiting for previous connection":"Relay disconnected");}
             catch { DiagnosticLog.Add("Relay connection failed"); }
@@ -135,7 +136,7 @@ internal sealed class NativeMonitor : IDisposable
             catch(OperationCanceledException){break;}
         }
     }
-    private async Task Session(NativeCredentials config, bool controlsEnabled, CancellationToken ct, Action authenticated)
+    private async Task Session(NativeCredentials config, bool controlsEnabled, FileWatch watch, CancellationToken ct, Action authenticated)
     {
         using var ws = new ClientWebSocket();
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
@@ -166,8 +167,8 @@ internal sealed class NativeMonitor : IDisposable
             try{await Send(ws,message,linked.Token);}finally{gate.Release();}
         };
         preferenceSend=sendPreferences;
-        var sender = Snapshots(ws, gate, controlsEnabled, session.Token);
-        var receiver = ReceiveControls(ws, gate, controlsEnabled, FileFavorites.ForRoom(config), session.Token);
+        var sender = Snapshots(ws, gate, controlsEnabled, watch, session.Token);
+        var receiver = ReceiveControls(ws, gate, controlsEnabled, FileFavorites.ForRoom(config), watch, session.Token);
         try { await await Task.WhenAny(sender, receiver); }
         finally
         {
@@ -176,9 +177,9 @@ internal sealed class NativeMonitor : IDisposable
             try { await Task.WhenAll(sender, receiver); } catch { }
         }
     }
-    private async Task ReceiveControls(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, FileFavorites favorites, CancellationToken ct)
+    private async Task ReceiveControls(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, FileFavorites favorites, FileWatch watch, CancellationToken ct)
     {
-        var browser=new FilePreview(favorites:favorites);
+        var browser=new FilePreview(favorites:favorites,watch:watch);
         var previousPolicy=filePolicy();
         var seenFileRequests=new HashSet<string>();
         while (ws.State == WebSocketState.Open)
@@ -206,7 +207,7 @@ internal sealed class NativeMonitor : IDisposable
                     using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
                     deadline.CancelAfter(TimeSpan.FromSeconds(32));
                     var policy=filePolicy();
-                    if(policy!=previousPolicy){if(policy.Enabled!=previousPolicy.Enabled||policy.Documents!=previousPolicy.Documents||policy.Downloads!=previousPolicy.Downloads)browser=new FilePreview(favorites:favorites);else browser.ClearLive();previousPolicy=policy;}
+                    if(policy!=previousPolicy){if(policy.Enabled!=previousPolicy.Enabled||policy.Documents!=previousPolicy.Documents||policy.Downloads!=previousPolicy.Downloads)browser=new FilePreview(favorites:favorites,watch:watch);else browser.ClearLive();previousPolicy=policy;}
                     var payload=await browser.Read(m,policy,deadline.Token);
                     foreach(var part in FilePreview.Seal(request,fileId,key,payload))
                     {
@@ -256,7 +257,7 @@ internal sealed class NativeMonitor : IDisposable
             if(ok&&action=="connection_restart"){DiagnosticLog.Add("Owner requested relay reconnect");return;}
         }
     }
-    private async Task Snapshots(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, CancellationToken ct)
+    private async Task Snapshots(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, FileWatch watch, CancellationToken ct)
     {
         int tick=0;
         while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
@@ -265,6 +266,9 @@ internal sealed class NativeMonitor : IDisposable
             try
             {
                 if(tick++%4==0)await Send(ws,await SnapshotAsync(enabled,ct),ct);
+                var policy=filePolicy();int changes=0;
+                try{changes=watch.Poll(policy);}catch{}
+                if(changes>0&&policy==filePolicy())await Send(ws,new{type="document_changed",count=changes},ct);
                 await Send(ws,new {type="ping"},ct);
             }
             finally { gate.Release(); }
@@ -329,6 +333,7 @@ internal sealed class NativeMonitor : IDisposable
             controls = controlsEnabled,
             filesEnabled = filePolicy().Enabled,
             fileFavorites = true,
+            fileWatches = true,
             fileLive = true,
             fileLiveUnsaved = filePolicy().UnsavedWord,
             extensionUpdate = updateSnapshot(),

@@ -150,6 +150,7 @@ function connect() {
     else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
     else if(m.type==='extension_settings')pcPreferenceReceive(m);
     else if(m.type==='pc_files')fileReceive(m);
+    else if(m.type==='document_changed'&&getToken()&&getCode()){toast(phoneT('A watched document has changed.'));}
     else if(m.type==='system_history'||m.type==='system_usage')systemReceive(m);
     else if(m.type==='ops_alert'){if(getToken()&&getCode()&&m.event?.alert===true){toast('System alert: '+m.event.message);if(systemTab==='overview'&&opsData&&$('systemSec').open&&$('settings').open&&!systemId){opsData.events=[m.event,...(opsData.events||[]).filter(e=>e.id!==m.event.id)].slice(0,400);opsDraw();}}}
     else if(typeof m.type==='string'&&m.type.startsWith('ops_'))opsReceive(m);
