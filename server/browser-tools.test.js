@@ -25,7 +25,7 @@ async function request(action,extra={}){await run(ws,{id:'a'.repeat(32),action,.
  assert(!(await request('mute',{tabId:2})).ok);
  assert((await request('navigate',{url:'https://example.org'})).ok);assert.equal(calls.pop()[1].windowId,1);
  windowState='minimized';
- assert((await request('navigate',{url:'https://example.org'})).ok);assert.deepEqual(calls.pop(),['create',{windowId:1,url:'https://example.org',active:false}]);
+ assert((await request('navigate',{url:'https://example.org'})).ok);assert.deepEqual(calls.pop(),['create',{windowId:1,url:'https://example.org/',active:false}]);
  assert((await request('activate',{tabId:1})).ok);assert.deepEqual(calls.pop(),['update',1,{active:true}]);assert(!calls.some(c=>c[0]==='windowUpdate'));
  windowState='normal';
  assert((await request('activate',{tabId:1})).ok);assert.deepEqual(calls.pop(),['windowUpdate',1,{focused:true}]);assert.deepEqual(calls.pop(),['update',1,{active:true}]);
