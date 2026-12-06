@@ -50,7 +50,7 @@ function renderSeen() {
 setInterval(renderSeen, 30000);
 let helperOn = false, ytAllowed = false;
 function setPc(online, wake, version, agoMs, why, helper, yt) {
-  helperOn = !!helper; ytAllowed = !!yt;
+  helperOn = !!helper; ytAllowed = !!yt;if(!online)directStop();
   seenAt = agoMs >= 0 ? Date.now() - agoMs : 0;
   seenWhy = why || '';
   if (online && version && version !== pcVer) {
@@ -127,7 +127,8 @@ function connect() {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if(m.type==='device_paused'&&m.paused===true){phoneSetPaused(true);return;}
     if(phonePaused&&m.type!=='authed'&&m.type!=='pc_status'&&m.type!=='state'&&m.type!=='ytqueue')return;
-    if(m.type==='command_receipt')commandReceive(m);
+    if(m.type==='direct_answer'||m.type==='direct_close')directSignal(m,sock);
+    else if(m.type==='command_receipt')commandReceive(m);
     else if(m.type==='connection_check')connectionCheckReceive(m);
     else if(m.type==='native_status'&&connectionCheckNativeReceive(m))return;
     else if (m.type === 'pc_status') setPc(m.online, m.wake, m.version, m.ago, m.why, m.helper, m.yt);
@@ -160,11 +161,11 @@ function connect() {
     else if(m.type==='calendar_access'){calendarAuth(m);}
     else if (m.type === 'calendar_push') $('calendarPushStatus').textContent = m.message;
     else if(m.type==='device_profile'){showPairedProfile(m.profile);toast('Your music permission profile changed.');}
-    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);if($('app').dataset.pc==='on'){cmd('block_list');if(view==='library')loadLibrary(false);}checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
+    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.directGuarded=m.guarded===true&&m.calendar===true&&!!getToken();sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);if($('app').dataset.pc==='on'){cmd('block_list');if(view==='library')loadLibrary(false);}checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
-    commandDisconnect();connectionCheckDisconnect();clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;dashboardResetConnection();clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
+    directStop(false);commandDisconnect();connectionCheckDisconnect();clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;dashboardResetConnection();clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
     $('app').dataset.pc = 'off';renderPlaybackIndicator();
     if(ev.code===4008){phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
     calendarDisconnect(ev.code===4003||ev.code===4005);
@@ -194,7 +195,7 @@ function connect() {
 
 // Close the current connection without scheduling a retry.
 function drop() {
-  commandDisconnect();connectionCheckDisconnect();
+  directStop();commandDisconnect();connectionCheckDisconnect();
   const s = ws;
   ws = null;wasOnline=false;dashboardResetConnection();$('app').dataset.pc='off';renderPlaybackIndicator();
   clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;

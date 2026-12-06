@@ -25,9 +25,11 @@
   let active = true;
   let sock = null;
   let reconnectTimer = null;
+  let directPeer=null;
 
   function shutdown() {
     active = false;
+    closeDirect(false);
     ac.abort();
     timers.forEach(clearInterval);
     clearTimeout(reconnectTimer);
@@ -100,6 +102,46 @@
     } catch { try { s.close(); } catch { /* ignore */ } }
   }
 
+  // Owner-opted, authenticated, host-only WebRTC playback channel.
+  function closeDirect(notify=true){
+    const p=directPeer;directPeer=null;if(!p)return;
+    clearTimeout(p.timer);try{p.pc.close();}catch{}
+    if(notify&&p.socket===sock)sendWs({type:'direct_close',id:p.id});
+  }
+  function gatherDirect(pc){
+    return new Promise(resolve=>{
+      if(pc.iceGatheringState==='complete')return resolve();
+      const finish=()=>{clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',check);resolve();};
+      const check=()=>{if(pc.iceGatheringState==='complete')finish();};
+      const timer=setTimeout(finish,4500);pc.addEventListener('icegatheringstatechange',check);
+    });
+  }
+  async function directOffer(msg,s){
+    if(!s.directGuarded||sock!==s||!active||typeof RTCPeerConnection!=='function'||!/^[a-f0-9]{32}$/.test(msg.id||'')||typeof msg.sdp!=='string'||msg.sdp.length>10000)return;
+    closeDirect(false);
+    let pc;try{pc=new RTCPeerConnection({iceServers:[]});}catch{return;}
+    const p={pc,id:msg.id,socket:s,channel:null,seen:new Set(),timer:null,at:0,count:0};directPeer=p;
+    const current=()=>active&&directPeer===p&&sock===s&&s.readyState===1&&s.directGuarded&&Date.now()-lastRx<65000;
+    const fail=()=>{if(directPeer===p)closeDirect();};
+    p.timer=setTimeout(()=>{if(p.channel?.readyState!=='open')fail();},15000);
+    pc.onconnectionstatechange=()=>{if(['failed','closed','disconnected'].includes(pc.connectionState))fail();};
+    pc.ondatachannel=({channel})=>{
+      if(!current()||p.channel||channel.label!=='ytmr-playback-v1'){channel.close();return;}
+      p.channel=channel;channel.onclose=fail;channel.onerror=fail;channel.onopen=()=>clearTimeout(p.timer);
+      channel.onmessage=ev=>{
+        if(!current()||pc.connectionState!=='connected'||typeof ev.data!=='string'||ev.data.length>512)return;
+        let v;try{v=JSON.parse(ev.data);}catch{return;}
+        if(v?.type!=='cmd'||typeof v.receipt!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(v.receipt)||p.seen.has(v.receipt)||!['play','pause','toggle','next','previous','volume','seek'].includes(v.cmd))return;
+        const now=Date.now()+(s.serverOffset||0);if(!Number.isFinite(v.expiresAt)||v.expiresAt<now||v.expiresAt>now+20000)return;
+        if(v.cmd==='volume'&&(!Number.isFinite(v.value)||v.value<0||v.value>100)||v.cmd==='seek'&&(!Number.isFinite(v.value)||v.value<0||v.value>864000))return;
+        const t=Date.now();if(t-p.at>=1000){p.at=t;p.count=0;}if(++p.count>12)return;
+        if(p.seen.size>=512){fail();return;}p.seen.add(v.receipt);
+        try{channel.send(JSON.stringify({type:'command_receipt',request:v.receipt,status:'received'}));}catch{return;}
+        run(v.cmd,v.value).catch(()=>{});
+      };
+    };
+    try{await pc.setRemoteDescription({type:'offer',sdp:msg.sdp});await pc.setLocalDescription(await pc.createAnswer());await gatherDirect(pc);if(!current()||!sendWs({type:'direct_answer',id:p.id,sdp:pc.localDescription.sdp}))fail();}catch{fail();}
+  }
   function connect() {
     clearTimeout(reconnectTimer);
     if (!active || replaced || refused) return;
@@ -130,7 +172,9 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg && msg.type === 'challenge') { answerChallenge(s, msg.nonce); return; }
-      if (msg && msg.type === 'authed') { s.serverOffset=Number.isFinite(msg.serverTime)?msg.serverTime-Date.now():0;report(true); sendWs({ type: 'version', version: String(CFG.version || '') }); toPage('get_state'); return; }  // the relay accepted our code
+      if (msg && msg.type === 'authed') { s.directGuarded=msg.guarded===true;s.serverOffset=Number.isFinite(msg.serverTime)?msg.serverTime-Date.now():0;report(true); sendWs({ type: 'version', version: String(CFG.version || '') }); toPage('get_state'); return; }  // the relay accepted our code
+      if(msg?.type==='direct_offer'){directOffer(msg,s).catch(()=>{});return;}
+      if(msg?.type==='direct_close'){if(directPeer?.id===msg.id)closeDirect(false);return;}
       if(msg?.type==='connection_probe'&&/^[a-f0-9]{32}$/.test(msg.id||'')){
         pageIsReady=false;pageReady().then(ready=>{if(sock===s)sendWs({type:'connection_probe_result',id:msg.id,pageReady:ready,site:IS_YT?'yt':'ytm',player:!!video()});}).catch(()=>{});return;
       }
@@ -141,7 +185,7 @@
     };
     s.onclose = (ev) => {
       if (sock !== s) return;
-      sock = null;
+      closeDirect(false);sock = null;
       if (ev.code === 4000) {
         // Another tab or computer connected with the same token.
         replaced = true;
@@ -184,7 +228,7 @@
     // No answer within 5 seconds: the connection died while the page slept. Replace it.
     setTimeout(() => {
       if (!active || sock !== s || lastRx >= asked) return;
-      sock = null; try { s.close(); } catch { /* ignore */ }
+      closeDirect(false);sock = null; try { s.close(); } catch { /* ignore */ }
       note('disconnected'); scheduleReconnect();
     }, 5000);
   };
@@ -196,12 +240,13 @@
     if (!sock || sock.readyState !== WebSocket.OPEN) return;
     if (Date.now() - lastRx > 150000) {
       const s = sock;
-      sock = null;
+      closeDirect(false);sock = null;
       try { s.close(); } catch { /* ignore */ }
       note('disconnected');
       scheduleReconnect();
       return;
     }
+    if(directPeer&&Date.now()-lastRx>=65000)closeDirect();
     sendWs({ type: 'ping' });
   }, 20000);
 

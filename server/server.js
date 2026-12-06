@@ -675,6 +675,25 @@ wss.on('connection', async (ws, info) => {
 
     if(viaDevice&&!deviceActive(viaDevice)){if(devices.has(viaDevice.id))return pauseSocket(ws,room);return ws.close(4005,'removed');}
     if(ws.pauseNotified)return;
+    if(['direct_offer','direct_answer','direct_close'].includes(msg.type)){
+      const id=msg.id,peer=room.directPeer;
+      if(!calendarSecure()||typeof id!=='string'||!/^[a-f0-9]{32}$/.test(id)||raw.length>12000||overLimit(8))return;
+      const owner=calendarOwner()&&room.phones.has(ws),currentPC=role==='pc'&&room.pc===ws;
+      if(!owner&&!currentPC)return;
+      if(msg.type==='direct_close'){
+        if(peer?.id===id&&(peer.phone===ws||peer.pc===ws)){room.directPeer=null;send(peer.phone===ws?peer.pc:peer.phone,{type:'direct_close',id});}return;
+      }
+      const sdp=msg.sdp;
+      if(typeof sdp!=='string'||sdp.length>10000||!sdp.startsWith('v=0')||!/^m=application .+webrtc-datachannel\r?$/m.test(sdp)||/^m=(?!application )/m.test(sdp)||sdp.split(/\r?\n/).filter(x=>x.startsWith('a=candidate:')).some(x=>!/ typ host(?: |$)/.test(x)))return;
+      if(msg.type==='direct_offer'&&owner&&room.pc?.readyState===1){
+        if(peer&&peer.phone!==ws&&peer.phone.readyState===1)return;
+        if(Date.now()-(room.lastDirectOffer||0)<5000)return;room.lastDirectOffer=Date.now();
+        if(peer)send(peer.pc,{type:'direct_close',id:peer.id});
+        room.directPeer={id,phone:ws,pc:room.pc,answered:false};send(room.pc,{type:'direct_offer',id,sdp});return;
+      }
+      if(msg.type==='direct_answer'&&currentPC&&peer?.pc===ws&&peer.id===id&&!peer.answered&&peer.phone.readyState===1){peer.answered=true;send(peer.phone,{type:'direct_answer',id,sdp});}
+      return;
+    }
     if (role === 'phone' && msg.type === 'name') {
       const before = who;
       setName(msg.name);
@@ -1292,6 +1311,7 @@ wss.on('connection', async (ws, info) => {
 
   ws.on('close', (code) => {
     clearTimeout(authTimer);
+    const peer=room.directPeer;if(peer&&(peer.phone===ws||peer.pc===ws)){room.directPeer=null;send(peer.phone===ws?peer.pc:peer.phone,{type:'direct_close',id:peer.id});}
     const fp=room.filesPending;if(fp&&(fp.phone===ws||fp.native===ws)){room.filesPending=null;clearTimeout(fp.timer);if(fp.native===ws)send(fp.phone,{type:'pc_files',request:fp.request,error:'Windows companion disconnected.'});}
     const sp=room.settingsPending;
     if(sp&&(sp.caller===ws||sp.agent===ws)){room.settingsPending=null;clearTimeout(sp.timer);if(sp.agent===ws)send(sp.caller,{type:'extension_settings',request:sp.request,error:'Chrome disconnected. Refresh before retrying.'});}

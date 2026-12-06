@@ -92,3 +92,8 @@ PC → Quick access or Browser shows **Launch Chrome minimized** when the compan
 ## Home dashboard and navigation
 
 Open Home in the bottom navigation, then Edit. Choose the default landing page, spacing, card order/visibility/width, favorite quick actions, and bottom-tab order/visibility. Home and Playing remain available; PC, System Center and calendar controls retain their existing authorization. Layouts are local by default. The owner can explicitly save a layout to Neon and load it on another owner phone from the editor. This saves layout preferences only, not credentials, calendar events or playback history. No background sync or additional Windows installation is required.
+
+
+## Smart connection (experimental)
+
+In Settings → Fix and check → Smart connection, owners can opt into direct playback. The authenticated relay introduces the current playback tab and phone over WebRTC with host ICE candidates only and no STUN/TURN server or Windows listener. Play, pause, toggle, next, previous, volume and seek can use the encrypted peer connection; other commands and state updates still use the relay. The direct session closes if the authenticated relay disconnects. It is not an internet-outage mode. Unconfirmed commands are never automatically replayed. If network or browser policy blocks direct communication, the app uses the relay. OTA installations require no new PC configuration; Basic uses its normal manual package update. Real device testing is required.

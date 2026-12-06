@@ -84,6 +84,7 @@ function cmd(c,value){
   const request=reqId(),expiresAt=Date.now()+(ws.serverOffset||0)+10000;
   const timer=setTimeout(()=>{if(commandPending.delete(request))commandFailure(c,'unknown',null);},6500);
   commandPending.set(request,{c,retry,timer});
+  if(directSend(c,value,request,expiresAt))return true;
   try{ws.send(JSON.stringify({type:'cmd',cmd:c,value,receipt:request,expiresAt}));return true;}
   catch{clearTimeout(timer);commandPending.delete(request);commandFailure(c,'not_sent',retry);return false;}
 }

@@ -560,6 +560,17 @@ let port;
   assert.ok(!pcOk.closed && pcOk.w.msgs.some((m) => m.type === 'authed' && m.guarded === true), 'PC with the right code gets in');
   const phoneOk = await connectCoded('phone', 'open-sesame-123', { name: 'Almog’s phone' });
   assert.ok(!phoneOk.closed, 'phone with the right code gets in');
+  const directId='b'.repeat(32),directSdp='v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 123 192.168.1.2 12345 typ host\r\n';
+  phoneOk.w.send(JSON.stringify({type:'direct_offer',id:directId,sdp:directSdp.replace('typ host','typ relay')}));await wait(100);
+  assert(!pcOk.w.msgs.some(m=>m.type==='direct_offer'),'non-host candidate refused');
+  phoneOk.w.send(JSON.stringify({type:'direct_offer',id:directId,sdp:directSdp}));await wait(100);
+  assert(pcOk.w.msgs.some(m=>m.type==='direct_offer'&&m.id===directId),'authenticated owner signal forwarded');
+  pcOk.w.send(JSON.stringify({type:'direct_answer',id:'c'.repeat(32),sdp:directSdp}));await wait(100);
+  assert(!phoneOk.w.msgs.some(m=>m.type==='direct_answer'),'unmatched signal rejected');
+  pcOk.w.send(JSON.stringify({type:'direct_answer',id:directId,sdp:directSdp}));await wait(100);
+  assert(phoneOk.w.msgs.some(m=>m.type==='direct_answer'&&m.id===directId),'answer returned to requesting owner');
+  phoneOk.w.send(JSON.stringify({type:'direct_close',id:directId}));await wait(100);
+  assert(pcOk.w.msgs.some(m=>m.type==='direct_close'&&m.id===directId),'peer closed by owner');
   assert.ok(!phoneOk.w.msgs.some((m) => m.type === 'state' || m.type === 'pc_status') || phoneOk.w.msgs.findIndex((m) => m.type === 'challenge') < phoneOk.w.msgs.findIndex((m) => m.type === 'pc_status'), 'nothing is sent before the code is verified');
 
   // Native status is separate from music and available only to an authenticated owner.
