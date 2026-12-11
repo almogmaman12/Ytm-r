@@ -169,7 +169,7 @@ function connect() {
     else if(m.type==='calendar_access'){calendarAuth(m);}
     else if (m.type === 'calendar_push') $('calendarPushStatus').textContent = m.message;
     else if(m.type==='device_profile'){showPairedProfile(m.profile);toast('Your music permission profile changed.');}
-    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.directGuarded=m.guarded===true&&m.calendar===true&&!!getToken();sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);if($('app').dataset.pc==='on'){cmd('block_list');if(view==='library')loadLibrary(false);}checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
+    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.directGuarded=m.guarded===true&&m.calendar===true&&!!getToken();sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);notificationRoute();if($('app').dataset.pc==='on'){cmd('block_list');if(view==='library')loadLibrary(false);}checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;

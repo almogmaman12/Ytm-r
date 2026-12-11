@@ -312,14 +312,17 @@ function subscriptionsFor(token){
   const key=roomKey(token);
   return [...calendarSubscriptions].filter(([,sub])=>sub.roomKey===key);
 }
-async function changeSubscription(token,url,enabled){
+async function changeSubscription(token,url,enabled,keys=null){
   return serializeSubscription(async()=>{
     const key=roomKey(token),old=calendarSubscriptions.get(url);
     if(enabled){
-      if(old?.roomKey===key)return true;
+      if(old?.roomKey===key){
+        if(keys&&(old.keys?.p256dh!==keys.p256dh||old.keys?.auth!==keys.auth)){if(cloudCalendar)await cloudCalendar.subscribe(url,key,pushKeyId,keys);old.keys=keys;}
+        return true;
+      }
       if(subscriptionsFor(token).length>=8)return false;
-      if(cloudCalendar)await cloudCalendar.subscribe(url,key,pushKeyId);
-      calendarSubscriptions.set(url,{roomKey:key,sent:new Map(),pending:new Set()});
+      if(cloudCalendar)await cloudCalendar.subscribe(url,key,pushKeyId,keys);
+      calendarSubscriptions.set(url,{roomKey:key,sent:new Map(),pending:new Set(),keys});
     }else if(old?.roomKey===key){
       if(cloudCalendar)await cloudCalendar.unsubscribe(url,key,pushKeyId);
       if(calendarSubscriptions.get(url)===old)calendarSubscriptions.delete(url);
@@ -754,7 +757,7 @@ wss.on('connection', async (ws, info) => {
         if(Date.now()-(room.lastDocumentPush||0)>=60000){
           room.lastDocumentPush=Date.now();
           ops.emit(token,'document_changed');
-          for(const [url,sub] of subscriptionsFor(token))if(ops.categoryEnabled(sub.roomKey,'documents'))push.sendPush(url).then(status=>{
+          for(const [url,sub] of subscriptionsFor(token))if(ops.categoryEnabled(sub.roomKey,'documents'))push.sendPush(url,sub.keys,'documents').then(status=>{
             if(status===404||status===410)return serializeSubscription(async()=>{if(calendarSubscriptions.get(url)!==sub)return;if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);calendarSubscriptions.delete(url);});
           }).catch(()=>{});
         }
@@ -1036,18 +1039,21 @@ wss.on('connection', async (ws, info) => {
       if (['calendar_get','calendar_push_sub','calendar_push_unsub','calendar_push_test'].includes(msg.cmd)) {
         if(msg.cmd==='calendar_get'){if(calendarReader())send(ws,calendarFor(room,token));return;}
         if (!calendarOwner()) return;
-        const u = push.endpoint(msg.value);
+        const registration=msg.cmd==='calendar_push_sub'&&msg.value&&typeof msg.value==='object'?msg.value:null;
+        const keys=registration?push.subscriptionKeys(registration.keys):null;
+        const u = push.endpoint(registration?registration.endpoint:msg.value);
+        if(registration&&!keys)return send(ws,{type:'calendar_push',ok:false,message:'Invalid notification encryption keys.'});
         if (!u) return send(ws,{type:'calendar_push',ok:false,message:'Unsupported push subscription endpoint.'});
         if(msg.cmd==='calendar_push_sub'||msg.cmd==='calendar_push_unsub'){
           try{
             const enable=msg.cmd==='calendar_push_sub';
-            const ok=await changeSubscription(token,u.href,enable);
+            const ok=await changeSubscription(token,u.href,enable,keys);
             return send(ws,{type:'calendar_push',ok,message:!ok?'Too many notification devices.':enable?'Notifications enabled.':'Notifications disabled.'});
           }catch{return send(ws,{type:'calendar_push',ok:false,message:'Could not save notification settings. Try again.'});}
         }
         if(calendarSubscriptions.get(u.href)?.roomKey!==roomKey(token)||Date.now()-(room.lastPushTest||0)<10000)return;
         room.lastPushTest=Date.now();
-        push.sendPush(u.href).then(status => send(ws,{type:'calendar_push',ok:status>=200&&status<300,message:status>=200&&status<300?'Test notification sent.':'Push delivery rejected.'})).catch(()=>send(ws,{type:'calendar_push',ok:false,message:'Push delivery failed.'}));
+        push.sendPush(u.href,calendarSubscriptions.get(u.href)?.keys,'test').then(status => send(ws,{type:'calendar_push',ok:status>=200&&status<300,message:status>=200&&status<300?'Test notification sent.':'Push delivery rejected.'})).catch(()=>send(ws,{type:'calendar_push',ok:false,message:'Push delivery failed.'}));
         return;
       }
       if (['pair_start','device_list','device_revoke','device_leave','device_access','device_profile'].includes(msg.cmd)) {
@@ -1364,7 +1370,7 @@ const calendarTimer = setInterval(() => {
         const key = crypto.createHash('sha256').update(event.title+'|'+event.start).digest('hex');
         if(sub.sent.has(key)||sub.pending.has(key))continue;
         sub.pending.add(key);
-        push.sendPush(url).then(status=>saveReminderResult(url,sub,key,status)).catch(()=>sub.pending.delete(key));
+        push.sendPush(url,sub.keys,'calendar').then(status=>saveReminderResult(url,sub,key,status)).catch(()=>sub.pending.delete(key));
         break;
       }
     }
@@ -1381,7 +1387,7 @@ function dispatchSystemAlerts(){
     const last=pushedAt.get(url)||alertStart;
     if(now-last<300000||!ops.recentAlerts(sub.roomKey,last).length)continue;
     pushedAt.set(url,now);
-    push.sendPush(url).then(status=>{if(status===404||status===410)return serializeSubscription(async()=>{if(calendarSubscriptions.get(url)!==sub)return;if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);calendarSubscriptions.delete(url);});}).catch(()=>{});
+    push.sendPush(url,sub.keys,'system').then(status=>{if(status===404||status===410)return serializeSubscription(async()=>{if(calendarSubscriptions.get(url)!==sub)return;if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);calendarSubscriptions.delete(url);});}).catch(()=>{});
   }
   for(const url of pushedAt.keys())if(!calendarSubscriptions.has(url))pushedAt.delete(url);
 }
@@ -1430,7 +1436,7 @@ if (require.main === module) {
       for(const row of await cloudCalendar.loadSubscriptions(pushKeyId)){
         if(!push.endpoint(row.url)||!/^[0-9a-f]{64}$/.test(row.roomKey))continue;
         const sent=new Map(Object.entries(row.sent||{}).filter(([key,at])=>/^[0-9a-f]{64}$/.test(key)&&Number.isFinite(at)&&at>Date.now()-86400000));
-        calendarSubscriptions.set(row.url,{roomKey:row.roomKey,sent,pending:new Set()});
+        calendarSubscriptions.set(row.url,{roomKey:row.roomKey,sent,pending:new Set(),keys:push.subscriptionKeys(row.keys)});
       }
       console.log('Neon calendar cache and notification persistence ready ('+calendarSubscriptions.size+' subscriptions).');
     }

@@ -327,7 +327,7 @@ async function syncPush(create, epoch=calendarEpoch) {
   if (!sub && create) sub = await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:keyBytes(calendarKey)});
   if (epoch !== calendarEpoch || !calendarAllowed) return;
   calendarSub = sub; pushUI();
-  if (sub) rawCmd('calendar_push_sub',sub.endpoint);
+  if (sub){const json=sub.toJSON();rawCmd('calendar_push_sub',json.keys?{endpoint:sub.endpoint,keys:json.keys}:sub.endpoint);}
 }
 function calendarDisconnect(revoked) {
   calendarEpoch++;calendarConnected=false;calendarKey='';calendarSub=null;pushUI();

@@ -4,6 +4,22 @@ const vm = require('node:vm');
 const path = require('node:path');
 const push = require('./calendar-push');
 const {createCalendarCache}=require('./calendar-cache');
+const crypto=require('node:crypto');
+{
+  const receiver=crypto.createECDH('prime256v1');receiver.generateKeys();const auth=crypto.randomBytes(16);
+  const keys={p256dh:receiver.getPublicKey().toString('base64url'),auth:auth.toString('base64url')};
+  assert.deepEqual(push.subscriptionKeys(keys),keys);assert.equal(push.subscriptionKeys({...keys,auth:'invalid'}),null);
+  const payload=push.encryptCategory(keys,'documents');
+  assert.equal(payload.readUInt32BE(16),4096);assert.equal(payload[20],65);
+  const sender=payload.subarray(21,86),salt=payload.subarray(0,16),record=payload.subarray(86);
+  const ikm=Buffer.from(crypto.hkdfSync('sha256',receiver.computeSecret(sender),auth,Buffer.concat([Buffer.from('WebPush: info\0'),receiver.getPublicKey(),sender]),32));
+  const key=Buffer.from(crypto.hkdfSync('sha256',ikm,salt,Buffer.from('Content-Encoding: aes128gcm\0'),16));
+  const nonce=Buffer.from(crypto.hkdfSync('sha256',ikm,salt,Buffer.from('Content-Encoding: nonce\0'),12));
+  const decipher=crypto.createDecipheriv('aes-128-gcm',key,nonce);decipher.setAuthTag(record.subarray(-16));
+  const clear=Buffer.concat([decipher.update(record.subarray(0,-16)),decipher.final()]);
+  assert.equal(clear.at(-1),2);assert.deepEqual(JSON.parse(clear.subarray(0,-1).toString()),{category:'documents'});
+  assert.equal(push.encryptCategory(keys,'private.docx'),null);
+}
 const dir=fs.mkdtempSync(path.join(require('os').tmpdir(),'ytmr-calendar-'));
 try {
   const file=path.join(dir,'cache.json'),now=Date.now(),token='room-a';

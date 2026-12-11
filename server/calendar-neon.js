@@ -7,6 +7,7 @@ function createCalendarCloud(query){
   async function init(){
     await query('CREATE TABLE IF NOT EXISTS ytmr_calendar_v1 (room_key text PRIMARY KEY, at_ms bigint NOT NULL, data jsonb NOT NULL)');
     await query("CREATE TABLE IF NOT EXISTS ytmr_push_v1 (endpoint text PRIMARY KEY, room_key text NOT NULL, key_id text NOT NULL, sent jsonb NOT NULL DEFAULT '{}'::jsonb)");
+    await query("ALTER TABLE ytmr_push_v1 ADD COLUMN IF NOT EXISTS push_keys jsonb");
     await query('CREATE TABLE IF NOT EXISTS ytmr_private_config_v1 (name text PRIMARY KEY, data jsonb NOT NULL)');
   }
   async function loadSnapshots(now=Date.now()){
@@ -29,13 +30,13 @@ function createCalendarCloud(query){
   async function loadSubscriptions(keyId){
     // Old keys cannot send to existing subscriptions. Drop stale records on key rotation.
     await query('DELETE FROM ytmr_push_v1 WHERE key_id<>$1',[keyId]);
-    const rows=await query('SELECT endpoint,room_key,sent::text AS sent FROM ytmr_push_v1 WHERE key_id=$1',[keyId]);
-    return rows.map(r=>({url:r.endpoint,roomKey:r.room_key,sent:JSON.parse(r.sent)}));
+    const rows=await query('SELECT endpoint,room_key,sent::text AS sent,push_keys::text AS push_keys FROM ytmr_push_v1 WHERE key_id=$1',[keyId]);
+    return rows.map(r=>({url:r.endpoint,roomKey:r.room_key,sent:JSON.parse(r.sent),keys:r.push_keys?JSON.parse(r.push_keys):null}));
   }
-  async function subscribe(url,key,keyId){
-    await query(`INSERT INTO ytmr_push_v1 (endpoint,room_key,key_id) VALUES ($1,$2,$3)
-      ON CONFLICT (endpoint) DO UPDATE SET room_key=EXCLUDED.room_key,key_id=EXCLUDED.key_id,
-      sent=CASE WHEN ytmr_push_v1.room_key=EXCLUDED.room_key AND ytmr_push_v1.key_id=EXCLUDED.key_id THEN ytmr_push_v1.sent ELSE '{}'::jsonb END`,[url,key,keyId]);
+  async function subscribe(url,key,keyId,keys){
+    await query(`INSERT INTO ytmr_push_v1 (endpoint,room_key,key_id,push_keys) VALUES ($1,$2,$3,$4::jsonb)
+      ON CONFLICT (endpoint) DO UPDATE SET room_key=EXCLUDED.room_key,key_id=EXCLUDED.key_id,push_keys=EXCLUDED.push_keys,
+      sent=CASE WHEN ytmr_push_v1.room_key=EXCLUDED.room_key AND ytmr_push_v1.key_id=EXCLUDED.key_id THEN ytmr_push_v1.sent ELSE '{}'::jsonb END`,[url,key,keyId,keys?JSON.stringify(keys):null]);
   }
   async function unsubscribe(url,key,keyId){
     await query('DELETE FROM ytmr_push_v1 WHERE endpoint=$1 AND room_key=$2 AND key_id=$3',[url,key,keyId]);

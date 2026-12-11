@@ -642,6 +642,8 @@ function opsEvents(root,events){
 }
 let notificationFilter='all';
 function notificationCategory(event){return event.kind==='document_changed'?'documents':event.kind==='calendar_reminder'?'calendar':'system';}
+let notificationPending='';
+function notificationRoute(){if(!notificationPending||!getToken()||!getCode()||!ws?.phoneAuthed)return;const target=notificationPending;notificationPending='';notificationOpen(target);}
 function notificationOpen(category){
   if(!getToken()||!getCode())return;
   if(category==='documents'){if($('settings').open)$('settings').close();setView('pc');selectPcSection('files');if(fileWatchesSupported&&!filePending&&!fileReaderState)fileRequest('watches');return;}

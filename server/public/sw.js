@@ -31,20 +31,25 @@ self.addEventListener('fetch', (e) => {
 let notificationTail = Promise.resolve();
 self.addEventListener('push', (e) => {
   const task = notificationTail.catch(() => {}).then(async () => {
+    let category='all';
+    try{const value=e.data?.json()?.category;if(['calendar','documents','system','test'].includes(value))category=value;}catch{}
+    const tag=category==='all'?'ytmr-notification':'ytmr-notification-'+category;
+    const titles={calendar:'YTM Remote · Calendar',documents:'YTM Remote · Documents',system:'YTM Remote · System',test:'YTM Remote · Test notification',all:'YTM Remote'};
+    const bodies={calendar:'A calendar event is coming up.',documents:'A watched document was saved.',system:'A new system alert is available.',test:'Background notifications are working.',all:'New calendar, document or system alert.'};
     let count = 1;
     try {
-      const existing = await self.registration.getNotifications({tag:'ytmr-notification'});
+      const existing = await self.registration.getNotifications({tag});
       for (const item of existing) {
         const n = item.data?.count;
         count += Number.isSafeInteger(n) && n > 0 ? Math.min(n, 99) : 1;
       }
     } catch {}
     count = Math.min(count, 100);
-    await self.registration.showNotification('YTM Remote', {
-      body: count === 1 ? 'New calendar, document or system alert. Open YTM Remote to check.' :
+    await self.registration.showNotification(titles[category], {
+      body: count === 1 ? bodies[category]+' Open YTM Remote to check.' :
         (count === 100 ? '99+' : String(count)) + ' alerts received. Open YTM Remote to check.',
-      icon: '/icon-192.png', badge: '/icon-192.png', tag: 'ytmr-notification',
-      timestamp: Date.now(), renotify: true, data: { url: '/', count }
+      icon: '/icon-192.png', badge: '/icon-192.png', tag,
+      timestamp: Date.now(), renotify: true, data: { category, count }
     });
   });
   notificationTail = task;
@@ -55,7 +60,9 @@ self.addEventListener('notificationclick', (e) => {
   e.waitUntil((async () => {
     const windows = await self.clients.matchAll({type:'window',includeUncontrolled:true});
     const client = windows.find(c => new URL(c.url).origin === self.location.origin);
-    if (client) return client.focus();
-    return self.clients.openWindow('/');
+    const value=e.notification.data?.category;
+    const category=['calendar','documents','system','test'].includes(value)?value:'all';
+    if (client){if(category!=='all')client.postMessage({type:'notification_open',category});return client.focus();}
+    return self.clients.openWindow(category==='all'?'/':'/?notification='+category);
   })());
 });
