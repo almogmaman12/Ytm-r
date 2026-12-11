@@ -1,4 +1,4 @@
 {
-  "reason": "Validate native Word copy editing, encrypted commands, source integrity and Windows compatibility",
-  "source": "3480585e4948500b13c11d8a70211bd21f9f0f60"
+  "reason": "Retest native Word editing after fixing test-local variable collisions",
+  "source": "f3d339f6d7cc4b83eac0d0ab8ff005c8c53cbc67"
 }
