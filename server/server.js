@@ -843,7 +843,9 @@ wss.on('connection', async (ws, info) => {
     }
 
     if (role === 'phone') {
-      if (raw.length > MAX_PHONE_MSG_BYTES || msg.type !== 'cmd') return;
+      if (msg.type !== 'cmd') return;
+      const editFrame=msg.cmd==='pc_files'&&msg.value?.action==='edit_copy'&&calendarOwner();
+      if(raw.length>(editFrame?15000:MAX_PHONE_MSG_BYTES))return;
       const receipt=typeof msg.receipt==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(msg.receipt)?msg.receipt:'';
       const receiptReply=status=>{if(receipt)send(ws,{type:'command_receipt',request:receipt,status});};
       if(receipt&&(!Number.isFinite(msg.expiresAt)||msg.expiresAt<Date.now()||msg.expiresAt>Date.now()+20000))return receiptReply('expired');

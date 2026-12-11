@@ -115,7 +115,7 @@ function fileOpenReader(r){
   fileClosePreview();const dialog=fileNode('dialog','pc-file-reader');fileReader=dialog;
   dialog.setAttribute('aria-label',r.name);
   const top=fileNode('div','pc-reader-top'),name=fileNode('strong','',r.name);
-  const close=fileButton('Close preview',()=>{if(fileEditState&&!confirm(phoneT('Discard this editing session?')))return;fileClosePreview();});top.append(name,close);
+  const close=fileButton('Close preview',()=>{if(fileEditState&&!confirm(phoneT(fileEditState.saving?'Saving was already requested. Closing will not cancel it.':'Discard this editing session?')))return;fileClosePreview();});top.append(name,close);
   if(fileEditSupported&&r.ext==='.docx')top.append(fileButton('Edit Word copy',()=>{if(filePending||fileEditState)return;clearTimeout(fileLiveTimer);fileRequest('edit_prepare',r.id,0,r);}));
   const tools=fileNode('div','pc-reader-tools'),prev=fileButton('‹',()=>fileReaderPage(fileReaderState.index-1)),next=fileButton('›',()=>fileReaderPage(fileReaderState.index+1)),label=fileNode('span','pc-reader-page','1 / 1');
   prev.setAttribute('aria-label',phoneT('Previous page'));next.setAttribute('aria-label',phoneT('Next page'));
@@ -126,7 +126,7 @@ function fileOpenReader(r){
   const liveBar=fileNode('div','pc-reader-live'),presence=fileNode('span','pc-reader-presence','');
   const liveToggle=fileButton('Live updates: on',()=>{const s=fileReaderState;if(!s)return;s.live=!s.live;s.liveRevision='';s.liveToggle.textContent=phoneT(s.live?'Live updates: on':'Live updates: off');if(!s.live){clearTimeout(fileLiveTimer);s.presence.textContent=phoneT('Live updates paused');}else fileLiveSchedule(0);});
   liveBar.append(presence,liveToggle);liveBar.hidden=!fileLiveSupported;
-  dialog.append(top,tools,liveBar,note,viewport);document.body.append(dialog);dialog.addEventListener('cancel',e=>{e.preventDefault();if(!fileEditState||confirm(phoneT('Discard this editing session?')))fileClosePreview();});
+  dialog.append(top,tools,liveBar,note,viewport);document.body.append(dialog);dialog.addEventListener('cancel',e=>{e.preventDefault();if(!fileEditState||confirm(phoneT(fileEditState.saving?'Saving was already requested. Closing will not cancel it.':'Discard this editing session?')))fileClosePreview();});
   fileReaderState={record:r,viewport,frame,note,label,prev,next,zoomText,zoom:1,index:0,pages:1,loaded:0,width:816,paper:null,localPages:null,live:true,liveRevision:'',liveSource:'',presence,liveToggle};
   dialog.showModal();return fileReaderState;
 }
@@ -265,7 +265,7 @@ function fileShowEditor(d,r){
     const next=[...state.operations,op];if(new TextEncoder().encode(JSON.stringify(next)).length>10000){status.textContent=phoneT('Editing batch is too large.');return;}
     state.operations=next;state.redo=[];find.value='';value.value='';draw();});
   const undo=fileButton('Undo',()=>{if(state.operations.length){state.redo.push(state.operations.pop());draw();}}),redo=fileButton('Redo',()=>{if(state.redo.length){state.operations.push(state.redo.pop());draw();}});
-  const save=fileButton('Save edited copy',()=>{if(filePending||!state.operations.length||!state.key)return;if(!confirm(phoneT('Save a new edited Word copy on the PC? The original will remain unchanged.')))return;const draft={key:state.key,revision:state.revision,operations:state.operations.slice()};state.key='';save.disabled=add.disabled=undo.disabled=redo.disabled=true;status.textContent=phoneT('Saving through Microsoft Word…');fileRequest('edit_copy',r.id,0,r,'',draft);});
+  const save=fileButton('Save edited copy',()=>{if(filePending||!state.operations.length||!state.key)return;if(!confirm(phoneT('Save a new edited Word copy on the PC? The original will remain unchanged.')))return;const draft={key:state.key,revision:state.revision,operations:state.operations.slice()};state.key='';state.saving=true;save.disabled=add.disabled=undo.disabled=redo.disabled=true;status.textContent=phoneT('Saving through Microsoft Word…');fileRequest('edit_copy',r.id,0,r,'',draft);});
   function draw(){list.replaceChildren();state.operations.forEach((op,i)=>list.append(fileNode('div','pc-edit-operation',String(i+1)+'. '+phoneT(op.kind==='replace'?'Replace':op.kind==='append'?'Append paragraph':op.kind==='format'?'Format':'Append table')+' · '+(op.find||op.text||op.rows+' × '+op.columns))));undo.disabled=!state.operations.length;redo.disabled=!state.redo.length;save.disabled=!state.operations.length||!state.key;status.textContent=state.operations.length+' '+phoneT('pending edits');}
   controls.append(add,undo,redo,save);panel.append(title,source,select,find,value,format,size,rows,columns,controls,status,list);fileReader.append(panel);draw();
 }

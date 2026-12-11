@@ -1,4 +1,4 @@
 {
-  "reason": "Validate full-page Word preview renderer and phone document reader",
-  "source": "2105a28fac6b9df38269f7067e2f95572f99d45b"
+  "reason": "Validate native Word copy editing, encrypted commands, source integrity and Windows compatibility",
+  "source": "3480585e4948500b13c11d8a70211bd21f9f0f60"
 }
