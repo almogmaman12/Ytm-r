@@ -33,7 +33,7 @@ function toast(msg, action) {
   t.classList.toggle('hasAct', !!action);
   if (action) {
     const b = document.createElement('button');
-    b.type = 'button'; b.className = 'toastAct'; b.textContent = action.label;
+    b.type = 'button'; b.className = 'toastAct'; b.textContent = phoneT(action.label);
     b.onclick = () => { t.classList.remove('show'); buzz(); action.fn(); };
     t.append(b);
   }

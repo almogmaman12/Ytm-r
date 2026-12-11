@@ -27,11 +27,28 @@ self.addEventListener('fetch', (e) => {
   })());
 });
 
+// Keep unread push arrivals together without including private event details.
+let notificationTail = Promise.resolve();
 self.addEventListener('push', (e) => {
-  e.waitUntil(self.registration.showNotification('YTM Remote', {
-    body: 'A calendar reminder, document change or system alert is available. Open YTM Remote to check.',
-    icon: '/icon-192.png', tag: 'ytmr-notification', data: { url: '/' }
-  }));
+  const task = notificationTail.catch(() => {}).then(async () => {
+    let count = 1;
+    try {
+      const existing = await self.registration.getNotifications({tag:'ytmr-notification'});
+      for (const item of existing) {
+        const n = item.data?.count;
+        count += Number.isSafeInteger(n) && n > 0 ? Math.min(n, 99) : 1;
+      }
+    } catch {}
+    count = Math.min(count, 100);
+    await self.registration.showNotification('YTM Remote', {
+      body: count === 1 ? 'New calendar, document or system alert. Open YTM Remote to check.' :
+        (count === 100 ? '99+' : String(count)) + ' alerts received. Open YTM Remote to check.',
+      icon: '/icon-192.png', badge: '/icon-192.png', tag: 'ytmr-notification',
+      timestamp: Date.now(), renotify: true, data: { url: '/', count }
+    });
+  });
+  notificationTail = task;
+  e.waitUntil(task);
 });
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
