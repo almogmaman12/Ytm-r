@@ -161,7 +161,7 @@ function connect() {
       }});
     }
     else if(m.type==='system_history'||m.type==='system_usage')systemReceive(m);
-    else if(m.type==='ops_alert'){if(getToken()&&getCode()&&m.event?.alert===true){const identity=commandIdentity();toast('System alert: '+m.event.message,{label:'Notifications',fn:()=>{if(identity!==commandIdentity()||!getToken()||!getCode())return;if(!$('settings').open)$('settingsBtn').click();phoneSettingsPage(6);systemSelect('overview');}});if(systemTab==='overview'&&opsData&&$('systemSec').open&&$('settings').open&&!systemId){opsData.events=[m.event,...(opsData.events||[]).filter(e=>e.id!==m.event.id)].slice(0,400);opsDraw();}}}
+    else if(m.type==='ops_alert'){if(getToken()&&getCode()&&m.event?.alert===true){const identity=commandIdentity();if(m.event.kind!=='document_changed')toast((m.event.kind==='calendar_reminder'?'':'System alert: ')+phoneT(m.event.message),{label:m.event.kind==='calendar_reminder'?'Calendar':'Notifications',fn:()=>{if(identity!==commandIdentity())return;notificationOpen(m.event.kind==='calendar_reminder'?'calendar':'system');}});if(systemTab==='overview'&&opsData&&$('systemSec').open&&$('settings').open&&!systemId){opsData.events=[m.event,...(opsData.events||[]).filter(e=>e.id!==m.event.id)].slice(0,400);opsDraw();}}}
     else if(typeof m.type==='string'&&m.type.startsWith('ops_'))opsReceive(m);
     else if(m.type==='device_activity')activityReceive(m);
     else if (m.type === 'challenge') answerChallenge(sock, m.nonce);

@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict');
+const {createOps}=require('./system-ops');
+const {roomKey}=require('./calendar-neon');
+(async()=>{
+let now=1000,seq=0;
+const ops=createOps(null,{now:()=>now,id:()=>String(++seq)});
+await ops.init();
+const token='owner',key=roomKey(token);
+assert.equal(ops.categoryEnabled(key,'documents'),true);
+assert.equal(ops.categoryEnabled(key,'calendar'),true);
+await ops.setPreference(token,{documents:false});
+assert.equal(ops.categoryEnabled(key,'documents'),false);
+assert.equal(ops.categoryEnabled(roomKey('other'),'documents'),true);
+now++;
+ops.emit(token,'document_changed');ops.emit(token,'calendar_reminder');ops.emit(token,'paired');
+const alerts=(await ops.list(token)).filter(x=>x.alert);
+assert.equal(alerts.length,3);
+assert(!((await ops.list('other')).some(e=>e.kind==='document_changed')));
+assert.deepEqual(ops.recentAlerts(key,0).map(x=>x.kind),['paired']);
+await ops.setPreference(token,{readAt:now});
+assert.equal((await ops.list(token)).filter(e=>e.at>ops.preference(token).readAt).length,0);
+console.log('Notification categories, preferences and history passed');
+})().catch(e=>{console.error(e);process.exitCode=1;});

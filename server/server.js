@@ -334,7 +334,9 @@ function saveReminderResult(url,sub,eventKey,status){
       if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);
       if(calendarSubscriptions.get(url)===sub)calendarSubscriptions.delete(url);
     }else if(status>=200&&status<300){
+      const first=![...calendarSubscriptions.values()].some(s=>s.roomKey===sub.roomKey&&s.sent.has(eventKey));
       sub.sent.set(eventKey,Date.now());
+      if(first)ops.emitScope(sub.roomKey,'calendar_reminder');
       if(cloudCalendar)await cloudCalendar.saveSent(url,sub.roomKey,pushKeyId,Object.fromEntries(sub.sent));
     }
   }).catch(()=>console.warn('Could not persist reminder delivery status.')).finally(()=>sub.pending.delete(eventKey));
@@ -751,7 +753,8 @@ wss.on('connection', async (ws, info) => {
         // The shared owner push channel contains no file names, paths or content.
         if(Date.now()-(room.lastDocumentPush||0)>=60000){
           room.lastDocumentPush=Date.now();
-          for(const [url,sub] of subscriptionsFor(token))push.sendPush(url).then(status=>{
+          ops.emit(token,'document_changed');
+          for(const [url,sub] of subscriptionsFor(token))if(ops.categoryEnabled(sub.roomKey,'documents'))push.sendPush(url).then(status=>{
             if(status===404||status===410)return serializeSubscription(async()=>{if(calendarSubscriptions.get(url)!==sub)return;if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);calendarSubscriptions.delete(url);});
           }).catch(()=>{});
         }
@@ -972,7 +975,7 @@ wss.on('connection', async (ws, info) => {
         lastSystemRead=Date.now();
         return send(ws,{type:'native_status',request,data:nativeView(room)});
       }
-      if(['ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push'].includes(msg.cmd)){
+      if(['ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push','ops_notification_pref'].includes(msg.cmd)){
         if(viaDevice||!accessCode())return;
         const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
         if(Date.now()-lastOpsRead<1000)return send(ws,{type:msg.cmd,request,error:'Wait a moment before refreshing.'});
@@ -984,6 +987,10 @@ wss.on('connection', async (ws, info) => {
             if(typeof msg.value.enabled!=='boolean')return;
             if(msg.value.enabled&&!subscriptionsFor(token).length)return send(ws,{type:msg.cmd,request,error:'Enable calendar notifications on your owner phone first.'});
             data={prefs:await ops.setPreference(token,{push:msg.value.enabled})};
+          }else if(msg.cmd==='ops_notification_pref'){
+            const {category,enabled}=msg.value;
+            if(!['calendar','documents'].includes(category)||typeof enabled!=='boolean')return send(ws,{type:msg.cmd,request,error:'Invalid notification preference.'});
+            data={prefs:await ops.setPreference(token,{[category]:enabled})};
           }else if(msg.cmd==='ops_optimization')data={usage:await system.usage(),features:await ops.breakdown()};
           else if(msg.cmd==='ops_analytics')data={history:await system.history(token),points:await ops.analytics(token)};
           else if(msg.cmd==='ops_report'){
@@ -1345,6 +1352,7 @@ const calendarTimer = setInterval(() => {
     const cal=room.calendar;
     if(!room.agent||!cal||cal.status!=='ok'||now-cal.at>180000)continue;
     for(const [url,sub] of subscriptionsFor(token)){
+      if(!ops.categoryEnabled(sub.roomKey,'calendar'))continue;
       for (const [key, at] of sub.sent) if (at < now-86400000) sub.sent.delete(key);
       for (const event of cal.items) {
         if (event.live===false || !Number.isFinite(event.start) || event.start <= now || event.start-now > 600000) continue;

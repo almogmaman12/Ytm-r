@@ -640,16 +640,37 @@ function opsEvents(root,events){
   for(const e of events){const row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',e.message),sysEl('small','',dateTime(e.at)+' · '+e.severity+' · '+e.category));root.append(row);}
   if(!events.length)root.append(sysEl('p','relay-health-caption','No matching events yet.'));
 }
+let notificationFilter='all';
+function notificationCategory(event){return event.kind==='document_changed'?'documents':event.kind==='calendar_reminder'?'calendar':'system';}
+function notificationOpen(category){
+  if(!getToken()||!getCode())return;
+  if(category==='documents'){if($('settings').open)$('settings').close();setView('pc');selectPcSection('files');if(fileWatchesSupported&&!filePending&&!fileReaderState)fileRequest('watches');return;}
+  if(category==='calendar'){if($('settings').open)$('settings').close();if(calendarAllowed&&!$('calendarDlg').open)$('calendarBtn').click();return;}
+  if(!$('settings').open)$('settingsBtn').click();phoneSettingsPage(6);systemSelect('overview');
+}
 function opsDraw(){
   const d=opsData||{},root=$('systemResults'),status=$('systemStatus');root.textContent='';
   if(systemTab==='overview'){
     const events=d.events||[],p=d.prefs||{},unread=events.filter(e=>e.at>(p.readAt||0)).length;
     status.textContent=unread+' unread · last 30 days · '+(d.mode==='neon'?'Saved in Neon':'Session only');
-    opsMetric(root,[['Unread alerts',unread],['Push alerts',p.push?'On':'Off']]);
+    opsMetric(root,[['Unread alerts',unread],['System push',p.push?'On':'Off']]);
     const a=sysEl('div','ops-actions');opsButton(a,'Mark all read',()=>opsAction('mark_read'));opsButton(a,p.push?'Disable push alerts':'Enable push alerts',()=>opsAction('push',{enabled:!p.push}));root.append(a);
-    root.append(sysEl('p','relay-health-caption','Alerts cover database errors/recovery, failed calendar backups, pairing, rate-limit blocks and observed PC outages of 15+ minutes. Push uses your existing calendar notification subscription and is best-effort while the relay runs.'));
-    for(const e of events){const row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',e.message),sysEl('small','',dateTime(e.at)+(e.at>(p.readAt||0)?' · Unread':'')));root.append(row);}
-    if(!events.length)root.append(sysEl('p','relay-health-caption','No alerts yet.'));
+    sysTitle(root,'Background notification preferences');
+    const preferences=sysEl('div','ops-actions');
+    for(const [category,label] of [['calendar','Calendar reminders'],['documents','Document changes']]){
+      const enabled=p[category]!==false;opsButton(preferences,phoneT(label)+' · '+phoneT(enabled?'On':'Off'),()=>opsAction('notification_pref',{category,enabled:!enabled}));
+    }
+    root.append(preferences);
+    root.append(sysEl('p','relay-health-caption',phoneT('Preferences apply to all owner phones. Enable browser notifications in Calendar. Background delivery is best-effort; private details stay off the lock screen.')));
+    const filters=sysEl('div','ops-actions');
+    for(const [key,label] of [['all','All'],['documents','Documents'],['calendar','Calendar'],['system','System Center']]){
+      const subset=events.filter(e=>(key==='all'||notificationCategory(e)===key)&&e.at>(p.readAt||0)).length;
+      const btn=sysEl('button','secondary',phoneT(label)+' · '+subset);btn.type='button';btn.setAttribute('aria-pressed',String(notificationFilter===key));btn.onclick=()=>{notificationFilter=key;opsDraw();};filters.append(btn);
+    }
+    root.append(filters);
+    const visible=events.filter(e=>notificationFilter==='all'||notificationCategory(e)===notificationFilter);
+    for(const e of visible){const category=notificationCategory(e),row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',phoneT(e.message)),sysEl('small','',dateTime(e.at)+(e.at>(p.readAt||0)?' · '+phoneT('Unread'):'')));if(category!=='system'){const b=sysEl('button','secondary',phoneT(category==='documents'?'Documents':'Calendar'));b.type='button';b.onclick=()=>notificationOpen(category);row.append(b);}root.append(row);}
+    if(!visible.length)root.append(sysEl('p','relay-health-caption',phoneT('No alerts yet.')));
   }else if(systemTab==='logs'||systemTab==='security'){
     const events=d.events||[];
     status.textContent=(d.mode==='partial'?'Database unavailable · recent memory only. ':'')+(systemTab==='logs'?'Sanitized structured events · auto-refresh from relay memory while viewing':'Security events are grouped to limit repeated attempts. Relay-wide failures have no IP addresses or attempted secrets.');

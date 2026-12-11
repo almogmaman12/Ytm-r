@@ -3,6 +3,8 @@ const crypto=require('node:crypto');
 const {roomKey}=require('./calendar-neon');
 const DAY=86400000,TTL=30*DAY;
 const EVENTS={
+ document_changed:['info','documents','A watched document was saved'],
+ calendar_reminder:['info','calendar','A calendar reminder was sent'],
  relay_started:['info','system','Relay started'],relay_stopped:['info','system','Relay stopped'],
  pc_connected:['info','connection','PC playback connected'],pc_disconnected:['info','connection','PC playback disconnected'],
  helper_connected:['info','connection','PC helper connected'],helper_disconnected:['info','connection','PC helper disconnected'],
@@ -15,7 +17,7 @@ const EVENTS={
  paused:['info','device','Device paused'],resumed:['info','device','Device resumed'],removed:['info','device','Device removed'],
  calendar_allowed:['info','device','Calendar permission granted'],calendar_denied:['info','device','Calendar permission revoked']
 };
-const ALERTS=new Set(['pc_long_offline','pc_recovered','database_error','database_recovered','backup_failed','backup_recovered','blocked','paired']);
+const ALERTS=new Set(['pc_long_offline','pc_recovered','database_error','database_recovered','backup_failed','backup_recovered','blocked','paired','document_changed','calendar_reminder']);
 function feature(sql){const q=String(sql);if(/ytmr_device_activity_v1/.test(q))return 'Device activity';if(/ytmr_calendar_v1/.test(q))return 'Calendar';if(/ytmr_push_v1|ytmr_private_config_v1/.test(q))return 'Notifications';if(/ytmr_devices_v1|ytmr_migrations_v1/.test(q))return 'Paired devices';return 'Diagnostics / setup';}
 function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{}}={}){
  let pending=[],local=[],samples=[],metrics=new Map(),flight=null,ready=false,lastPrune=0,dbState=null,failed=false;
@@ -54,7 +56,7 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
   await raw('CREATE INDEX IF NOT EXISTS ytmr_ops_latency_scope_at ON ytmr_ops_latency_v1 (scope,at_ms DESC)');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_metrics_v1 (boot text NOT NULL,day text NOT NULL,name text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day,name))');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_prefs_v1 (scope text PRIMARY KEY,data jsonb NOT NULL)');
-  for(const r of await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1')){try{const p=JSON.parse(r.data);prefs.set(r.scope,{readAt:Number(p.readAt)||0,push:p.push===true});}catch{}}
+  for(const r of await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1')){try{const p=JSON.parse(r.data);prefs.set(r.scope,{readAt:Number(p.readAt)||0,push:p.push===true,documents:p.documents!==false,calendar:p.calendar!==false});}catch{}}
  }ready=true;emit(null,'relay_started');await flush();}
  async function flush(){if(!ready||!raw)return true;if(flight)return flight;
   const batch=pending.slice(),points=samples.slice(),counts=[...metrics.values()].filter(d=>d.saved!==d.calls||d.savedMs!==d.ms||d.savedErrors!==d.errors).map(d=>({day:d.day,name:d.name,calls:d.calls,errors:d.errors,ms:d.ms}));
@@ -72,7 +74,7 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
   for(const r of [...before,...local])if((r.scope===key||r.scope==='*')&&r.at>cut)rows.push(r);
   return [...new Map(rows.map(r=>[r.id,r])).values()].filter(r=>EVENTS[r.kind]).sort((a,b)=>b.at-a.at).slice(0,400).map(r=>{const [severity,category,message]=EVENTS[r.kind];return {id:r.id,kind:r.kind,at:r.at,severity,category,message,alert:ALERTS.has(r.kind)};});
  }
- function preference(token){return prefs.get(scope(token))||{readAt:0,push:false};}
+ function preference(token){return prefs.get(scope(token))||{readAt:0,push:false,documents:true,calendar:true};}
  let prefTail=Promise.resolve();
  function setPreference(token,patch){const run=prefTail.then(async()=>{const key=scope(token),p={...preference(token),...patch};if(raw)await raw('INSERT INTO ytmr_ops_prefs_v1 VALUES ($1,$2::jsonb) ON CONFLICT(scope) DO UPDATE SET data=EXCLUDED.data',[key,JSON.stringify(p)]);prefs.set(key,p);return p;});prefTail=run.catch(()=>{});return run;}
  async function analytics(token){const key=scope(token),cut=now()-DAY,before=samples.slice();let points=[];
@@ -84,8 +86,9 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
   for(const d of metrics.values())if(d.day===day){const t=totals.get(d.name)||{name:d.name,calls:0,errors:0,ms:0};t.calls+=d.calls;t.errors+=d.errors;t.ms+=d.ms;totals.set(d.name,t);}
   return [...totals.values()].sort((a,b)=>b.calls-a.calls);
  }
- function recentAlerts(key,after){return local.filter(r=>r.at>after&&(r.scope===key||r.scope==='*')&&ALERTS.has(r.kind));}
+ function recentAlerts(key,after){return local.filter(r=>r.at>after&&(r.scope===key||r.scope==='*')&&ALERTS.has(r.kind)&&!['document_changed','calendar_reminder'].includes(r.kind));}
  function pushEnabled(key){return prefs.get(key)?.push===true;}
- return {init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,analytics,breakdown,recentAlerts,pushEnabled,mode:raw?'neon':'memory'};
+ function categoryEnabled(key,kind){return ['documents','calendar'].includes(kind)&&prefs.get(key)?.[kind]!==false;}
+ return {init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
 }
 module.exports={createOps,feature};

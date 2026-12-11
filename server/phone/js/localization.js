@@ -99,3 +99,5 @@ function phoneLocaleStart(){
 // END phone localization
 
 Object.assign(phoneHebrew,{"Watched documents":"מסמכים במעקב","Enable phone notifications":"הפעלת התראות בטלפון","Watch document":"מעקב אחר מסמך","Stop watching document":"הפסקת מעקב אחר מסמך","Clear all watches":"מחיקת כל המעקבים","A watched document has changed.":"מסמך במעקב השתנה.","Document subscriptions saved on your PC.":"המעקבים נשמרו במחשב."});
+
+Object.assign(phoneHebrew,{"Background notification preferences":"העדפות התראות ברקע","Calendar reminders":"תזכורות יומן","Document changes":"שינויים במסמכים","A watched document was saved":"מסמך במעקב נשמר","A calendar reminder was sent":"נשלחה תזכורת יומן","Unread":"לא נקרא","No alerts yet.":"אין התראות עדיין.","Preferences apply to all owner phones. Enable browser notifications in Calendar. Background delivery is best-effort; private details stay off the lock screen.":"ההעדפות חלות על כל טלפוני המנהל. יש להפעיל התראות דפדפן ביומן. מסירה ברקע אינה מובטחת ופרטים פרטיים מוסתרים ממסך הנעילה."});
