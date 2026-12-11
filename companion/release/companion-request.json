@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.32",
-  "reason": "Phone-managed saved document notifications using existing file access and owner push permissions"
+  "version": "0.1.0.33",
+  "reason": "Encrypted Word copy editing with native Word, source conflict checks and staged undo/redo; existing automatic update channel"
 }

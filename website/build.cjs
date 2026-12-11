@@ -7,9 +7,10 @@ let shell=readPhoneShell();
 const prefix=fs.readFileSync(path.join(__dirname,'demo-transport.js'),'utf8');
 const csp="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src 'none'; connect-src 'none'; media-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 shell=shell.replace(/<link\b[^>]*>/gi,'').replace('<head>','<head><meta http-equiv="Content-Security-Policy" content="'+csp+'">');
-const bootstrap="if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});";
-if(!shell.includes(bootstrap)||!shell.includes('resetColour();\nshow();\nphoneLocaleStart();'))throw Error('Phone bootstrap changed; review isolated demo build.');
-shell=shell.replace(bootstrap,'').replace('resetColour();\nshow();\nphoneLocaleStart();','fileRequest=demoFileRequest;\nresetColour();\nshow();\nphoneLocaleStart();');
+// Replace the entire production bootstrap with a deliberately isolated demo entry point.
+const bootstrap=fs.readFileSync(path.join(root,'server/phone/js/bootstrap.js'),'utf8');
+if(shell.split(bootstrap).length!==2||!bootstrap.includes("navigator.serviceWorker.register('sw.js')"))throw Error('Phone bootstrap changed; review isolated demo build.');
+shell=shell.replace(bootstrap,()=> 'fileRequest=demoFileRequest;\nresetColour();\nshow();\nphoneLocaleStart();\n');
 let injected=0;
 shell=shell.replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi,(tag,js)=>{if(!js.includes('const $ = (id)'))return tag;injected++;const code=prefix+'\n'+js;new vm.Script(code);return '<script>'+code+'</script>';});
 if(injected!==1)throw Error('Expected exactly one production app script');
