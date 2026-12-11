@@ -25,9 +25,10 @@ internal sealed class FilePreview
     private byte[]? wordHash,wordPdf;
     private string livePath="",liveFingerprint="",liveRevision="";
     private long liveChangedAt;
+    private (string Entry,string Revision,string Key,byte[] Hash,DateTime Until)? edit;
     private readonly Func<string,bool,CancellationToken,Task<WordLiveProbe.Result>> liveProbe;
     internal FilePreview(Func<FileAccessPolicy,Dictionary<string,string>>? roots=null,bool nativeWord=true,Func<byte[],CancellationToken,Task<WordPageRenderer.Result>>? wordRender=null,FileFavorites? favorites=null,Func<string,bool,CancellationToken,Task<WordLiveProbe.Result>>? liveProbe=null,FileWatch? watch=null) { rootProvider=roots??Roots;this.nativeWord=nativeWord;this.wordRender=wordRender??WordPageRenderer.Render;this.favorites=favorites;this.liveProbe=liveProbe??WordLiveProbe.Read;this.watch=watch; }
-    private void ClearEntries(){entries.Clear();entryIds.Clear();ClearLive();}
+    private void ClearEntries(){entries.Clear();entryIds.Clear();ClearLive();edit=null;}
     internal void ClearLive(){wordHash=null;wordPdf=null;livePath="";liveFingerprint="";liveRevision="";liveChangedAt=0;}
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
         {".docx",".xlsx",".pptx",".txt",".pdf",".png",".jpg",".jpeg",".gif",".webp"};
@@ -320,7 +321,7 @@ internal sealed class FilePreview
     internal static bool ValidRequest(string action,string entry,int page)
     {
         bool id=Regex.IsMatch(entry,@"\A[0-9a-f]{32}\z");
-        return action switch {"roots" or "favorites" or "watches" or "watch_clear"=>entry.Length==0&&page==0,"favorite_add" or "favorite_remove" or "watch_add" or "watch_remove"=>id&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview" or "live"=>id&&page>=0&&page<=10000,_=>false};
+        return action switch {"roots" or "favorites" or "watches" or "watch_clear"=>entry.Length==0&&page==0,"favorite_add" or "favorite_remove" or "watch_add" or "watch_remove" or "edit_prepare" or "edit_copy"=>id&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview" or "live"=>id&&page>=0&&page<=10000,_=>false};
     }
     internal async Task<object> Read(JsonElement request,FileAccessPolicy policy,CancellationToken ct)
     {
@@ -329,7 +330,7 @@ internal sealed class FilePreview
         {
             var roots=rootProvider(policy);var action=Field(request,"action");var id=Field(request,"entry");var page=Number(request,"page");
             if(!request.TryGetProperty("page",out var pageValue)||pageValue.ValueKind!=JsonValueKind.Number||!pageValue.TryGetInt32(out page)||!ValidRequest(action,id,page))throw new IOException();
-            if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray(),favoritesSupported=favorites!=null,watchesSupported=watch!=null,liveSupported=true,unsavedAllowed=policy.UnsavedWord};
+            if(action=="roots")return new{kind="roots",roots=roots.Keys.ToArray(),favoritesSupported=favorites!=null,watchesSupported=watch!=null,liveSupported=true,editCopySupported=nativeWord,unsavedAllowed=policy.UnsavedWord};
             if(action is "watches" or "watch_add" or "watch_remove" or "watch_clear")
             {
                 if(watch==null)return new{error="Update the companion for document notifications."};
@@ -363,6 +364,11 @@ internal sealed class FilePreview
             if(action=="list"&&roots.TryGetValue(id,out var root))return List(root,root,page,bookmarks,watched);
             if(!entries.TryGetValue(id,out var e)||!roots.Values.Contains(e.Root,StringComparer.OrdinalIgnoreCase))throw new IOException();
             if(action=="list")return List(e.Root,e.Path,page,bookmarks,watched);
+            if(action=="edit_prepare"||action=="edit_copy")
+            {
+                if(!nativeWord||!Path.GetExtension(e.Path).Equals(".docx",StringComparison.OrdinalIgnoreCase))return new{error="Only saved Word DOCX files can be edited."};
+                return await EditCopy(request,action,id,e.Root,e.Path,ct);
+            }
             if(action=="preview")return await Preview(e.Root,e.Path,page,ct);
             if(action=="live"){
                 var revision=Field(request,"revision");if(revision.Length!=0&&!Regex.IsMatch(revision,@"\A[0-9a-f]{32}\z"))throw new IOException();
@@ -372,6 +378,44 @@ internal sealed class FilePreview
         }
         catch(OperationCanceledException){throw;}
         catch{return new{error="Preview unavailable. The file may be locked, unsupported, too large or outside the allowed folders."};}
+    }
+    private async Task<object> EditCopy(JsonElement request,string action,string id,string root,string path,CancellationToken ct)
+    {
+        byte[] bytes;
+        using(var input=OpenRead(root,path)){bytes=new byte[(int)input.Length];await input.ReadExactlyAsync(bytes,ct);}
+        byte[] hash=SHA256.HashData(bytes);
+        using(var source=new MemoryStream(bytes,false)){if(!WordPageRenderer.CanRender(source))return new{error="This Word document contains unsupported or active content. Editing is blocked."};}
+        if(action=="edit_prepare"){
+            edit=(id,Guid.NewGuid().ToString("N"),Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),hash,DateTime.UtcNow.AddMinutes(10));
+            using var input=new MemoryStream(bytes,false);
+            return new{kind="edit_ready",revision=edit.Value.Revision,editKey=edit.Value.Key,text=OfficeText(input,".docx")};
+        }
+        var session=edit;edit=null;
+        string revision=Field(request,"editRevision"),requestId=Field(request,"request");
+        if(session==null||session.Value.Entry!=id||session.Value.Revision!=revision||session.Value.Until<DateTime.UtcNow||!CryptographicOperations.FixedTimeEquals(hash,session.Value.Hash))
+            return new{error="The edit session expired or the original changed. Reopen the editor; nothing was written."};
+        byte[] plain=WordEdit.Decrypt(session.Value.Key,Field(request,"editIv"),Field(request,"editData"),requestId+":"+id+":"+revision);
+        byte[]? output;
+        try{_=WordEdit.Decode(plain);output=await WordPageRenderer.Edit(bytes,plain,ct);}
+        finally{CryptographicOperations.ZeroMemory(plain);}
+        if(output==null)return new{error="Word could not apply the edits. The original was not changed."};
+        using var guard=new DirectoryGuard(root,Path.GetDirectoryName(path)??throw new IOException());
+        using(var original=OpenRead(root,path)){
+            byte[] latest=await SHA256.HashDataAsync(original,ct);
+            if(!CryptographicOperations.FixedTimeEquals(hash,latest))return new{error="The original changed during editing. No edited copy was saved."};
+        }
+        ct.ThrowIfCancellationRequested();
+        string stem=Path.GetFileNameWithoutExtension(path);if(stem.Length>80)stem=stem[..80];
+        string name=stem+" - phone edit "+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")[..8]+".docx";
+        string destination=Path.Combine(Path.GetDirectoryName(path)!,name);
+        // CreateNew is intentional: no existing document can be overwritten. Write
+        // a unique temporary file first, then rename it only after successful flush.
+        string temp=destination+".tmp";
+        try{
+            using(var result=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){await result.WriteAsync(output,ct);result.Flush(true);}
+            ct.ThrowIfCancellationRequested();File.Move(temp,destination,false);
+        }finally{try{if(File.Exists(temp))File.Delete(temp);}catch{}}
+        return new{kind="edit_saved",name,id=Remember(root,destination),modified=new DateTimeOffset(File.GetLastWriteTimeUtc(destination)).ToUnixTimeMilliseconds()};
     }
     // Encrypt each response for the requesting phone's ephemeral P-256 key.
     // The configured relay is still trusted for endpoint authentication; it cannot passively read payloads.

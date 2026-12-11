@@ -289,7 +289,7 @@ internal sealed class NativeMonitor : IDisposable
         {
             result = await ws.ReceiveAsync(new ArraySegment<byte>(buf), ct);
             if(result.MessageType==WebSocketMessageType.Close)throw new RelayClosedException((int)(result.CloseStatus??WebSocketCloseStatus.Empty));
-            if (result.MessageType != WebSocketMessageType.Text || output.Length + result.Count > 4096)
+            if (result.MessageType != WebSocketMessageType.Text || output.Length + result.Count > 20000)
                 throw new InvalidDataException("Unexpected native frame.");
             output.Write(buf, 0, result.Count);
         } while (!result.EndOfMessage);
@@ -335,6 +335,7 @@ internal sealed class NativeMonitor : IDisposable
             fileFavorites = true,
             fileWatches = true,
             fileLive = true,
+            fileEditCopy = true,
             fileLiveUnsaved = filePolicy().UnsavedWord,
             extensionUpdate = updateSnapshot(),
             companionUpdate = companionSnapshot(),

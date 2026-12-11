@@ -1,20 +1,20 @@
 
 /* Owner-only ephemeral read-only file viewer; no localStorage, IndexedDB or downloads. */
 let filePending=null,fileStack=[],filePage=0,fileRows=[],fileView=null,fileUrl=null,fileRecents=[],fileFavorites=new Map(),fileMode='folder',fileFavoritesSupported=false,fileLiveSupported=false,fileLiveTimer=null,fileEpoch=0,fileAutoLoaded=false,fileAllowed=null,fileReader=null,fileReaderState=null;
-let fileWatchesSupported=false,fileWatches=[];
+let fileWatchesSupported=false,fileWatches=[],fileEditSupported=false,fileEditState=null;
 const fileLabels={desktop:'Desktop',documents:'Documents',downloads:'Downloads'};
 function fileNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
 function fileButton(label,fn){const b=fileNode('button','secondary',phoneT(label));b.type='button';b.onclick=fn;return b;}
 function fileStatus(s){$('pcFilesStatus').textContent=phoneT(s);if(fileReaderState&&s!=='Read-only preview. Original file unchanged.')fileReaderState.note.textContent=phoneT(s);}
 function fileClear(){
-  fileAutoLoaded=false;fileAllowed=null;fileWatchesSupported=false;fileWatches=[];$('pcFilesWatches').hidden=true;$('pcFilesPush').hidden=true;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
+  fileEditSupported=false;fileAutoLoaded=false;fileAllowed=null;fileWatchesSupported=false;fileWatches=[];$('pcFilesWatches').hidden=true;$('pcFilesPush').hidden=true;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
   fileClosePreview();fileStack=[];fileRows=[];fileView=null;fileRecents=[];fileFavorites.clear();fileMode='folder';fileFavoritesSupported=false;fileLiveSupported=false;
   $('pcFilesList').replaceChildren();$('pcFilesPreview').replaceChildren();$('pcFilesRoots').replaceChildren();$('pcFilesSearch').value='';fileStatus('Open a permitted folder to view files.');
 }
 function fileVisible(){return view==='pc'&&pcSection==='files'&&!!getToken()&&!!getCode()&&!phonePaused&&!document.hidden&&ws?.readyState===1&&ws.phoneAuthed;}
 function fileB64(bytes){let s='';for(const x of bytes)s+=String.fromCharCode(x);return btoa(s);}
 function fileBytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
-async function fileRequest(action,entry='',page=0,record=null,revision=''){
+async function fileRequest(action,entry='',page=0,record=null,revision='',editDraft=null){
   if(!fileVisible()){fileStatus('Connect to your Windows PC first.');return;}
   if(filePending)return;
   if(action==='roots')fileAutoLoaded=true;
@@ -25,7 +25,16 @@ async function fileRequest(action,entry='',page=0,record=null,revision=''){
     p.keys=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveBits']);
     const key=fileB64(new Uint8Array(await crypto.subtle.exportKey('spki',p.keys.publicKey)));
     if(filePending!==p||!fileVisible())throw Error('Cancelled');
-    if(!rawCmd('pc_files',{request,action,entry,page,key,...(action==='live'?{revision}:{})}))throw Error('Not connected');
+    let encrypted={};
+    if(action==='edit_copy'){
+      if(!editDraft||!editDraft.key)throw Error('Expired edit');
+      const plain=new TextEncoder().encode(JSON.stringify(editDraft.operations));if(plain.length>10000)throw Error('Edit too large');
+      const iv=crypto.getRandomValues(new Uint8Array(12)),aes=await crypto.subtle.importKey('raw',fileBytes(editDraft.key),'AES-GCM',false,['encrypt']);
+      const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(request+':'+entry+':'+editDraft.revision)},aes,plain);
+      encrypted={editRevision:editDraft.revision,editIv:fileB64(iv),editData:fileB64(new Uint8Array(data))};
+    }
+    if(filePending!==p||!fileVisible())throw Error('Cancelled');
+    if(!rawCmd('pc_files',{request,action,entry,page,key,...(action==='live'?{revision}:{}),...encrypted}))throw Error('Not connected');
   }catch{if(filePending===p){clearTimeout(p.timer);filePending=null;fileStatus('Could not request files securely.');}}
 }
 async function fileReceive(m){
@@ -47,7 +56,7 @@ async function fileReceive(m){
     if(filePending!==p||!fileVisible()||fileEpoch!==p.epoch)return;
     filePending=null;const d=JSON.parse(new TextDecoder().decode(clear));if(d.error){if(d.error==='File access is disabled on Windows.')fileClear();else if(d.exactWord&&p.record){fileShowWordError(d.error,p.record,p.page);return;}fileStatus(d.error);return;}
     if(d.kind==='roots'){
-      fileWatchesSupported=d.watchesSupported===true;$('pcFilesWatches').hidden=!fileWatchesSupported;$('pcFilesPush').hidden=!fileWatchesSupported;fileFavoritesSupported=d.favoritesSupported===true;fileLiveSupported=d.liveSupported===true;
+      fileWatchesSupported=d.watchesSupported===true;$('pcFilesWatches').hidden=!fileWatchesSupported;$('pcFilesPush').hidden=!fileWatchesSupported;fileFavoritesSupported=d.favoritesSupported===true;fileLiveSupported=d.liveSupported===true;fileEditSupported=d.editCopySupported===true;
       const root=$('pcFilesRoots');root.replaceChildren();
       for(const id of d.roots||[])if(fileLabels[id])root.append(fileButton(fileLabels[id],()=>{fileStack=[{id,name:fileLabels[id]}];fileOpenFolder(0);}));
       fileStatus('Choose a folder. Files are read only.');
@@ -62,6 +71,10 @@ async function fileReceive(m){
       if(['watches','watch_clear'].includes(p.action))fileMode='watches';
       else if(p.record){p.record.watched=p.action==='watch_add';for(const r of [...fileRows,...fileRecents,...fileFavorites.values()])if(r.id===p.record.id)r.watched=p.record.watched;}
       fileRender();if(p.action!=='watches')fileStatus('Document subscriptions saved on your PC.');
+    }else if(d.kind==='edit_ready'&&p.record){
+      fileShowEditor(d,p.record);
+    }else if(d.kind==='edit_saved'&&p.record){
+      fileEditState=null;fileClosePreview();fileStatus('Edited copy saved: '+d.name);toast('Edited Word copy saved.');if(fileStack.length)setTimeout(()=>{if(fileVisible()&&!filePending)fileOpenFolder(filePage);},400);
     }else if(d.kind==='live'&&p.record){
       fileApplyLive(d,p.record);
     }else if(d.kind==='word'&&p.record){
@@ -72,8 +85,9 @@ async function fileReceive(m){
   }catch{fail();}
 }
 function fileClosePreview(){
+  fileEditState=null;
   clearTimeout(fileLiveTimer);fileLiveTimer=null;
-  if(['preview','live'].includes(filePending?.action)){clearTimeout(filePending.timer);filePending=null;fileEpoch++;}
+  if(['preview','live','edit_prepare','edit_copy'].includes(filePending?.action)){clearTimeout(filePending.timer);filePending=null;fileEpoch++;}
   if(fileUrl)URL.revokeObjectURL(fileUrl);fileUrl=null;
   if(fileReader){if(fileReader.open)fileReader.close();fileReader.remove();fileReader=null;}
   fileReaderState=null;$('pcFilesPreview').replaceChildren();
@@ -101,7 +115,8 @@ function fileOpenReader(r){
   fileClosePreview();const dialog=fileNode('dialog','pc-file-reader');fileReader=dialog;
   dialog.setAttribute('aria-label',r.name);
   const top=fileNode('div','pc-reader-top'),name=fileNode('strong','',r.name);
-  const close=fileButton('Close preview',fileClosePreview);top.append(name,close);
+  const close=fileButton('Close preview',()=>{if(fileEditState&&!confirm(phoneT('Discard this editing session?')))return;fileClosePreview();});top.append(name,close);
+  if(fileEditSupported&&r.ext==='.docx')top.append(fileButton('Edit Word copy',()=>{if(filePending||fileEditState)return;clearTimeout(fileLiveTimer);fileRequest('edit_prepare',r.id,0,r);}));
   const tools=fileNode('div','pc-reader-tools'),prev=fileButton('‹',()=>fileReaderPage(fileReaderState.index-1)),next=fileButton('›',()=>fileReaderPage(fileReaderState.index+1)),label=fileNode('span','pc-reader-page','1 / 1');
   prev.setAttribute('aria-label',phoneT('Previous page'));next.setAttribute('aria-label',phoneT('Next page'));
   const minus=fileButton('−',()=>{const s=fileReaderState;s.zoom=Math.max(1,s.zoom-.25);fileReaderLayout();}),plus=fileButton('+',()=>{const s=fileReaderState;s.zoom=Math.min(3,s.zoom+.25);fileReaderLayout();}),zoomText=fileButton('100%',()=>{fileReaderState.zoom=1;fileReaderLayout();});
@@ -111,7 +126,7 @@ function fileOpenReader(r){
   const liveBar=fileNode('div','pc-reader-live'),presence=fileNode('span','pc-reader-presence','');
   const liveToggle=fileButton('Live updates: on',()=>{const s=fileReaderState;if(!s)return;s.live=!s.live;s.liveRevision='';s.liveToggle.textContent=phoneT(s.live?'Live updates: on':'Live updates: off');if(!s.live){clearTimeout(fileLiveTimer);s.presence.textContent=phoneT('Live updates paused');}else fileLiveSchedule(0);});
   liveBar.append(presence,liveToggle);liveBar.hidden=!fileLiveSupported;
-  dialog.append(top,tools,liveBar,note,viewport);document.body.append(dialog);dialog.addEventListener('cancel',e=>{e.preventDefault();fileClosePreview();});
+  dialog.append(top,tools,liveBar,note,viewport);document.body.append(dialog);dialog.addEventListener('cancel',e=>{e.preventDefault();if(!fileEditState||confirm(phoneT('Discard this editing session?')))fileClosePreview();});
   fileReaderState={record:r,viewport,frame,note,label,prev,next,zoomText,zoom:1,index:0,pages:1,loaded:0,width:816,paper:null,localPages:null,live:true,liveRevision:'',liveSource:'',presence,liveToggle};
   dialog.showModal();return fileReaderState;
 }
@@ -174,7 +189,7 @@ function fileShowWordError(message,r,page=0){
 }
 function fileLiveSchedule(delay=2500){
   clearTimeout(fileLiveTimer);const s=fileReaderState;
-  if(!s||!s.live||!fileLiveSupported||!fileVisible()||!fileReader?.open)return;
+  if(fileEditState||!s||!s.live||!fileLiveSupported||!fileVisible()||!fileReader?.open)return;
   fileLiveTimer=setTimeout(()=>{
     if(fileReaderState!==s||!s.live||!fileVisible()||!fileReader?.open)return;
     if(!filePending)fileRequest('live',s.record.id,s.loaded,s.record,s.liveRevision);
@@ -225,6 +240,34 @@ function fileShowPreview(d,r){
     fileReaderPage(s.loaded);fileReaderLayout();s.viewport.scrollTo(0,0);
   }
   fileStatus('Read-only preview. Original file unchanged.');
+}
+function fileShowEditor(d,r){
+  const s=fileReaderState;if(!s||s.record.id!==r.id)return;
+  clearTimeout(fileLiveTimer);s.live=false;
+  const state={key:d.editKey,revision:d.revision,operations:[],redo:[]};fileEditState=state;
+  s.viewport.hidden=true;s.note.textContent=phoneT('Edit a new copy. The original and unsaved PC changes will not be modified.');
+  const panel=fileNode('div','pc-word-edit'),title=fileNode('h3','',phoneT('Word editing studio')),source=fileNode('details','pc-edit-source'),summary=fileNode('summary','',phoneT('Saved document text')),preview=fileNode('pre','',d.text||'');
+  preview.dir='auto';source.append(summary,preview);
+  const select=fileNode('select');for(const [v,t] of [['replace','Find and replace first match'],['append','Append paragraph'],['format','Format first matching text'],['table','Append table']]){const o=fileNode('option','',phoneT(t));o.value=v;select.append(o);}
+  select.setAttribute('aria-label',phoneT('Edit operation'));
+  const find=fileNode('input');find.placeholder=phoneT('Exact text to find');find.maxLength=200;find.dir='auto';
+  const value=fileNode('textarea');value.placeholder=phoneT('New text');value.maxLength=3000;value.rows=4;value.dir='auto';
+  const format=fileNode('select');for(const [v,t] of [['','Keep formatting'],['bold','Bold'],['italic','Italic'],['underline','Underline'],['normal','Normal'],['size','Font size']]){const o=fileNode('option','',phoneT(t));o.value=v;format.append(o);}
+  format.setAttribute('aria-label',phoneT('Formatting'));
+  const size=fileNode('input');size.type='number';size.min=8;size.max=72;size.value=12;size.setAttribute('aria-label',phoneT('Font size'));
+  const rows=fileNode('input');rows.type='number';rows.min=1;rows.max=10;rows.value=2;rows.setAttribute('aria-label',phoneT('Table rows'));
+  const columns=fileNode('input');columns.type='number';columns.min=1;columns.max=6;columns.value=2;columns.setAttribute('aria-label',phoneT('Table columns'));
+  const list=fileNode('div','pc-edit-list'),controls=fileNode('div','ops-actions'),status=fileNode('p','hint');
+  function toggle(){const k=select.value;find.hidden=!['replace','format'].includes(k);value.hidden=!['replace','append'].includes(k);format.hidden=k==='table';size.hidden=k==='table'||format.value!=='size';rows.hidden=columns.hidden=k!=='table';}
+  select.onchange=format.onchange=toggle;toggle();
+  const add=fileButton('Add edit',()=>{if(state.operations.length>=12)return;const kind=select.value,op={kind,find:find.hidden?'':find.value,text:value.hidden?'':value.value,format:format.hidden?'':format.value,size:Number(size.value),rows:Number(rows.value),columns:Number(columns.value)};
+    if((['replace','format'].includes(kind)&&(!op.find||op.find.includes('^')||/[\x00-\x1f]/.test(op.find)))||(kind==='append'&&!op.text)||(kind==='format'&&!op.format)||!size.checkValidity()||!rows.checkValidity()||!columns.checkValidity()){status.textContent=phoneT('Enter a valid edit.');return;}
+    const next=[...state.operations,op];if(new TextEncoder().encode(JSON.stringify(next)).length>10000){status.textContent=phoneT('Editing batch is too large.');return;}
+    state.operations=next;state.redo=[];find.value='';value.value='';draw();});
+  const undo=fileButton('Undo',()=>{if(state.operations.length){state.redo.push(state.operations.pop());draw();}}),redo=fileButton('Redo',()=>{if(state.redo.length){state.operations.push(state.redo.pop());draw();}});
+  const save=fileButton('Save edited copy',()=>{if(filePending||!state.operations.length||!state.key)return;if(!confirm(phoneT('Save a new edited Word copy on the PC? The original will remain unchanged.')))return;const draft={key:state.key,revision:state.revision,operations:state.operations.slice()};state.key='';save.disabled=add.disabled=undo.disabled=redo.disabled=true;status.textContent=phoneT('Saving through Microsoft Word…');fileRequest('edit_copy',r.id,0,r,'',draft);});
+  function draw(){list.replaceChildren();state.operations.forEach((op,i)=>list.append(fileNode('div','pc-edit-operation',String(i+1)+'. '+phoneT(op.kind==='replace'?'Replace':op.kind==='append'?'Append paragraph':op.kind==='format'?'Format':'Append table')+' · '+(op.find||op.text||op.rows+' × '+op.columns))));undo.disabled=!state.operations.length;redo.disabled=!state.redo.length;save.disabled=!state.operations.length||!state.key;status.textContent=state.operations.length+' '+phoneT('pending edits');}
+  controls.append(add,undo,redo,save);panel.append(title,source,select,find,value,format,size,rows,columns,controls,status,list);fileReader.append(panel);draw();
 }
 function fileRender(){
   const items=fileMode==='watches'?fileWatches:fileMode==='favorites'?[...fileFavorites.values()]:fileMode==='recent'?fileRecents:fileRows;

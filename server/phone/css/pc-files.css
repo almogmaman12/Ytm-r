@@ -47,3 +47,5 @@
 
 .pc-reader-live{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;flex:none;border-top:1px solid rgba(128,128,128,.18)}
 .pc-reader-live[hidden]{display:none!important}.pc-reader-presence{font-size:12px;line-height:1.35;min-width:0;overflow-wrap:anywhere;color:var(--muted,#aaa)}.pc-reader-presence[data-active=true]{color:#68c99a}.pc-reader-live button{flex:none;font-size:12px;min-height:38px;padding:6px 9px}
+
+.pc-word-edit{padding:16px;display:flex;flex-direction:column;gap:12px;overflow:auto;min-height:0;flex:1}.pc-word-edit input,.pc-word-edit textarea,.pc-word-edit select{width:100%;padding:10px;border:1px solid var(--line,#555);border-radius:10px;background:var(--panel,#222);color:inherit;font:inherit;box-sizing:border-box}.pc-word-edit [hidden]{display:none!important}.pc-word-edit pre{white-space:pre-wrap;max-height:25vh;overflow:auto;overflow-wrap:anywhere;font:inherit}.pc-edit-operation{padding:10px;border-bottom:1px solid var(--line,#555);overflow-wrap:anywhere}.pc-edit-list{display:grid;gap:6px}.pc-word-edit .ops-actions{flex-wrap:wrap}

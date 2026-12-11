@@ -45,6 +45,13 @@ internal static class FilePreviewTests
             using(var unsafeField=FieldFixture("INCLUDETEXT private.txt"))Check(!WordPageRenderer.CanRender(unsafeField),"External field accepted.");
             var physical=WordPageRenderer.PhysicalPath(word);
             Check(File.Exists(physical)&&File.ReadAllBytes(physical).SequenceEqual(File.ReadAllBytes(word)),"Physical preview path failed.");
+            var edits=WordEdit.Decode(Encoding.UTF8.GetBytes("""[{"kind":"replace","find":"שלום","text":"hello"},{"kind":"append","text":"new paragraph"},{"kind":"table","rows":2,"columns":3}]"""));
+            Check(edits.Length==3&&edits[0].Find=="שלום"&&edits[2].Columns==3,"Word edit operation decoding failed.");
+            foreach(var invalid in new[]{"[]","[{\"kind\":\"shell\"}]","[{\"kind\":\"replace\",\"find\":\"^p\"}]","[{\"kind\":\"table\",\"rows\":100,\"columns\":2}]"}){bool rejected=false;try{WordEdit.Decode(Encoding.UTF8.GetBytes(invalid));}catch{rejected=true;}Check(rejected,"Unsafe edit accepted.");}
+            var secret=RandomNumberGenerator.GetBytes(32);var nonce=RandomNumberGenerator.GetBytes(12);var clear=Encoding.UTF8.GetBytes("[{}]");var sealedEdit=new byte[clear.Length+16];
+            using(var aes=new AesGcm(secret,16))aes.Encrypt(nonce,clear,sealedEdit.AsSpan(0,clear.Length),sealedEdit.AsSpan(clear.Length),Encoding.UTF8.GetBytes("request:entry:revision"));
+            Check(WordEdit.Decrypt(Convert.ToBase64String(secret),Convert.ToBase64String(nonce),Convert.ToBase64String(sealedEdit),"request:entry:revision").SequenceEqual(clear),"Encrypted editing request failed.");
+            bool tamper=false;try{WordEdit.Decrypt(Convert.ToBase64String(secret),Convert.ToBase64String(nonce),Convert.ToBase64String(sealedEdit),"wrong");}catch{tamper=true;}Check(tamper,"Edit accepted under incorrect request binding.");
             var original=SHA256.HashData(File.ReadAllBytes(word));
             var favoritePath=Path.Combine(work,"favorites.bin");
             var browser=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}},nativeWord:false,favorites:new FileFavorites(favoritePath));

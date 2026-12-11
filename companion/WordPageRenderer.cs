@@ -150,6 +150,34 @@ internal static class WordPageRenderer
             try{if(Directory.Exists(dir))Directory.Delete(dir,true);}catch{}
         }
     }
+    internal static async Task<byte[]?> Edit(byte[] bytes,byte[] operations,CancellationToken ct)
+    {
+        if(bytes.Length>Limit||!OperatingSystem.IsWindows())return null;
+        using(var source=new MemoryStream(bytes,false)){if(!CanRender(source))return null;}
+        _=WordEdit.Decode(operations);
+        string id=Guid.NewGuid().ToString("N"),dir=Work(id);string? physicalDir=null;Process? worker=null;
+        try{
+            Directory.CreateDirectory(dir);string input=Path.Combine(dir,"source.docx");
+            await File.WriteAllBytesAsync(input,bytes,ct);
+            await File.WriteAllBytesAsync(Path.Combine(dir,"edit.json"),operations,ct);
+            physicalDir=Path.GetDirectoryName(PhysicalPath(input));
+            if(physicalDir==null||Path.GetFileName(physicalDir)!="preview-work-"+id)return null;
+            var start=new ProcessStartInfo(Environment.ProcessPath??throw new IOException()){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden};
+            start.ArgumentList.Add("--word-preview-worker");start.ArgumentList.Add(id);
+            worker=Process.Start(start);if(worker==null)return null;
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(22));
+            await worker.WaitForExitAsync(timeout.Token);
+            string output=Path.Combine(physicalDir,"edited.docx");
+            if(worker.ExitCode!=0||!File.Exists(output)||new FileInfo(output).Length>Limit)return null;
+            var edited=await File.ReadAllBytesAsync(output,ct);
+            using var check=new MemoryStream(edited,false);return CanRender(check)?edited:null;
+        }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch{return null;}
+        finally{
+            if(worker!=null){try{if(!worker.HasExited){worker.Kill();worker.WaitForExit(1000);}}catch{}worker.Dispose();}
+            try{if(physicalDir!=null&&Path.GetFileName(physicalDir)=="preview-work-"+id&&Directory.Exists(physicalDir))Directory.Delete(physicalDir,true);}catch{}
+            try{if(Directory.Exists(dir))Directory.Delete(dir,true);}catch{}
+        }
+    }
     internal static int RunWorker(string id)
     {
         if(!Id(id))return 7;
@@ -163,7 +191,9 @@ internal static class WordPageRenderer
             // Resolve the physical copy again in the worker. No paths supplied by the phone.
             input=PhysicalPath(input);string? dir=Path.GetDirectoryName(input);
             if(dir==null||Path.GetFileName(dir)!="preview-work-"+id||Path.GetFileName(input)!="source.docx")return 7;
-            string output=Path.Combine(dir,"preview.pdf");if(File.Exists(output))return 7;
+            string editPath=Path.Combine(dir,"edit.json");bool editing=File.Exists(editPath);
+            var operations=editing?WordEdit.Decode(File.ReadAllBytes(editPath)):null;
+            string output=Path.Combine(dir,editing?"edited.docx":"preview.pdf");if(File.Exists(output))return 7;
             stage=2;var type=Type.GetTypeFromProgID("Word.Application");if(type==null)return 2;
             stage=4;var before=WordProcesses();
             appObject=Activator.CreateInstance(type);if(appObject==null)return 4;
@@ -179,11 +209,12 @@ internal static class WordPageRenderer
             oldSecurity=Convert.ToInt32(app.AutomationSecurity);oldAlerts=Convert.ToInt32(app.DisplayAlerts);
             restore=true;app.AutomationSecurity=3;app.DisplayAlerts=0;
             stage=5;
-            docObject=docs.Open(FileName:input,ConfirmConversions:false,ReadOnly:true,AddToRecentFiles:false,Visible:false,OpenAndRepair:false,NoEncodingDialog:true);
+            docObject=docs.Open(FileName:input,ConfirmConversions:false,ReadOnly:!editing,AddToRecentFiles:false,Visible:false,OpenAndRepair:false,NoEncodingDialog:true);
             if(docObject==null)return 5;
             dynamic doc=docObject;
-            if(!Convert.ToBoolean(doc.ReadOnly))return 5;
+            if(Convert.ToBoolean(doc.ReadOnly)==editing)return 5;
             stage=6;
+            if(editing){WordEdit.Apply(doc,operations!);doc.SaveAs2(FileName:output,FileFormat:16,AddToRecentFiles:false);return File.Exists(output)?0:7;}
             doc.ExportAsFixedFormat(OutputFileName:output,ExportFormat:17,OpenAfterExport:false,OptimizeFor:0,Range:0,Item:0,IncludeDocProps:false,DocStructureTags:false,BitmapMissingFonts:true);
             return File.Exists(output)?0:7;
         }
