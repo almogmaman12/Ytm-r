@@ -85,9 +85,12 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
   const cleanRow=row=>{
     const {room,id,config:cfg,history,synced,requests,bytes,last_access,full_requests,change_requests,failures,saved_bytes,streak}=parse(row);
     const latest=history[0];
-    return {id,...cfg,revision:latest?.revision??0,syncedAt:synced?Number(synced):null,requests:Number(requests),bytes:Number(bytes),lastAccess:last_access?Number(last_access):null,fullRequests:Number(full_requests),changeRequests:Number(change_requests),failures:Number(failures),storageBytes:measure(rawJson(row.history)||'[]'),stale:!isOnline(room)||!synced||now()-Number(synced)>300000,online:isOnline(room),tokens:Math.ceil(Number(bytes)/4),estimatedTokensSaved:Math.floor(Number(saved_bytes)/4),warnings:Number(streak)>=3?['Document sync repeatedly failed; showing the last successful snapshot.']:[],...(cfg.mode==='schedule'&&latest?{schedule:{...latest.content,...summarizeSchedule(latest.content,now())},scheduleHistory:history.slice(0,3).flatMap((x,i)=>history[i+1]?[{revision:x.revision,...diffWorkSchedules(history[i+1].content,x.content)}]:[])}: {})};
+    return {id,...cfg,linkVersion:row.secret_hash?.slice(0,24),revision:latest?.revision??0,syncedAt:synced?Number(synced):null,requests:Number(requests),bytes:Number(bytes),lastAccess:last_access?Number(last_access):null,fullRequests:Number(full_requests),changeRequests:Number(change_requests),failures:Number(failures),storageBytes:measure(rawJson(row.history)||'[]'),stale:!isOnline(room)||!synced||now()-Number(synced)>300000,online:isOnline(room),tokens:Math.ceil(Number(bytes)/4),estimatedTokensSaved:Math.floor(Number(saved_bytes)/4),warnings:Number(streak)>=3?['Document sync repeatedly failed; showing the last successful snapshot.']:[],...(cfg.mode==='schedule'&&latest?{schedule:{...latest.content,...summarizeSchedule(latest.content,now())},scheduleHistory:history.slice(0,3).flatMap((x,i)=>history[i+1]?[{revision:x.revision,...diffWorkSchedules(history[i+1].content,x.content)}]:[])}: {})};
   };
-  const available=()=>{if(!ready)throw fail(503,'Persistent document sharing is unavailable.');};
+  const available=()=>{
+    if(!query)throw fail(503,'AI document storage is not configured on this relay.');
+    if(!ready)throw fail(503,'AI document storage is unavailable. Try again shortly.');
+  };
   async function init(){
     if(!query)return;
     await query(`CREATE TABLE IF NOT EXISTS ytmr_ai_shares_v1 (

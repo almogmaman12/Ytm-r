@@ -411,17 +411,18 @@ internal sealed class NativeMonitor : IDisposable
         var battery = power.BatteryChargeStatus;
         int? percent = battery.HasFlag(BatteryChargeStatus.NoSystemBattery) || battery == BatteryChargeStatus.Unknown
             ? null : Math.Clamp((int)Math.Round(power.BatteryLifePercent * 100), 0, 100);
+        var policy=filePolicy();
         return new
         {
             type = "native_snapshot",
             startupState = await StartupState(ct),
             controls = controlsEnabled,
-            filesEnabled = filePolicy().Enabled,
+            filesEnabled = policy.Enabled,
             fileFavorites = true,
             fileWatches = true,
             fileLive = true,
             fileEditCopy = true,
-            fileLiveUnsaved = filePolicy().UnsavedWord,
+            fileLiveUnsaved = policy.Enabled && policy.UnsavedWord,
             extensionUpdate = updateSnapshot(),
             companionUpdate = companionSnapshot(),
             chromeRunning = WindowsControls.ChromeRunning(),

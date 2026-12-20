@@ -264,6 +264,7 @@ async function inspectHebrew(send){
     await inspectSetupGuide(send);
     await inspectHebrew(send);
     await inspectAiDocuments(send);
+    await inspectAiLinkVault(send);
     await inspectSliderGestures(send);
   }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
 })().catch(e=>{console.error(e);process.exitCode=1;});
@@ -307,8 +308,13 @@ async function inspectAiDocuments(send){
       const fieldset=$('aiDocsEditor').querySelector('fieldset fieldset');
       const [weekly,employee,reception,technician]=fieldset.querySelectorAll('input[type=text]');
       employee.value='אופיר';reception.value='קבלה, דלפק';technician.value='טכנאי';
-      weekly.value='Roster ';weekly.oninput();
-      const savedOnly=Array.from($('aiDocsEditor').querySelectorAll('input[type=checkbox]')).at(-2).disabled;
+      const live=Array.from($('aiDocsEditor').querySelectorAll('input[type=checkbox]')).at(-2);
+      const unknownDisabled=live.disabled;
+      aiDocsPermission(false);const explicitlyDisabled=live.disabled;
+      aiDocsPermission(true);const nameAllowsLive=!live.disabled;
+      weekly.value='Roster ';weekly.oninput();const savedOnly=live.disabled;
+      weekly.value='Work shifts';weekly.oninput();const exactAllowsLive=!live.disabled;
+      live.click();
       const create=$('aiDocsEditor').querySelector('button');
       const consent=Array.from($('aiDocsEditor').querySelectorAll('input[type=checkbox]')).at(-1);
       const disabledInitially=create.disabled;create.click();
@@ -317,11 +323,23 @@ async function inspectAiDocuments(send){
       const grant=grants[0]?.at(-1);
       const localFirst=grants[0]?.[0]==='ai_authorize'&&grants[0]?.[1]==='fixture'&&calls.length===0;
       aiDocsAuthorized({mode:'document',source:'a'.repeat(32)},grant);
-      const mismatchedGrantRejected=calls.length===0;
-      aiDocsAuthorized({mode:'schedule',source:'a'.repeat(32)},grant);
-      const request=calls[0]?.params;
+      const mismatchedGrantRejected=calls.length===0&&!create.disabled&&!!$('aiDocsStatus').textContent;
+      aiDocsRequest('list');
+      const listRequest=calls[0]?.params;
+      create.click();
+      const retryGrant=grants[1]?.at(-1);
+      aiDocsAuthorized({mode:'schedule',source:'a'.repeat(32)},retryGrant);
+      const request=calls[1]?.params;
+      const createWhileListPending=request?.action==='create'&&listRequest?.action==='list';
+      aiDocsReceive({request:request?.request,error:'AI document storage is not configured on this relay.'});
+      const relayErrorShown=!create.disabled&&$('aiDocsStatus').textContent===aiT('AI document storage is not configured on this relay.');
+      aiDocsReceive({request:listRequest?.request,shares:[]});
+      const lateListKeepsError=$('aiDocsStatus').textContent===aiT('AI document storage is not configured on this relay.');
+      create.click();
+      aiDocsAuthorized({mode:'schedule',source:'a'.repeat(32)},grants[2]?.at(-1));
+      const finalRequest=calls.at(-1)?.params;
       const expectedUrl='https://fixture.example.invalid/ai/v1/'+ 'b'.repeat(43);
-      aiDocsReceive({request:request?.request,share:{id:'c'.repeat(32),mode:'schedule'},url:expectedUrl});
+      aiDocsReceive({request:finalRequest?.request,share:{id:'c'.repeat(32),mode:'schedule'},url:expectedUrl});
       const copyField=$('aiDocsLinks').querySelector('input[readonly]');
       const rtl=getComputedStyle($('aiDocs')).direction;
       const bounds=$('aiDocs').getBoundingClientRect();
@@ -331,19 +349,58 @@ async function inspectAiDocuments(send){
       const scheduleVisible=!fieldset.hidden&&employee.required&&fieldset.textContent.includes(phoneLocale==='he'?'שם העובד':'Employee name');
       aiDocsClear();
       const cleared=$('aiDocs').hidden&&!$('aiDocs').querySelector('input')&&aiDocIssued===null;
-      return {disabledInitially,noShareWithoutConsent,localFirst,mismatchedGrantRejected,request,copy,fits,scheduleVisible,savedOnly,rtl,cleared,bounds:[bounds.left,bounds.right,document.documentElement.scrollWidth]};})()`;
+      return {disabledInitially,noShareWithoutConsent,localFirst,mismatchedGrantRejected,request,copy,fits,scheduleVisible,savedOnly,rtl,cleared,unknownDisabled,explicitlyDisabled,nameAllowsLive,exactAllowsLive,createWhileListPending,relayErrorShown,lateListKeepsError,bounds:[bounds.left,bounds.right,document.documentElement.scrollWidth]};})()`;
     const result=await send('Runtime.evaluate',{expression,returnByValue:true});
     assert(!result.exceptionDetails,JSON.stringify(result.exceptionDetails));
     const v=result.result.value;
-    for(const f of ['disabledInitially','noShareWithoutConsent','localFirst','mismatchedGrantRejected','copy','fits','scheduleVisible','savedOnly','cleared'])
+    for(const f of ['disabledInitially','noShareWithoutConsent','localFirst','mismatchedGrantRejected','copy','fits','scheduleVisible','savedOnly','cleared','unknownDisabled','explicitlyDisabled','nameAllowsLive','exactAllowsLive','createWhileListPending','relayErrorShown','lateListKeepsError'])
       assert.equal(v[f],true,f+': '+JSON.stringify(v));
     assert.equal(v.rtl,locale==='he'?'rtl':'ltr');
     assert.equal(v.request.action,'create');
     assert.equal(v.request.source,'a'.repeat(32));
     assert.equal(v.request.consent,true);
     assert.equal(v.request.employee,'אופיר');
-    assert.equal(v.request.weeklyPrefix,'Roster');
+    assert.equal(v.request.weeklyPrefix,'');
+    assert.equal(v.request.allowUnsaved,true);
     assert.deepEqual(v.request.aliases['קבלה'],['קבלה','דלפק']);
   }
   console.log('PASS: mobile AI document sharing, explicit consent and native grant, copy field cleanup, Hebrew RTL and narrow layout');
+}
+
+
+async function inspectAiLinkVault(send){
+  const http=require('node:http');
+  const code=fs.readFileSync(path.join(__dirname,'phone/js/ai-link-wallet.js'),'utf8');
+  const endpoint=http.createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>Link vault fixture</title>');});
+  await new Promise(r=>endpoint.listen(0,'127.0.0.1',r));
+  const url='http://127.0.0.1:'+endpoint.address().port;
+  try{
+    async function page(){
+      await send('Page.navigate',{url});
+      for(let i=0;i<80;i++){
+        const r=await send('Runtime.evaluate',{expression:'location.origin',returnByValue:true}).catch(()=>null);
+        if(r?.result?.value===url)return;
+        await delay(40);
+      }
+      throw Error('Vault fixture did not load');
+    }
+    async function run(body){
+      const result=await send('Runtime.evaluate',{expression:'(async()=>{'+code+';'+body+'})()',awaitPromise:true,returnByValue:true});
+      assert(!result.exceptionDetails,JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    }
+    const fixture={id:'a'.repeat(32),version:'f'.repeat(24),url:url+'/ai/v1/'+'b'.repeat(43)};
+    const init='const item='+JSON.stringify(fixture)+';const row={id:item.id,linkVersion:item.version};';
+    await page();
+    assert.equal(await run(init+`await aiLinkKeep('fixture-owner',item);return (await aiLinkScope('fixture-owner')).key.extractable;`),false);
+    await page();
+    assert.deepEqual(await run(init+`
+      const current=await aiLinkRecall('fixture-owner',row);
+      const foreign=await aiLinkRecall('different-owner',row);
+      const rotated=await aiLinkRecall('fixture-owner',{...row,linkVersion:'0'.repeat(24)});
+      await aiLinkForget('fixture-owner',row.id);
+      return [current,foreign,rotated,await aiLinkRecall('fixture-owner',row)];
+    `),[fixture.url,null,null,null]);
+    console.log('PASS: encrypted phone link vault survives reload, isolates owners, respects rotation and removes revoked URLs');
+  }finally{await new Promise(r=>endpoint.close(r));}
 }

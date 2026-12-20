@@ -377,6 +377,7 @@ internal sealed class FilePreview
                 if(mode is not ("document" or "schedule")||favorites==null||
                    !request.TryGetProperty("consent",out var v)||v.ValueKind!=JsonValueKind.True)
                     throw new IOException();
+                if(unsaved&&!policy.UnsavedWord)return new{error="Windows does not allow reading unsaved Word changes."};
                 ct.ThrowIfCancellationRequested();
                 string? weeklyPrefix=AiWeeklyPrefix(request);
                 if(weeklyPrefix!=null)
@@ -387,7 +388,11 @@ internal sealed class FilePreview
                         throw new IOException("Choose a matching DOCX in a dedicated subfolder.");
                 }
                 // Validate the explicitly selected source and current Windows policy before minting an authorization.
-                _=await ExtractAi(e.Root,e.Path,unsaved,policy,ct);
+                try{_=await ExtractAi(e.Root,e.Path,unsaved,policy,ct);}
+                catch(IOException ex) when(ex.Message=="Unsaved Word content could not be verified.")
+                {return new{error="Could not read unsaved changes from Word. Try again or share saved changes only."};}
+                catch(IOException)
+                {return new{error="Could not read the selected DOCX. Check that the file is available and inside an allowed folder."};}
                 string? employee=null,aliases=null;
                 if(mode=="schedule")
                 {

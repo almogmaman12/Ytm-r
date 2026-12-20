@@ -688,13 +688,17 @@ wss.on('connection', async (ws, info) => {
     if(ws.pauseNotified)return;
     if((msg.type==='cmd'&&msg.cmd==='ai_share')||msg.type==='ai_share'){
       const v=msg.type==='cmd'?msg.value:msg, request=v?.request;
-      if(!calendarOwner()||!room.phones.has(ws)||typeof request!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(request)||raw.length>4096||overLimit(8))return;
+      if(role!=='phone'||!room.phones.has(ws)||typeof request!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(request))return;
+      const failShare=error=>send(ws,{type:'ai_share',request,error});
+      if(!calendarOwner())return failShare('Document sharing requires the owner connection.');
+      if(raw.length>4096)return failShare('Invalid document sharing scope.');
+      if(overLimit(8))return failShare('Too many document sharing requests. Try again shortly.');
       try{
         const result=await aiShares.manage(roomKey(token),v);
         send(ws,{type:'ai_share',request,...result});
         if(result.revoked&&room.native?.readyState===1)send(room.native,{type:'ai_share_sync',revoked:result.revoked});
       }
-      catch(e){send(ws,{type:'ai_share',request,error:e.status?e.message:'Document sharing request failed.'});}
+      catch(e){failShare(e.status?e.message:'AI document storage is unavailable. Try again shortly.');}
       return;
     }
     if(msg.type==='ai_share_sync'){

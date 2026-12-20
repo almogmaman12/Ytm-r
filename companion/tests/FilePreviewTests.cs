@@ -171,6 +171,19 @@ internal static class FilePreviewTests
             var savedLive=await WordLive(on);Check(!captured&&savedLive.GetProperty("source").GetString()=="saved"&&savedLive.GetProperty("foreground").GetBoolean(),"Unsaved opt-in or presence failed.");
             var unsavedLive=await WordLive(on with{UnsavedWord=true});Check(captured&&unsavedLive.GetProperty("source").GetString()=="unsaved","Unsaved snapshot not requested after opt-in.");
             Check(SHA256.HashData(File.ReadAllBytes(word)).SequenceEqual(original),"Live preview changed original.");
+            var shareFavorites=new FileFavorites(Path.Combine(work,"share-favorites.bin"));
+            shareFavorites.Set(new(root,word),true);
+            var aiWord=new FilePreview(_=>new Dictionary<string,string>{{"desktop",root}},favorites:shareFavorites,
+                liveProbe:(_,capture,_)=>Task.FromResult(new WordLiveProbe.Result("open",true,true,capture?snapshot:null)));
+            var aiFiles=JsonSerializer.SerializeToElement(await aiWord.Read(JsonSerializer.SerializeToElement(new{action="favorites",entry="",page=0}),on,CancellationToken.None));
+            var aiId=aiFiles.GetProperty("items")[0].GetProperty("id").GetString();
+            var aiRequest=JsonSerializer.SerializeToElement(new{action="ai_authorize",entry=aiId,page=0,mode="schedule",unsaved=true,consent=true,employee="נועה",weeklyPrefix=""});
+            var denied=JsonSerializer.SerializeToElement(await aiWord.Read(aiRequest,on,CancellationToken.None));
+            Check(denied.GetProperty("error").GetString()=="Windows does not allow reading unsaved Word changes.","Missing precise permission error.");
+            Check(shareFavorites.Read()[0].AiGrants==null,"A denied request granted sharing access.");
+            var permitted=JsonSerializer.SerializeToElement(await aiWord.Read(aiRequest,on with{UnsavedWord=true},CancellationToken.None));
+            Check(permitted.GetProperty("kind").GetString()=="ai_authorized"&&shareFavorites.Read()[0].AiGrants is [{Unsaved:true,WeeklyPrefix:null}],
+                "Existing Windows permission did not authorize unsaved AI sharing for a named employee.");
             var doc=await Request("preview",Id("document.docx"));
             Check(doc.GetProperty("kind").GetString()=="word"&&doc.GetProperty("blocks")[0].GetProperty("rtl").GetBoolean(),"Word RTL preview failed.");
             Check(doc.GetProperty("blocks")[0].GetProperty("runs")[0].GetProperty("bold").GetBoolean(),"Word formatting failed.");

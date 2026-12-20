@@ -24,6 +24,8 @@ test('AI links exercise real PostgreSQL migrations, snapshots and readback over 
   await assert.rejects(api.manage('roomA',input),{status:400});
   const {share,url}=await api.manage('roomA',{...input,consent:true});
   const {id,configVersion}=share;
+  assert.match(share.linkVersion,/^[0-9a-f]{24}$/);
+  assert.equal((await api.manage('roomA',{action:'list'})).shares[0].linkVersion,share.linkVersion);
   const p={action:'publish',id,configVersion};
   assert.match(url,/^\/ai\/v1\/[A-Za-z0-9_-]{43}$/);
   assert.equal((await get(url)).status,503);
@@ -59,7 +61,8 @@ test('AI links exercise real PostgreSQL migrations, snapshots and readback over 
   const row=(await query('SELECT secret_hash FROM ytmr_ai_shares_v1 WHERE id=$1',[id]))[0];
   assert.match(row.secret_hash,/^[a-f0-9]{64}$/);
   assert.notEqual(row.secret_hash,url.split('/').pop());
-  const {url:rotatedUrl}=await api.manage('roomA',{action:'rotate',id});
+  const {url:rotatedUrl,share:rotated}=await api.manage('roomA',{action:'rotate',id});
+  assert.notEqual(rotated.linkVersion,share.linkVersion);
   assert.notEqual(rotatedUrl,url);
   assert.equal((await get(url)).status,404);
   assert.equal((await get(rotatedUrl)).status,200);

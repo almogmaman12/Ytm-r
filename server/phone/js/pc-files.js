@@ -16,12 +16,13 @@ function fileVisible(){return view==='pc'&&pcSection==='files'&&!!getToken()&&!!
 function fileB64(bytes){let s='';for(const x of bytes)s+=String.fromCharCode(x);return btoa(s);}
 function fileBytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 async function fileRequest(action,entry='',page=0,record=null,revision='',editDraft=null,aiGrant=null){
-  if(!fileVisible()){fileStatus('Connect to your Windows PC first.');return;}
-  if(filePending)return;
+  const authError=message=>{if(action==='ai_authorize')aiDocsAuthorizeError(message,aiGrant);};
+  if(!fileVisible()){fileStatus('Connect to your Windows PC first.');authError('Send request again after reconnecting.');return;}
+  if(filePending){authError('The PC is busy with another document request. Try again shortly.');return;}
   if(action==='roots')fileAutoLoaded=true;
   const epoch=fileEpoch;const request=reqId();const p={request,action,record,page,parts:[],epoch,aiGrant};filePending=p;
   if(action!=='live')fileStatus('Loading from your PC…');
-  p.timer=setTimeout(()=>{if(filePending===p){filePending=null;fileStatus('No response. Check the companion version or connection.');if(fileReaderState){fileReaderState.index=fileReaderState.loaded;fileReaderState.label.textContent=(fileReaderState.loaded+1)+' / '+fileReaderState.pages;}}},45000);
+  p.timer=setTimeout(()=>{if(filePending===p){filePending=null;fileStatus('No response. Check the companion version or connection.');authError('Windows did not answer the document authorization request.');if(fileReaderState){fileReaderState.index=fileReaderState.loaded;fileReaderState.label.textContent=(fileReaderState.loaded+1)+' / '+fileReaderState.pages;}}},45000);
   try{
     p.keys=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveBits']);
     const key=fileB64(new Uint8Array(await crypto.subtle.exportKey('spki',p.keys.publicKey)));
@@ -37,27 +38,35 @@ async function fileRequest(action,entry='',page=0,record=null,revision='',editDr
     }
     if(filePending!==p||!fileVisible())throw Error('Cancelled');
     if(!rawCmd('pc_files',{request,action,entry,page,key,...(action==='live'?{revision}:{}),...encrypted}))throw Error('Not connected');
-  }catch{if(filePending===p){clearTimeout(p.timer);filePending=null;fileStatus('Could not request files securely.');}}
+  }catch{if(filePending===p){clearTimeout(p.timer);filePending=null;fileStatus('Could not request files securely.');authError('Could not request files securely.');}}
 }
 async function fileReceive(m){
   const p=filePending;if(!p||m.request!==p.request||!fileVisible())return;
-  function fail(){if(filePending===p){clearTimeout(p.timer);filePending=null;fileStatus('Could not open this preview securely.');}}
-  if(m.error){clearTimeout(p.timer);filePending=null;if(fileReaderState){fileReaderState.index=fileReaderState.loaded;fileReaderState.label.textContent=(fileReaderState.loaded+1)+' / '+fileReaderState.pages;}if(m.error==='File access is disabled on Windows.')fileClear();fileStatus(m.error);return;}
+  const authError=message=>{if(p.action==='ai_authorize')aiDocsAuthorizeError(message,p.aiGrant);};
+  function fail(){if(filePending===p){clearTimeout(p.timer);filePending=null;fileStatus('Could not open this preview securely.');authError('Could not read the secure response from Windows.');}}
+  if(m.error){clearTimeout(p.timer);filePending=null;if(fileReaderState){fileReaderState.index=fileReaderState.loaded;fileReaderState.label.textContent=(fileReaderState.loaded+1)+' / '+fileReaderState.pages;}if(m.error==='File access is disabled on Windows.'&&p.action!=='ai_authorize')fileClear();if(m.error==='File access is disabled on Windows.'||m.error==='Windows does not allow reading unsaved Word changes.')aiDocsPermission(false);authError(m.error);fileStatus(m.error);return;}
   try{
     if(!Number.isInteger(m.total)||m.total<1||m.total>101||m.index!==p.parts.length||typeof m.data!=='string'||m.data.length>40000)throw Error();
     if(m.index===0){p.total=m.total;p.key=m.key;p.iv=m.iv;}
     if(m.total!==p.total||m.key!==p.key||m.iv!==p.iv)throw Error();
     p.parts.push(fileBytes(m.data));
     if(p.parts.length!==p.total)return;
-    clearTimeout(p.timer);
     const peer=await crypto.subtle.importKey('spki',fileBytes(p.key),{name:'ECDH',namedCurve:'P-256'},false,[]);
     const bits=await crypto.subtle.deriveBits({name:'ECDH',public:peer},p.keys.privateKey,256);
     const key=await crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',bits),'AES-GCM',false,['decrypt']);
     const all=new Uint8Array(p.parts.reduce((n,b)=>n+b.length,0));let pos=0;for(const b of p.parts){all.set(b,pos);pos+=b.length;}
     const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:fileBytes(p.iv),additionalData:new TextEncoder().encode(p.request)},key,all);
     if(filePending!==p||!fileVisible()||fileEpoch!==p.epoch)return;
-    filePending=null;const d=JSON.parse(new TextDecoder().decode(clear));if(d.error){if(d.error==='File access is disabled on Windows.')fileClear();else if(d.exactWord&&p.record){fileShowWordError(d.error,p.record,p.page);return;}fileStatus(d.error);return;}
+    const d=JSON.parse(new TextDecoder().decode(clear));clearTimeout(p.timer);filePending=null;
+    if(p.action==='ai_authorize'){
+      if(d?.error){if(d.error==='File access is disabled on Windows.'||d.error==='Windows does not allow reading unsaved Word changes.')aiDocsPermission(false);authError(d.error);fileStatus(d.error);}
+      else if(d?.kind==='ai_authorized'){aiDocsAuthorized(d,p.aiGrant);fileStatus('Choose a folder. Files are read only.');}
+      else authError('Windows did not return a valid sharing authorization.');
+      return;
+    }
+    if(d.error){if(d.error==='File access is disabled on Windows.')fileClear();else if(d.exactWord&&p.record){fileShowWordError(d.error,p.record,p.page);return;}fileStatus(d.error);return;}
     if(d.kind==='roots'){
+      aiDocsShow();aiDocsPermission(d.unsavedAllowed);
       fileWatchesSupported=d.watchesSupported===true;$('pcFilesWatches').hidden=!fileWatchesSupported;$('pcFilesPush').hidden=!fileWatchesSupported;fileFavoritesSupported=d.favoritesSupported===true;fileLiveSupported=d.liveSupported===true;fileEditSupported=d.editCopySupported===true;
       const root=$('pcFilesRoots');root.replaceChildren();
       for(const id of d.roots||[])if(fileLabels[id])root.append(fileButton(fileLabels[id],()=>{fileStack=[{id,name:fileLabels[id]}];fileOpenFolder(0);}));
@@ -73,8 +82,6 @@ async function fileReceive(m){
       if(['watches','watch_clear'].includes(p.action))fileMode='watches';
       else if(p.record){p.record.watched=p.action==='watch_add';for(const r of [...fileRows,...fileRecents,...fileFavorites.values()])if(r.id===p.record.id)r.watched=p.record.watched;}
       fileRender();if(p.action!=='watches')fileStatus('Document subscriptions saved on your PC.');
-    }else if(d.kind==='ai_authorized'&&p.action==='ai_authorize'){
-      aiDocsAuthorized(d,p.aiGrant);
     }else if(d.kind==='edit_ready'&&p.record){
       fileShowEditor(d,p.record);
     }else if(d.kind==='edit_saved'&&p.record){

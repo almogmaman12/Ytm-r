@@ -34,6 +34,7 @@ const jsFiles=[
   "listening.js",
   "setup-guide.js",
   "pc-files.js",
+  "ai-link-wallet.js",
   "ai-documents.js",
   "direct.js",
   "bootstrap.js"
