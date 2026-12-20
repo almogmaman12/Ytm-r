@@ -61,6 +61,61 @@ internal static class FilePreviewTests
                 var result=await browser.Read(JsonSerializer.SerializeToElement(new{action,entry,page}),policy??on,CancellationToken.None);
                 return JsonSerializer.SerializeToElement(result);
             }
+            var beforeFiles=Directory.GetFiles(work,"*",SearchOption.AllDirectories).OrderBy(x=>x).ToArray();
+            var extracted=await browser.ExtractAi(root,word,false,on,CancellationToken.None);
+            Check(extracted.paragraphs.SequenceEqual(new[]{"שלום"}),"Memory-only extraction did not preserve Hebrew.");
+            Check(beforeFiles.SequenceEqual(Directory.GetFiles(work,"*",SearchOption.AllDirectories).OrderBy(x=>x)),"AI extraction wrote a document-processing file.");
+            using(var rtl=new MemoryStream())
+            {
+                using(var zip=new ZipArchive(rtl,ZipArchiveMode.Create,true))
+                using(var xml=new StreamWriter(zip.CreateEntry("word/document.xml").Open()))
+                    xml.Write("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblPr><w:bidiVisual/></w:tblPr><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>מחלקה</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p><w:r><w:t>נועה</w:t><w:br/><w:t>דנה</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>""");
+                rtl.Position=0;var rows=AiDocument.Extract(rtl).tables.Single();
+                Check(rows[0].cells[0]==new AiDocument.Cell("מחלקה",0,2,"restart")&&
+                    rows[1].cells[0].merge=="continue"&&rows[1].cells[1].text=="נועה\nדנה"&&rows[1].cells[1].col==2,
+                    "RTL extraction lost merged cells, names, or grid order.");
+            }
+            var shifts=AiWorkSchedule.Parse(new("ai_document",[],[[new([
+                new("2026-12-22",0,1,""),new("17:00–01:00",1,1,""),new("קבלה",2,1,""),new("נועה, דנה",3,1,"")
+            ])]]),"נועה","{}");
+            Check(shifts.schedule.shifts.SequenceEqual(new[]{new AiWorkSchedule.Shift("2026-12-22","17:00","01:00","קבלה")})
+                && !JsonSerializer.Serialize(shifts.schedule).Contains("דנה"),"Schedule was not projected to one employee.");
+            var ambiguous=AiWorkSchedule.Parse(new("ai_document",[],[[new([new("נועה",0,1,"")])]]),"נועה","{}");
+            Check(ambiguous.schedule.shifts.Length==0&&ambiguous.warnings.Contains("ambiguous_shift"),"Ambiguous shift was guessed.");
+            var shortDate=AiWorkSchedule.Parse(new("ai_document",["20.12.2026 – 26.12.2026"],[[new([
+                new("22.12",0,1,""),new("10:00–18:00",1,1,""),new("טכנאים",2,1,""),new("נועה דנה",3,1,"")
+            ])]]),"נועה","{}");
+            Check(shortDate.schedule.shifts.Single().date=="2026-12-22"&&shortDate.schedule.shifts.Single().role=="טכנאי",
+                "Explicit week range did not resolve abbreviated date.");
+            var coworker=AiWorkSchedule.Parse(new("ai_document",[],[[new([
+                new("2026-12-22",0,1,""),new("דנה 17:00–01:00",1,1,""),new("קבלה",2,1,""),new("נועה",3,1,"")
+            ])]]),"נועה","{}");
+            Check(coworker.schedule.shifts.Length==0&&coworker.warnings.Contains("ambiguous_shift"),
+                "Another employee's adjacent shift was attributed to the configured employee.");
+
+            var weeklyDir=Path.Combine(root,"weekly");Directory.CreateDirectory(weeklyDir);
+            string WeeklyFile(string name,string range,string day)
+            {
+                var path=Path.Combine(weeklyDir,name);
+                using var zip=ZipFile.Open(path,ZipArchiveMode.Create);
+                using var xml=new StreamWriter(zip.CreateEntry("word/document.xml").Open());
+                xml.Write($"""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{range}</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>{day}</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>09:00–13:00</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>קבלה</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>נועה</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>""");
+                return path;
+            }
+            var priorWeekly=WeeklyFile("Roster-prior.docx","13.12.2026 – 19.12.2026","15.12");
+            _=WeeklyFile("Roster-current.docx","20.12.2026 – 26.12.2026","22.12");
+            _=WeeklyFile("Roster-upcoming.docx","27.12.2026 – 02.01.2027","31.12");
+            File.WriteAllText(Path.Combine(weeklyDir,"Other.docx"),"unrelated");
+            var weeklySource=new FileFavorites.Bookmark(root,priorWeekly);
+            var weeklyGrant=new FileFavorites.AiGrant("source","schedule",false,"נועה","{}","Roster-");
+            File.Delete(priorWeekly);
+            var weekly=await browser.ExtractWeeklyAi(weeklySource,weeklyGrant,on,CancellationToken.None,new DateOnly(2026,12,20));
+            Check(weekly.schedule.shifts.Single().date=="2026-12-22","Did not choose unique applicable replacement for removed original.");
+            _=WeeklyFile("Roster-duplicate.docx","20.12.2026 – 26.12.2026","22.12");
+            bool tie=false;
+            try{_=await browser.ExtractWeeklyAi(weeklySource,weeklyGrant,on,CancellationToken.None,new DateOnly(2026,12,20));}
+            catch(IOException){tie=true;}
+            Check(tie,"Ambiguous weekly candidates were not rejected.");
             var list=await Request("list","desktop");
             Check(list.TryGetProperty("items",out var items),"Directory listing failed.");
             string Id(string name)=>items.EnumerateArray().Single(x=>x.GetProperty("name").GetString()==name).GetProperty("id").GetString()!;

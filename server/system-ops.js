@@ -3,6 +3,8 @@ const crypto=require('node:crypto');
 const {roomKey}=require('./calendar-neon');
 const DAY=86400000,TTL=30*DAY;
 const EVENTS={
+ ai_document_sync_failed:['warning','documents','A shared document could not synchronize'],
+ ai_schedule_changed:['info','documents','Your work schedule changed'],
  document_changed:['info','documents','A watched document was saved'],
  calendar_reminder:['info','calendar','A calendar reminder was sent'],
  relay_started:['info','system','Relay started'],relay_stopped:['info','system','Relay stopped'],

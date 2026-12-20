@@ -316,12 +316,12 @@ internal sealed class FilePreview
         }
         // A failed snapshot must not masquerade as a current live page.
         return new{kind="live",revision=liveRevision,source,open=presence.State,foreground=presence.Foreground,dirty=presence.Dirty,
-            unsavedAllowed=policy.UnsavedWord,snapshotFailed=presence.SnapshotFailed,changedAt=liveChangedAt,preview,error};
+            aiExtractSupported=true,unsavedAllowed=policy.UnsavedWord,snapshotFailed=presence.SnapshotFailed,changedAt=liveChangedAt,preview,error};
     }
     internal static bool ValidRequest(string action,string entry,int page)
     {
         bool id=Regex.IsMatch(entry,@"\A[0-9a-f]{32}\z");
-        return action switch {"roots" or "favorites" or "watches" or "watch_clear"=>entry.Length==0&&page==0,"favorite_add" or "favorite_remove" or "watch_add" or "watch_remove" or "edit_prepare" or "edit_copy"=>id&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview" or "live"=>id&&page>=0&&page<=10000,_=>false};
+        return action switch {"roots" or "favorites" or "watches" or "watch_clear"=>entry.Length==0&&page==0,"favorite_add" or "favorite_remove" or "watch_add" or "watch_remove" or "edit_prepare" or "edit_copy" or "ai_extract" or "ai_authorize"=>id&&page==0,"list"=>page>=0&&page<=30&&(id||entry is "desktop" or "documents" or "downloads"),"preview" or "live"=>id&&page>=0&&page<=10000,_=>false};
     }
     internal async Task<object> Read(JsonElement request,FileAccessPolicy policy,CancellationToken ct)
     {
@@ -369,6 +369,25 @@ internal sealed class FilePreview
                 if(!nativeWord||!Path.GetExtension(e.Path).Equals(".docx",StringComparison.OrdinalIgnoreCase))return new{error="Only saved Word DOCX files can be edited."};
                 return await EditCopy(request,action,id,e.Root,e.Path,ct);
             }
+            if(action is "ai_extract" or "ai_authorize")
+            {
+                bool unsaved=request.TryGetProperty("unsaved",out var useLive)&&useLive.ValueKind==JsonValueKind.True;
+                if(action=="ai_extract")return await ExtractAi(e.Root,e.Path,unsaved,policy,ct);
+                string mode=Field(request,"mode");
+                if(mode is not ("document" or "schedule")||favorites==null||
+                   !request.TryGetProperty("consent",out var v)||v.ValueKind!=JsonValueKind.True)
+                    throw new IOException();
+                ct.ThrowIfCancellationRequested();
+                string? employee=null,aliases=null;
+                if(mode=="schedule")
+                {
+                    employee=Field(request,"employee").Trim();
+                    if(employee.Length is <1 or >80||!employee.Any(char.IsLetter))throw new IOException();
+                    request.TryGetProperty("aliases",out var a);aliases=AiWorkSchedule.AliasKey(a);
+                }
+                var grant=favorites.AuthorizeAi(new(e.Root,e.Path),mode,unsaved,employee,aliases,weeklyPrefix);
+                return new{kind="ai_authorized",source=grant.Source,mode};
+            }
             if(action=="preview")return await Preview(e.Root,e.Path,page,ct);
             if(action=="live"){
                 var revision=Field(request,"revision");if(revision.Length!=0&&!Regex.IsMatch(revision,@"\A[0-9a-f]{32}\z"))throw new IOException();
@@ -378,6 +397,77 @@ internal sealed class FilePreview
         }
         catch(OperationCanceledException){throw;}
         catch{return new{error="Preview unavailable. The file may be locked, unsupported, too large or outside the allowed folders."};}
+    }
+    internal static string? AiWeeklyPrefix(JsonElement request)
+    {
+        if(!request.TryGetProperty("weeklyPrefix",out var value)||value.ValueKind==JsonValueKind.Null)return null;
+        if(value.ValueKind!=JsonValueKind.String)throw new IOException();
+        var prefix=value.GetString()!.Trim();
+        if(prefix.Length==0)return null;
+        if(prefix.Length>64||prefix.IndexOfAny(Path.GetInvalidFileNameChars())>=0||prefix.StartsWith("~$",StringComparison.Ordinal)
+            ||!prefix.Any(char.IsLetterOrDigit))throw new IOException("Invalid weekly filename prefix.");
+        return prefix;
+    }
+
+    internal async Task<(AiWorkSchedule.Schedule schedule,string[] warnings)> ExtractWeeklyAi(
+        FileFavorites.Bookmark file,FileFavorites.AiGrant grant,FileAccessPolicy policy,CancellationToken ct,DateOnly? today=null)
+    {
+        if(grant.Mode!="schedule"||grant.Unsaved||grant.WeeklyPrefix is not {} prefix||!policy.Enabled
+            ||!rootProvider(policy).Values.Contains(file.Root,StringComparer.OrdinalIgnoreCase))throw new IOException();
+        var folder=Path.GetDirectoryName(file.Path)??throw new IOException();
+        if(Path.TrimEndingDirectorySeparator(folder).Equals(Path.TrimEndingDirectorySeparator(file.Root),StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Choose a dedicated subfolder.");
+        using var guard=new DirectoryGuard(file.Root,folder);
+        var paths=Directory.EnumerateFileSystemEntries(folder).Take(501).ToArray();
+        if(paths.Length>500)throw new IOException("Weekly schedule folder exceeds scanning limit.");
+        var matches=paths.Where(p=>Path.GetFileName(p).StartsWith(prefix,StringComparison.OrdinalIgnoreCase)
+            &&Path.GetExtension(p).Equals(".docx",StringComparison.OrdinalIgnoreCase)
+            &&!Path.GetFileName(p).StartsWith("~$",StringComparison.Ordinal)).Take(9).ToArray();
+        if(matches.Length>8)throw new IOException("Too many matching schedules; narrow the filename prefix.");
+        DateOnly date=today??DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,TimeZoneInfo.FindSystemTimeZoneById("Israel Standard Time")).DateTime);
+        var options=new List<(DateOnly week,AiDocument.Snapshot item)>();
+        foreach(var path in matches)
+        {
+            ct.ThrowIfCancellationRequested();
+            var doc=await ExtractAi(file.Root,path,false,policy,ct);
+            var weeks=AiWorkSchedule.WeekAnchors(doc);
+            if(weeks.Length!=1)throw new IOException("A matching document did not have one explicit week range.");
+            options.Add((weeks[0],doc));
+        }
+        var docForWeek=AiWorkSchedule.SelectWeekly(options,date);
+        var start=AiWorkSchedule.WeekAnchors(docForWeek).Single();
+        var (schedule,warnings)=AiWorkSchedule.Parse(docForWeek,grant.Employee!,grant.Aliases!);
+        var from=start.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+        var to=start.AddDays(6).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+        if(schedule.shifts.Any(s=>string.CompareOrdinal(s.date,from)<0||string.CompareOrdinal(s.date,to)>0))
+            warnings=warnings.Append("ambiguous_shift").Distinct().ToArray();
+        return (schedule,warnings);
+    }
+
+    internal async Task<AiDocument.Snapshot> ExtractAi(string root,string path,bool unsaved,FileAccessPolicy policy,CancellationToken ct)
+    {
+        if(!policy.Enabled||!rootProvider(policy).Values.Contains(root,StringComparer.OrdinalIgnoreCase)
+            ||!Path.GetExtension(path).Equals(".docx",StringComparison.OrdinalIgnoreCase)
+            ||Path.GetFileName(path).StartsWith("~$",StringComparison.Ordinal)
+            ||(unsaved&&!policy.UnsavedWord))throw new IOException("Document extraction is not authorized.");
+        using var original=OpenRead(root,path);
+        if(original.Length>AiDocument.MaxSourceBytes)throw new IOException("Document exceeds the extraction size limit.");
+        if(unsaved)
+        {
+            var live=await liveProbe(path,true,ct);
+            if(live.Snapshot is { } snapshot)
+            {
+                using var memory=new MemoryStream(snapshot,false);
+                return AiDocument.Extract(memory);
+            }
+            if(live.SnapshotFailed||live.State=="unknown"||live.Dirty==true)throw new IOException("Unsaved Word content could not be verified.");
+        }
+        int length=checked((int)original.Length);
+        var bytes=new byte[length];
+        await original.ReadExactlyAsync(bytes,ct);
+        if(original.Length!=length)throw new IOException("Document changed while reading.");
+        using var saved=new MemoryStream(bytes,false);
+        return AiDocument.Extract(saved);
     }
     private async Task<object> EditCopy(JsonElement request,string action,string id,string root,string path,CancellationToken ct)
     {

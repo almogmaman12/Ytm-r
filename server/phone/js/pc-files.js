@@ -7,6 +7,7 @@ function fileNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.cla
 function fileButton(label,fn){const b=fileNode('button','secondary',phoneT(label));b.type='button';b.onclick=fn;return b;}
 function fileStatus(s){$('pcFilesStatus').textContent=phoneT(s);if(fileReaderState&&s!=='Read-only preview. Original file unchanged.')fileReaderState.note.textContent=phoneT(s);}
 function fileClear(){
+  if(typeof aiDocsClear==='function')aiDocsClear();
   fileEditSupported=false;fileAutoLoaded=false;fileAllowed=null;fileWatchesSupported=false;fileWatches=[];$('pcFilesWatches').hidden=true;$('pcFilesPush').hidden=true;fileEpoch++;if(filePending)clearTimeout(filePending.timer);filePending=null;
   fileClosePreview();fileStack=[];fileRows=[];fileView=null;fileRecents=[];fileFavorites.clear();fileMode='folder';fileFavoritesSupported=false;fileLiveSupported=false;
   $('pcFilesList').replaceChildren();$('pcFilesPreview').replaceChildren();$('pcFilesRoots').replaceChildren();$('pcFilesSearch').value='';fileStatus('Open a permitted folder to view files.');
@@ -14,11 +15,11 @@ function fileClear(){
 function fileVisible(){return view==='pc'&&pcSection==='files'&&!!getToken()&&!!getCode()&&!phonePaused&&!document.hidden&&ws?.readyState===1&&ws.phoneAuthed;}
 function fileB64(bytes){let s='';for(const x of bytes)s+=String.fromCharCode(x);return btoa(s);}
 function fileBytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
-async function fileRequest(action,entry='',page=0,record=null,revision='',editDraft=null){
+async function fileRequest(action,entry='',page=0,record=null,revision='',editDraft=null,aiGrant=null){
   if(!fileVisible()){fileStatus('Connect to your Windows PC first.');return;}
   if(filePending)return;
   if(action==='roots')fileAutoLoaded=true;
-  const epoch=fileEpoch;const request=reqId();const p={request,action,record,page,parts:[],epoch};filePending=p;
+  const epoch=fileEpoch;const request=reqId();const p={request,action,record,page,parts:[],epoch,aiGrant};filePending=p;
   if(action!=='live')fileStatus('Loading from your PC…');
   p.timer=setTimeout(()=>{if(filePending===p){filePending=null;fileStatus('No response. Check the companion version or connection.');if(fileReaderState){fileReaderState.index=fileReaderState.loaded;fileReaderState.label.textContent=(fileReaderState.loaded+1)+' / '+fileReaderState.pages;}}},45000);
   try{
@@ -26,6 +27,7 @@ async function fileRequest(action,entry='',page=0,record=null,revision='',editDr
     const key=fileB64(new Uint8Array(await crypto.subtle.exportKey('spki',p.keys.publicKey)));
     if(filePending!==p||!fileVisible())throw Error('Cancelled');
     let encrypted={};
+    if(action==='ai_authorize')encrypted=aiGrant;
     if(action==='edit_copy'){
       if(!editDraft||!editDraft.key)throw Error('Expired edit');
       const plain=new TextEncoder().encode(JSON.stringify(editDraft.operations));if(plain.length>10000)throw Error('Edit too large');
@@ -71,6 +73,8 @@ async function fileReceive(m){
       if(['watches','watch_clear'].includes(p.action))fileMode='watches';
       else if(p.record){p.record.watched=p.action==='watch_add';for(const r of [...fileRows,...fileRecents,...fileFavorites.values()])if(r.id===p.record.id)r.watched=p.record.watched;}
       fileRender();if(p.action!=='watches')fileStatus('Document subscriptions saved on your PC.');
+    }else if(d.kind==='ai_authorized'&&p.action==='ai_authorize'){
+      aiDocsAuthorized(d,p.aiGrant);
     }else if(d.kind==='edit_ready'&&p.record){
       fileShowEditor(d,p.record);
     }else if(d.kind==='edit_saved'&&p.record){
@@ -280,6 +284,7 @@ function fileRender(){
     const row=fileNode('div','pc-file-row');const b=fileButton((r.folder?'📁 ':r.ext==='.pdf'?'PDF · ':'▤ ')+r.name,()=>{if(filePending)return;if(r.folder){fileStack.push({id:r.id,name:r.name});fileOpenFolder();}else fileRequest('preview',r.id,0,r);});
     b.classList.add('pc-file-open');row.append(b);
     if(!r.folder){const selected=fileFavorites.has(r.id);const fav=fileButton(selected?'★':'☆',()=>{if(!fileFavoritesSupported){fileStatus('Update the Windows companion to save favorites.');return;}if(!filePending)fileRequest(selected?'favorite_remove':'favorite_add',r.id);});fav.setAttribute('aria-label',phoneT(selected?'Remove from favorites':'Add to favorites'));fav.setAttribute('aria-pressed',String(selected));row.append(fav);}
+    if(!r.folder&&r.ext==='.docx'&&fileAllowed!==false&&typeof aiDocsSource==='function'){const share=fileButton('AI sharing',()=>aiDocsSource(r));row.append(share);}
     if(!r.folder&&fileWatchesSupported){const watched=r.watched===true||fileMode==='watches';const bell=fileButton(watched?'🔔':'♧',()=>{if(filePending)return;if(!watched&&!confirm(phoneT('Watch saved changes to this document? Owner phones with notifications enabled may receive a generic alert.')))return;fileRequest(watched?'watch_remove':'watch_add',r.id,0,r);});bell.setAttribute('aria-label',phoneT(watched?'Stop watching document':'Watch document'));bell.setAttribute('aria-pressed',String(watched));row.append(bell);if(fileMode==='watches'&&r.changedAt)row.append(fileNode('small','hint',new Date(r.changedAt).toLocaleString()));}
     root.append(row);
   }
@@ -295,5 +300,5 @@ $('pcFilesSearch').oninput=()=>fileRender();
 $('pcFilesSort').onchange=()=>fileRender();
 $('pcFilesRecent').onclick=()=>{if(!filePending){fileMode='recent';fileRender();}};
 $('pcFilesFavorites').onclick=()=>{if(!fileFavoritesSupported){fileStatus('Update the Windows companion to save favorites.');return;}fileRequest('favorites');};
-function fileSectionChanged(section){if(section==='files'){if(!document.hidden&&fileVisible()&&fileAllowed!==false&&!fileAutoLoaded&&!filePending)fileRequest('roots');}else fileClear();}
+function fileSectionChanged(section){if(section==='files'){if(typeof aiDocsShow==='function')aiDocsShow();if(!document.hidden&&fileVisible()&&fileAllowed!==false&&!fileAutoLoaded&&!filePending)fileRequest('roots');}else fileClear();}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)fileClear();else if(view==='pc'&&pcSection==='files')fileSectionChanged('files');});

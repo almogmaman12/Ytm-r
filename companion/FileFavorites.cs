@@ -8,7 +8,8 @@ namespace YtmCompanion;
 // Each trusted relay/room has its own store. Document read policy is checked separately.
 internal sealed class FileFavorites
 {
-    internal sealed record Bookmark(string Root,string Path);
+    internal sealed record AiGrant(string Source,string Mode,bool Unsaved,string? Employee,string? Aliases,string? WeeklyPrefix=null);
+    internal sealed record Bookmark(string Root,string Path,AiGrant[]? AiGrants=null);
     private const int Max=100,MaxBytes=1024*1024;
     private static readonly object Gate=new();
     private readonly string path;
@@ -31,6 +32,35 @@ internal sealed class FileFavorites
         }finally{CryptographicOperations.ZeroMemory(plain);}
     }
     internal Bookmark[] Read(){lock(Gate)return Load();}
+    internal AiGrant AuthorizeAi(Bookmark bookmark,string mode,bool unsaved,string? employee,string? aliases,string? weeklyPrefix=null)
+    {
+        lock(Gate)
+        {
+            var rows=Load().ToList();
+            var i=rows.FindIndex(x=>Same(x,bookmark));
+            if(i<0)throw new InvalidOperationException("Favorite the source document before sharing.");
+            var old=rows[i];
+            var grants=old.AiGrants??Array.Empty<AiGrant>();
+            if(grants.Length>=10)throw new InvalidOperationException("Local authorization limit reached. Remove and re-add the favorite to reset authorizations.");
+            var granted=new AiGrant(Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant(),mode,unsaved,employee,aliases,weeklyPrefix);
+            rows[i]=old with{AiGrants=grants.Append(granted).ToArray()};
+            Save(rows);return granted;
+        }
+    }
+    internal void RevokeAi(string source)
+    {
+        lock(Gate)
+        {
+            var rows=Load().ToList();
+            for(int i=0;i<rows.Count;i++)
+            {
+                var grants=rows[i].AiGrants??[];
+                if(!grants.Any(g=>g.Source==source))continue;
+                rows[i]=rows[i] with{AiGrants=grants.Where(g=>g.Source!=source).ToArray()};
+                Save(rows);return;
+            }
+        }
+    }
     internal Bookmark[] Set(Bookmark bookmark,bool enabled)
     {
         lock(Gate)
@@ -40,6 +70,12 @@ internal sealed class FileFavorites
             if(exists==enabled)return rows.ToArray();
             if(enabled){if(rows.Count>=Max)throw new InvalidOperationException("Favorites limit reached.");rows.Add(bookmark);}
             else rows.RemoveAll(x=>Same(x,bookmark));
+            Save(rows);
+            return rows.ToArray();
+        }
+    }
+    private void Save(List<Bookmark> rows)
+    {
             var plain=JsonSerializer.SerializeToUtf8Bytes(rows);
             byte[] bytes;
             try{bytes=ProtectedData.Protect(plain,null,DataProtectionScope.CurrentUser);}
@@ -51,8 +87,6 @@ internal sealed class FileFavorites
                 using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){output.Write(bytes);output.Flush(true);}
                 File.Move(temp,path,true);
             }finally{try{if(File.Exists(temp))File.Delete(temp);}catch{}}
-            return rows.ToArray();
-        }
     }
 }
 

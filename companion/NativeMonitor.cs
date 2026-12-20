@@ -182,6 +182,7 @@ internal sealed class NativeMonitor : IDisposable
         var browser=new FilePreview(favorites:favorites,watch:watch);
         var previousPolicy=filePolicy();
         var seenFileRequests=new HashSet<string>();
+        var aiFingerprints=new Dictionary<string,(string hash,long fullAt)>();
         while (ws.State == WebSocketState.Open)
         {
             using var readTimeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -193,6 +194,86 @@ internal sealed class NativeMonitor : IDisposable
             {
                 if(m.TryGetProperty("request",out var request)&&request.ValueKind==JsonValueKind.String&&preferencePending.TryGetValue(request.GetString()!,out var completion))
                     completion.TrySetResult(m.Clone());
+                continue;
+            }
+            if(type.GetString()=="ai_share_sync")
+            {
+                if(m.TryGetProperty("revoked",out var revoked)&&revoked.ValueKind==JsonValueKind.String&&Regex.IsMatch(revoked.GetString()!,@"\A[0-9a-f]{32}\z"))
+                {
+                    try{favorites.RevokeAi(revoked.GetString()!);}catch{}
+                    aiFingerprints.Remove(revoked.GetString()!);
+                    continue;
+                }
+                if(m.TryGetProperty("error",out _)&&m.TryGetProperty("id",out var failedId)&&failedId.ValueKind==JsonValueKind.String)
+                    aiFingerprints.Remove(failedId.GetString()!);
+                if(m.TryGetProperty("shares",out var shares)&&shares.ValueKind==JsonValueKind.Array&&shares.GetArrayLength()<=20)
+                {
+                    // Never accept paths from the relay. Resolve only explicitly approved sources in this room.
+                    var policy=filePolicy();
+                    if(!policy.Enabled)continue;
+                    (FileFavorites.Bookmark file,FileFavorites.AiGrant authorization)[] grants;
+                    try{grants=favorites.Read().SelectMany(x=>(x.AiGrants??[]).Select(g=>(x,g))).ToArray();}
+                    catch{continue;}
+                    foreach(var share in shares.EnumerateArray())
+                    {
+                        if(share.ValueKind!=JsonValueKind.Object)continue;
+                        string Field(string key)=>share.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
+                        var id=Field("id");var mode=Field("mode");var configVersion=Field("configVersion");
+                        if(!Regex.IsMatch(id,@"\A[0-9a-f]{32}\z")||!Regex.IsMatch(configVersion,@"\A[0-9a-f]{32}\z"))continue;
+                        var (file,grant)=grants.FirstOrDefault(x=>x.authorization.Source==id&&x.authorization.Source==Field("source")&&x.authorization.Mode==mode);
+                        if(file==null||grant==null||filePolicy()!=policy)continue;
+                        bool live=share.TryGetProperty("allowUnsaved",out var l)&&l.ValueKind==JsonValueKind.True;
+                        object payload;string? fingerprint=null;bool accepted=true,full=true;
+                        try
+                        {
+                            if(live!=grant.Unsaved||FilePreview.AiWeeklyPrefix(share)!=grant.WeeklyPrefix)throw new IOException();
+                            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            deadline.CancelAfter(TimeSpan.FromSeconds(7));
+                            if(mode=="schedule")
+                            {
+                                share.TryGetProperty("aliases",out var aliases);
+                                if(grant.Employee!=Field("employee")||grant.Aliases!=AiWorkSchedule.AliasKey(aliases))throw new IOException();
+                                var (schedule,warnings)=grant.WeeklyPrefix!=null
+                                    ?await browser.ExtractWeeklyAi(file,grant,policy,deadline.Token)
+                                    :AiWorkSchedule.Parse(await browser.ExtractAi(file.Root,file.Path,live,policy,deadline.Token),grant.Employee!,grant.Aliases!);
+                                // Keep the last good snapshot on ambiguity rather than publishing removals.
+                                if(warnings.Contains("ambiguous_shift")||warnings.Contains("no_tables"))
+                                {accepted=false;payload=new{type="ai_share_sync",action="failure",id,configVersion,warnings};}
+                                else payload=new{type="ai_share_sync",action="publish",id,configVersion,schedule,warnings};
+                            }
+                            else if(mode=="document")
+                            {
+                                var doc=await browser.ExtractAi(file.Root,file.Path,live,policy,deadline.Token);
+                                string[] paragraphs=doc.paragraphs.Concat(doc.tables.SelectMany(t=>t.Select(row=>string.Join(" | ",row.cells.Select(c=>c.text))))).ToArray();
+                                if(paragraphs.Length>500||paragraphs.Any(p=>p.Length>12000))throw new IOException();
+                                payload=new{type="ai_share_sync",action="publish",id,configVersion,paragraphs};
+                            }
+                            else throw new IOException();
+                            var encoded=JsonSerializer.SerializeToUtf8Bytes(payload);
+                            if(encoded.Length>60_000)throw new IOException();
+                            if(accepted)
+                                fingerprint=Convert.ToHexString(SHA256.HashData(encoded));
+                            if(fingerprint!=null&&aiFingerprints.TryGetValue(id,out var old)&&old.hash==fingerprint
+                                &&Environment.TickCount64-old.fullAt<600_000)
+                            {full=false;payload=new{type="ai_share_sync",action="unchanged",id,configVersion};}
+                        }
+                        catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+                        catch{payload=new{type="ai_share_sync",action="failure",id,configVersion};}
+                        await gate.WaitAsync(ct);
+                        try
+                        {
+                            if(filePolicy()!=policy)continue;
+                            await Send(ws,payload,ct);
+                            if(fingerprint!=null&&full)
+                            {
+                                if(aiFingerprints.Count>=100&&!aiFingerprints.ContainsKey(id))aiFingerprints.Clear();
+                                aiFingerprints[id]=(fingerprint,Environment.TickCount64);
+                            }
+                            else if(fingerprint==null)aiFingerprints.Remove(id);
+                        }
+                        finally{gate.Release();}
+                    }
+                }
                 continue;
             }
             if(type.GetString()=="files_request")
@@ -265,7 +346,11 @@ internal sealed class NativeMonitor : IDisposable
             await gate.WaitAsync(ct);
             try
             {
-                if(tick++%4==0)await Send(ws,await SnapshotAsync(enabled,ct),ct);
+                if(tick++%4==0)
+                {
+                    await Send(ws,await SnapshotAsync(enabled,ct),ct);
+                    if(filePolicy().Enabled)await Send(ws,new {type="ai_share_sync",action="list"},ct);
+                }
                 var policy=filePolicy();int changes=0;
                 try{changes=watch.Poll(policy);}catch{}
                 if(changes>0&&policy==filePolicy())await Send(ws,new{type="document_changed",count=changes},ct);
@@ -289,7 +374,7 @@ internal sealed class NativeMonitor : IDisposable
         {
             result = await ws.ReceiveAsync(new ArraySegment<byte>(buf), ct);
             if(result.MessageType==WebSocketMessageType.Close)throw new RelayClosedException((int)(result.CloseStatus??WebSocketCloseStatus.Empty));
-            if (result.MessageType != WebSocketMessageType.Text || output.Length + result.Count > 20000)
+            if (result.MessageType != WebSocketMessageType.Text || output.Length + result.Count > 65536)
                 throw new InvalidDataException("Unexpected native frame.");
             output.Write(buf, 0, result.Count);
         } while (!result.EndOfMessage);

@@ -236,6 +236,11 @@ const serviceHealth=createServiceHealth(cloudQuery);
 const cloudDevices=cloudQuery?createDeviceStore(cloudQuery):null;
 const cloudCalendar=cloudQuery?createCalendarCloud(cloudQuery):null;
 const activity=createActivity(cloudQuery);
+const {createAiShares,weeklyPrefixOf}=require('./ai-shares');
+const aiShares=createAiShares(cloudQuery,{isOnline:key=>{
+  for(const [token,room] of rooms)if(roomKey(token)===key)return room.native?.readyState===1&&room.nativeState?.filesEnabled===true;
+  return false;
+}});
 const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
 const phoneLayout=require('./phone-layout').createPhoneLayoutStore(cloudQuery);
 const listening=require('./listening-stats').createListeningStore(cloudQuery);
@@ -487,6 +492,7 @@ function handleHttp(req, res) {
 
 const server = http.createServer((req, res) => {
   try {
+    if(req.url.startsWith('/ai/v1/')){if(!calendarSecure()){plain(res,404,'Not found');return;}void aiShares.handle(req,res);return;}
     if(req.url==='/companion-backup/v1'){void companionBackup.handle(req,res);return;}
     handleHttp(req, res);
   } catch {
@@ -680,6 +686,33 @@ wss.on('connection', async (ws, info) => {
 
     if(viaDevice&&!deviceActive(viaDevice)){if(devices.has(viaDevice.id))return pauseSocket(ws,room);return ws.close(4005,'removed');}
     if(ws.pauseNotified)return;
+    if((msg.type==='cmd'&&msg.cmd==='ai_share')||msg.type==='ai_share'){
+      const v=msg.type==='cmd'?msg.value:msg, request=v?.request;
+      if(!calendarOwner()||!room.phones.has(ws)||typeof request!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(request)||raw.length>4096||overLimit(8))return;
+      try{
+        const result=await aiShares.manage(roomKey(token),v);
+        send(ws,{type:'ai_share',request,...result});
+        if(result.revoked&&room.native?.readyState===1)send(room.native,{type:'ai_share_sync',revoked:result.revoked});
+      }
+      catch(e){send(ws,{type:'ai_share',request,error:e.status?e.message:'Document sharing request failed.'});}
+      return;
+    }
+    if(msg.type==='ai_share_sync'){
+      if(role!=='native'||room.native!==ws||!calendarSecure()||room.nativeState?.filesEnabled!==true||overLimit(12))return;
+      const request=typeof msg.request==='string'&&/^[A-Za-z0-9_-]{1,32}$/.test(msg.request)?msg.request:undefined;
+      try{
+        const result=await aiShares.sync(roomKey(token),msg);
+        send(ws,{type:'ai_share_sync',request,...result});
+        if(result.changed||result.alert)for(const phone of room.phones)if(phone.joined&&!phone.dev)send(phone,{type:'ai_share_changed',id:result.id,revision:result.revision});
+        if(result.alert&&Date.now()-(room.lastDocumentPush||0)>=60000){
+          room.lastDocumentPush=Date.now();
+          ops.emit(token,result.failed?'ai_document_sync_failed':'ai_schedule_changed');
+          for(const [url,sub] of subscriptionsFor(token))if(ops.categoryEnabled(sub.roomKey,'documents'))
+            push.sendPush(url,sub.keys,'documents').catch(()=>{});
+        }
+      }catch(e){send(ws,{type:'ai_share_sync',request,id:typeof msg.id==='string'&&/^[a-f0-9]{32}$/.test(msg.id)?msg.id:undefined,error:e.status?e.message:'Document synchronization failed.'});}
+      return;
+    }
     if(['direct_offer','direct_answer','direct_close'].includes(msg.type)){
       const id=msg.id,peer=room.directPeer;
       if(!calendarSecure()||typeof id!=='string'||!/^[a-f0-9]{32}$/.test(id)||raw.length>12000||overLimit(8))return;
@@ -896,11 +929,22 @@ wss.on('connection', async (ws, info) => {
         const opaque=typeof entry==='string'&&/^[0-9a-f]{32}$/.test(entry);
         const valid=Number.isInteger(page)&&(
           ['roots','favorites','watches','watch_clear'].includes(action)&&entry===''&&page===0||
-          ['favorite_add','favorite_remove','watch_add','watch_remove','edit_prepare','edit_copy'].includes(action)&&opaque&&page===0||
+          ['favorite_add','favorite_remove','watch_add','watch_remove','edit_prepare','edit_copy','ai_authorize'].includes(action)&&opaque&&page===0||
           action==='list'&&page>=0&&page<=30&&(opaque||['desktop','documents','downloads'].includes(entry))||
           ['preview','live'].includes(action)&&opaque&&page>=0&&page<=10000);
         const revision=v?.revision??'';
         const editRevision=v?.editRevision,editIv=v?.editIv,editData=v?.editData;
+        let weeklyPrefix='';
+        if(action==='ai_authorize'){
+          const aliases=v.aliases;
+          const validAliases=aliases===undefined||!!aliases&&typeof aliases==='object'&&!Array.isArray(aliases)&&
+            Object.keys(aliases).every(k=>['קבלה','טכנאי'].includes(k)&&Array.isArray(aliases[k])&&aliases[k].length<=10&&
+              aliases[k].every(a=>typeof a==='string'&&a.trim()&&a.length<=40));
+          const validEmployee=v.mode!=='schedule'||typeof v.employee==='string'&&v.employee.trim()&&v.employee.length<=80;
+          if(!['document','schedule'].includes(v.mode)||typeof (v.unsaved??v.allowUnsaved)!=='boolean'||v.consent!==true||!validEmployee||!validAliases)
+            return reply('Invalid document sharing scope.');
+          try{weeklyPrefix=weeklyPrefixOf(v.weeklyPrefix,v.mode,v.unsaved??v.allowUnsaved);}catch(e){return reply(e.message);}
+        }
         if(action==='edit_copy'&&!(typeof editRevision==='string'&&/^[0-9a-f]{32}$/.test(editRevision)&&typeof editIv==='string'&&/^[A-Za-z0-9+/]{16}$/.test(editIv)&&typeof editData==='string'&&editData.length>=24&&editData.length<=13360&&/^[A-Za-z0-9+/]+={0,2}$/.test(editData)))return reply('Invalid encrypted edit.');
         if(!valid||!filePublicKey(key)||(action==='live'&&(typeof revision!=='string'||(revision!==''&&!/^[0-9a-f]{32}$/.test(revision)))))return reply('Invalid file request.');
         if(msg.expiresAt!==undefined&&(!Number.isFinite(msg.expiresAt)||msg.expiresAt<Date.now()||msg.expiresAt>Date.now()+20000))return reply('File request expired.');
@@ -916,7 +960,7 @@ wss.on('connection', async (ws, info) => {
         const id=crypto.randomBytes(16).toString('hex');
         const timer=setTimeout(()=>{if(room.filesPending?.id!==id)return;room.filesPending=null;reply('File request timed out. Check the Windows companion.');},40000);timer.unref();
         room.lastFilesRequest=Date.now();room.filesPending={id,request,phone:ws,native:room.native,timer,next:0,total:null};
-        send(room.native,{type:'files_request',id,request,action,entry,page,key,...(action==='live'?{revision}:{}),...(action==='edit_copy'?{editRevision,editIv,editData}:{})});return;
+        send(room.native,{type:'files_request',id,request,action,entry,page,key,...(action==='live'?{revision}:{}),...(action==='ai_authorize'?{mode:v.mode,unsaved:v.unsaved??v.allowUnsaved,consent:true,employee:v.employee,aliases:v.aliases,weeklyPrefix}:{}),...(action==='edit_copy'?{editRevision,editIv,editData}:{})});return;
       }
       if(msg.cmd==='chrome_tabs'){
         if(!calendarOwner())return;
@@ -1441,6 +1485,7 @@ if (require.main === module) {
       console.log('Neon calendar cache and notification persistence ready ('+calendarSubscriptions.size+' subscriptions).');
     }
     try{await listening.init();}catch{console.warn('Listening statistics unavailable; playback will continue.');}
+    try{await aiShares.init();}catch{console.warn('AI document sharing persistence unavailable; other services will continue.');}
     await companionBackup.init();
     await activity.init();
     await system.init();

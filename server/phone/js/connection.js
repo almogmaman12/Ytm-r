@@ -151,6 +151,8 @@ function connect() {
     else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
     else if(m.type==='extension_settings')pcPreferenceReceive(m);
     else if(m.type==='pc_files')fileReceive(m);
+    else if(m.type==='ai_share')aiDocsReceive(m);
+    else if(m.type==='ai_share_changed'&&$('aiDocs').querySelector('details')?.open)aiDocsRequest('list');
     else if(m.type==='document_changed'&&getToken()&&getCode()){
       const identity=commandIdentity();
       toast('A watched document has changed.',{label:'Documents',fn:()=>{

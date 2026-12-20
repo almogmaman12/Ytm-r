@@ -15,6 +15,7 @@ const cssFiles=[
   "listening.css",
   "rtl.css",
   "pc-files.css",
+  "ai-documents.css",
   "setup-guide.css"
 ];
 const jsFiles=[
@@ -33,6 +34,7 @@ const jsFiles=[
   "listening.js",
   "setup-guide.js",
   "pc-files.js",
+  "ai-documents.js",
   "direct.js",
   "bootstrap.js"
 ];

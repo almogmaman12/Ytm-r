@@ -1,0 +1,12 @@
+#aiDocs { margin-block-start: 1.1rem; border-block-start: 1px solid var(--line, #ffffff25); padding-block-start: 1rem; min-inline-size: 0 }
+#aiDocs summary { cursor: pointer; font-weight: 700; padding-block: .65rem }
+#aiDocs fieldset { border: 0; padding: 0; margin: .75rem 0; min-inline-size: 0; display: grid; gap: .65rem }
+#aiDocs label { display: grid; gap: .3rem; min-inline-size: 0 }
+#aiDocs label.ai-check { display: flex; align-items: flex-start; gap: .5rem }
+#aiDocs input:not([type=checkbox]), #aiDocs select { inline-size: 100%; max-inline-size: 100%; box-sizing: border-box }
+#aiDocs .ai-share-card { border: 1px solid var(--line, #ffffff25); border-radius: .85rem; padding: .75rem; margin-block: .55rem; overflow-wrap: anywhere }
+#aiDocs .ai-share-card p, #aiDocs p.hint { margin-block: .35rem .6rem }
+#aiDocs .ai-shift-list { padding-inline-start: 1.25rem; margin-block: .45rem }
+#aiDocs .ops-actions { flex-wrap: wrap; margin-block: .45rem }
+
+#aiDocs [hidden], #aiDocs[hidden] { display: none !important }

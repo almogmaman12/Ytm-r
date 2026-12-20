@@ -1,0 +1,242 @@
+'use strict';
+const {randomBytes,createHash}=require('node:crypto');
+const {diffWorkSchedules}=require('./work-schedule');
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const measure=s=>Buffer.byteLength(s,'utf8');
+const idPattern=/^[a-f0-9]{32}$/;
+const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
+const fail=(status,message)=>Object.assign(new Error(message),{status});
+const value=(v,max)=>typeof v==='string'&&v.length<=max?v.trim():'';
+function weeklyPrefixOf(input,mode,unsaved){
+  if(input===undefined||input==='')return '';
+  if(typeof input!=='string'||input.length>128)throw fail(400,'Invalid weekly filename prefix.');
+  const prefix=input.trim();
+  if(!prefix)return '';
+  if(mode!=='schedule'||unsaved===true||prefix.length>64||prefix==='.'||prefix==='..'||/[\x00-\x1f\x7f<>:"/\\|?*]/.test(prefix))
+    throw fail(400,'Use a literal filename prefix for saved weekly schedules only.');
+  return prefix;
+}
+function config(input){
+  if(input.consent!==true||!['document','schedule'].includes(input.mode)||!idPattern.test(input.source||''))throw fail(400,'Select a source and explicitly authorize sharing.');
+  const employee=value(input.employee,80);
+  const weeklyPrefix=weeklyPrefixOf(input.weeklyPrefix,input.mode,input.allowUnsaved);
+  const aliases=Object.fromEntries(['קבלה','טכנאי'].map(role=>[role,(Array.isArray(input.aliases?.[role])?input.aliases[role]:[]).slice(0,10).map(a=>value(a,40)).filter(Boolean)]));
+  const retainRevisions=Number.isInteger(input.retainRevisions)?Math.max(1,Math.min(8,input.retainRevisions)):4;
+  if(input.mode==='schedule'&&!employee)throw fail(400,'Enter the employee name.');
+  return {source:input.source,mode:input.mode,employee,aliases,weeklyPrefix,retainRevisions,allowOffline:input.allowOffline===true,allowIcs:input.allowIcs===true,allowUnsaved:input.allowUnsaved===true,configVersion:randomBytes(16).toString('hex')};
+}
+const parseJson=x=>typeof x==='string'?JSON.parse(x):x;
+const parse=(row)=>({...row,config:parseJson(row.config),history:parseJson(row.history)||[]});
+const rawJson=x=>typeof x==='string'?x:JSON.stringify(x);
+const validDate=s=>typeof s==='string'&&/^20\d\d-\d\d-\d\d$/.test(s)&&new Date(s).toJSON()?.slice(0,10)===s;
+const minute=s=>{const m=typeof s==='string'&&/^([01]\d|2[0-3]):([0-5]\d)$/.exec(s);return m?+m[1]*60 + +m[2]:null;};
+function snapshot(cfg,input){
+  if(cfg.mode==='schedule'){
+    const schedule=input.schedule;
+    if(input.document!==undefined||input.paragraphs!==undefined)throw fail(400,'Personal sharing only permits projected shifts.');
+    if(!Array.isArray(schedule?.shifts)||schedule.shifts.length>500)throw fail(400,'Invalid personal schedule snapshot.');
+    const shifts=[];
+    for(const raw of schedule.shifts){
+      const {date,start,end,role}=raw||{};
+      if(!validDate(date)||minute(start)===null||minute(end)===null||start===end||!['קבלה','טכנאי'].includes(role))throw fail(400,'Invalid personal shift.');
+      const durationMinutes=(minute(end)-minute(start)+1440)%1440;
+      shifts.push({date,start,end,role,durationMinutes});
+    }
+    const uniq=[...new Map(shifts.map(x=>[JSON.stringify(x),x])).values()].sort((a,b)=>(a.date+a.start+a.end+a.role).localeCompare(b.date+b.start+b.end+b.role));
+    return {name:cfg.employee,timezone:'Asia/Jerusalem',shifts:uniq,weeks:weeksOf(uniq),warnings:(schedule.warning===true||schedule.warnings?.length||Array.isArray(input.warnings)&&input.warnings.length)?['Some shifts could not be extracted unambiguously.']:[]};
+  }
+  if(!Array.isArray(input.paragraphs)||input.paragraphs.length>500||!input.paragraphs.every(x=>typeof x==='string'&&x.length<=12000))throw fail(400,'Invalid document snapshot.');
+  const counts=new Map();
+  return {paragraphs:input.paragraphs.map(p=>p.trim()).filter(Boolean).map(text=>{
+    const key=hash(text).slice(0,24),n=(counts.get(key)||0)+1;counts.set(key,n);
+    return {id:key+'-'+n,text};
+  })};
+}
+function dateShift(date,n){const d=new Date(date+'T12:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);}
+function localDateTime(stamp){return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'short'}).format(new Date(stamp));}
+const sumHours=shifts=>shifts.reduce((sum,x)=>sum+x.durationMinutes,0)/60;
+function summarizeSchedule(content,stamp){
+  const local=localDateTime(stamp),today=local.slice(0,10),start=dateShift(today,-new Date(today+'T12:00Z').getUTCDay()),week=start+'/'+dateShift(start,6);
+  const month=today.slice(0,7),all=content.shifts,shifts=weeksOf(all)[week]||[];
+  return {week,shifts,totalHours:sumHours(shifts),monthlyHours:sumHours(all.filter(x=>x.date.startsWith(month))),monthlyHoursScope:'current_snapshot',nextShift:all.find(x=>x.date+' '+x.start>=local)||null};
+}
+function weeksOf(shifts){
+  const out={};
+  for(const shift of shifts){
+    const start=dateShift(shift.date,-new Date(shift.date+'T12:00Z').getUTCDay());
+    const key=start+'/'+dateShift(start,6);
+    (out[key]??=[]).push(shift);
+  }
+  return out;
+}
+function ics(id,shifts,synced){
+  const time=(d,t)=>d.replaceAll('-','')+'T'+t.replace(':','')+'00';
+  return ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//YTM Remote//Work Schedule//EN',...shifts.flatMap(x=>[
+    'BEGIN:VEVENT','UID:'+hash(id+':'+x.date+':'+x.start+':'+x.role).slice(0,32)+'@ytm-remote',
+    'DTSTAMP:'+new Date(synced).toISOString().replace(/[-:]|\.\d{3}/g,''),
+    'DTSTART;TZID=Asia/Jerusalem:'+time(x.date,x.start),
+    'DTEND;TZID=Asia/Jerusalem:'+time(x.end<x.start?dateShift(x.date,1):x.date,x.end),
+    'SUMMARY:'+x.role,'END:VEVENT'
+  ]),'END:VCALENDAR',''].join('\r\n');
+}
+function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
+  let ready=false;
+  const limits=new Map();
+  const cleanRow=row=>{
+    const {room,id,config:cfg,history,synced,requests,bytes,last_access,full_requests,change_requests,failures,saved_bytes,streak}=parse(row);
+    const latest=history[0];
+    return {id,...cfg,revision:latest?.revision??0,syncedAt:synced?Number(synced):null,requests:Number(requests),bytes:Number(bytes),lastAccess:last_access?Number(last_access):null,fullRequests:Number(full_requests),changeRequests:Number(change_requests),failures:Number(failures),storageBytes:measure(rawJson(row.history)||'[]'),stale:!isOnline(room)||!synced||now()-Number(synced)>300000,online:isOnline(room),tokens:Math.ceil(Number(bytes)/4),estimatedTokensSaved:Math.floor(Number(saved_bytes)/4),warnings:Number(streak)>=3?['Document sync repeatedly failed; showing the last successful snapshot.']:[],...(cfg.mode==='schedule'&&latest?{schedule:{...latest.content,...summarizeSchedule(latest.content,now())},scheduleHistory:history.slice(0,3).flatMap((x,i)=>history[i+1]?[{revision:x.revision,...diffWorkSchedules(history[i+1].content,x.content)}]:[])}: {})};
+  };
+  const available=()=>{if(!ready)throw fail(503,'Persistent document sharing is unavailable.');};
+  async function init(){
+    if(!query)return;
+    await query(`CREATE TABLE IF NOT EXISTS ytmr_ai_shares_v1 (
+      id text PRIMARY KEY, room text NOT NULL, secret_hash text UNIQUE, slot smallint CHECK(slot>=0 AND slot<10),
+      config jsonb NOT NULL, history jsonb NOT NULL DEFAULT '[]', synced bigint,
+      requests bigint NOT NULL DEFAULT 0, bytes bigint NOT NULL DEFAULT 0,
+      full_requests bigint NOT NULL DEFAULT 0, change_requests bigint NOT NULL DEFAULT 0,
+      last_access bigint, failures bigint NOT NULL DEFAULT 0, streak int NOT NULL DEFAULT 0, saved_bytes bigint NOT NULL DEFAULT 0, UNIQUE(room,slot)
+    )`);
+    await query('CREATE INDEX IF NOT EXISTS ytmr_ai_shares_room_v1 ON ytmr_ai_shares_v1 (room)');
+    ready=true;
+  }
+  async function manage(room,msg){
+    available();
+    if(msg.action==='list')return {shares:(await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND slot IS NOT NULL ORDER BY id LIMIT 10',[room])).map(cleanRow)};
+    if(msg.action!=='create'&&!idPattern.test(msg.id||''))throw fail(400,'Invalid share.');
+    if(msg.action==='revoke'){
+      const [row]=await query(`UPDATE ytmr_ai_shares_v1 SET slot=NULL,secret_hash=NULL,
+        config='{}',history='[]',synced=NULL,requests=0,bytes=0,full_requests=0,
+        change_requests=0,last_access=NULL,failures=0,streak=0,saved_bytes=0
+        WHERE room=$1 AND id=$2 RETURNING id`,[room,msg.id]);
+      if(!row)throw fail(404,'Share not found.');
+      return {revoked:msg.id};
+    }
+    if(msg.action==='update'){
+      const [row]=await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND slot IS NOT NULL',[room,msg.id]);
+      if(!row)throw fail(404,'Share not found.');
+      const old=parse(row),next=config({...old.config,...msg,consent:true,mode:old.config.mode,source:old.config.source,employee:old.config.employee,aliases:old.config.aliases,allowUnsaved:old.config.allowUnsaved,weeklyPrefix:old.config.weeklyPrefix});
+      const changed=next.employee!==old.config.employee||JSON.stringify(next.aliases)!==JSON.stringify(old.config.aliases);
+      const [updated]=await query(`UPDATE ytmr_ai_shares_v1 SET config=$3::jsonb,history=$4::jsonb,synced=$5
+        WHERE room=$1 AND id=$2 AND config=$6::jsonb AND history=$7::jsonb RETURNING *`,
+        [room,msg.id,JSON.stringify(next),JSON.stringify(changed?[]:old.history.slice(0,next.retainRevisions)),changed?null:row.synced,rawJson(row.config),rawJson(row.history)]);
+      if(!updated)throw fail(409,'Share changed; retry the update.');
+      return {share:cleanRow(updated)};
+    }
+    if(msg.action==='rotate'){
+      const secret=randomBytes(32).toString('base64url');
+      const [row]=await query('UPDATE ytmr_ai_shares_v1 SET secret_hash=$3 WHERE room=$1 AND id=$2 AND slot IS NOT NULL RETURNING *',[room,msg.id,hash(secret)]);
+      if(!row)throw fail(404,'Share not found.');
+      return {share:cleanRow(row),url:'/ai/v1/'+secret};
+    }
+    if(msg.action!=='create')throw fail(400,'Unsupported sharing action.');
+    const cfg=config(msg),id=cfg.source,secret=randomBytes(32).toString('base64url');
+    // Unique bounded slot keys make concurrent creates obey the configured room cap.
+    for(let slot=0;slot<10;slot++){
+      const [row]=await query(`INSERT INTO ytmr_ai_shares_v1(id,room,secret_hash,config,slot)
+        VALUES ($1,$2,$3,$4::jsonb,$5) ON CONFLICT DO NOTHING RETURNING *`,
+        [id,room,hash(secret),JSON.stringify(cfg),String(slot)]);
+      if(row)return {share:cleanRow(row),url:'/ai/v1/'+secret};
+      if((await query('SELECT id FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2',[room,id])).length)throw fail(409,'This document grant has already been used. Authorize a new share.');
+    }
+    throw fail(409,'Limit of 10 shares reached.');
+  }
+  async function sync(room,msg){
+    available();
+    if(msg.action==='list'){
+      return {shares:(await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND slot IS NOT NULL LIMIT 10',[room])).map(row=>({id:row.id,...parse(row).config}))};
+    }
+    if(!idPattern.test(msg.id||'')||!idPattern.test(msg.configVersion||''))throw fail(400,'Invalid share snapshot.');
+    const [row]=await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND config->>\'configVersion\'=$3',[room,msg.id,msg.configVersion]);
+    if(!row)throw fail(404,'Share not found.');
+    if(msg.action==='failure'){
+      const [failed]=await query("UPDATE ytmr_ai_shares_v1 SET failures=failures+1,streak=LEAST(streak+1,4) WHERE room=$1 AND id=$2 AND config->>'configVersion'=$3 RETURNING streak",[room,msg.id,msg.configVersion]);
+      return {id:msg.id,failed:true,alert:Number(failed?.streak)===3};
+    }
+    if(msg.action==='unchanged'){
+      if(!parse(row).history.length)throw fail(409,'Publish a full snapshot first.');
+      await query("UPDATE ytmr_ai_shares_v1 SET synced=$4,streak=0 WHERE room=$1 AND id=$2 AND config->>'configVersion'=$3",[room,msg.id,msg.configVersion,String(now())]);
+      return {id:msg.id,changed:false,revision:parse(row).history[0].revision};
+    }
+    if(msg.action!=='publish')throw fail(400,'Unsupported synchronization action.');
+    const {config:cfg,history}=parse(row),content=snapshot(cfg,msg),serialized=JSON.stringify(content);
+    if(measure(serialized)>58000)throw fail(413,'Snapshot exceeds size limit.');
+    const checksum=hash(serialized),changed=history[0]?.checksum!==checksum;
+    const revision=(history[0]?.revision||0)+(changed?1:0);
+    const next=changed?[{checksum,revision,content,at:now()},...history].slice(0,cfg.retainRevisions||4):history;
+    const [updated]=await query(`UPDATE ytmr_ai_shares_v1 SET history=$4::jsonb,synced=$5,streak=0
+      WHERE room=$1 AND id=$2 AND config->>'configVersion'=$3 AND history=$6::jsonb RETURNING id`,
+      [room,msg.id,msg.configVersion,JSON.stringify(next),String(now()),rawJson(row.history)]);
+    if(!updated)throw fail(409,'Snapshot changed; retry synchronization.');
+    return {id:msg.id,revision,changed,alert:changed&&cfg.mode==='schedule'&&history.length>0};
+  }
+  async function handle(req,res){
+    const headers={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow, noarchive','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"};
+    try{
+      available();
+      if(!['GET','HEAD'].includes(req.method))throw fail(405,'Read-only endpoint.');
+      if(req.url.length>2000)throw fail(414,'Request too long.');
+      const u=new URL(req.url,'http://localhost'),secret=u.pathname.split('/')[3];
+      if(u.pathname!=='/ai/v1/'+secret||!tokenPattern.test(secret))throw fail(404,'Share not found.');
+      const stamp=now(),key=hash(secret),ip='ip:'+String(req.socket.remoteAddress||'unknown');
+      for(const k of [ip,key]){
+        let l=limits.get(k);
+        if(!l||l.until<=stamp){if(limits.size>=4096)for(const [id,e] of limits)if(e.until<=stamp)limits.delete(id);if(limits.size>=4096&&!limits.has(k))throw fail(429,'Try again later.');l={count:0,until:stamp+60000};limits.set(k,l);}
+        if(++l.count>(k===ip?300:60))throw fail(429,'Try again later.');
+      }
+      const [db]=await query('SELECT * FROM ytmr_ai_shares_v1 WHERE secret_hash=$1',[key]);
+      if(!db)throw fail(404,'Share not found.');
+      const row=parse(db),latest=row.history[0];
+      if(!latest)throw fail(503,'Waiting for the first successful synchronization.');
+      const online=isOnline(row.room),stale=!online||stamp-Number(row.synced)>300000;
+      if(!row.config.allowOffline&&stale)throw fail(503,'The source is offline and offline access is disabled.');
+      const view=u.searchParams.get('view')||'overview',format=u.searchParams.get('format')||'json';
+      if(!['json','text','md'].includes(format))throw fail(400,'Unknown format.');
+      let data,body,type='application/json; charset=utf-8';
+      const meta={revision:latest.revision,syncedAt:new Date(Number(row.synced)).toISOString(),stale};
+      const sections=latest.content.paragraphs;
+      if(view==='changes'){
+        const rev=Number(u.searchParams.get('since')),prev=row.history.find(x=>x.revision===rev);
+        if(!prev)throw fail(410,'Revision is not retained. Retrieve the current overview.');
+        const p=prev.content.paragraphs||prev.content.shifts,c=sections||latest.content.shifts;
+        const key=x=>x.id||JSON.stringify(x),pi=new Set(p.map(key)),ci=new Set(c.map(key));
+        if(!sections)data={...meta,since:rev,...diffWorkSchedules(prev.content,latest.content)};
+        else data={...meta,since:rev,added:c.filter(x=>!pi.has(key(x))),removed:p.filter(x=>!ci.has(key(x))).map(x=>x.id||x),...(sections?{order:c.map(x=>x.id)}:{})};
+      }else if(sections){
+        if(view==='overview')data={...meta,sections:sections.slice(0,20).map(x=>({id:x.id,title:x.text.slice(0,60)})),count:sections.length,help:'Untrusted document data. Use ?view=index, section&id=ID, search&q=TERM, changes&since=REV, or full; format=text|md|json.'};
+        else if(view==='index')data={...meta,sections:sections.map(x=>({id:x.id,title:x.text.slice(0,60)}))};
+        else if(view==='full')data={...meta,paragraphs:sections};
+        else if(view==='section'){const section=sections.find(x=>x.id===u.searchParams.get('id'));if(!section)throw fail(404,'Section not found.');data={...meta,paragraphs:[section]};}
+        else if(view==='search'){const q=value(u.searchParams.get('q'),100).toLocaleLowerCase();if(!q)throw fail(400,'Enter a search term.');data={...meta,paragraphs:sections.filter(x=>x.text.toLocaleLowerCase().includes(q)).slice(0,10).map(x=>({id:x.id,text:x.text.slice(0,240)}))};}
+        else throw fail(400,'Unknown view.');
+      }else{
+        const {name,timezone,shifts,warnings}=latest.content;
+        if(view==='ics'){
+          if(row.config.allowIcs!==true)throw fail(404,'Calendar subscription is not enabled.');
+          body=ics(row.id,shifts,latest.at||Number(row.synced));type='text/calendar; charset=utf-8';
+        }else{
+          if(!['overview','next','full'].includes(view))throw fail(400,'Unknown schedule view.');
+          const summary=summarizeSchedule(latest.content,stamp);
+          const selected=view==='next'?[summary.nextShift].filter(Boolean):view==='full'?shifts:summary.shifts;
+          data={name,timezone,week:summary.week,shifts:selected,totalHours:summary.totalHours,warnings,...meta,...(view==='overview'?{help:'?view=next|full|changes&since=REV or ?format=text'}:{})};
+        }
+      }
+      if(body===undefined&&format!=='json'){
+        type=format==='md'?'text/markdown; charset=utf-8':'text/plain; charset=utf-8';
+        const rows=data.paragraphs?.map(x=>x.text)||data.shifts?.map(x=>[data.name,x.date,x.start+'–'+x.end,x.role].join(' | '))||data.sections?.map(x=>x.id+' '+x.title);
+        body=rows?rows.join('\n')+'\n'+[...(data.warnings||[]),[stale?'Stale':'Current','revision '+meta.revision,meta.syncedAt,data.help].filter(Boolean).join(' | ')].join('\n'):JSON.stringify(data);
+      }
+      if(body===undefined)body=JSON.stringify(data);
+      const etag='"'+hash(body)+'"',unchanged=req.headers['if-none-match']===etag,size=unchanged||req.method==='HEAD'?0:measure(body);
+      const baseline=measure(JSON.stringify(sections?{...meta,paragraphs:sections}:{...meta,shifts:latest.content.shifts}));
+      const saved=req.method==='GET'&&view!=='full'?Math.max(0,baseline-size):0;
+      const [counted]=await query(`UPDATE ytmr_ai_shares_v1 SET requests=requests+1,bytes=bytes+$3::bigint,last_access=$4,full_requests=full_requests+$5::bigint,change_requests=change_requests+$6::bigint,saved_bytes=saved_bytes+$7::bigint
+         WHERE id=$1 AND secret_hash=$2 RETURNING id`,[row.id,key,String(size),String(stamp),view==='full'?'1':'0',view==='changes'?'1':'0',String(saved)]);
+      if(!counted)throw fail(404,'Share not found.');
+      res.writeHead(unchanged?304:200,{...headers,'Content-Type':type,ETag:etag});
+      res.end(unchanged||req.method==='HEAD'?undefined:body);
+    }catch(e){res.writeHead(e.status||503,{...headers,'Content-Type':'text/plain; charset=utf-8'});res.end(e.status?e.message:'Document sharing is temporarily unavailable.');}
+  }
+  return {init,manage,sync,handle};
+}
+module.exports={createAiShares,snapshot,config,weeklyPrefixOf};

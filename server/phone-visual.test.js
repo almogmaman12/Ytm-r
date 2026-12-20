@@ -263,6 +263,7 @@ async function inspectHebrew(send){
     await inspectCommandFeedback(send);
     await inspectSetupGuide(send);
     await inspectHebrew(send);
+    await inspectAiDocuments(send);
     await inspectSliderGestures(send);
   }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
 })().catch(e=>{console.error(e);process.exitCode=1;});
@@ -281,4 +282,68 @@ async function inspectDocumentReader(send){
     const v=result.result.value;assert.equal(v.pageWidth,794);assert(v.tableWidth>600,'Word table was squeezed to handset width');assert.equal(v.pages,2);assert(v.frameWidth<=v.viewportWidth&&v.visible&&v.dialog&&v.next&&v.zoom&&v.closed,JSON.stringify(v));
   }
   console.log('PASS: fixed-width Word page reader on narrow phones, page navigation and cleanup');
+}
+
+async function inspectAiDocuments(send){
+  const code=fs.readFileSync(path.join(__dirname,'phone/js/ai-documents.js'),'utf8');
+  for(const [locale,width] of [['he',320],['en',390]]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:740,deviceScaleFactor:1,mobile:true});
+    const tree=await send('Page.getFrameTree');
+    await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+    const expression='(()=>{const phoneLocale='+JSON.stringify(locale)+', testWidth='+width+';'+
+      `const $=id=>document.getElementById(id),phoneT=x=>x, location={protocol:'https:',origin:'https://fixture.example.invalid'};
+      const ws={directGuarded:true}, fileVisible=()=>true, filePending=null, fileFavorites=new Set(['fixture']),fileView=null,fileStack=[];
+      const calls=[],grants=[];let identity='owner-context',n=0;
+      const commandIdentity=()=>identity,reqId=()=>String(++n),rawCmd=(cmd,params)=>(calls.push({cmd,params}),true),fileStatus=()=>{};
+      const fileRequest=(...args)=>grants.push(args);
+      function fileNode(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e;}
+      function fileButton(label,fn){const e=fileNode('button','secondary',label);e.type='button';e.onclick=fn;return e;}`+code+
+      `;document.documentElement.lang=phoneLocale;document.documentElement.dir=phoneLocale==='he'?'rtl':'ltr';
+      document.body.dataset.view='pc';document.querySelectorAll('.view').forEach(v=>v.hidden=v.id!=='v-pc');
+      $('app').dataset.has='1';$('app').hidden=false;$('pcFiles').hidden=false;
+      aiDocsSource({id:'fixture',name:'Work shifts.docx'});
+      const select=$('aiDocsEditor').querySelector('select');
+      select.value='schedule';select.onchange();
+      const fieldset=$('aiDocsEditor').querySelector('fieldset fieldset');
+      const [weekly,employee,reception,technician]=fieldset.querySelectorAll('input[type=text]');
+      employee.value='אופיר';reception.value='קבלה, דלפק';technician.value='טכנאי';
+      weekly.value='Roster ';weekly.oninput();
+      const savedOnly=Array.from($('aiDocsEditor').querySelectorAll('input[type=checkbox]')).at(-2).disabled;
+      const create=$('aiDocsEditor').querySelector('button');
+      const consent=Array.from($('aiDocsEditor').querySelectorAll('input[type=checkbox]')).at(-1);
+      const disabledInitially=create.disabled;create.click();
+      const noShareWithoutConsent=grants.length===0&&calls.length===0;
+      consent.click();create.click();
+      const grant=grants[0]?.at(-1);
+      const localFirst=grants[0]?.[0]==='ai_authorize'&&grants[0]?.[1]==='fixture'&&calls.length===0;
+      aiDocsAuthorized({mode:'document',source:'a'.repeat(32)},grant);
+      const mismatchedGrantRejected=calls.length===0;
+      aiDocsAuthorized({mode:'schedule',source:'a'.repeat(32)},grant);
+      const request=calls[0]?.params;
+      const expectedUrl='https://fixture.example.invalid/ai/v1/'+ 'b'.repeat(43);
+      aiDocsReceive({request:request?.request,share:{id:'c'.repeat(32),mode:'schedule'},url:expectedUrl});
+      const copyField=$('aiDocsLinks').querySelector('input[readonly]');
+      const rtl=getComputedStyle($('aiDocs')).direction;
+      const bounds=$('aiDocs').getBoundingClientRect();
+      const fieldBounds=copyField?.getBoundingClientRect();
+      const copy=copyField?.value===expectedUrl&&copyField?.dir==='ltr';
+      const fits=bounds.width>0&&bounds.left>=-1&&bounds.right<=testWidth+1&&fieldBounds?.left>=-1&&fieldBounds?.right<=testWidth+1&&document.documentElement.scrollWidth<=testWidth+1;
+      const scheduleVisible=!fieldset.hidden&&employee.required&&fieldset.textContent.includes(phoneLocale==='he'?'שם העובד':'Employee name');
+      aiDocsClear();
+      const cleared=$('aiDocs').hidden&&!$('aiDocs').querySelector('input')&&aiDocIssued===null;
+      return {disabledInitially,noShareWithoutConsent,localFirst,mismatchedGrantRejected,request,copy,fits,scheduleVisible,savedOnly,rtl,cleared,bounds:[bounds.left,bounds.right,document.documentElement.scrollWidth]};})()`;
+    const result=await send('Runtime.evaluate',{expression,returnByValue:true});
+    assert(!result.exceptionDetails,JSON.stringify(result.exceptionDetails));
+    const v=result.result.value;
+    for(const f of ['disabledInitially','noShareWithoutConsent','localFirst','mismatchedGrantRejected','copy','fits','scheduleVisible','savedOnly','cleared'])
+      assert.equal(v[f],true,f+': '+JSON.stringify(v));
+    assert.equal(v.rtl,locale==='he'?'rtl':'ltr');
+    assert.equal(v.request.action,'create');
+    assert.equal(v.request.source,'a'.repeat(32));
+    assert.equal(v.request.consent,true);
+    assert.equal(v.request.employee,'אופיר');
+    assert.equal(v.request.weeklyPrefix,'Roster');
+    assert.deepEqual(v.request.aliases['קבלה'],['קבלה','דלפק']);
+  }
+  console.log('PASS: mobile AI document sharing, explicit consent and native grant, copy field cleanup, Hebrew RTL and narrow layout');
 }
