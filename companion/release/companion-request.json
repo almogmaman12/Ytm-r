@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.33",
-  "reason": "Encrypted Word copy editing with native Word, source conflict checks and staged undo/redo; existing automatic update channel"
+  "version": "0.1.0.34",
+  "reason": "Validated persistent AI document shares and memory-only personal work schedules on the existing Companion update channel"
 }
