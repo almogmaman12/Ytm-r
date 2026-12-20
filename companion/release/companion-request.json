@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.34",
-  "reason": "Validated persistent AI document shares and memory-only personal work schedules on the existing Companion update channel"
+  "version": "0.1.0.35",
+  "reason": "Repair AI document-sharing authorization and error feedback while preserving Windows file permissions"
 }
