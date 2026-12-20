@@ -218,9 +218,9 @@ internal sealed class NativeMonitor : IDisposable
                     {
                         if(share.ValueKind!=JsonValueKind.Object)continue;
                         string Field(string key)=>share.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
-                        var id=Field("id");var mode=Field("mode");var configVersion=Field("configVersion");
-                        if(!Regex.IsMatch(id,@"\A[0-9a-f]{32}\z")||!Regex.IsMatch(configVersion,@"\A[0-9a-f]{32}\z"))continue;
-                        var (file,grant)=grants.FirstOrDefault(x=>x.authorization.Source==id&&x.authorization.Source==Field("source")&&x.authorization.Mode==mode);
+                        var shareId=Field("id");var mode=Field("mode");var configVersion=Field("configVersion");
+                        if(!Regex.IsMatch(shareId,@"\A[0-9a-f]{32}\z")||!Regex.IsMatch(configVersion,@"\A[0-9a-f]{32}\z"))continue;
+                        var (file,grant)=grants.FirstOrDefault(x=>x.authorization.Source==shareId&&x.authorization.Source==Field("source")&&x.authorization.Mode==mode);
                         if(file==null||grant==null||filePolicy()!=policy)continue;
                         bool live=share.TryGetProperty("allowUnsaved",out var l)&&l.ValueKind==JsonValueKind.True;
                         object payload;string? fingerprint=null;bool accepted=true,full=true;
@@ -238,27 +238,27 @@ internal sealed class NativeMonitor : IDisposable
                                     :AiWorkSchedule.Parse(await browser.ExtractAi(file.Root,file.Path,live,policy,deadline.Token),grant.Employee!,grant.Aliases!);
                                 // Keep the last good snapshot on ambiguity rather than publishing removals.
                                 if(warnings.Contains("ambiguous_shift")||warnings.Contains("no_tables"))
-                                {accepted=false;payload=new{type="ai_share_sync",action="failure",id,configVersion,warnings};}
-                                else payload=new{type="ai_share_sync",action="publish",id,configVersion,schedule,warnings};
+                                {accepted=false;payload=new{type="ai_share_sync",action="failure",id=shareId,configVersion,warnings};}
+                                else payload=new{type="ai_share_sync",action="publish",id=shareId,configVersion,schedule,warnings};
                             }
                             else if(mode=="document")
                             {
                                 var doc=await browser.ExtractAi(file.Root,file.Path,live,policy,deadline.Token);
                                 string[] paragraphs=doc.paragraphs.Concat(doc.tables.SelectMany(t=>t.Select(row=>string.Join(" | ",row.cells.Select(c=>c.text))))).ToArray();
                                 if(paragraphs.Length>500||paragraphs.Any(p=>p.Length>12000))throw new IOException();
-                                payload=new{type="ai_share_sync",action="publish",id,configVersion,paragraphs};
+                                payload=new{type="ai_share_sync",action="publish",id=shareId,configVersion,paragraphs};
                             }
                             else throw new IOException();
                             var encoded=JsonSerializer.SerializeToUtf8Bytes(payload);
                             if(encoded.Length>60_000)throw new IOException();
                             if(accepted)
                                 fingerprint=Convert.ToHexString(SHA256.HashData(encoded));
-                            if(fingerprint!=null&&aiFingerprints.TryGetValue(id,out var old)&&old.hash==fingerprint
+                            if(fingerprint!=null&&aiFingerprints.TryGetValue(shareId,out var old)&&old.hash==fingerprint
                                 &&Environment.TickCount64-old.fullAt<600_000)
-                            {full=false;payload=new{type="ai_share_sync",action="unchanged",id,configVersion};}
+                            {full=false;payload=new{type="ai_share_sync",action="unchanged",id=shareId,configVersion};}
                         }
                         catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
-                        catch{payload=new{type="ai_share_sync",action="failure",id,configVersion};}
+                        catch{payload=new{type="ai_share_sync",action="failure",id=shareId,configVersion};}
                         await gate.WaitAsync(ct);
                         try
                         {
@@ -266,10 +266,10 @@ internal sealed class NativeMonitor : IDisposable
                             await Send(ws,payload,ct);
                             if(fingerprint!=null&&full)
                             {
-                                if(aiFingerprints.Count>=100&&!aiFingerprints.ContainsKey(id))aiFingerprints.Clear();
-                                aiFingerprints[id]=(fingerprint,Environment.TickCount64);
+                                if(aiFingerprints.Count>=100&&!aiFingerprints.ContainsKey(shareId))aiFingerprints.Clear();
+                                aiFingerprints[shareId]=(fingerprint,Environment.TickCount64);
                             }
-                            else if(fingerprint==null)aiFingerprints.Remove(id);
+                            else if(fingerprint==null)aiFingerprints.Remove(shareId);
                         }
                         finally{gate.Release();}
                     }

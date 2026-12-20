@@ -1,4 +1,4 @@
 {
-  "reason": "Validate memory-only AI document extraction and personal work schedule synchronization before signed release",
-  "source": "284fa01b6ad7512bfc618e149243288d55ed0145"
+  "reason": "Rebuild AI document sharing after native compile fixes",
+  "source": "6e861394dbcf78eae0be2d5b4ed45a9a669f1984"
 }

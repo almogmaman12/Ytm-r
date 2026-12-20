@@ -378,6 +378,16 @@ internal sealed class FilePreview
                    !request.TryGetProperty("consent",out var v)||v.ValueKind!=JsonValueKind.True)
                     throw new IOException();
                 ct.ThrowIfCancellationRequested();
+                string? weeklyPrefix=AiWeeklyPrefix(request);
+                if(weeklyPrefix!=null)
+                {
+                    var directory=Path.GetDirectoryName(e.Path)??throw new IOException();
+                    if(mode!="schedule"||unsaved||Path.TrimEndingDirectorySeparator(directory).Equals(Path.TrimEndingDirectorySeparator(e.Root),StringComparison.OrdinalIgnoreCase)
+                       ||!Path.GetFileName(e.Path).StartsWith(weeklyPrefix,StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("Choose a matching DOCX in a dedicated subfolder.");
+                }
+                // Validate the explicitly selected source and current Windows policy before minting an authorization.
+                _=await ExtractAi(e.Root,e.Path,unsaved,policy,ct);
                 string? employee=null,aliases=null;
                 if(mode=="schedule")
                 {
