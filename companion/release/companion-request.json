@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.36",
-  "reason": "Add an owner-triggered Sync now button for AI document shares"
+  "version": "0.1.0.37",
+  "reason": "Support Hebrew weekday work grids and flag current-week assumed dates"
 }
