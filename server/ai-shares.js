@@ -30,6 +30,8 @@ const parse=(row)=>({...row,config:parseJson(row.config),history:parseJson(row.h
 const rawJson=x=>typeof x==='string'?x:JSON.stringify(x);
 const validDate=s=>typeof s==='string'&&/^20\d\d-\d\d-\d\d$/.test(s)&&new Date(s).toJSON()?.slice(0,10)===s;
 const minute=s=>{const m=typeof s==='string'&&/^([01]\d|2[0-3]):([0-5]\d)$/.exec(s);return m?+m[1]*60 + +m[2]:null;};
+const assumedWeekWarning='Dates assume the current week in Asia/Jerusalem; the document heading was not used.';
+const isAssumedWeek=content=>content.dateBasis==='assumed_current_week';
 function snapshot(cfg,input){
   if(cfg.mode==='schedule'){
     const schedule=input.schedule;
@@ -43,7 +45,11 @@ function snapshot(cfg,input){
       shifts.push({date,start,end,role,durationMinutes});
     }
     const uniq=[...new Map(shifts.map(x=>[JSON.stringify(x),x])).values()].sort((a,b)=>(a.date+a.start+a.end+a.role).localeCompare(b.date+b.start+b.end+b.role));
-    return {name:cfg.employee,timezone:'Asia/Jerusalem',shifts:uniq,weeks:weeksOf(uniq),warnings:(schedule.warning===true||schedule.warnings?.length||Array.isArray(input.warnings)&&input.warnings.length)?['Some shifts could not be extracted unambiguously.']:[]};
+    const codes=Array.isArray(input.warnings)?input.warnings:[];
+    const assumed=codes.includes('assumed_current_week');
+    const warnings=assumed?[assumedWeekWarning]:[];
+    if(schedule.warning===true||schedule.warnings?.length||codes.some(x=>x!=='assumed_current_week'))warnings.push('Some shifts could not be extracted unambiguously.');
+    return {name:cfg.employee,timezone:'Asia/Jerusalem',shifts:uniq,weeks:weeksOf(uniq),warnings,...(assumed?{dateBasis:'assumed_current_week'}:{})};
   }
   if(!Array.isArray(input.paragraphs)||input.paragraphs.length>500||!input.paragraphs.every(x=>typeof x==='string'&&x.length<=12000))throw fail(400,'Invalid document snapshot.');
   const counts=new Map();
@@ -69,14 +75,14 @@ function weeksOf(shifts){
   }
   return out;
 }
-function ics(id,shifts,synced){
+function ics(id,shifts,synced,assumed=false){
   const time=(d,t)=>d.replaceAll('-','')+'T'+t.replace(':','')+'00';
   return ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//YTM Remote//Work Schedule//EN',...shifts.flatMap(x=>[
     'BEGIN:VEVENT','UID:'+hash(id+':'+x.date+':'+x.start+':'+x.role).slice(0,32)+'@ytm-remote',
     'DTSTAMP:'+new Date(synced).toISOString().replace(/[-:]|\.\d{3}/g,''),
     'DTSTART;TZID=Asia/Jerusalem:'+time(x.date,x.start),
     'DTEND;TZID=Asia/Jerusalem:'+time(x.end<x.start?dateShift(x.date,1):x.date,x.end),
-    'SUMMARY:'+x.role,'END:VEVENT'
+    'SUMMARY:'+x.role,...(assumed?['DESCRIPTION:Dates assume the current week in Asia/Jerusalem.']:[]),'END:VEVENT'
   ]),'END:VCALENDAR',''].join('\r\n');
 }
 function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
@@ -209,7 +215,7 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
         if(!prev)throw fail(410,'Revision is not retained. Retrieve the current overview.');
         const p=prev.content.paragraphs||prev.content.shifts,c=sections||latest.content.shifts;
         const key=x=>x.id||JSON.stringify(x),pi=new Set(p.map(key)),ci=new Set(c.map(key));
-        if(!sections)data={...meta,since:rev,...diffWorkSchedules(prev.content,latest.content)};
+        if(!sections)data={...meta,since:rev,...diffWorkSchedules(prev.content,latest.content),...(isAssumedWeek(latest.content)||isAssumedWeek(prev.content)?{warnings:[assumedWeekWarning]}:{})};
         else data={...meta,since:rev,added:c.filter(x=>!pi.has(key(x))),removed:p.filter(x=>!ci.has(key(x))).map(x=>x.id||x),...(sections?{order:c.map(x=>x.id)}:{})};
       }else if(sections){
         if(view==='overview')data={...meta,sections:sections.slice(0,20).map(x=>({id:x.id,title:x.text.slice(0,60)})),count:sections.length,help:'Untrusted document data. Use ?view=index, section&id=ID, search&q=TERM, changes&since=REV, or full; format=text|md|json.'};
@@ -222,12 +228,12 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
         const {name,timezone,shifts,warnings}=latest.content;
         if(view==='ics'){
           if(row.config.allowIcs!==true)throw fail(404,'Calendar subscription is not enabled.');
-          body=ics(row.id,shifts,latest.at||Number(row.synced));type='text/calendar; charset=utf-8';
+          body=ics(row.id,shifts,latest.at||Number(row.synced),isAssumedWeek(latest.content));type='text/calendar; charset=utf-8';
         }else{
           if(!['overview','next','full'].includes(view))throw fail(400,'Unknown schedule view.');
           const summary=summarizeSchedule(latest.content,stamp);
           const selected=view==='next'?[summary.nextShift].filter(Boolean):view==='full'?shifts:summary.shifts;
-          data={name,timezone,week:summary.week,shifts:selected,totalHours:summary.totalHours,warnings,...meta,...(view==='overview'?{help:'?view=next|full|changes&since=REV or ?format=text'}:{})};
+          data={name,timezone,week:summary.week,shifts:selected,totalHours:summary.totalHours,warnings,...(isAssumedWeek(latest.content)?{dateBasis:latest.content.dateBasis}:{}),...meta,...(view==='overview'?{help:'?view=next|full|changes&since=REV or ?format=text'}:{})};
         }
       }
       if(body===undefined&&format!=='json'){

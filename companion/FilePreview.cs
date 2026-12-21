@@ -451,7 +451,7 @@ internal sealed class FilePreview
         }
         var docForWeek=AiWorkSchedule.SelectWeekly(options,date);
         var start=AiWorkSchedule.WeekAnchors(docForWeek).Single();
-        var (schedule,warnings)=AiWorkSchedule.Parse(docForWeek,grant.Employee!,grant.Aliases!);
+        var (schedule,warnings)=AiWorkSchedule.Parse(docForWeek,grant.Employee!,grant.Aliases!,allowCurrentWeek:false);
         var from=start.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
         var to=start.AddDays(6).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
         if(schedule.shifts.Any(s=>string.CompareOrdinal(s.date,from)<0||string.CompareOrdinal(s.date,to)>0))

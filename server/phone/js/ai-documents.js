@@ -12,6 +12,7 @@ const aiDocsLabels={
  'Manage link settings':'ניהול הגדרות השיתוף','Save link settings':'שמירת הגדרות השיתוף','Revisions to retain':'מספר גרסאות לשמירה','Role aliases must be 40 characters or fewer.':'כל כינוי לתפקיד יכול להכיל עד 40 תווים.',
  'Schedule change history':'היסטוריית שינויים בסידור','Added':'נוסף','Removed':'הוסר','Changed':'השתנה',
  'last access':'גישה אחרונה','full requests':'בקשות מלאות','change requests':'בקשות לשינויים','snapshot bytes':'בתים בשמירה','estimated tokens saved':'טוקנים שנחסכו (הערכה)','sync failures':'כשלי סנכרון',
+ 'Dates assume the current week in Asia/Jerusalem; the document heading was not used.':'התאריכים מבוססים על ההנחה שזה השבוע הנוכחי בישראל, ולא על הכותרת במסמך.',
  'Some shifts could not be extracted unambiguously.':'חלק מהמשמרות לא היו חד־משמעיות.', 'Document sync repeatedly failed; showing the last successful snapshot.':'הסנכרון נכשל מספר פעמים. מוצגת הגרסה האחרונה שנקראה בהצלחה.',
  'Anyone with this link can read the shared content. The relay stores readable snapshots even if offline access is off. You can revoke it at any time.':'כל מי שמחזיק בקישור יכול לקרוא את התוכן ששותף. הממסר שומר גרסאות קריאות גם כשהגישה במצב לא מקוון כבויה. אפשר לבטל בכל רגע.',
  'Only the selected employee’s shifts are shared in schedule mode.':'במצב סידור עבודה משותפות רק המשמרות של העובד שנבחר.',

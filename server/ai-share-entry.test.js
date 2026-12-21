@@ -104,6 +104,14 @@ test('AI links exercise real PostgreSQL migrations, snapshots and readback over 
   assert.match(compact,/אופיר .*17:00–01:00.*קבלה/);
   t.diagnostic('Synthetic one-shift payload: '+Buffer.byteLength(JSON.stringify(personal))+
     ' JSON bytes, '+Buffer.byteLength(compact)+' text bytes');
+  await api.sync('roomA',{...sp,schedule:{shifts:projected.shifts},warnings:['assumed_current_week']});
+  const assumed=await (await get(schedule.url)).json();
+  assert.equal(assumed.dateBasis,'assumed_current_week');
+  assert.equal(assumed.warnings.length,1);
+  assert.match(assumed.warnings[0],/assume the current week/);
+  assert.match(await (await get(schedule.url+'?format=text')).text(),/assume the current week/);
+  assert.match(await (await get(schedule.url+'?view=ics')).text(),/DESCRIPTION:Dates assume the current week/);
+  assert.match(JSON.stringify(await (await get(schedule.url+'?view=changes&since=1')).json()),/assume the current week/);
   online=false;
   assert.equal((await get(schedule.url)).status,503);
   assert.equal((await get(schedule.url+'?view=ics')).status,503);

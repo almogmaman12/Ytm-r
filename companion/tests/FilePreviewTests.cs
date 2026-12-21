@@ -93,6 +93,64 @@ internal static class FilePreviewTests
             Check(coworker.schedule.shifts.Length==0&&coworker.warnings.Contains("ambiguous_shift"),
                 "Another employee's adjacent shift was attributed to the configured employee.");
 
+            static AiDocument.Row GridRow(params string[] cells)
+                =>new(cells.Select((text,col)=>new AiDocument.Cell(text,col,1,"")).ToArray());
+            var receptionGrid=new AiDocument.Row[]{
+                new([new("קבלה: שבוע 07/02-13/02",0,8,"")]),
+                GridRow("","ראשון","שני","שלישי","רביעי","חמישי","שישי","שבת"),
+                GridRow("בוקר\nמ-09:30\nעד-17:00","","רוני","גל, דנה","","","גל","גליה"),
+                GridRow("אמצע\nמ-16:00\nעד-0:00","","","","","","","")
+            };
+            var technicianGrid=new AiDocument.Row[]{
+                new([new("טכנאים: סידור שבועי",0,8,"")]),
+                GridRow("שבת","שישי","חמישי","רביעי","שלישי","שני","ראשון",""),
+                GridRow("","","גל","","","","","ערב\n17:00-מ\n01:00-עד")
+            };
+            var cleanupGrid=new AiDocument.Row[]{
+                new([new("ניקיון: סידור שבועי",0,8,"")]),receptionGrid[1],
+                GridRow("ערב\n16:00","","","גל","","","","")
+            };
+            var gridDoc=new AiDocument.Snapshot("ai_document",[],[receptionGrid,technicianGrid,cleanupGrid]);
+            using var gridPackage=new MemoryStream();
+            using(var zip=new ZipArchive(gridPackage,ZipArchiveMode.Create,true))
+            using(var xml=new StreamWriter(zip.CreateEntry("word/document.xml").Open()))
+            {
+                System.Xml.Linq.XNamespace w="http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+                System.Xml.Linq.XElement Node(string tag,params object[] nodes)=>new(w+tag,nodes);
+                var body=Node("body");
+                foreach(var table in gridDoc.tables)
+                {
+                    var tbl=Node("tbl",Node("tblPr",Node("bidiVisual")));
+                    body.Add(tbl);
+                    foreach(var row in table)
+                    {
+                        var tr=Node("tr");tbl.Add(tr);
+                        foreach(var cell in row.cells)
+                        {
+                            var tc=Node("tc");tr.Add(tc);
+                            if(cell.span>1)tc.Add(Node("tcPr",Node("gridSpan",new System.Xml.Linq.XAttribute(w+"val",cell.span))));
+                            foreach(var line in cell.text.Split('\n'))tc.Add(Node("p",Node("r",Node("t",line))));
+                        }
+                    }
+                }
+                xml.Write(Node("document",body));
+            }
+            gridPackage.Position=0;
+            var grid=AiWorkSchedule.Parse(AiDocument.Extract(gridPackage),"גל","{}",new DateOnly(2026,2,2));
+            Check(grid.warnings.SequenceEqual(new[]{"assumed_current_week"})&&grid.schedule.shifts.SequenceEqual(new[]{
+                new AiWorkSchedule.Shift("2026-02-03","09:30","17:00","קבלה"),
+                new AiWorkSchedule.Shift("2026-02-05","17:00","01:00","טכנאי"),
+                new AiWorkSchedule.Shift("2026-02-06","09:30","17:00","קבלה")
+            }),"Weekly grid did not map Hebrew day names, hours and the selected employee.");
+            Check(!JsonSerializer.Serialize(grid.schedule).Contains("דנה")&&!JsonSerializer.Serialize(grid.schedule).Contains("רוני"),
+                "Unexpected coworker in projected grid.");
+            var duplicate=AiWorkSchedule.Parse(new("ai_document",[],[receptionGrid,receptionGrid]),"גל","{}",new DateOnly(2026,2,2));
+            Check(duplicate.warnings.Contains("ambiguous_shift"),"Duplicate role/week grids were silently combined.");
+            var bad=AiWorkSchedule.Parse(new("ai_document",[],[[..receptionGrid.Take(2),
+                GridRow("דנה 09:30–17:00","","","גל","","","","")]]),"גל","{}",new DateOnly(2026,2,2));
+            Check(bad.schedule.shifts.Length==0&&bad.warnings.Contains("ambiguous_shift"),"A coworker's time was inferred from a grid label.");
+            var onlyDated=AiWorkSchedule.Parse(gridDoc,"גל","{}",new DateOnly(2026,2,2),allowCurrentWeek:false);
+            Check(!onlyDated.warnings.Contains("assumed_current_week"),"Folder-mode matching assumed a week.");
             var weeklyDir=Path.Combine(root,"weekly");Directory.CreateDirectory(weeklyDir);
             string WeeklyFile(string name,string range,string day)
             {

@@ -72,7 +72,33 @@ internal static partial class AiWorkSchedule
             throw new IOException("No unique applicable weekly schedule.");
         return eligible[0].item;
     }
-    internal static (Schedule schedule,string[] warnings) Parse(AiDocument.Snapshot doc,string name,string aliases)
+    [GeneratedRegex(@"^(?:(?:משמרת\s+)?(?:בוקר|אמצע|צהריים|ערב|לילה)\s*)?([\s\S]+)$")]
+    private static partial Regex ShiftLabel();
+    [GeneratedRegex(@"^(?:מ\s*[-–—−:]?\s*([0-2]?\d:[0-5]\d)|([0-2]?\d:[0-5]\d)\s*[-–—−]?\s*מ)\s*(?:עד\s*[-–—−:]?\s*([0-2]?\d:[0-5]\d)|([0-2]?\d:[0-5]\d)\s*[-–—−]?\s*עד)$")]
+    private static partial Regex HebrewHours();
+    private static string[] GridTimes(string text)
+    {
+        var label=ShiftLabel().Match(Marks().Replace(text.Normalize(NormalizationForm.FormKC),"").Trim());
+        if(!label.Success)return [];
+        var hours=label.Groups[1].Value.Trim();
+        if(PureTime(hours))return Times(hours);
+        var m=HebrewHours().Match(hours);
+        if(!m.Success)return [];
+        string Value(int a,int b)=>m.Groups[a].Success?m.Groups[a].Value:m.Groups[b].Value;
+        var pair=Value(1,2)+"-"+Value(3,4);
+        return PureTime(pair)?Times(pair):[];
+    }
+    private static int Weekday(string text)=>Words(text).Trim() switch
+    {
+        "ראשון" or "יום ראשון" or "sunday"=>0, "שני" or "יום שני" or "monday"=>1,
+        "שלישי" or "יום שלישי" or "tuesday"=>2, "רביעי" or "יום רביעי" or "wednesday"=>3,
+        "חמישי" or "יום חמישי" or "thursday"=>4, "שישי" or "יום שישי" or "friday"=>5,
+        "שבת" or "יום שבת" or "saturday"=>6, _=>-1
+    };
+    private static DateOnly JerusalemToday()=>DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(
+        DateTimeOffset.UtcNow,"Israel Standard Time").DateTime);
+    internal static (Schedule schedule,string[] warnings) Parse(AiDocument.Snapshot doc,string name,string aliases,
+        DateOnly? referenceDate=null,bool allowCurrentWeek=true)
     {
         var roles=JsonSerializer.Deserialize<Dictionary<string,string[]>>(aliases)??new();
         void Add(string role,params string[] a)=>roles[role]=(roles.GetValueOrDefault(role)??[]).Concat(a).ToArray();
@@ -94,8 +120,49 @@ internal static partial class AiWorkSchedule
                     &&d.Month==int.Parse(m.Groups[2].Value,CultureInfo.InvariantCulture)))
                 .Select(d=>d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)).Distinct().ToArray();
         }
+        var gridRoles=new HashSet<string>();
         foreach(var table in doc.tables)
         {
+            // The weekday headers name the columns; never infer them from left-to-right position.
+            var gridHeaders=table.Select((row,index)=>(index,cols:row.cells
+                .Where(c=>c.span==1&&c.merge!="continue"&&Weekday(c.text)>=0)
+                .Select(c=>(c.col,day:Weekday(c.text))).ToArray()))
+                .Where(h=>h.cols.Length==7&&h.cols.Select(c=>c.day).Distinct().Count()==7
+                    &&h.cols.Select(c=>c.col).Distinct().Count()==7).Take(2).ToArray();
+            if(allowCurrentWeek&&gridHeaders.Length>0)
+            {
+                bool mentions=table.SelectMany(row=>row.cells).Any(c=>HasName(c.text,name));
+                if(gridHeaders.Length!=1){if(mentions)warnings.Add("ambiguous_shift");continue;}
+                var header=gridHeaders[0];
+                var labels=table.Take(header.index).SelectMany(row=>row.cells)
+                    .Select(c=>c.text.Split([':', '：'],2)[0]).ToArray();
+                var departments=labels.SelectMany(Roles).Distinct().ToArray();
+                if(departments.Length!=1)
+                {
+                    if(mentions&&!labels.Any(s=>Words(s).Trim() is "ניקיון" or "נקיון" or "cleaning"))warnings.Add("ambiguous_shift");
+                    continue;
+                }
+                var role=departments[0];
+                if(!gridRoles.Add(role)){warnings.Add("ambiguous_shift");continue;}
+                var today=referenceDate??JerusalemToday();
+                var week=today.AddDays(-(int)today.DayOfWeek);
+                warnings.Add("assumed_current_week");
+                foreach(var row in table.Skip(header.index+1))
+                {
+                    foreach(var person in row.cells.Where(c=>HasName(c.text,name)))
+                    {
+                        var columns=header.cols.Where(c=>c.col>=person.col&&c.col<person.col+person.span).ToArray();
+                        var hours=row.cells.Where(c=>!header.cols.Any(h=>h.col>=c.col&&h.col<c.col+c.span))
+                            .SelectMany(c=>GridTimes(c.text)).Distinct().Take(2).ToArray();
+                        if(person.merge=="continue"||columns.Length!=1||hours.Length!=1)
+                        {warnings.Add("ambiguous_shift");continue;}
+                        var p=hours[0].Split('/');
+                        if(p[0]==p[1]){warnings.Add("ambiguous_shift");continue;}
+                        found.Add(new(week.AddDays(columns[0].day).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),p[0],p[1],role));
+                    }
+                }
+                continue;
+            }
             var prior=new Dictionary<int,AiDocument.Cell>();
             var lastRole=Array.Empty<string>();
             foreach(var row in table)
