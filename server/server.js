@@ -694,6 +694,28 @@ wss.on('connection', async (ws, info) => {
       if(raw.length>4096)return failShare('Invalid document sharing scope.');
       if(overLimit(8))return failShare('Too many document sharing requests. Try again shortly.');
       try{
+        if(v.action==='sync_now'){
+          const native=room.native;
+          if(native?.readyState!==1)return failShare('Windows companion is offline.');
+          if(room.nativeState?.filesEnabled===false)return failShare('File access is disabled on Windows.');
+          if(room.nativeState?.aiSyncNow!==true)return failShare('Update the Windows companion to use Sync now.');
+          if(room.aiSyncPending||Date.now()-(room.lastAiSync||0)<5000)return failShare('A document sync was just requested. Try again shortly.');
+          const dispatch=crypto.randomBytes(16).toString('hex');
+          const pending={native,phone:ws,request,dispatch,id:v.id,timer:null};
+          room.aiSyncPending=pending;
+          room.lastAiSync=Date.now();
+          const finish=error=>{
+            if(room.aiSyncPending!==pending)return;
+            clearTimeout(pending.timer);room.aiSyncPending=null;failShare(error);
+          };
+          pending.timer=setTimeout(()=>finish('Windows did not finish synchronization in time. Try again.'),30000);
+          try{
+            const {shares}=await aiShares.sync(roomKey(token),{action:'select',id:v.id});
+            if(room.aiSyncPending===pending&&!send(native,{type:'ai_share_sync',manualRequest:dispatch,shares}))
+              finish('Windows companion disconnected.');
+          }catch(e){finish(e.status?e.message:'AI document storage is unavailable. Try again shortly.');}
+          return;
+        }
         const result=await aiShares.manage(roomKey(token),v);
         send(ws,{type:'ai_share',request,...result});
         if(result.revoked&&room.native?.readyState===1)send(room.native,{type:'ai_share_sync',revoked:result.revoked});
@@ -704,8 +726,24 @@ wss.on('connection', async (ws, info) => {
     if(msg.type==='ai_share_sync'){
       if(role!=='native'||room.native!==ws||!calendarSecure()||room.nativeState?.filesEnabled!==true||overLimit(12))return;
       const request=typeof msg.request==='string'&&/^[A-Za-z0-9_-]{1,32}$/.test(msg.request)?msg.request:undefined;
+      if(msg.action==='select')return;
+      const pending=room.aiSyncPending;
+      const manual=!!request&&pending?.dispatch===request&&pending.native===ws&&pending.id===msg.id;
+      const finishManual=(reply)=>{
+        if(!manual||room.aiSyncPending!==pending)return;
+        clearTimeout(pending.timer);room.aiSyncPending=null;
+        send(pending.phone,{type:'ai_share',request:pending.request,...reply});
+      };
+      if(msg.action==='unavailable'){
+        finishManual({error:'Windows no longer authorizes this document for sharing.'});return;
+      }
       try{
         const result=await aiShares.sync(roomKey(token),msg);
+        if(manual)finishManual(result.failed
+          ?{error:Array.isArray(msg.warnings)&&msg.warnings.some(w=>w==='ambiguous_shift'||w==='no_tables')
+            ?'No unambiguous shifts could be read from the selected document.'
+            :'Windows could not read the selected document. Check that it is available and try again.'}
+          :{synced:true,changed:result.changed});
         send(ws,{type:'ai_share_sync',request,...result});
         if(result.changed||result.alert)for(const phone of room.phones)if(phone.joined&&!phone.dev)send(phone,{type:'ai_share_changed',id:result.id,revision:result.revision});
         if(result.alert&&Date.now()-(room.lastDocumentPush||0)>=60000){
@@ -714,7 +752,7 @@ wss.on('connection', async (ws, info) => {
           for(const [url,sub] of subscriptionsFor(token))if(ops.categoryEnabled(sub.roomKey,'documents'))
             push.sendPush(url,sub.keys,'documents').catch(()=>{});
         }
-      }catch(e){send(ws,{type:'ai_share_sync',request,id:typeof msg.id==='string'&&/^[a-f0-9]{32}$/.test(msg.id)?msg.id:undefined,error:e.status?e.message:'Document synchronization failed.'});}
+      }catch(e){finishManual({error:e.status?e.message:'Document synchronization failed.'});send(ws,{type:'ai_share_sync',request,id:typeof msg.id==='string'&&/^[a-f0-9]{32}$/.test(msg.id)?msg.id:undefined,error:e.status?e.message:'Document synchronization failed.'});}
       return;
     }
     if(['direct_offer','direct_answer','direct_close'].includes(msg.type)){
@@ -824,7 +862,7 @@ wss.on('connection', async (ws, info) => {
       const companionUpdate=cu&&typeof cu==='object'?{supported:cu.supported===true,enabled:controls&&cu.supported===true&&cu.enabled===true,current:msixVersion(cu.current),latest:msixVersion(cu.latest),status:text(cu.status,240),diagnostics:cu.diagnostics&&typeof cu.diagnostics==="object"?{settingsMirror:cu.diagnostics.settingsMirror===true,preUpdateBackup:cu.diagnostics.preUpdateBackup===true,schema:integer(cu.diagnostics.schema,0,100),recovered:cu.diagnostics.recovered===true,cloudBackupAt:integer(cu.diagnostics.cloudBackupAt,0,Date.now()),cloudStatus:text(cu.diagnostics.cloudStatus,120),crashRecovery:text(cu.diagnostics.crashRecovery,80),crashRecoveryEnabled:cu.diagnostics.crashRecoveryEnabled===true,crashRecoveryLast:text(cu.diagnostics.crashRecoveryLast,200),heartbeatAge:integer(cu.diagnostics.heartbeatAge,0,864000),recoveryRepairs:integer(cu.diagnostics.recoveryRepairs,0,1000000),lastResumeAt:integer(cu.diagnostics.lastResumeAt,0,Date.now()),relayStatus:['Off','Invalid saved credentials','Connecting','Connected','Authentication cooldown','Reconnecting'].includes(cu.diagnostics.relayStatus)?cu.diagnostics.relayStatus:null,restart:text(cu.diagnostics.restart,200),history:Array.isArray(cu.diagnostics.history)?cu.diagnostics.history.slice(0,6).filter(x=>x&&integer(x.at,0,Date.now()+60000)!==null&&typeof x.eventName==="string").map(x=>({at:x.at,eventName:text(x.eventName,80)})):[]}:null}:null;
       const chromeProfiles=controls&&Array.isArray(msg.chromeProfiles)?msg.chromeProfiles.slice(0,24).filter(p=>p&&typeof p.id==='string'&&/^(?:Default|Profile [1-9][0-9]{0,5})$/.test(p.id)&&typeof p.name==='string').map(p=>({id:p.id,name:text(p.name,64)||p.id})):[];
       if(msg.filesEnabled===false&&room.filesPending){const p=room.filesPending;room.filesPending=null;clearTimeout(p.timer);send(p.phone,{type:'pc_files',request:p.request,error:'File access is disabled on Windows.'});}
-      room.nativeState={controls,...(typeof msg.filesEnabled==='boolean'?{filesEnabled:msg.filesEnabled}:{}),...(msg.fileFavorites===true?{fileFavorites:true}:{}),...(msg.fileWatches===true?{fileWatches:true}:{}),...(msg.fileEditCopy===true?{fileEditCopy:true}:{}),...(msg.fileLive===true?{fileLive:true,fileLiveUnsaved:msg.fileLiveUnsaved===true}:{}),extensionUpdate,companionUpdate,chromeProfiles,canLaunchChromeMinimized:controls&&msg.canLaunchChromeMinimized===true,startupState:['Enabled','EnabledByPolicy','Disabled','DisabledByUser','DisabledByPolicy','Unknown','Unpackaged'].includes(msg.startupState)?msg.startupState:'Unknown',nowPlaying:media,chromeRunning:typeof msg.chromeRunning==='boolean'?msg.chromeRunning:null,chromeOpen:typeof msg.chromeOpen==='boolean'?msg.chromeOpen:null,audio:nativeAudio,at:Date.now(),version:/^\d{1,5}(\.\d{1,5}){3}$/.test(String(msg.version))?String(msg.version):'',uptime:integer(msg.uptime,0,3155760000),ramTotal,ramAvailable,battery:integer(msg.battery,0,100),power:['ac','battery','unknown'].includes(msg.power)?msg.power:'unknown'};
+      room.nativeState={controls,aiSyncNow:msg.aiSyncNow===true,...(typeof msg.filesEnabled==='boolean'?{filesEnabled:msg.filesEnabled}:{}),...(msg.fileFavorites===true?{fileFavorites:true}:{}),...(msg.fileWatches===true?{fileWatches:true}:{}),...(msg.fileEditCopy===true?{fileEditCopy:true}:{}),...(msg.fileLive===true?{fileLive:true,fileLiveUnsaved:msg.fileLiveUnsaved===true}:{}),extensionUpdate,companionUpdate,chromeProfiles,canLaunchChromeMinimized:controls&&msg.canLaunchChromeMinimized===true,startupState:['Enabled','EnabledByPolicy','Disabled','DisabledByUser','DisabledByPolicy','Unknown','Unpackaged'].includes(msg.startupState)?msg.startupState:'Unknown',nowPlaying:media,chromeRunning:typeof msg.chromeRunning==='boolean'?msg.chromeRunning:null,chromeOpen:typeof msg.chromeOpen==='boolean'?msg.chromeOpen:null,audio:nativeAudio,at:Date.now(),version:/^\d{1,5}(\.\d{1,5}){3}$/.test(String(msg.version))?String(msg.version):'',uptime:integer(msg.uptime,0,3155760000),ramTotal,ramAvailable,battery:integer(msg.battery,0,100),power:['ac','battery','unknown'].includes(msg.power)?msg.power:'unknown'};
       return;
     }
     // The helper only keeps the connection alive; it sends nothing else.
@@ -1378,6 +1416,11 @@ wss.on('connection', async (ws, info) => {
   ws.on('close', (code) => {
     clearTimeout(authTimer);
     const peer=room.directPeer;if(peer&&(peer.phone===ws||peer.pc===ws)){room.directPeer=null;send(peer.phone===ws?peer.pc:peer.phone,{type:'direct_close',id:peer.id});}
+    const sync=room.aiSyncPending;
+    if(sync&&(sync.native===ws||sync.phone===ws)){
+      room.aiSyncPending=null;clearTimeout(sync.timer);
+      if(sync.native===ws)send(sync.phone,{type:'ai_share',request:sync.request,error:'Windows companion disconnected.'});
+    }
     const fp=room.filesPending;if(fp&&(fp.phone===ws||fp.native===ws)){room.filesPending=null;clearTimeout(fp.timer);if(fp.native===ws)send(fp.phone,{type:'pc_files',request:fp.request,error:'Windows companion disconnected.'});}
     const sp=room.settingsPending;
     if(sp&&(sp.caller===ws||sp.agent===ws)){room.settingsPending=null;clearTimeout(sp.timer);if(sp.agent===ws)send(sp.caller,{type:'extension_settings',request:sp.request,error:'Chrome disconnected. Refresh before retrying.'});}

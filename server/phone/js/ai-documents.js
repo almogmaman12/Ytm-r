@@ -26,7 +26,16 @@ const aiDocsLabels={
  'Link saved on this phone.':'הקישור נשמר בטלפון הזה.',
  'This link was not saved on this phone. To copy it again, regenerate it.':'הקישור לא נשמר בטלפון הזה. כדי להעתיק אותו מחדש, צרו קישור חלופי.',
  'The link was created, but could not be saved on this phone. Copy it now.':'הקישור נוצר אבל לא ניתן היה לשמור אותו בטלפון הזה. העתיקו אותו עכשיו.',
- 'Show link':'הצגת קישור',
+ 'Show link':'הצגת קישור','Sync now':'סנכרון עכשיו','Synchronizing document…':'מסנכרן את המסמך…',
+ 'Document synchronized.':'המסמך סונכרן.','Document is up to date. No changes found.':'המסמך עדכני. לא נמצאו שינויים.',
+ 'Update the Windows companion to use Sync now.':'צריך לעדכן את ה־Companion ב־Windows כדי לסנכרן עכשיו.',
+ 'A document sync was just requested. Try again shortly.':'כבר נשלחה בקשת סנכרון. נסו שוב בעוד רגע.',
+ 'Windows did not finish synchronization in time. Try again.':'הסנכרון לא הסתיים בזמן. נסו שוב.',
+ 'Windows companion disconnected.':'ה־Companion של Windows התנתק.',
+ 'Windows no longer authorizes this document for sharing.':'המסמך הזה כבר לא מורשה לשיתוף ב־Windows.',
+ 'No unambiguous shifts could be read from the selected document.':'לא ניתן היה לחלץ משמרות חד־משמעיות מהמסמך שנבחר.',
+ 'Windows could not read the selected document. Check that it is available and try again.':'Windows לא הצליח לקרוא את המסמך שנבחר. ודאו שהוא זמין ונסו שוב.',
+ 'Document synchronization failed.':'סנכרון המסמך נכשל.', 'Share not found.':'הקישור לא נמצא.',
  'Link copied. Keep it private.':'הקישור הועתק. שמרו עליו פרטי.','Copy the link from the field.':'העתיקו את הקישור מהשדה.',
  'The previous link will stop working. Continue?':'הקישור הקודם יפסיק לפעול. להמשיך?',
  'No active links.':'אין קישורים פעילים.','Awaiting first synchronization':'ממתין לסנכרון ראשון',
@@ -59,9 +68,9 @@ const aiDocsLabels={
  'Could not complete this request. Check the connection and permissions.':'הבקשה לא הושלמה. בדקו חיבור והרשאות.'
 };
 function aiT(s){return phoneLocale==='he'?(aiDocsLabels[s]||phoneT(s)):s;}
-let aiDocSource=null,aiDocPending=null,aiDocLinks=[],aiDocIssued=null,aiDocIdentity=null,aiDocAuth=null,aiDocList=null,aiDocPermission=null,aiDocForm=null,aiDocWallet=new Map(),aiDocWalletRefresh=0,aiDocMutation=0;
+let aiDocSource=null,aiDocPending=null,aiDocLinks=[],aiDocIssued=null,aiDocIdentity=null,aiDocAuth=null,aiDocList=null,aiDocPermission=null,aiDocForm=null,aiDocWallet=new Map(),aiDocWalletRefresh=0,aiDocMutation=0,aiDocSyncNotice=null;
 function aiDocsClear(){
-  clearTimeout(aiDocPending?.timer);clearTimeout(aiDocList?.timer);aiDocPending=null;aiDocList=null;aiDocAuth=null;aiDocForm=null;aiDocPermission=null;aiDocWallet.clear();aiDocWalletRefresh++;aiDocSource=null;aiDocLinks=[];aiDocIssued=null;aiDocIdentity=null;
+  clearTimeout(aiDocPending?.timer);clearTimeout(aiDocList?.timer);aiDocPending=null;aiDocList=null;aiDocAuth=null;aiDocForm=null;aiDocPermission=null;aiDocWallet.clear();aiDocWalletRefresh++;aiDocSource=null;aiDocSyncNotice=null;aiDocLinks=[];aiDocIssued=null;aiDocIdentity=null;
   const root=$('aiDocs');root.replaceChildren();root.hidden=true;
 }
 function aiDocsAllowed(){return typeof fileVisible==='function'&&fileVisible()&&location.protocol==='https:'&&ws.directGuarded===true;}
@@ -70,7 +79,15 @@ function aiDocsPermission(allowed){
   aiDocForm?.policy();
 }
 function aiDocsStatus(message){const el=$('aiDocsStatus');if(el)el.textContent=aiT(message);}
-function aiDocsReady(){aiDocForm?.ready();}
+function aiDocsSyncStatus(id,message){
+  aiDocSyncNotice={id,message};
+  for(const el of $('aiDocsLinks')?.querySelectorAll('[data-ai-sync-status]')||[])
+    el.textContent=el.dataset.aiSyncStatus===id?aiT(message):'';
+}
+function aiDocsReady(){
+  aiDocForm?.ready();
+  for(const button of $('aiDocsLinks')?.querySelectorAll('[data-ai-sync]')||[])button.disabled=!!(aiDocPending||aiDocAuth);
+}
 function aiBtn(label,fn){return fileButton(aiT(label),fn);}
 function aiDocsShow(){
   if(!aiDocsAllowed())return;
@@ -165,19 +182,21 @@ function aiDocsAuthorized(d,grant){
 }
 function aiDocsRequest(action,more={}){
   const list=action==='list';
-  if(!$('aiDocsStatus')||!aiDocsAllowed()){if(!list)aiDocsStatus('Send request again after reconnecting.');aiDocsReady();return;}
+  const sync=action==='sync_now';
+  const status=message=>sync?aiDocsSyncStatus(more.id,message):aiDocsStatus(message);
+  if(!$('aiDocsStatus')||!aiDocsAllowed()){if(!list)status('Send request again after reconnecting.');aiDocsReady();return;}
   if(list?aiDocList:aiDocPending||aiDocAuth)return;
   const request=reqId(),identity=commandIdentity();
   const quiet=list&&(more.quiet===true||!!aiDocAuth||!!aiDocPending);
   const {quiet:_quiet,...params}=more;
   const show=()=>!quiet&&(!list||(!aiDocPending&&!aiDocAuth));
-  if(!rawCmd('ai_share',{action,request,...params})){if(show())aiDocsStatus('Send request again after reconnecting.');aiDocsReady();return;}
-  if(show())aiDocsStatus('Working…');
-  const pending={request,identity,action,quiet,mutation:aiDocMutation,timer:setTimeout(()=>{
+  if(!rawCmd('ai_share',{action,request,...params})){if(show())status('Send request again after reconnecting.');aiDocsReady();return;}
+  if(show())status(sync?'Synchronizing document…':'Working…');
+  const pending={request,identity,action,shareId:more.id,quiet,mutation:aiDocMutation,timer:setTimeout(()=>{
     if(list){if(aiDocList!==pending)return;aiDocList=null;}else{if(aiDocPending!==pending)return;aiDocPending=null;}
-    if(show())aiDocsStatus('The relay did not answer. It may need the AI sharing update. Refresh links before trying again.');
+    if(show())status(sync?'Windows did not finish synchronization in time. Try again.':'The relay did not answer. It may need the AI sharing update. Refresh links before trying again.');
     aiDocsReady();
-  },18000)};
+  },action==='sync_now'?34000:18000)};
   if(list)aiDocList=pending;else aiDocPending=pending;
   aiDocsReady();
 }
@@ -209,9 +228,13 @@ function aiDocsReceive(m){
   const list=p.action==='list',show=!p.quiet&&(!list||(!aiDocPending&&!aiDocAuth));
   clearTimeout(p.timer);if(list)aiDocList=null;else aiDocPending=null;
   if(list&&p.mutation!==aiDocMutation){aiDocsRequest('list',{quiet:true});return;}
-  if(show&&(!list||$('aiDocsStatus')?.textContent===aiT('Working…')||(m.error&&!$('aiDocsStatus')?.textContent)))aiDocsStatus(m.error||'');
+  if(p.action!=='sync_now'&&show&&(!list||$('aiDocsStatus')?.textContent===aiT('Working…')||(m.error&&!$('aiDocsStatus')?.textContent)))aiDocsStatus(m.error||'');
   aiDocsReady();
-  if(m.error)return;
+  if(m.error){if(p.action==='sync_now'){aiDocsSyncStatus(p.shareId,m.error);aiDocsRequest('list',{quiet:true});}return;}
+  if(p.action==='sync_now'&&m.synced===true){
+    aiDocMutation++;
+    aiDocsSyncStatus(p.shareId,m.changed?'Document synchronized.':'Document is up to date. No changes found.');
+  }
   if(Array.isArray(m.shares)){aiDocLinks=m.shares;aiDocsRestoreLinks(p.identity,m.shares);}
   if(p.action==='create'||p.action==='rotate'){
     const url=aiDocsLinkUrl(m.url);
@@ -287,6 +310,12 @@ function aiDocsDrawLinks(){
     }
     const warnings=[...(d.warnings||[]),...(d.schedule?.warnings||[])];
     if(Array.isArray(warnings))for(const warning of warnings.slice(0,5))if(typeof warning==='string')card.append(fileNode('p','hint',aiT(warning)));
+    const sync=aiBtn('Sync now',()=>aiDocsRequest('sync_now',{id:d.id}));
+    sync.dataset.aiSync='';sync.disabled=!!(aiDocPending||aiDocAuth);
+    const syncActions=fileNode('div','ops-actions');syncActions.append(sync);
+    const syncStatus=fileNode('p','hint',aiDocSyncNotice?.id===d.id?aiT(aiDocSyncNotice.message):'');
+    syncStatus.dataset.aiSyncStatus=d.id;syncStatus.setAttribute('role','status');
+    card.append(syncActions,syncStatus);
     {const stats=d.stats||d;const bits=[['requests','requests'],['bytes','bytes'],['tokens','estimated tokens'],['fullRequests','full requests'],['changeRequests','change requests'],['storageBytes','snapshot bytes'],['estimatedTokensSaved','estimated tokens saved'],['failures','sync failures']].filter(([k])=>Number.isFinite(stats[k])).map(([k,l])=>stats[k]+' '+aiT(l));if(Number.isFinite(stats.lastAccess)&&stats.lastAccess>0)bits.push(aiT('last access')+' '+new Date(stats.lastAccess).toLocaleString(phoneLocale==='he'?'he-IL':'en'));
       if(bits.length){const metrics=fileNode('details');metrics.append(fileNode('summary','',aiT('Access statistics')),fileNode('p','hint',bits.join(' · ')));card.append(metrics);}}
     const settings=fileNode('details'), prefs=fileNode('fieldset');

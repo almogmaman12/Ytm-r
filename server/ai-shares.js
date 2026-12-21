@@ -146,6 +146,12 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
   }
   async function sync(room,msg){
     available();
+    if(msg.action==='select'){
+      if(typeof msg.id!=='string'||!idPattern.test(msg.id))throw fail(400,'Invalid share.');
+      const [row]=await query('SELECT id,config FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND slot IS NOT NULL',[room,msg.id]);
+      if(!row)throw fail(404,'Share not found.');
+      return {shares:[{id:row.id,...parse(row).config}]};
+    }
     if(msg.action==='list'){
       return {shares:(await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND slot IS NOT NULL LIMIT 10',[room])).map(row=>({id:row.id,...parse(row).config}))};
     }

@@ -208,6 +208,8 @@ internal sealed class NativeMonitor : IDisposable
                     aiFingerprints.Remove(failedId.GetString()!);
                 if(m.TryGetProperty("shares",out var shares)&&shares.ValueKind==JsonValueKind.Array&&shares.GetArrayLength()<=20)
                 {
+                    var manualRequest=m.TryGetProperty("manualRequest",out var mr)&&mr.ValueKind==JsonValueKind.String
+                        &&Regex.IsMatch(mr.GetString()??"",@"\A[0-9a-f]{32}\z")&&shares.GetArrayLength()==1?mr.GetString():null;
                     // Never accept paths from the relay. Resolve only explicitly approved sources in this room.
                     var policy=filePolicy();
                     if(!policy.Enabled)continue;
@@ -221,7 +223,16 @@ internal sealed class NativeMonitor : IDisposable
                         var shareId=Field("id");var mode=Field("mode");var configVersion=Field("configVersion");
                         if(!Regex.IsMatch(shareId,@"\A[0-9a-f]{32}\z")||!Regex.IsMatch(configVersion,@"\A[0-9a-f]{32}\z"))continue;
                         var (file,grant)=grants.FirstOrDefault(x=>x.authorization.Source==shareId&&x.authorization.Source==Field("source")&&x.authorization.Mode==mode);
-                        if(file==null||grant==null||filePolicy()!=policy)continue;
+                        if(file==null||grant==null||filePolicy()!=policy)
+                        {
+                            if(manualRequest!=null)
+                            {
+                                await gate.WaitAsync(ct);
+                                try{await Send(ws,new{type="ai_share_sync",action="unavailable",id=shareId,request=manualRequest},ct);}
+                                finally{gate.Release();}
+                            }
+                            continue;
+                        }
                         bool live=share.TryGetProperty("allowUnsaved",out var l)&&l.ValueKind==JsonValueKind.True;
                         object payload;string? fingerprint=null;bool accepted=true,full=true;
                         try
@@ -253,7 +264,7 @@ internal sealed class NativeMonitor : IDisposable
                             if(encoded.Length>60_000)throw new IOException();
                             if(accepted)
                                 fingerprint=Convert.ToHexString(SHA256.HashData(encoded));
-                            if(fingerprint!=null&&aiFingerprints.TryGetValue(shareId,out var old)&&old.hash==fingerprint
+                            if(manualRequest==null&&fingerprint!=null&&aiFingerprints.TryGetValue(shareId,out var old)&&old.hash==fingerprint
                                 &&Environment.TickCount64-old.fullAt<600_000)
                             {full=false;payload=new{type="ai_share_sync",action="unchanged",id=shareId,configVersion};}
                         }
@@ -263,7 +274,14 @@ internal sealed class NativeMonitor : IDisposable
                         try
                         {
                             if(filePolicy()!=policy)continue;
-                            await Send(ws,payload,ct);
+                            if(manualRequest==null)await Send(ws,payload,ct);
+                            else
+                            {
+                                var fields=JsonSerializer.SerializeToElement(payload).EnumerateObject()
+                                    .ToDictionary(v=>v.Name,v=>(object?)v.Value);
+                                fields["request"]=manualRequest;
+                                await Send(ws,fields,ct);
+                            }
                             if(fingerprint!=null&&full)
                             {
                                 if(aiFingerprints.Count>=100&&!aiFingerprints.ContainsKey(shareId))aiFingerprints.Clear();
@@ -418,6 +436,7 @@ internal sealed class NativeMonitor : IDisposable
             startupState = await StartupState(ct),
             controls = controlsEnabled,
             filesEnabled = policy.Enabled,
+            aiSyncNow = true,
             fileFavorites = true,
             fileWatches = true,
             fileLive = true,

@@ -26,6 +26,13 @@ test('AI links exercise real PostgreSQL migrations, snapshots and readback over 
   const {id,configVersion}=share;
   assert.match(share.linkVersion,/^[0-9a-f]{24}$/);
   assert.equal((await api.manage('roomA',{action:'list'})).shares[0].linkVersion,share.linkVersion);
+  const target=await api.sync('roomA',{action:'select',id});
+  assert.equal(target.shares.length,1);
+  assert.equal(target.shares[0].id,id);
+  assert.equal(target.shares[0].configVersion,configVersion);
+  assert.doesNotMatch(JSON.stringify(target),/secret_hash|linkVersion/);
+  await assert.rejects(api.sync('roomB',{action:'select',id}),{status:404});
+  await assert.rejects(api.manage('roomA',{action:'select',id}),{status:400});
   const p={action:'publish',id,configVersion};
   assert.match(url,/^\/ai\/v1\/[A-Za-z0-9_-]{43}$/);
   assert.equal((await get(url)).status,503);
@@ -67,6 +74,7 @@ test('AI links exercise real PostgreSQL migrations, snapshots and readback over 
   assert.equal((await get(url)).status,404);
   assert.equal((await get(rotatedUrl)).status,200);
   await api.manage('roomA',{action:'revoke',id});
+  await assert.rejects(api.sync('roomA',{action:'select',id}),{status:404});
   assert.equal((await get(rotatedUrl)).status,404);
   const revoked=(await query('SELECT slot,secret_hash,config,history FROM ytmr_ai_shares_v1 WHERE id=$1',[id]))[0];
   assert.deepEqual(revoked,{slot:null,secret_hash:null,config:'{}',history:'[]'});

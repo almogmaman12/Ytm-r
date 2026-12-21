@@ -347,13 +347,23 @@ async function inspectAiDocuments(send){
       const copy=copyField?.value===expectedUrl&&copyField?.dir==='ltr';
       const fits=bounds.width>0&&bounds.left>=-1&&bounds.right<=testWidth+1&&fieldBounds?.left>=-1&&fieldBounds?.right<=testWidth+1&&document.documentElement.scrollWidth<=testWidth+1;
       const scheduleVisible=!fieldset.hidden&&employee.required&&fieldset.textContent.includes(phoneLocale==='he'?'שם העובד':'Employee name');
+      const sync=$('aiDocsLinks').querySelector('[data-ai-sync]');
+      const syncStatus=()=>$('aiDocsLinks').querySelector('[data-ai-sync-status]').textContent;
+      sync.click();const pendingSync=calls.at(-1)?.params;
+      const syncPending=sync.disabled&&pendingSync.action==='sync_now'&&pendingSync.id==='c'.repeat(32)
+        &&syncStatus()===aiT('Synchronizing document…');
+      aiDocsReceive({request:pendingSync.request,error:'Windows companion is offline.'});
+      const syncFailure=!sync.disabled&&syncStatus()===aiT('Windows companion is offline.');
+      sync.click();
+      aiDocsReceive({request:calls.at(-1)?.params.request,synced:true,changed:false});
+      const syncComplete=syncStatus()===aiT('Document is up to date. No changes found.');
       aiDocsClear();
       const cleared=$('aiDocs').hidden&&!$('aiDocs').querySelector('input')&&aiDocIssued===null;
-      return {disabledInitially,noShareWithoutConsent,localFirst,mismatchedGrantRejected,request,copy,fits,scheduleVisible,savedOnly,rtl,cleared,unknownDisabled,explicitlyDisabled,nameAllowsLive,exactAllowsLive,createWhileListPending,relayErrorShown,lateListKeepsError,bounds:[bounds.left,bounds.right,document.documentElement.scrollWidth]};})()`;
+      return {syncPending,syncFailure,syncComplete,disabledInitially,noShareWithoutConsent,localFirst,mismatchedGrantRejected,request,copy,fits,scheduleVisible,savedOnly,rtl,cleared,unknownDisabled,explicitlyDisabled,nameAllowsLive,exactAllowsLive,createWhileListPending,relayErrorShown,lateListKeepsError,bounds:[bounds.left,bounds.right,document.documentElement.scrollWidth]};})()`;
     const result=await send('Runtime.evaluate',{expression,returnByValue:true});
     assert(!result.exceptionDetails,JSON.stringify(result.exceptionDetails));
     const v=result.result.value;
-    for(const f of ['disabledInitially','noShareWithoutConsent','localFirst','mismatchedGrantRejected','copy','fits','scheduleVisible','savedOnly','cleared','unknownDisabled','explicitlyDisabled','nameAllowsLive','exactAllowsLive','createWhileListPending','relayErrorShown','lateListKeepsError'])
+    for(const f of ['syncPending','syncFailure','syncComplete','disabledInitially','noShareWithoutConsent','localFirst','mismatchedGrantRejected','copy','fits','scheduleVisible','savedOnly','cleared','unknownDisabled','explicitlyDisabled','nameAllowsLive','exactAllowsLive','createWhileListPending','relayErrorShown','lateListKeepsError'])
       assert.equal(v[f],true,f+': '+JSON.stringify(v));
     assert.equal(v.rtl,locale==='he'?'rtl':'ltr');
     assert.equal(v.request.action,'create');
