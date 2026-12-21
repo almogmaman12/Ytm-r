@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.35",
-  "reason": "Repair AI document-sharing authorization and error feedback while preserving Windows file permissions"
+  "version": "0.1.0.36",
+  "reason": "Add an owner-triggered Sync now button for AI document shares"
 }
