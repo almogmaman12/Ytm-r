@@ -163,6 +163,60 @@ else if (args[0] == "read")
     rejected=false;
     try { Store.LoadFrom(path); } catch { rejected=true; }
     Check(rejected&&File.ReadAllText(path)=="{invalid"&&File.ReadAllText(mirror)=="{invalid mirror","Both damaged files must be preserved; stale backup cannot be auto-restored");
+    var recoveryDir=Path.Combine(Path.GetDirectoryName(path)!,"password-recovery-"+Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(recoveryDir);
+    try
+    {
+        var recoverPath=Path.Combine(recoveryDir,"settings.json");
+        const string newPassword="synthetic-new-password";
+        var current=new Settings{ExtensionFolder=@"C:\Example\Extension",PublicKey=PublisherTrust.PublicKey??"",AutomaticUpdates=true,StartWithWindows=true,AutomaticCrashRecovery=true,NativeConfig=config,CloudAutoConfig="synthetic-opaque-protected-value",NativeCompanionUpdates=true,NativeRemoteUpdates=false,NativeFiles=true,NativeFilesDocuments=true,NativeFilesDownloads=false,NativeFilesUnsavedWord=false,NativeFilesLiveDefaultApplied=true,NativeControls=false};
+        Store.SetPassword(current,password);
+        Store.SaveTo(current,recoverPath);
+        Store.BackupBeforeUpdate(recoverPath);
+        current.NativeFilesDocuments=false;current.NativeCompanionUpdates=false;
+        Store.SaveTo(current,recoverPath);
+        var copies=new[]{recoverPath,Store.MirrorPath(recoverPath),Store.UpdateBackupPath(recoverPath)};
+        var original=copies.Select(File.ReadAllBytes).ToArray();
+        void Unchanged(){Check(copies.Zip(original).All(pair=>File.ReadAllBytes(pair.First).SequenceEqual(pair.Second)),"Failed or cancelled recovery changed settings or backups");Check(Store.Verify(current,password),"Failed recovery mutated loaded settings");}
+        Check(await Store.RecoverPasswordTo(current,newPassword,newPassword,()=>Task.FromResult(false),recoverPath)==null,"Denied Windows authentication allowed recovery");Unchanged();
+        Check(await Store.RecoverPasswordTo(current,newPassword,newPassword,()=>Task.FromCanceled<bool>(new CancellationToken(true)),recoverPath)==null,"Cancelled Windows authentication allowed recovery");Unchanged();
+        foreach(var attempt in new[]{(newPassword,"mismatch"),("short","short")})
+        {
+            bool invalid=false;
+            try{await Store.RecoverPasswordTo(current,attempt.Item1,attempt.Item2,()=>Task.FromResult(true),recoverPath);}catch(ArgumentException){invalid=true;}
+            Check(invalid,"Invalid password confirmation or length allowed recovery");Unchanged();
+        }
+        var expectedSid=new System.Security.Principal.SecurityIdentifier("S-1-5-21-1-2-3-1000");
+        var sameSid=new System.Security.Principal.SecurityIdentifier("S-1-5-21-1-2-3-1000");
+        var otherSid=new System.Security.Principal.SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        Check(WindowsReauthentication.IsSameAccount(expectedSid,sameSid)&&!WindowsReauthentication.IsSameAccount(expectedSid,otherSid)&&!WindowsReauthentication.IsSameAccount(expectedSid,null),"Windows account binding failed");
+        static System.Text.Json.Nodes.JsonObject WithoutPassword(byte[] b){var obj=System.Text.Json.Nodes.JsonNode.Parse(b)!.AsObject();obj.Remove("Salt");obj.Remove("PasswordHash");return obj;}
+        using(var locked=new FileStream(recoverPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            bool saveRejected=false;
+            try{await Store.RecoverPasswordTo(current,newPassword,newPassword,()=>Task.FromResult(true),recoverPath);}
+            catch(IOException){saveRejected=true;}catch(UnauthorizedAccessException){saveRejected=true;}
+            Check(saveRejected,"Recovery reported success while primary file could not be replaced");
+        }
+        Unchanged();
+        int reauth=0;
+        var reset=await Store.RecoverPasswordTo(current,newPassword,newPassword,()=>{reauth++;return Task.FromResult(true);},recoverPath);
+        Check(reset!=null&&reauth==1,"Verified owner recovery did not succeed with fresh authentication");
+        Check(Store.Verify(current,password)&&!Store.Verify(current,newPassword),"Recovery mutated the original settings object");
+        for(int i=0;i<copies.Length;i++)
+        {
+            var bytes=File.ReadAllBytes(copies[i]);var persisted=System.Text.Json.JsonSerializer.Deserialize<Settings>(bytes)!;
+            Check(Store.Verify(persisted,newPassword)&&!Store.Verify(persisted,password),"Recovered credential missing or old credential remains in active backup");
+            Check(persisted.Salt!=current.Salt&&persisted.PasswordHash!=current.PasswordHash,"Recovered password retained old salt or hash");
+            Check(System.Text.Json.Nodes.JsonNode.DeepEquals(WithoutPassword(original[i]),WithoutPassword(bytes)),"Recovery changed unrelated settings or backup permissions");
+        }
+        Check(File.ReadAllBytes(recoverPath).SequenceEqual(File.ReadAllBytes(Store.MirrorPath(recoverPath))),"Primary/mirror differ after recovery");
+        File.WriteAllText(recoverPath,"{invalid");
+        var repaired=Store.LoadFrom(recoverPath,out var repairedFromMirror);
+        Check(repairedFromMirror&&Store.Verify(repaired,newPassword)&&!Store.Verify(repaired,password),"Mirror repair resurrected old password");
+        Console.WriteLine("PASS: password recovery auth success, denial/cancel, validation, salt rotation, full settings and backup preservation, mirror reload");
+    }
+    finally { Directory.Delete(recoveryDir,true); }
     Console.WriteLine("PASS: settings persistence, schema migration, current mirror, pre-update backup, corruption recovery and fail-closed handling");
 }
 else throw new ArgumentException("Unknown test mode.");

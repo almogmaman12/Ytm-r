@@ -396,6 +396,23 @@
           "Keep previously minimized Chrome windows minimized during selected-profile site launches."
         ]
       ]
+    },
+    "0.1.0.38": {
+      "title": "Secure local password recovery",
+      "changes": [
+        [
+          "New",
+          "Recover the Companion settings password after verifying your current Windows account."
+        ],
+        [
+          "Security",
+          "Keep PBKDF2-SHA256 and reject failed or cancelled Windows authentication."
+        ],
+        [
+          "Improvement",
+          "Preserve existing settings, permissions and credentials when replacing the password."
+        ]
+      ]
     }
   },
   "extension": {

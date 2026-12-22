@@ -66,6 +66,14 @@ signed packages before using them on the production PC. The source and workflows
 and Windows runtime, package signing, Chrome restart behavior and settings preservation need actual
 Windows integration testing before release.
 
+## Forgot your Companion password? (0.1.0.38)
+
+On the Windows PC, open **YTM Remote Companion > Settings** and choose **Forgot password?** in the locked settings dialog. Follow the native Windows account verification prompt, then create and confirm a new Companion password. Use the new password to unlock normally. The old Companion password is not required. If Windows cannot verify the current account, the request fails closed; cancelling does not change any settings.
+
+Recovery is local and does not read back the old password, change the Windows account password, transfer credentials to the relay, or require a reinstall. The Companion password continues to use PBKDF2-SHA256. Only the local password verifier changes; connection credentials, file permissions, AI document grants, update settings and other preferences remain intact. Current settings and existing recovery backups are updated without replacing historical permissions with current ones.
+
+The password is a local settings gate, not protection against a Windows administrator or other software already running as the same Windows account. If no supported Windows account verification method is available, recovery cannot proceed. Use the normal signed update channel; if an unlock/settings dialog is open, close it before waiting for the update.
+
 ## Settings durability (companion 0.1.0.10 and later)
 
 The settings file now has a versioned schema. Existing unversioned settings migrate automatically without resetting the password, extension folder, update options, relay credentials or remote-control permissions. The app keeps a validated current mirror (`settings.json.bak`) alongside the primary file. It updates both on a successful settings save and repairs the mirror from the valid primary on startup. A phone-requested MSIX update additionally creates `settings.json.pre-update.bak` before asking Windows to update; if this backup fails, the update is cancelled. Windows' automatic App Installer background/launch updates are controlled by the OS, so the current mirror protects them rather than a guaranteed pre-install callback.
