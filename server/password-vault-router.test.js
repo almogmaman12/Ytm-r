@@ -37,3 +37,30 @@ request(other,'phone',true,'status');assert.equal(sent.pop()[0],native);
 router.disconnect(room,native);assert.equal(sent.pop()[0],other);
 assert.equal(room.passwordVaultPending.size,0);
 console.log('PASS: guarded owner routing, guest isolation, endpoint and phone binding, one execution, expiry, disconnect and bounded opaque replies');
+
+// New enrollment remains endpoint-authorized; a room/guest connection cannot begin it.
+stamp+=2000;
+request(guest,'phone',false,'challenge',{operation:'enroll'});assert.equal(sent.length,0);
+request(phone,'phone',true,'status');sent.pop();
+response(native,'native',{available:false,enrolled:false,pairing:true,connected:true});
+assert.deepEqual(sent.pop()[1],{type:'password_vault_result',request:req,target:'companion',available:false,connected:true,enrolled:false,pairing:true});
+request(phone,'phone',true,'challenge',{operation:'enroll'});assert.equal(sent.pop()[0],native);
+response(native,'native',{challenge,origin:'https://wrong.example/path'});
+assert.equal(sent.pop()[1].error,'Authentication failed');
+stamp+=2000;
+request(phone,'phone',true,'challenge',{operation:'enroll'});sent.pop();
+response(native,'native',{challenge,origin:'https://relay.example'});
+assert.equal(sent.pop()[1].origin,'https://relay.example');
+stamp+=61000; // longer than a normal operation, for user verification
+request(other,'phone',true,'execute',{operation:'enroll',challenge,iv,data,request:id2});
+assert.equal(sent.pop()[1].error,'Authentication failed');
+request(phone,'phone',true,'execute',{operation:'enroll',challenge,iv,data,request:id2});
+assert.equal(sent.pop()[0],native);
+response(native,'native',{request:id2,challenge,iv,data});assert.equal(sent.pop()[0],phone);
+stamp+=2000;
+request(phone,'phone',true,'challenge',{operation:'recover'});sent.pop();
+response(native,'native',{challenge,origin:'https://relay.example',credentialId:'ABC_123'});
+assert.equal(sent.pop()[1].credentialId,'ABC_123');
+router.disconnect(room,phone);
+assert.equal(room.passwordVaultPending.size,0);
+console.log('PASS: enrollment routing, owner isolation, HTTPS origin, credential ID and timeout');

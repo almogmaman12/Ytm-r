@@ -57,6 +57,6 @@ Enable remote tabs, then opt into Advanced browser tools locally in extension se
 ### Update center (2.4.8)
 The authenticated helper reports only shell version/API, current cached payload version and bounded update state. If Chrome rejects registration of a newly verified OTA payload, the shell attempts to restore the previously cached payload for the same configuration after rechecking its file fingerprints. This is registration recovery, not a general runtime health guarantee.
 
-## Passwords & Recovery (2.4.12)
+## Passwords & Recovery (2.4.13)
 
-Encrypted recovery is an explicit local opt-in. See the [Passwords & Recovery guide](../docs/password-recovery.md) for enrollment, phone access and limitations.
+Use **Forgot password?** even on an existing locked options page to pair an owner phone: start locally, enter the finite pairing code on the guarded HTTPS owner phone, verify its passkey, and explicitly confirm in the same local options page. Pairing does not reveal or reset the old password. After pairing, every phone password action requires a fresh, locally verified passkey assertion and encrypted request. An encrypted password copy is optional; a forgotten password can be reset without opting in. Legacy code-only recovery is no longer sufficient. See the [Passwords & Recovery guide](../docs/password-recovery.md).

@@ -50,14 +50,8 @@
   <div class="row"><button id="lockGo" type="button" class="primary">Unlock</button></div>
   <button id="recoverToggle" type="button" hidden>Forgot password?</button>
   <section id="recoverPanel" hidden>
-    <p class="small">Enter the recovery key you explicitly enrolled before forgetting this password. The existing password hash cannot be decrypted.</p>
-    <label for="recoverKey">Recovery key</label>
-    <input id="recoverKey" type="password" autocomplete="off" spellcheck="false">
-    <label for="recoverNew">New settings password</label>
-    <input id="recoverNew" type="password" autocomplete="new-password" spellcheck="false">
-    <label for="recoverConfirm">Confirm new password</label>
-    <input id="recoverConfirm" type="password" autocomplete="new-password" spellcheck="false">
-    <button id="recoverGo" type="button">Reset password securely</button>
+    <p class="small" id="recoverStatus" role="status">On your owner phone, open Settings → Passwords &amp; Recovery → Browser extension. If a passkey is already paired, reset your password there. Otherwise, start pairing here. Your old password is not needed to pair; this computer must locally confirm the verified passkey.</p>
+    <button id="recoverGo" type="button">Pair owner phone with a passkey</button>
   </section>
   <div id="lockMsg" class="msg" aria-live="polite"></div>
   <p class="small" id="lockHint"></p>
@@ -111,13 +105,8 @@
     <div class="row"><button id="changepw" type="button">Change password</button></div>
     <h3>Passwords &amp; Recovery</h3>
     <p class="small" id="vaultStatus" role="status"></p>
-    <p class="small">Optional: enroll an encrypted copy and independent recovery key for your owner phone. Only the recovery key can decrypt the stored copy; the relay never sees the plaintext password or key. Save your recovery key securely when shown. It cannot be shown again. A local password change disables the old recovery key and copy.</p>
-    <div class="row"><button id="vaultEnroll" type="button">Enable / replace encrypted recovery key</button><button id="vaultDisable" type="button">Disable recoverable password</button></div>
-    <div id="vaultKeyWrap" hidden>
-      <label for="vaultKey">Recovery key (shown for 30 seconds only)</label>
-      <input id="vaultKey" type="text" readonly spellcheck="false" autocomplete="off">
-      <div class="row"><button id="vaultKeyCopy" type="button">Copy recovery key</button><button id="vaultKeyHide" type="button">Hide</button></div>
-    </div>
+    <p class="small">Pair your owner phone using a one-time local code and passkey. Phone operations require passkey verification, and password storage is optional. Replacing an enrollment removes the previous encrypted copy. A local password change disables the old enrollment.</p>
+    <div class="row"><button id="vaultEnroll" type="button">Pair / replace owner phone passkey</button><button id="vaultDisable" type="button">Disable phone recovery</button></div>
   </details>
   <div id="msg" aria-live="polite"></div>
 
@@ -145,6 +134,15 @@
   <h2>What this runs</h2>
   <p class="small">This extension downloads its code from the relay address above and runs it only on music.youtube.com (and www.youtube.com or calendar.google.com if you explicitly enable them above). Use a relay you control, and keep two-step verification on the accounts that can change it (your git host and your server host), because whoever can change those files can change what runs here.</p>
 </main>
+<dialog id="pairDialog" style="width:min(95%,440px);color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:20px">
+  <h2 style="margin-top:0">Pair your owner phone</h2>
+  <p>Open Settings → Passwords &amp; Recovery → Browser extension on your owner phone. Enter the code below and verify your passkey there. Never share the code with someone else.</p>
+  <label for="vaultKey">One-time pairing code (expires in two minutes)</label>
+  <input id="vaultKey" type="text" readonly spellcheck="false" autocomplete="off">
+  <div class="msg" id="pairMessage" aria-live="polite"></div>
+  <p class="small">Only confirm if you personally initiated pairing on your phone and used its passkey. Confirmation does not reset the existing password; you can choose a new password from your phone after pairing.</p>
+  <div class="row"><button id="pairConfirm" class="primary" type="button" disabled>Confirm this phone passkey</button><button id="pairCancel" type="button">Cancel pairing</button></div>
+</dialog>
 <script src="options.js"></script>
 </body>
 </html>

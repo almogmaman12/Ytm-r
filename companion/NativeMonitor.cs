@@ -185,6 +185,22 @@ internal sealed class NativeMonitor : IDisposable
         var seenFileRequests=new HashSet<string>();
         var aiFingerprints=new Dictionary<string,(string hash,long fullAt)>();
         var passwordConnection=Guid.NewGuid().ToString("N");
+        using var passwordLifetime=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? passwordInFlight=null;
+        async Task RunPasswordRequest(JsonElement request)
+        {
+            var token=passwordLifetime.Token;
+            try
+            {
+                var response=await passwordRequest!(request,passwordConnection,token);
+                await gate.WaitAsync(token);
+                try{await Send(ws,response,token);}finally{gate.Release();}
+            }
+            catch(OperationCanceledException) when(token.IsCancellationRequested){}
+            catch{} // Never log password request content.
+        }
+        try
+        {
         while (ws.State == WebSocketState.Open)
         {
             using var readTimeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -298,10 +314,11 @@ internal sealed class NativeMonitor : IDisposable
             }
             if(type.GetString()=="password_vault_request")
             {
-                if(passwordRequest==null)continue;
-                var response=await passwordRequest(m.Clone(),passwordConnection,ct);
-                await gate.WaitAsync(ct);
-                try{await Send(ws,response,ct);}finally{gate.Release();}
+                // Local enrollment confirmation can remain visible for a while.
+                // Keep receiving relay frames/heartbeats and serialize only the
+                // password dispatch so an overlapping request cannot race it.
+                if(passwordRequest!=null && (passwordInFlight==null||passwordInFlight.IsCompleted))
+                    passwordInFlight=RunPasswordRequest(m.Clone());
                 continue;
             }
             if(type.GetString()=="files_request")
@@ -364,6 +381,12 @@ internal sealed class NativeMonitor : IDisposable
             }
             finally { gate.Release(); }
             if(ok&&action=="connection_restart"){DiagnosticLog.Add("Owner requested relay reconnect");return;}
+        }
+        }
+        finally
+        {
+            passwordLifetime.Cancel();
+            if(passwordInFlight!=null)try{await passwordInFlight;}catch{}
         }
     }
     private async Task Snapshots(ClientWebSocket ws, SemaphoreSlim gate, bool enabled, FileWatch watch, CancellationToken ct)

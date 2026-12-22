@@ -426,6 +426,19 @@
           "Split authentication and encrypted-copy keys, preserve local PBKDF2 and Windows permissions."
         ]
       ]
+    },
+    "0.1.0.40": {
+      "title": "Owner-phone passkey recovery",
+      "changes": [
+        [
+          "New",
+          "Recover a forgotten Companion password with local pairing and a user-verified owner-phone passkey instead of Windows account authentication."
+        ],
+        [
+          "Security",
+          "Target-pinned passkeys and encrypted single-use requests preserve authentication and settings."
+        ]
+      ]
     }
   },
   "extension": {
@@ -553,6 +566,19 @@
         [
           "Security",
           "Use one-time encrypted owner requests; guest phones and unverified requests cannot access passwords."
+        ]
+      ]
+    },
+    "2.4.13": {
+      "title": "Owner-phone passkey recovery",
+      "changes": [
+        [
+          "New",
+          "Pair from locked local options and approve recovery on the owner phone."
+        ],
+        [
+          "Security",
+          "Verify the pinned passkey on every password operation; guest and token-only access remain denied."
         ]
       ]
     }

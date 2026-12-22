@@ -5,21 +5,66 @@ using System.Text.Json;
 
 namespace YtmCompanion;
 
-// Local enrollment uses a CSPRNG recovery key. Only a distinct auth key and
-// the opaque, vault-key encrypted password copy are retained. The counterpart
-// vault key and recovery secret are never saved or sent through this endpoint.
+// Local enrollment requires a fresh out-of-band random pairing code, an owner
+// phone passkey assertion and a second explicit local confirmation. The
+// endpoint retains an auth key, pinned public credential and optional opaque
+// password copy; never the vault key or the full pairing code.
 internal sealed class PasswordVault
 {
     private const string Target = "companion";
     private const string Prefix = "ytmr-password-v1/companion/";
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes(Prefix + "local-state");
     private const int MaxSecretBytes = 1024;
-    private sealed record State(byte[] authKey, string copyIv, string copyData);
+    private sealed record State(byte[] authKey,string copyIv,string copyData,string? credentialId,string? publicKey,string? origin,string? scope);
+    private sealed record Pairing(byte[] authKey,string scope,string previousState,string passwordHash,long expires);
+    private Pairing? pairing;
+    internal string BeginPairing(Settings current)
+    {
+        if(string.IsNullOrEmpty(current.PasswordHash))throw new InvalidOperationException();
+        _=Origin(current);
+        CancelPairing();
+        var seed=RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            pairing=new Pairing(Derive(seed,"auth"),current.NativeConfig,current.PasswordVaultState,current.PasswordHash,
+                Stopwatch.GetTimestamp()+120*Stopwatch.Frequency);
+            return Encode(seed);
+        }
+        finally{CryptographicOperations.ZeroMemory(seed);}
+    }
+    internal void CancelPairing()
+    {
+        if(pairing!=null){CryptographicOperations.ZeroMemory(pairing.authKey);pairing=null;}
+        challenges.Clear();
+    }
+    private bool IsPairing(Settings s,long now)
+    {
+        if(pairing==null)return false;
+        if(pairing.expires<=now || pairing.scope!=s.NativeConfig || pairing.previousState!=s.PasswordVaultState ||
+            pairing.passwordHash!=s.PasswordHash){CancelPairing();return false;}
+        return true;
+    }
+    internal bool PairingActive(Settings s)=>IsPairing(s,Stopwatch.GetTimestamp());
+    private static string Origin(Settings s)=>NativeCredentials.NormalizeRelay(NativeCredentials.Unprotect(s.NativeConfig).RelayUrl);
+    private static string Scope(Settings s)
+    {
+        var credentials=NativeCredentials.Unprotect(s.NativeConfig);
+        var material=JsonSerializer.SerializeToUtf8Bytes(new[]{NativeCredentials.NormalizeRelay(credentials.RelayUrl),credentials.Token,credentials.PcCode});
+        try{return Encode(SHA256.HashData(material));}
+        finally{CryptographicOperations.ZeroMemory(material);}
+    }
+    internal bool Enrolled(Settings s)
+    {
+        State? state=null;
+        try{state=Open(s.PasswordVaultState,Origin(s),Scope(s));return true;}
+        catch{return false;}
+        finally{if(state!=null)CryptographicOperations.ZeroMemory(state.authKey);}
+    }
     private sealed record Challenge(string operation, string connection, string state, long expires);
     private readonly Dictionary<string, Challenge> challenges = new(StringComparer.Ordinal);
 
     internal static string Encode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+','-').Replace('/','_');
-    private static byte[] Decode(string value, int max)
+    internal static byte[] Decode(string value, int max)
     {
         if (value.Length == 0 || value.Length > (max*4+2)/3 ||
             value.Any(c => !(char.IsAsciiLetterOrDigit(c)||c is '-' or '_')))
@@ -65,7 +110,7 @@ internal sealed class PasswordVault
         try{return Convert.ToBase64String(ProtectedData.Protect(bytes,Entropy,DataProtectionScope.CurrentUser));}
         finally{CryptographicOperations.ZeroMemory(bytes);}
     }
-    private static State Open(string protectedState)
+    private static State Open(string protectedState,string origin,string scope)
     {
         if(string.IsNullOrEmpty(protectedState)||protectedState.Length>100000)throw new CryptographicException();
         var bytes=ProtectedData.Unprotect(Convert.FromBase64String(protectedState),Entropy,DataProtectionScope.CurrentUser);
@@ -73,37 +118,26 @@ internal sealed class PasswordVault
         {
             var state=JsonSerializer.Deserialize<State>(bytes);
             if(state==null||state.authKey==null||state.authKey.Length!=32)throw new CryptographicException();
-            try{ValidateCopy(state.copyIv,state.copyData);return state;}
+            try{
+                if(state.origin!=origin || state.scope!=scope || string.IsNullOrEmpty(state.credentialId) || string.IsNullOrEmpty(state.publicKey))
+                    throw new CryptographicException();
+                PasskeyProof.ValidateCredential(state.credentialId,state.publicKey);
+                ValidateCopy(state.copyIv,state.copyData);
+                return state;
+            }
             catch{CryptographicOperations.ZeroMemory(state.authKey);throw;}
         }
         finally{CryptographicOperations.ZeroMemory(bytes);}
     }
     private static void ValidateCopy(string iv,string data)
     {
+        if(iv==""&&data=="")return;
         _=Exact(iv,12);
         if(data.Length>1400)throw new CryptographicException();
         byte[] bytes=Decode(data,MaxSecretBytes+16);
         if(bytes.Length<=16)throw new CryptographicException();
     }
-    internal static (string protectedState,string recoveryKey) Enroll(Settings current,string password)
-    {
-        if(string.IsNullOrEmpty(current.PasswordHash)||!Store.Verify(current,password))
-            throw new InvalidOperationException("Incorrect Companion password.");
-        if(password.Length<6||Encoding.UTF8.GetByteCount(password)>MaxSecretBytes)throw new ArgumentException("Unsupported password length.");
-        byte[] seed=RandomNumberGenerator.GetBytes(32),auth=Derive(seed,"auth"),vault=Derive(seed,"vault"),plain=Encoding.UTF8.GetBytes(password);
-        try
-        {
-            var (iv,data)=Encrypt(vault,plain,Encoding.UTF8.GetBytes(Prefix+"copy"));
-            return (Wrap(new State(auth,iv,data)),Encode(seed));
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(seed);CryptographicOperations.ZeroMemory(auth);
-            CryptographicOperations.ZeroMemory(vault);CryptographicOperations.ZeroMemory(plain);
-        }
-    }
-
-    internal object Process(Settings current, JsonElement message,string connection,Action<Settings> commit,CancellationToken ct)
+    internal object Process(Settings current, JsonElement message,string connection,Action<Settings> commit,CancellationToken ct,Func<string,bool>? confirmEnrollment=null)
     {
         // Calls are serialized on the Companion UI thread. Monotonic expiration and
         // exact connection/state binding invalidate old challenges after restart or re-enrollment.
@@ -116,57 +150,95 @@ internal sealed class PasswordVault
         {
             long now=Stopwatch.GetTimestamp();
             foreach(var expired in challenges.Where(c=>c.Value.expires<=now).Select(c=>c.Key).ToArray())challenges.Remove(expired);
+            var origin=Origin(current);var scope=Scope(current);
+            bool pairingActive=IsPairing(current,now);
             if(action=="status")
             {
-                bool available=false;
-                try{state=Open(current.PasswordVaultState);available=true;}catch{}
-                return new {type="password_vault_result",request,target=Target,available,connected=true};
+                try{state=Open(current.PasswordVaultState,origin,scope);}catch{}
+                return new {type="password_vault_result",request,target=Target,available=state!=null&&state.copyData!="",
+                    enrolled=state!=null,pairing=pairingActive,connected=true};
             }
-            if(operation is not ("reveal" or "change" or "recover" or "disable"))return Error();
+            if(operation is not ("enroll" or "reveal" or "change" or "recover" or "disable"))return Error();
+            if(operation=="enroll"&&(!pairingActive||confirmEnrollment==null))return Error();
             if(action=="challenge")
             {
                 if(challenges.Count>=16)return Error();
-                state=Open(current.PasswordVaultState);
+                if(operation!="enroll")
+                {
+                    state=Open(current.PasswordVaultState,origin,scope);
+                    if(operation=="reveal"&&state.copyData=="")return Error();
+                }
                 string challenge=Encode(RandomNumberGenerator.GetBytes(32));
-                challenges.Add(challenge,new Challenge(operation,connection,current.PasswordVaultState,now+60*Stopwatch.Frequency));
-                return new {type="password_vault_result",request,target=Target,challenge};
+                challenges.Add(challenge,new Challenge(operation,connection,current.PasswordVaultState,operation=="enroll"?Math.Min(pairing!.expires,now+120*Stopwatch.Frequency):now+60*Stopwatch.Frequency));
+                if(operation=="enroll")return new {type="password_vault_result",request,target=Target,challenge,origin};
+                return new {type="password_vault_result",request,target=Target,challenge,origin,credentialId=state!.credentialId};
             }
             if(action!="execute")return Error();
             string challengeValue=Field("challenge");
             // Consume first; no retry with the same challenge, even if the request fails.
             if(!challenges.Remove(challengeValue,out var pending)||pending.operation!=operation||pending.connection!=connection||
                 pending.expires<=now||!string.Equals(pending.state,current.PasswordVaultState,StringComparison.Ordinal))return Error();
-            state=Open(current.PasswordVaultState);
+            Pairing? activePair=null;
+            if(operation=="enroll")
+            {
+                // Consume pairing before any decryption or UI confirmation. A
+                // bad proof or cancellation requires a fresh local code.
+                activePair=pairing!;
+                state=new State(activePair.authKey.ToArray(),"","",null,null,origin,scope);
+                CancelPairing();
+            }
+            else state=Open(current.PasswordVaultState,origin,scope);
             byte[] clear=Decrypt(state.authKey,Field("iv"),Field("data"),Aad(operation,challengeValue,"request"));
             try
             {
                 using var doc=JsonDocument.Parse(clear);
                 var payload=doc.RootElement;
-                if(payload.ValueKind!=JsonValueKind.Object)return Error();
+                if(payload.ValueKind!=JsonValueKind.Object ||
+                    payload.EnumerateObject().GroupBy(x=>x.Name,StringComparer.Ordinal).Any(g=>g.Count()!=1))return Error();
                 object answer;
                 Settings? next=null;
-                if(operation=="reveal")
+                if(operation=="enroll")
                 {
-                    if(payload.EnumerateObject().Any())return Error();
+                    if(payload.EnumerateObject().Count()!=3)return Error();
+                    string id=payload.GetProperty("credentialId").GetString()??"";
+                    string key=payload.GetProperty("publicKey").GetString()??"";
+                    PasskeyProof.Verify(payload.GetProperty("assertion"),id,key,origin,challengeValue);
+                    if(ct.IsCancellationRequested || Stopwatch.GetTimestamp()>=activePair!.expires)return Error();
+                    // A fingerprint gives the local owner a specific request
+                    // to approve; the secret never appeared on the relay.
+                    var fingerprint=Convert.ToHexString(SHA256.HashData(Decode(key,120))).Substring(0,16);
+                    if(!confirmEnrollment!(fingerprint) || ct.IsCancellationRequested ||
+                        Stopwatch.GetTimestamp()>=activePair.expires ||
+                        current.NativeConfig!=activePair.scope || current.PasswordHash!=activePair.passwordHash ||
+                        current.PasswordVaultState!=activePair.previousState)return Error();
+                    next=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(current))!;
+                    next.PasswordVaultState=Wrap(state with {credentialId=id,publicKey=key});
+                    answer=new {ok=true};
+                }
+                else if(operation=="reveal")
+                {
+                    if(payload.EnumerateObject().Count()!=1||state.copyData=="")return Error();
+                    PasskeyProof.Verify(payload.GetProperty("assertion"),state.credentialId!,state.publicKey!,origin,challengeValue);
                     answer=new {state.copyIv,state.copyData};
                 }
                 else
                 {
+                    PasskeyProof.Verify(payload.GetProperty("assertion"),state.credentialId!,state.publicKey!,origin,challengeValue);
                     next=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(current))!;
                     if(operation is "change" or "recover")
                     {
-                        if(payload.EnumerateObject().Count()!=3)return Error();
+                        if(payload.EnumerateObject().Count()!=4)return Error();
                         var password=payload.GetProperty("password").GetString()??"";
                         var copyIv=payload.GetProperty("copyIv").GetString()??"";
                         var copyData=payload.GetProperty("copyData").GetString()??"";
                         if(password.Length<6||Encoding.UTF8.GetByteCount(password)>MaxSecretBytes)return Error();
                         ValidateCopy(copyIv,copyData);
                         Store.SetPassword(next,password); // invalidates old vault first
-                        next.PasswordVaultState=Wrap(new State(state.authKey,copyIv,copyData));
+                        next.PasswordVaultState=Wrap(state with {copyIv=copyIv,copyData=copyData});
                     }
                     else
                     {
-                        if(payload.EnumerateObject().Any())return Error();
+                        if(payload.EnumerateObject().Count()!=1)return Error();
                         next.PasswordVaultState="";
                     }
                     answer=new {ok=true};
@@ -176,7 +248,7 @@ internal sealed class PasswordVault
                 {
                     var (iv,data)=Encrypt(state.authKey,response,Aad(operation,challengeValue,"response"));
                     if(ct.IsCancellationRequested)return Error();
-                    if(next!=null) { commit(next); challenges.Clear(); }
+                    if(next!=null) { commit(next); CancelPairing(); }
                     return new {type="password_vault_result",request,target=Target,challenge=challengeValue,iv,data};
                 }
                 finally{CryptographicOperations.ZeroMemory(response);}

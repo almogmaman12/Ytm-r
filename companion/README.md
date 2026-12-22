@@ -66,15 +66,13 @@ signed packages before using them on the production PC. The source and workflows
 and Windows runtime, package signing, Chrome restart behavior and settings preservation need actual
 Windows integration testing before release.
 
-## Forgot your Companion password? (0.1.0.38)
+## Forgot your Companion password?
 
-On the Windows PC, open **YTM Remote Companion > Settings** and choose **Forgot password?** in the locked settings dialog. Follow the native Windows account verification prompt, then create and confirm a new Companion password. Use the new password to unlock normally. The old Companion password is not required. If Windows cannot verify the current account, the request fails closed; cancelling does not change any settings.
+Use **YTM Remote Companion > Settings > Forgot password?**. For an unpaired installation, start secure phone pairing locally, open **Settings > Passwords & Recovery > Windows Companion** on your authenticated owner phone, enter the one-time pairing code, and verify the phone passkey. Approve the exact request on the PC. The old Companion password is not required for this explicit local and owner-phone enrollment. Existing passkey enrollments cannot be silently replaced in the locked dialog.
 
-Recovery is local and does not read back the old password, change the Windows account password, transfer credentials to the relay, or require a reinstall. The Companion password continues to use PBKDF2-SHA256. Only the local password verifier changes; connection credentials, file permissions, AI document grants, update settings and other preferences remain intact. Current settings and existing recovery backups are updated without replacing historical permissions with current ones.
+On the paired owner phone, choose **Recover password**, verify the registered passkey and set your new Companion password. Choose whether to store its encrypted copy. Then enter the new password on the PC to unlock normally. Windows account authentication is not required. Cancellation or invalid proofs leave existing settings unchanged. Recovery preserves the PBKDF2-SHA256 verifier format, relay credentials, permissions, document sharing grants, automatic updates and non-password settings in recovery backups.
 
-The password is a local settings gate, not protection against a Windows administrator or other software already running as the same Windows account. If no supported Windows account verification method is available, recovery cannot proceed. Use the normal signed update channel; if an unlock/settings dialog is open, close it before waiting for the update.
-
-For the opt-in phone vault starting with Companion 0.1.0.39, see [Passwords & Recovery](../docs/password-recovery.md).
+See [Passwords & Recovery](../docs/password-recovery.md) for the trust model and phone passkey requirements. Local settings authentication is not protection against a malicious administrator or software already running as the same Windows user.
 
 ## Settings durability (companion 0.1.0.10 and later)
 

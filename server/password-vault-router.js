@@ -5,8 +5,13 @@ const id=/^[0-9a-f]{32}$/;
 const challengePattern=/^[A-Za-z0-9_-]{43}$/;
 const ivPattern=/^[A-Za-z0-9_-]{16}$/;
 const dataPattern=/^[A-Za-z0-9_-]{22,8192}$/;
+const credentialPattern=/^[A-Za-z0-9_-]{2,1366}$/;
+function validOrigin(value){
+  if(typeof value!=='string'||value.length>512)return false;
+  try{const u=new URL(value);return u.protocol==='https:'&&u.origin===value&&!u.username&&!u.password;}catch{return false;}
+}
 const targets=new Set(['companion','extension']);
-const operations=new Set(['reveal','change','recover','disable']);
+const operations=new Set(['enroll','reveal','change','recover','disable']);
 const match=(pattern,value)=>typeof value==='string'&&pattern.test(value);
 const endpoint=(room,target)=>target==='companion'?room.native:room.agent;
 function createPasswordVaultRouter(send,{now=Date.now,timeout=setTimeout,clear=clearTimeout}={}){
@@ -45,7 +50,7 @@ function createPasswordVaultRouter(send,{now=Date.now,timeout=setTimeout,clear=c
           reply({error:'Authentication failed'});return true;
         }
         // Serialize one execution before forwarding it; another phone cannot steal it.
-        p.phase='execute';p.request=request;arm(room,p,20000);
+        p.phase='execute';p.request=request;arm(room,p,operation==='enroll'?120000:20000);
         if(!send(current,{type:'password_vault_request',request,target,action,operation,challenge:msg.challenge,iv:msg.iv,data:msg.data}))
           finish(room,p,{error:'Target is offline'});
         return true;
@@ -69,12 +74,13 @@ function createPasswordVaultRouter(send,{now=Date.now,timeout=setTimeout,clear=c
     if(msg.error!==undefined){finish(room,p,{error:'Authentication failed'});return true;}
     if(p.phase==='status'){
       if(typeof msg.available!=='boolean'||msg.connected!==true){finish(room,p,{error:'Target unavailable'});return true;}
-      finish(room,p,{available:msg.available,connected:true});return true;
+      finish(room,p,{available:msg.available,connected:true,...(typeof msg.enrolled==='boolean'?{enrolled:msg.enrolled}:{}),...(typeof msg.pairing==='boolean'?{pairing:msg.pairing}:{})});return true;
     }
     if(p.phase==='challenge'){
-      if(!match(challengePattern,msg.challenge)){finish(room,p,{error:'Authentication failed'});return true;}
-      p.phase='ready';p.challenge=msg.challenge;p.expires=now()+60000;arm(room,p,60000);
-      result(p.phone,p.request,target,{challenge:p.challenge});return true;
+      if(!match(challengePattern,msg.challenge)||(msg.origin!==undefined&&!validOrigin(msg.origin))||(p.operation==='enroll'&&!validOrigin(msg.origin))||(msg.credentialId!==undefined&&!match(credentialPattern,msg.credentialId))){finish(room,p,{error:'Authentication failed'});return true;}
+      const ttl=p.operation==='enroll'?120000:60000;
+      p.phase='ready';p.challenge=msg.challenge;p.expires=now()+ttl;arm(room,p,ttl);
+      result(p.phone,p.request,target,{challenge:p.challenge,...(msg.origin!==undefined?{origin:msg.origin}:{}),...(msg.credentialId!==undefined?{credentialId:msg.credentialId}:{})});return true;
     }
     if(p.phase==='execute'){
       if(msg.challenge!==p.challenge||!match(ivPattern,msg.iv)||!match(dataPattern,msg.data)){

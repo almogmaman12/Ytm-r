@@ -240,10 +240,68 @@ setInterval(() => { if (unlocked) refresh(); }, 3000);
    connect on its own), so it is not protection against someone with full control of the PC. */
 let unlocked = false;
 let fails = 0;
-let vaultTimer=null,localVaultBusy=false;
-function hideLocalVaultKey(){clearTimeout(vaultTimer);$('vaultKey').value='';$('vaultKeyWrap').hidden=true;}
+let pairTimer=null,localVaultBusy=false,pairGeneration=0;
 async function localVault(action,extra={}){return chrome.runtime.sendMessage({type:'local-password-vault',action,...extra});}
-async function drawLocalVault(){try{const r=await localVault('status');$('vaultStatus').textContent=r?.available?'Encrypted password recovery is enrolled.':'Password is unavailable for recovery until explicitly enrolled.';}catch{$('vaultStatus').textContent='Recovery status unavailable.';}}
+async function drawLocalVault(){
+  try{
+    const r=await localVault('status');
+    $('vaultStatus').textContent=r?.available?'Owner phone passkey is paired; encrypted password copy available.':r?.enrolled?'Owner phone passkey is paired; no recoverable password copy.':'Owner phone passkey is not paired. You can pair locally even if you forget the password.';
+    $('recoverStatus').textContent=r?.enrolled?'A passkey is already paired. Open Settings → Passwords & Recovery → Browser extension on your owner phone and reset your password. To replace the pairing, unlock settings and re-enter your current password.':'On your owner phone, open Settings → Passwords & Recovery → Browser extension. Start pairing here, then verify the phone passkey and confirm locally. No old password is needed.';
+  }catch{$('vaultStatus').textContent='Recovery status unavailable.';}
+}
+function closePairUi(){
+  pairGeneration++;clearInterval(pairTimer);pairTimer=null;$('vaultKey').value='';$('pairConfirm').disabled=true;
+  if($('pairDialog').open)$('pairDialog').close();
+}
+async function cancelPair(){
+  closePairUi();
+  try{await localVault('pair-cancel');}catch{}
+}
+async function startPair(){
+  if(document.hidden||$('pairDialog').open||localVaultBusy)return;
+  if(!confirm('Pair your own phone locally? An existing recovery enrollment and encrypted copy will be replaced only when you confirm the new verified passkey.'))return;
+  localVaultBusy=true;
+  try{
+    const currentPassword=unlocked?$('vaultCurrent').value:'';
+    $('vaultCurrent').value='';
+    const r=await localVault('pair-start',{currentPassword});
+    if(!r?.ok){const message=r?.error==='Authentication failed'?'The guarded HTTPS owner connection must be available. Connect your owner phone and try again.':r?.error||'Pairing is unavailable.';if(unlocked)say(message,'bad');else $('lockMsg').textContent=message;return;}
+    if(document.hidden){await cancelPair();return;}
+    const generation=++pairGeneration;
+    $('vaultKey').value=r.recoveryKey;$('pairMessage').textContent='Waiting for your owner phone to verify its passkey…';$('pairConfirm').disabled=true;
+    $('pairDialog').showModal();
+    let polling=false;
+    pairTimer=setInterval(async()=>{
+      if(polling||generation!==pairGeneration)return;
+      if(document.hidden||Date.now()>=r.expires){await cancelPair();return;}
+      polling=true;
+      try{
+        const status=await localVault('pair-status');
+        if(generation!==pairGeneration)return;
+        if(!status?.pairing){closePairUi();return;}
+        const ready=status.ready===true&&/^[0-9A-F]{16}$/.test(status.fingerprint||'');
+        $('pairConfirm').disabled=!ready;
+        $('pairMessage').textContent=ready?'Phone passkey verified. Compare this fingerprint with your phone before confirming: '+status.fingerprint:'Waiting for your owner phone to verify its passkey…';
+      }catch{if(generation===pairGeneration){$('pairConfirm').disabled=true;$('pairMessage').textContent='Cannot verify pairing status. Try again.';}}
+      finally{polling=false;}
+    },800);
+  }catch{if(unlocked)say('Pairing could not be started.','bad');else $('lockMsg').textContent='Pairing could not be started.';}
+  finally{localVaultBusy=false;}
+}
+$('pairConfirm').onclick=async()=>{
+  if(document.hidden||localVaultBusy||$('pairConfirm').disabled)return;
+  localVaultBusy=true;$('pairConfirm').disabled=true;
+  try{
+    const r=await localVault('pair-confirm');
+    if(!r?.ok){$('pairMessage').textContent='Pairing confirmation failed. Cancel and try again.';return;}
+    closePairUi();await drawLocalVault();
+    const message='Owner phone paired. You can now securely manage or reset this password from your phone.';
+    if(unlocked)say(message,'ok');else $('lockMsg').textContent=message;
+  }catch{$('pairMessage').textContent='Pairing confirmation failed. Cancel and try again.';}
+  finally{localVaultBusy=false;}
+};
+$('pairCancel').onclick=cancelPair;
+$('pairDialog').addEventListener('cancel',e=>{e.preventDefault();cancelPair();});
 let hiddenAt = 0;
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const unhex = (s) => new Uint8Array(s.match(/../g).map((x) => parseInt(x, 16)));
@@ -268,10 +326,10 @@ function showLock(mode) {
   $('pw1').autocomplete = first ? 'new-password' : 'current-password';
   $('pw2Wrap').hidden = !first;
   $('lockGo').textContent = first ? 'Set password' : 'Unlock';
-  $('lockHint').textContent = first ? 'Password hashes cannot be decrypted. After setup, explicitly enroll an independent recovery key if you want secure recovery.' : 'Existing password hashes cannot be recovered unless you enrolled a recovery key.';
+  $('lockHint').textContent = first ? 'Password hashes cannot be decrypted. After setup, pair your owner phone to enable secure passkey recovery.' : 'Existing password hashes cannot be decrypted. Use your paired owner phone or pair it locally to reset the password.';
   $('recoverToggle').hidden=first;$('recoverPanel').hidden=true;
-  $('recoverKey').value='';$('recoverNew').value='';$('recoverConfirm').value='';
-  hideLocalVaultKey();clearVaultFields();
+  if($('pairDialog').open)cancelPair();clearVaultFields();
+  if(!first)drawLocalVault();
   $('pw1').value = ''; $('pw2').value = ''; $('lockMsg').textContent = '';
   setTimeout(() => $('pw1').focus(), 50);
 }
@@ -314,40 +372,29 @@ for (const id of ['pw1', 'pw2']) $(id).addEventListener('keydown', (e) => { if (
 function clearVaultFields(){for(const id of ['vaultCurrent','newpw','confirmNewpw'])$(id).value='';}
 async function runLocalVault(action,extra={}) {
   if(localVaultBusy||!unlocked)return;
-  localVaultBusy=true;hideLocalVaultKey();
+  localVaultBusy=true;
   try{
     const result=await localVault(action,{currentPassword:$('vaultCurrent').value,...extra});
     if(!result?.ok)return say(result?.error||'Password operation failed.','bad');
-    if(action==='enroll'){
-      if(document.hidden||!unlocked){say('Recovery key was enrolled but not shown while the page was locked or hidden. Re-enroll to obtain a new key.','warn');return;}
-      $('vaultKey').value=result.recoveryKey;$('vaultKeyWrap').hidden=false;
-      vaultTimer=setTimeout(hideLocalVaultKey,30000);
-      say('Recovery key enrolled. Save it securely now.','ok');
-    }else if(action==='disable'){say('Recoverable password disabled.','ok');}
-    else {say('Password changed. Unlock with your new password. Recovery must be enrolled again.','ok');await gate();}
+    if(action==='disable'){say('Phone recovery disabled.','ok');}
+    else {say('Password changed. Unlock with your new password. Pair your phone again to enable recovery.','ok');await gate();}
     await drawLocalVault();
   }catch{say('Password operation failed.','bad');}
   finally{clearVaultFields();localVaultBusy=false;}
 }
-$('changepw').onclick=()=>{if(!unlocked||!confirm('Set the new password and disable any previously enrolled recovery key?'))return;runLocalVault('change',{password:$('newpw').value,confirmation:$('confirmNewpw').value});};
-$('vaultEnroll').onclick=()=>{if(!unlocked||!confirm('Opt in to an encrypted password copy and independent phone recovery key? This replaces any existing enrolled key.'))return;runLocalVault('enroll');};
-$('vaultDisable').onclick=()=>{if(!unlocked||!confirm('Delete the encrypted copy and invalidate the recovery key?'))return;runLocalVault('disable');};
-$('vaultKeyHide').onclick=hideLocalVaultKey;
-$('vaultKeyCopy').onclick=async()=>{if(!unlocked||$('vaultKeyWrap').hidden)return;try{await navigator.clipboard.writeText($('vaultKey').value);say('Recovery key copied. Store it securely.','ok');}catch{say('Clipboard unavailable.','bad');}};
-$('recoverToggle').onclick=()=>{$('recoverPanel').hidden=!$('recoverPanel').hidden;};
-$('recoverGo').onclick=async()=>{
-  if(localVaultBusy||unlocked||$('lockGo').disabled)return;
-  localVaultBusy=true;$('recoverGo').disabled=true;$('lockGo').disabled=true;
-  try{
-    const result=await localVault('recover',{recoveryKey:$('recoverKey').value.trim(),password:$('recoverNew').value,confirmation:$('recoverConfirm').value});
-    if(result?.ok){fails=0;await gate();$('lockMsg').textContent='Password reset. Unlock using your new password.';}
-    else {$('lockMsg').textContent='Recovery failed or no recovery key has been enrolled.';fails++;await new Promise(r=>setTimeout(r,Math.min(30,2**(fails-1))*1000));}
-  }catch{$('lockMsg').textContent='Recovery failed.';}
-  finally{for(const id of ['recoverKey','recoverNew','recoverConfirm'])$(id).value='';$('recoverGo').disabled=false;$('lockGo').disabled=false;localVaultBusy=false;}
-};
-chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.lock&&unlocked&&!localVaultBusy)gate();if(area==='local'&&changes.passwordVault&&unlocked)drawLocalVault();});
+$('changepw').onclick=()=>{if(!unlocked||!confirm('Set the new password and disable any previously paired phone?'))return;runLocalVault('change',{password:$('newpw').value,confirmation:$('confirmNewpw').value});};
+$('vaultEnroll').onclick=()=>{if(unlocked)startPair();};
+$('vaultDisable').onclick=()=>{if(!unlocked||!confirm('Delete the encrypted copy and revoke phone recovery?'))return;runLocalVault('disable');};
+$('recoverToggle').onclick=()=>{$('recoverPanel').hidden=!$('recoverPanel').hidden;if(!$('recoverPanel').hidden)drawLocalVault();};
+$('recoverGo').onclick=()=>{if(!unlocked)startPair();};
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area==='local'&&changes.lock?.oldValue?.hash&&!localVaultBusy){if(unlocked)gate().then(()=>{$('lockMsg').textContent='Password changed. Unlock with your new password.';});else $('lockMsg').textContent='Password changed. Unlock with your new password.';}
+  if(area==='local'&&changes.passwordVault)drawLocalVault();
+});
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {hiddenAt = Date.now();hideLocalVaultKey();clearVaultFields();for(const id of ['recoverKey','recoverNew','recoverConfirm'])$(id).value='';}
+  if (document.hidden) {hiddenAt = Date.now();if($('pairDialog').open)cancelPair();clearVaultFields();}
   else if (unlocked && hiddenAt && Date.now() - hiddenAt > 60000) gate();
 });
+window.addEventListener('pagehide',()=>{if($('pairDialog').open)cancelPair();});
+
 gate();

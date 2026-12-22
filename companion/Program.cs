@@ -205,26 +205,6 @@ internal static partial class Store
         s.PasswordHash = Convert.ToBase64String(Rfc2898DeriveBytes.Pbkdf2(password, salt, 600000, HashAlgorithmName.SHA256, 32));
         s.PasswordVaultState = "";
     }
-    // Recovery is local-only: validate confirmation, obtain fresh Windows account proof,
-    // then commit a clone. The caller must not unlock or swap its live settings before this succeeds.
-    internal static async Task<Settings?> RecoverPasswordTo(Settings current, string password, string confirmation,
-        Func<Task<bool>> authenticate, string path)
-    {
-        Validate(current);
-        if (password.Length < 6) throw new ArgumentException("Use at least 6 characters.");
-        if (!string.Equals(password, confirmation, StringComparison.Ordinal))
-            throw new ArgumentException("Passwords do not match.");
-        try { if (!await authenticate()) return null; }
-        catch (OperationCanceledException) { return null; }
-
-        var next = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(current))!;
-        SetPassword(next, password);
-        SavePasswordStateTo(next,path);
-        return next;
-    }
-    internal static Task<Settings?> RecoverPassword(Settings current, string password, string confirmation,
-        Func<Task<bool>> authenticate) => RecoverPasswordTo(current, password, confirmation, authenticate, FilePath);
-
     internal static bool AuthorizeTrayExit(Settings s, bool unreadable, Func<bool> authenticate)
     {
         if (unreadable) return false;
@@ -415,57 +395,7 @@ internal sealed partial class CompanionContext : ApplicationContext
         return false;
     }
 
-    private bool ShowPasswordRecovery(Form owner)
-    {
-        using var form = new Form { Text = "Recover Companion password", Width = 540, Height = 340,
-            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false, MinimizeBox = false };
-        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-            WrapContents = false, AutoScroll = true, Padding = new Padding(14) };
-        panel.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(475,0),
-            Text = "Windows must verify the same Windows account running this Companion. This resets only the local settings password. The old password will stop working." });
-        panel.Controls.Add(new Label { Text = "New password (6+ characters)", AutoSize = true });
-        var password = new TextBox { Width = 440, UseSystemPasswordChar = true, MaxLength = 4096 };
-        panel.Controls.Add(password);
-        panel.Controls.Add(new Label { Text = "Confirm new password", AutoSize = true });
-        var confirmation = new TextBox { Width = 440, UseSystemPasswordChar = true, MaxLength = 4096 };
-        panel.Controls.Add(confirmation);
-        var reset = new Button { Text = "Verify Windows account and reset", AutoSize = true };
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
-        var statusLabel = new Label { AutoSize = true, MaximumSize = new Size(475,0) };
-        panel.Controls.Add(reset); panel.Controls.Add(cancel); panel.Controls.Add(statusLabel);
-        form.Controls.Add(panel); form.AcceptButton = reset; form.CancelButton = cancel;
-        bool verifying = false;
-        form.FormClosing += (_, e) => { if (verifying) e.Cancel = true; };
-        reset.Click += async (_, _) =>
-        {
-            if (verifying) return;
-            verifying = true;
-            reset.Enabled = cancel.Enabled = password.Enabled = confirmation.Enabled = false;
-            statusLabel.Text = "Waiting for Windows account verification…";
-            bool recovered = false;
-            try
-            {
-                var next = await Store.RecoverPassword(settings, password.Text, confirmation.Text,
-                    () => WindowsReauthentication.VerifyAsync(form.Handle));
-                if (next == null) statusLabel.Text = "Verification failed, was cancelled, or is unavailable. Nothing changed.";
-                else { settings = next; recovered = true; }
-            }
-            catch (ArgumentException e) { statusLabel.Text = e.Message; }
-            catch { statusLabel.Text = "Could not safely save the new password. Existing settings remain locked."; }
-            finally
-            {
-                verifying = false;
-                if (!form.IsDisposed) reset.Enabled = cancel.Enabled = password.Enabled = confirmation.Enabled = true;
-                password.Clear(); confirmation.Clear();
-            }
-            if (recovered) form.DialogResult = DialogResult.OK;
-        };
-        if (form.ShowDialog(owner) != DialogResult.OK) return false;
-        MessageBox.Show(owner, "Password changed. Enter your new Companion password to unlock.",
-            "YTM Remote Companion", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        return true;
-    }
+    private bool ShowPasswordRecovery(Form owner) => ShowPhoneRecovery(owner,locked:true);
     private void RequestTrayExit()
     {
         if (busy || settingsOpen)

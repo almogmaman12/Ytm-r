@@ -1,7 +1,7 @@
 // Generated Basic extension: all executable scripts are packaged locally.
 // No network code downloads and no Chrome User Scripts permission.
 const SHELL_API = 2;            // payloads that need a newer shell are not installed
-const SHELL_BUILD = '2.4.12';    // Must match manifest.version in every new shell release.
+const SHELL_BUILD = '2.4.13';    // Must match manifest.version in every new shell release.
 const SCRIPT_PREFIX = 'ytmr-';
 const YTM = 'https://music.youtube.com/*';
 const YT = 'https://www.youtube.com/*';          // optional: regular YouTube, off unless enabled in the settings
@@ -190,6 +190,7 @@ function stopAgent() {
   clearInterval(agentPing); agentPing = null;
   clearTimeout(agentRetry); agentRetry = null;
   if (agentWs) { const w = agentWs; agentWs = null; try { w.close(); } catch {} }
+  vaultPairCancel();
 }
 
 // Chrome can put a YouTube Music tab to sleep (discard it, or freeze it) when it has been in the
@@ -412,6 +413,7 @@ async function remotePreferenceRequest(ws,m,origin,guarded){
 // relay credentials, and remote-preference permission cannot authorize recovery.
 const vaultTarget='extension', vaultProtocol='ytmr-password-v1';
 const vaultChallenges=new Map();
+let vaultPairing=null;
 let vaultWork=Promise.resolve();
 const vaultValidPassword=p=>typeof p==='string'&&p.length>=8&&new TextEncoder().encode(p).length<=1024;
 const vaultEncode=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -458,40 +460,99 @@ async function vaultDecrypt(key,iv,data,aad,max=8192){
 }
 const vaultScope=c=>String(c.relayUrl||'')+'|'+String(c.token||'');
 const vaultConfigured=c=>typeof c.relayUrl==='string'&&c.relayUrl.startsWith('https://')&&typeof c.token==='string'&&!!c.token&&typeof c.pcCode==='string'&&c.pcCode.length>=8&&c.agent!==false;
+function vaultEnrolled(c){
+  const v=c.passwordVault;
+  return !!v&&v.scope===vaultScope(c)&&/^[0-9a-f]{32}$/.test(c.lock?.salt||'')&&/^[0-9a-f]{64}$/.test(c.lock?.hash||'')&&typeof v.authKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v.authKey)&&typeof v.credentialId==='string'&&/^[A-Za-z0-9_-]{1,1400}$/.test(v.credentialId)&&typeof v.publicKey==='string'&&/^[A-Za-z0-9_-]{1,512}$/.test(v.publicKey)&&v.origin===c.relayUrl;
+}
 function vaultAvailable(c){
   const v=c.passwordVault;
-  return !!v&&v.scope===vaultScope(c)&&/^[0-9a-f]{32}$/.test(c.lock?.salt||'')&&/^[0-9a-f]{64}$/.test(c.lock?.hash||'')&&typeof v.authKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v.authKey)&&typeof v.copyIv==='string'&&/^[A-Za-z0-9_-]{16}$/.test(v.copyIv)&&typeof v.copyData==='string'&&/^[A-Za-z0-9_-]{22,1400}$/.test(v.copyData);
+  return vaultEnrolled(c)&&typeof v.copyIv==='string'&&/^[A-Za-z0-9_-]{16}$/.test(v.copyIv)&&typeof v.copyData==='string'&&/^[A-Za-z0-9_-]{22,1400}$/.test(v.copyData);
 }
 const vaultStorage=()=>chrome.storage.local.get(['relayUrl','token','pcCode','agent','lock','passwordVault']);
 const vaultCopyAad=vaultProtocol+'/'+vaultTarget+'/copy';
 const vaultAuthFailure=()=>({ok:false,error:'Authentication failed'});
-async function localPasswordVault(m){
-  const c=await vaultStorage();
-  if(m.action==='status')return {ok:true,available:vaultAvailable(c)};
-  if(m.action==='recover'){
-    if(!vaultAvailable(c)||!vaultValidPassword(m.password)||m.password!==m.confirmation)return vaultAuthFailure();
-    const raw=vaultDecode(m.recoveryKey,43);
-    try{
-      const auth=await vaultDerive(raw,'auth');
-      if(!vaultEqual(vaultEncode(auth),c.passwordVault.authKey))return vaultAuthFailure();
-      const key=await vaultDerive(raw,'vault');
-      const copy=await vaultEncrypt(key,vaultBytes(m.password),vaultCopyAad);
-      await chrome.storage.local.set({lock:await vaultMakeLock(m.password),passwordVault:{...c.passwordVault,copyIv:copy.iv,copyData:copy.data}});
-      vaultChallenges.clear();return {ok:true};
-    }finally{raw.fill(0);}
-  }
-  // Even an already-unlocked options page must supply the current password again.
-  if(!await vaultCheckPassword(m.currentPassword,c.lock))return vaultAuthFailure();
-  if(m.action==='enroll'){
-    if(!vaultConfigured(c)||!vaultValidPassword(m.currentPassword))return {ok:false,error:'Save the trusted HTTPS relay and strong PC code first.'};
+const vaultSameLock=(a,b)=>a?.salt===b?.salt&&a?.hash===b?.hash;
+function vaultSamePin(c,v){
+  const current=c.passwordVault;
+  return vaultEnrolled(c)&&vaultEqual(v.authKey,current.authKey)&&v.credentialId===current.credentialId&&v.publicKey===current.publicKey&&v.origin===current.origin;
+}
+function vaultDerSignature(der){
+  // ES256 signatures in WebAuthn use DER, while SubtleCrypto expects fixed-width r||s.
+  let i=0;
+  if(der.length<8||der.length>72||der[i++]!==0x30||der[i++]!==der.length-2)throw Error('Invalid signature');
+  const integer=()=>{
+    if(der[i++]!==2)throw Error('Invalid signature');
+    let len=der[i++];if(!len||len>33||i+len>der.length||der[i]&0x80)throw Error('Invalid signature');
+    if(len>1&&der[i]===0){if(!(der[i+1]&0x80))throw Error('Invalid signature');i++;len--;}
+    if(len>32)throw Error('Invalid signature');
+    const raw=new Uint8Array(32);raw.set(der.subarray(i,i+len),32-len);i+=len;return raw;
+  };
+  const r=integer(),s=integer();if(i!==der.length)throw Error('Invalid signature');
+  const raw=new Uint8Array(64);raw.set(r);raw.set(s,32);return raw;
+}
+async function vaultVerifyAssertion(assertion,credentialId,publicKey,origin,challenge){
+  if(!assertion||typeof assertion!=='object'||Array.isArray(assertion)||Object.keys(assertion).sort().join(',')!=='authenticatorData,clientDataJSON,credentialId,signature'||assertion.credentialId!==credentialId)return false;
+  try{
+    const id=vaultDecode(credentialId,1400);if(!id.length||id.length>1024)return false;
+    const data=vaultDecode(assertion.authenticatorData,2048),client=vaultDecode(assertion.clientDataJSON,4096),sig=vaultDerSignature(vaultDecode(assertion.signature,96));
+    // We request no extensions; reject attested credential data or unexpected extension bytes.
+    if(data.length!==37||(data[32]&0x05)!==0x05||(data[32]&0xc0)!==0)return false;
+    const parsed=JSON.parse(vaultText(client)),u=new URL(origin);
+    if(u.protocol!=='https:'||u.origin!==origin||parsed.type!=='webauthn.get'||parsed.challenge!==challenge||parsed.origin!==origin||parsed.crossOrigin===true||Object.hasOwn(parsed,'topOrigin'))return false;
+    if(Object.hasOwn(parsed,'crossOrigin')&&parsed.crossOrigin!==false)return false;
+    const rpHash=new Uint8Array(await crypto.subtle.digest('SHA-256',vaultBytes(u.hostname)));
+    if(!vaultEqual(vaultEncode(data.subarray(0,32)),vaultEncode(rpHash)))return false;
+    const key=await crypto.subtle.importKey('spki',vaultDecode(publicKey,512),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+    const clientHash=new Uint8Array(await crypto.subtle.digest('SHA-256',client)),input=new Uint8Array(data.length+clientHash.length);
+    input.set(data);input.set(clientHash,data.length);
+    return crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,sig,input);
+  }catch{return false;}
+}
+function vaultPairCancel(){
+  const p=vaultPairing;vaultPairing=null;vaultChallenges.clear();
+  if(p?.staged)try{p.staged.failure();}catch{}
+}
+function vaultPairActive(c,now=Date.now()){
+  const p=vaultPairing;
+  if(p&&(p.expiry<=now||p.started>now||p.socket!==agentWs||!agentAuthed||agentWs?.readyState!==1||p.scope!==vaultScope(c)||!vaultSameLock(p.lock,c.lock)||!vaultConfigured(c)))vaultPairCancel();
+  return vaultPairing;
+}
+function vaultLocalOwner(sender){
+  if(!Number.isInteger(sender?.tab?.id)||sender.tab.id<0||typeof sender.documentId!=='string'||!sender.documentId)return null;
+  return sender.tab.id+'|'+sender.documentId;
+}
+async function localPasswordVault(m,sender){
+  const c=await vaultStorage(),owner=vaultLocalOwner(sender),p=vaultPairActive(c);
+  if(m.action==='status')return {ok:true,available:vaultAvailable(c),enrolled:vaultEnrolled(c)};
+  if(m.action==='pair-start'){
+    if(!owner||sender.tab.active===false||!vaultConfigured(c)||!agentAuthed||agentWs?.readyState!==1||agentScope!==vaultScope(c)||!c.lock?.hash)return vaultAuthFailure();
+    if(p)return {ok:false,error:'Cancel the current pairing session first.'};
+    if(vaultEnrolled(c)&&!await vaultCheckPassword(m.currentPassword,c.lock))return {ok:false,error:'A passkey is already paired. Use your owner phone to reset the password, or enter the current settings password to replace the pairing.'};
     const raw=vaultRandom(32);
     try{
-      const auth=await vaultDerive(raw,'auth'),key=await vaultDerive(raw,'vault');
-      const copy=await vaultEncrypt(key,vaultBytes(m.currentPassword),vaultCopyAad);
-      await chrome.storage.local.set({passwordVault:{scope:vaultScope(c),authKey:vaultEncode(auth),copyIv:copy.iv,copyData:copy.data}});
-      vaultChallenges.clear();return {ok:true,recoveryKey:vaultEncode(raw)};
+      const auth=await vaultDerive(raw,'auth'),time=Date.now();
+      vaultChallenges.clear();
+      vaultPairing={owner,socket:agentWs,scope:vaultScope(c),lock:c.lock,authKey:vaultEncode(auth),started:time,expiry:time+120000,staged:null};
+      return {ok:true,recoveryKey:vaultEncode(raw),expires:vaultPairing.expiry};
     }finally{raw.fill(0);}
   }
+  if(m.action==='pair-status')return {ok:true,pairing:!!p&&p.owner===owner,ready:!!p&&p.owner===owner&&!!p.staged,fingerprint:p?.owner===owner?p.staged?.fingerprint||'':'',enrolled:vaultEnrolled(c),available:vaultAvailable(c)};
+  if(m.action==='pair-cancel'){
+    if(!p||!owner||p.owner!==owner)return vaultAuthFailure();vaultPairCancel();return {ok:true};
+  }
+  if(m.action==='pair-confirm'){
+    if(!p||!owner||p.owner!==owner||sender.tab.active===false||!p.staged)return vaultAuthFailure();
+    // Commit only after explicit local confirmation of the phone's verified assertion.
+    const staged=p.staged;
+    const fresh=await vaultStorage();
+    if(vaultPairActive(fresh)!==p||p.staged!==staged)return vaultAuthFailure();
+    try{
+      await chrome.storage.local.set({passwordVault:staged.pin});
+      vaultPairing=null;vaultChallenges.clear();try{staged.respond(staged.reply);}catch{}return {ok:true};
+    }catch{vaultPairCancel();return vaultAuthFailure();}
+  }
+  if(!await vaultCheckPassword(m.currentPassword,c.lock))return vaultAuthFailure();
+  if(p)return {ok:false,error:'Cancel the active phone pairing first.'};
   if(m.action==='disable'){
     await chrome.storage.local.set({passwordVault:null});vaultChallenges.clear();return {ok:true};
   }
@@ -501,7 +562,7 @@ async function localPasswordVault(m){
     await chrome.storage.local.set({lock:await vaultMakeLock(m.password),passwordVault:null});
     vaultChallenges.clear();return {ok:true};
   }
-  return {ok:false,error:'Unsupported action'};
+  return {ok:false,error:'Unsupported action. Enroll your owner phone with a passkey.'};
 }
 async function passwordVaultRequest(ws,m,origin,guarded){
   if(!guarded||!origin.startsWith('https://')||ws!==agentWs||!agentAuthed||ws.readyState!==1||m.target!==vaultTarget||!/^[0-9a-f]{32}$/.test(m.request||''))return;
@@ -510,45 +571,62 @@ async function passwordVaultRequest(ws,m,origin,guarded){
   try{
     const c=await vaultStorage();
     if(!vaultConfigured(c)||vaultScope(c)!==agentScope||c.relayUrl!==origin)return failure();
-    if(m.action==='status')return respond({available:vaultAvailable(c),connected:true});
-    const operation=m.operation;
-    if(!['reveal','change','recover','disable'].includes(operation))return failure();
+    const p=vaultPairActive(c);
+    if(m.action==='status')return respond({available:vaultAvailable(c),enrolled:vaultEnrolled(c),pairing:!!p,connected:true});
+    const operation=m.operation,initial=operation==='enroll';
+    if(!['enroll','reveal','change','recover','disable'].includes(operation))return failure();
+    if(initial?(!p||!!p.staged):!!p||!vaultEnrolled(c)||(operation==='reveal'&&!vaultAvailable(c)))return failure();
     const now=Date.now();for(const [id,v] of vaultChallenges)if(v.expiry<=now||v.socket!==ws)vaultChallenges.delete(id);
+    const pin=c.passwordVault,authKey=initial?p.authKey:pin.authKey;
     if(m.action==='challenge'){
-      if(!vaultAvailable(c)||vaultChallenges.size>=16)return failure();
+      if(vaultChallenges.size>=16)return failure();
       const challenge=vaultEncode(vaultRandom(32));
-      vaultChallenges.set(challenge,{operation,socket:ws,expiry:now+60000,scope:agentScope,authKey:c.passwordVault.authKey});
-      return respond({challenge});
+      vaultChallenges.set(challenge,{operation,socket:ws,expiry:initial?Math.min(p.expiry,now+120000):now+60000,scope:agentScope,authKey,pair:initial?p:null});
+      return respond({challenge,origin,...(!initial?{credentialId:pin.credentialId}:{})});
     }
     if(m.action!=='execute'||typeof m.challenge!=='string'||!(/^[A-Za-z0-9_-]{43}$/.test(m.challenge)))return failure();
     const ch=vaultChallenges.get(m.challenge);
-    // A challenge is single-use even on malformed or unauthenticated attempts.
     vaultChallenges.delete(m.challenge);
-    if(!ch||ch.operation!==operation||ch.socket!==ws||ch.scope!==agentScope||ch.expiry<=now||!vaultAvailable(c)||!vaultEqual(ch.authKey,c.passwordVault.authKey))return failure();
-    const auth=vaultDecode(c.passwordVault.authKey,43);
-    const aad=direction=>JSON.stringify([vaultProtocol,vaultTarget,operation,m.challenge,direction]);
-    const payload=JSON.parse(vaultText(await vaultDecrypt(auth,m.iv,m.data,aad('request'))));
-    if(!payload||typeof payload!=='object'||Array.isArray(payload))return failure();
-    const latest=await vaultStorage();
-    if(ws!==agentWs||!agentAuthed||ws.readyState!==1||vaultScope(latest)!==agentScope||!vaultAvailable(latest)||!vaultEqual(ch.authKey,latest.passwordVault.authKey))return failure();
-    let result;
-    if(operation==='reveal'){
-      if(Object.keys(payload).length)return failure();
-      result={copyIv:latest.passwordVault.copyIv,copyData:latest.passwordVault.copyData};
-    }else if(operation==='disable'){
-      if(Object.keys(payload).length)return failure();
-      await chrome.storage.local.set({passwordVault:null});vaultChallenges.clear();result={ok:true};
-    }else{
-      if(!vaultValidPassword(payload.password)||Object.keys(payload).sort().join(',')!=='copyData,copyIv,password'||vaultDecode(payload.copyIv,16).length!==12||vaultDecode(payload.copyData,1400).length!==vaultBytes(payload.password).length+16)return failure();
-      const lock=await vaultMakeLock(payload.password);
-      // Recheck connection/scope before changing state.
-      const fresh=await vaultStorage();
-      if(ws!==agentWs||!agentAuthed||ws.readyState!==1||vaultScope(fresh)!==agentScope||!vaultAvailable(fresh)||!vaultEqual(ch.authKey,fresh.passwordVault.authKey))return failure();
-      await chrome.storage.local.set({lock,passwordVault:{...fresh.passwordVault,copyIv:payload.copyIv,copyData:payload.copyData}});
-      vaultChallenges.clear();result={ok:true};
-    }
-    const envelope=await vaultEncrypt(auth,vaultBytes(JSON.stringify(result)),aad('response'));
-    respond({challenge:m.challenge,...envelope});
+    if(!ch||ch.operation!==operation||ch.socket!==ws||ch.scope!==agentScope||ch.expiry<=now||!vaultEqual(ch.authKey,authKey)||(initial&&ch.pair!==p))return failure();
+    const auth=vaultDecode(authKey,43);
+    try{
+      const aad=direction=>JSON.stringify([vaultProtocol,vaultTarget,operation,m.challenge,direction]);
+      const payload=JSON.parse(vaultText(await vaultDecrypt(auth,m.iv,m.data,aad('request'))));
+      if(!payload||typeof payload!=='object'||Array.isArray(payload))return failure();
+      const credentialId=initial?payload.credentialId:pin.credentialId,publicKey=initial?payload.publicKey:pin.publicKey;
+      if(!await vaultVerifyAssertion(payload.assertion,credentialId,publicKey,origin,m.challenge))return failure();
+      const latest=await vaultStorage();
+      const sameConnection=()=>ws===agentWs&&agentAuthed&&ws.readyState===1;
+      if(!sameConnection()||vaultScope(latest)!==agentScope)return failure();
+      if(initial){
+        if(Object.keys(payload).sort().join(',')!=='assertion,credentialId,publicKey'||vaultPairActive(latest)!==p||p.staged)return failure();
+        const envelope=await vaultEncrypt(auth,vaultBytes(JSON.stringify({ok:true})),aad('response'));
+        const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',vaultDecode(publicKey,512))).subarray(0,8),x=>x.toString(16).padStart(2,'0')).join('').toUpperCase();
+        if(vaultPairActive(await vaultStorage())!==p)return failure();
+        p.staged={fingerprint,pin:{scope:agentScope,authKey,credentialId,publicKey,origin,copyIv:'',copyData:''},respond,failure,reply:{challenge:m.challenge,...envelope}};
+        // Return no success until the locally visible options page confirms the staged pairing.
+        return;
+      }
+      if(!vaultSamePin(latest,pin))return failure();
+      let result;
+      if(operation==='reveal'){
+        if(Object.keys(payload).sort().join(',')!=='assertion'||!vaultAvailable(latest))return failure();
+        result={copyIv:latest.passwordVault.copyIv,copyData:latest.passwordVault.copyData};
+      }else if(operation==='disable'){
+        if(Object.keys(payload).sort().join(',')!=='assertion')return failure();
+        await chrome.storage.local.set({passwordVault:null});vaultChallenges.clear();result={ok:true};
+      }else{
+        if(!vaultValidPassword(payload.password)||Object.keys(payload).sort().join(',')!=='assertion,copyData,copyIv,password')return failure();
+        if(!(payload.copyIv===''&&payload.copyData==='')&&(vaultDecode(payload.copyIv,16).length!==12||vaultDecode(payload.copyData,1400).length!==vaultBytes(payload.password).length+16))return failure();
+        const lock=await vaultMakeLock(payload.password);
+        const fresh=await vaultStorage();
+        if(!sameConnection()||vaultScope(fresh)!==agentScope||!vaultSamePin(fresh,pin))return failure();
+        await chrome.storage.local.set({lock,passwordVault:{...fresh.passwordVault,copyIv:payload.copyIv,copyData:payload.copyData}});
+        vaultChallenges.clear();result={ok:true};
+      }
+      const envelope=await vaultEncrypt(auth,vaultBytes(JSON.stringify(result)),aad('response'));
+      respond({challenge:m.challenge,...envelope});
+    }finally{auth.fill(0);}
   }catch{return failure();}
 }
 
@@ -594,7 +672,7 @@ async function ensureAgent() {
   };
   ws.onclose = (ev) => {
     if (agentWs !== ws) return;
-    agentWs = null; agentAuthed = false; vaultChallenges.clear();
+    agentWs = null; agentAuthed = false; vaultPairCancel();
     clearInterval(agentPing); agentPing = null;
     const wait = ev.code === 4003 ? 10 * 60 * 1000 : agentDelay;   // wrong or missing code: do not hammer the relay
     agentDelay = Math.min(agentDelay * 2, 60000);
@@ -606,8 +684,8 @@ async function ensureAgent() {
 // ---- events ----
 
 chrome.runtime.onMessage.addListener((msg,sender,sendResponse)=>{
-  if(msg?.type!=='local-password-vault'||sender.url!==chrome.runtime.getURL('options.html'))return;
-  vaultWork=vaultWork.then(()=>localPasswordVault(msg)).then(sendResponse,()=>sendResponse(vaultAuthFailure())).catch(()=>{});
+  if(msg?.type!=='local-password-vault'||sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL('options.html')||(sender.documentLifecycle&&sender.documentLifecycle!=='active'))return;
+  vaultWork=vaultWork.then(()=>localPasswordVault(msg,sender)).then(sendResponse,()=>sendResponse(vaultAuthFailure())).catch(()=>{});
   return true;
 });
 
@@ -713,7 +791,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (area === 'local' && changes.youtube) { checkForUpdate({ force: true }); getConfig().then(sendCaps).catch(() => {}); }
   if (area === 'local' && (changes.relayUrl || changes.token || changes.allowHttp || changes.pcCode)) checkForUpdate({ force: true });
-  if (area === 'local' && (changes.relayUrl || changes.token || changes.allowHttp || changes.pcCode || changes.agent)) { if(changes.relayUrl||changes.token){vaultChallenges.clear();chrome.storage.local.set({passwordVault:null}).catch(()=>{});calendarCache=null;calendarScope='';calendarTabs.clear();} stopAgent(); ensureAgent().catch(() => {}); }
+  if (area === 'local' && (changes.relayUrl || changes.token || changes.allowHttp || changes.pcCode || changes.agent)) { if(changes.relayUrl||changes.token||changes.pcCode){vaultChallenges.clear();chrome.storage.local.set({passwordVault:null}).catch(()=>{});} if(changes.relayUrl||changes.token){calendarCache=null;calendarScope='';calendarTabs.clear();} stopAgent(); ensureAgent().catch(() => {}); }
 });
 
 chrome.runtime.onInstalled.addListener((details) => {

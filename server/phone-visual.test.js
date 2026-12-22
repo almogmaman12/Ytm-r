@@ -421,43 +421,98 @@ async function inspectPasswordVaultUi(send){
   const source=fs.readFileSync(path.join(__dirname,'phone/js/password-vault.js'),'utf8');
   const endpoint=http.createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(html);});
   await new Promise(r=>endpoint.listen(0,'127.0.0.1',r));
-  const url='http://127.0.0.1:'+endpoint.address().port;
+  const url='http://localhost:'+endpoint.address().port;
+  let authenticatorId;
   try{
     await send('Page.navigate',{url});
     for(let i=0;i<120;i++){const r=await send('Runtime.evaluate',{expression:"location.origin+'|'+Boolean(document.getElementById('settings'))",returnByValue:true}).catch(()=>null);if(r?.result?.value===url+'|true')break;await delay(40);}
+    await send('WebAuthn.enable');
+    ({authenticatorId}=await send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}}));
     const body=`const $=id=>document.getElementById(id),phoneHebrew={},phoneT=x=>phoneHebrew[x]||x,toast=()=>{};
       let guest=false,phonePaused=false;const getToken=()=>guest?'':'test-owner',getCode=()=>guest?'':'test-auth',getDevice=()=>guest?'test-guest':'';
       const commandIdentity=()=>guest?'guest':'owner';
-      const messages=[];let testHandler=()=>{};
-      const ws={readyState:1,phoneAuthed:true,directGuarded:true,send:raw=>{messages.push(raw);void testHandler(JSON.parse(raw));}};
+      const messages=[];let testHandler=()=>{},endpointError='';
+      const ws={readyState:1,phoneAuthed:true,directGuarded:true,send:raw=>{messages.push(raw);void testHandler(JSON.parse(raw)).catch(e=>{endpointError=e.message;});}};
       `+source+`
       const seed=crypto.getRandomValues(new Uint8Array(32)),code=passwordVaultEncode(seed);seed.fill(0);
-      const keys=await passwordVaultKeys(code,'companion'),challenge=passwordVaultEncode(crypto.getRandomValues(new Uint8Array(32)));
-      const sample='fictional-ui-fixture';
-      const copy=await passwordVaultEncrypt(keys.vault,passwordUtf8.encode(sample),passwordCopyAAD('companion'));
+      const keys=await passwordVaultKeys(code,'companion'),sample='fictional-ui-fixture';
+      let enrolled=false,available=false,pairing=true,copy=null,credentialId=null,publicKey=null,challenge=null,wrongOrigin=false,accepted=0,noCopy=false;
+      const equal=(a,b)=>passwordVaultEncode(a)===passwordVaultEncode(b);
+      function derToRaw(der){
+        if(der[0]!==0x30||der[1]!==der.length-2)throw Error('Invalid DER');
+        let i=2;const raw=new Uint8Array(64);
+        for(let j=0;j<2;j++){if(der[i++]!==2)throw Error('Invalid DER');let n=der[i++];let v=der.slice(i,i+n);i+=n;if(v.length>32&&v[0]===0)v=v.slice(1);if(v.length>32)throw Error('Invalid DER');raw.set(v,(j+1)*32-v.length);}
+        if(i!==der.length)throw Error('Invalid DER');return raw;
+      }
+      async function verifyAssertion(proof,expectedId,key){
+        if(!proof||proof.credentialId!==expectedId)throw Error('Credential mismatch');
+        const clientData=passwordVaultDecode(proof.clientDataJSON,4096),authData=passwordVaultDecode(proof.authenticatorData,2048),sig=passwordVaultDecode(proof.signature,80);
+        const client=JSON.parse(passwordText.decode(clientData));
+        if(client.type!=='webauthn.get'||client.challenge!==challenge||client.origin!==location.origin||client.crossOrigin===true||authData.length!==37||(authData[32]&5)!==5)throw Error('Invalid assertion');
+        const rp=await crypto.subtle.digest('SHA-256',passwordUtf8.encode(location.hostname));
+        if(!equal(authData.slice(0,32),rp))throw Error('Invalid RP hash');
+        const imported=await crypto.subtle.importKey('spki',passwordVaultDecode(key,512),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+        const hash=await crypto.subtle.digest('SHA-256',clientData),input=new Uint8Array(authData.length+32);input.set(authData);input.set(new Uint8Array(hash),authData.length);
+        if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},imported,derToRaw(sig),input))throw Error('Signature invalid');
+      }
       testHandler=async m=>{
         const answer={type:'password_vault_result',request:m.request,target:m.target};
-        if(m.action==='status'){passwordVaultReceive({...answer,available:true,connected:true},ws);return;}
-        if(m.action==='challenge'){passwordVaultReceive({...answer,challenge},ws);return;}
+        if(m.action==='status'){passwordVaultReceive({...answer,available,connected:true,enrolled,pairing},ws);return;}
+        if(m.action==='challenge'){challenge=passwordVaultEncode(crypto.getRandomValues(new Uint8Array(32)));passwordVaultReceive({...answer,challenge,origin:wrongOrigin?'https://foreign.invalid':location.origin,...(m.operation==='enroll'?{}:{credentialId})},ws);return;}
+        if(m.challenge!==challenge)throw Error('Challenge mismatch');
         const clear=await passwordVaultDecrypt(keys.auth,m.iv,m.data,passwordVaultAAD(m.target,m.operation,m.challenge,'request'),6144);
-        const data=await passwordVaultEncrypt(keys.auth,passwordUtf8.encode(JSON.stringify({copyIv:copy.iv,copyData:copy.data})),passwordVaultAAD(m.target,m.operation,m.challenge,'response'));clear.fill(0);
+        const payload=JSON.parse(passwordText.decode(clear));clear.fill(0);
+        let response={ok:true};
+        if(m.operation==='enroll'){await verifyAssertion(payload.assertion,payload.credentialId,payload.publicKey);credentialId=payload.credentialId;publicKey=payload.publicKey;enrolled=true;pairing=false;}
+        else {await verifyAssertion(payload.assertion,credentialId,publicKey);
+          if(m.operation==='recover'||m.operation==='change'){
+            if(payload.password!==sample)throw Error('Unexpected reset password');
+            noCopy=payload.copyIv===''&&payload.copyData==='';
+            available=!noCopy;
+            if(available){copy={copyIv:payload.copyIv,copyData:payload.copyData};}
+          }else if(m.operation==='reveal'){if(!available||!copy)throw Error('No copy');response=copy;}
+          else if(m.operation==='disable'){enrolled=available=false;copy=null;}
+        }
+        accepted++;
+        const data=await passwordVaultEncrypt(keys.auth,passwordUtf8.encode(JSON.stringify(response)),passwordVaultAAD(m.target,m.operation,m.challenge,'response'));
         passwordVaultReceive({...answer,challenge,...data},ws);
       };
       document.documentElement.lang='he';document.documentElement.dir='rtl';
       $('passwordsSec').hidden=false;$('passwordsSec').open=true; $('settings').showModal();
       passwordUiOpen();await new Promise(r=>setTimeout(r,10));
-      const p=passwordUiPanels.get('companion'); const available=p.available&&p.connected&&!p.reveal.disabled&&p.value.hidden;
-      p.code.value=code;await passwordUiRun('companion','reveal');
-      const revealed=p.value.value===sample&&!p.value.hidden&&p.revealedUntil-Date.now()>29000&&p.code.value==='';
+      const p=passwordUiPanels.get('companion'),initial=p.pairing&&p.connected&&!p.enroll.disabled&&p.reveal.disabled&&p.recover.disabled&&!p.saveCopy.checked;
+      p.code.value=code;await passwordUiRun('companion','enroll');
+      const record=await passwordPairingRecord('owner','companion','get');
+      const paired=accepted===1&&p.enrolled&&!p.pairing&&p.reveal.disabled&&!p.recover.disabled&&record.credentialId===credentialId&&!record.auth.extractable&&!record.vault.extractable&&p.code.value==='';
+      const scope=!(await passwordPairingRecord('other-owner','companion','get'))&&!(await passwordPairingRecord('owner','extension','get'));
+      p.next.value=p.confirm.value=sample;await passwordUiRun('companion','recover');
+      const resetPrivate=accepted===2&&noCopy&&p.enrolled&&!p.available&&p.reveal.disabled;
+      p.next.value=p.confirm.value=sample;p.saveCopy.checked=true;await passwordUiRun('companion','change');
+      const saved=accepted===3&&p.available&&!p.reveal.disabled&&!p.saveCopy.checked;
+      await passwordUiRun('companion','reveal');
+      const revealed=accepted===4&&p.value.value===sample&&!p.value.hidden&&p.revealedUntil-Date.now()>29000;
       const onlyCipher=messages.every(x=>!x.includes(sample)&&!x.includes(code));
       p.revealedUntil=Date.now()-1;await new Promise(r=>setTimeout(r,650));
       const hidden=p.value.hidden&&p.value.value===''&&p.copy.hidden;
+      wrongOrigin=true;let rejected=false;
+      try{await passwordAction('companion','reveal');}catch{rejected=true;}
+      const originBlocked=rejected&&accepted===4;wrongOrigin=false;
+      // Simulate a user cancelling the native picker. No execute envelope may leave the phone.
+      const beforeCancel=messages.length,originalGet=navigator.credentials.get;
+      Object.defineProperty(navigator.credentials,'get',{configurable:true,value:async()=>{throw new DOMException('User cancelled','NotAllowedError');}});
+      let cancelled=false;try{await passwordAction('companion','reveal');}catch(e){cancelled=e.message==='Passkey verification failed';}
+      delete navigator.credentials.get;
+      if(navigator.credentials.get!==originalGet)throw Error('WebAuthn restoration failed');
+      const cancelBlocked=cancelled&&accepted===4&&messages.length===beforeCancel+1&&JSON.parse(messages.at(-1)).action==='challenge';
+      await passwordUiRun('companion','disable');
+      const disabled=accepted===5&&!p.enrolled&&!(await passwordPairingRecord('owner','companion','get'));
       const count=messages.length;guest=true;passwordUiLeave();
       await passwordUiRun('companion','reveal');const guestBlocked=messages.length===count&&!passwordUiAllowed()&&p.reveal.disabled;
-      return {available,revealed,onlyCipher,hidden,guestBlocked,translated:$('passwordPanel-companion').textContent.includes('סיסמת Windows Companion')};`;
-    const r=await send('Runtime.evaluate',{expression:'(async()=>{'+body+'})()',awaitPromise:true,returnByValue:true});
+      return {initial,paired,scope,resetPrivate,saved,revealed,onlyCipher,hidden,originBlocked,cancelBlocked,disabled,guestBlocked,translated:$('passwordPanel-companion').textContent.includes('סיסמת Windows Companion'),endpointOk:endpointError===''};
+    `;
+    const r=await send('Runtime.evaluate',{expression:'(async()=>{'+body+'})()',awaitPromise:true,returnByValue:true,userGesture:true});
     assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));
     for(const [name,value] of Object.entries(r.result.value))assert.equal(value,true,name);
-    console.log('PASS: phone password vault authenticated encrypted reveal, 30-second deadline and auto-hide, guest protection and Hebrew UI');
-  }finally{await new Promise(r=>endpoint.close(r));}
+    console.log('PASS: Chromium virtual WebAuthn (real signed ES256 assertions): pair, local keys, recovery opt-in/out, encrypted reveal, timeout, wrong-origin and guest rejection, Hebrew UI');
+  }finally{if(authenticatorId)await send('WebAuthn.removeVirtualAuthenticator',{authenticatorId}).catch(()=>{});await send('WebAuthn.disable').catch(()=>{});await new Promise(r=>endpoint.close(r));}
 }
