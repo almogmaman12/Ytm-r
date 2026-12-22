@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.37",
-  "reason": "Support Hebrew weekday work grids and flag current-week assumed dates"
+  "version": "0.1.0.38",
+  "reason": "Recover Companion password with fresh Windows account verification"
 }
