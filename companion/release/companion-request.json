@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.39",
-  "reason": "Encrypted opt-in owner password management and recovery"
+  "version": "0.1.0.40",
+  "reason": "Owner-phone passkey recovery and local pairing, replacing Windows account authentication"
 }
