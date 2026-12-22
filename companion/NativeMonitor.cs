@@ -56,8 +56,9 @@ internal sealed class NativeMonitor : IDisposable
     private readonly Func<object> companionSnapshot;
     private readonly Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> updateAction;
     private readonly Func<FileAccessPolicy> filePolicy;
-    public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action, Func<FileAccessPolicy>? files=null)
-    { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; filePolicy=files??(()=>new FileAccessPolicy(false,false,false)); }
+    private readonly Func<JsonElement,string,CancellationToken,Task<object>>? passwordRequest;
+    public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action, Func<FileAccessPolicy>? files=null, Func<JsonElement,string,CancellationToken,Task<object>>? passwordRequest=null)
+    { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; filePolicy=files??(()=>new FileAccessPolicy(false,false,false)); this.passwordRequest=passwordRequest; }
     private volatile string connectionStatus="Off";
     private int resumeRequested;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,TaskCompletionSource<JsonElement>> preferencePending=new();
@@ -183,6 +184,7 @@ internal sealed class NativeMonitor : IDisposable
         var previousPolicy=filePolicy();
         var seenFileRequests=new HashSet<string>();
         var aiFingerprints=new Dictionary<string,(string hash,long fullAt)>();
+        var passwordConnection=Guid.NewGuid().ToString("N");
         while (ws.State == WebSocketState.Open)
         {
             using var readTimeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -292,6 +294,14 @@ internal sealed class NativeMonitor : IDisposable
                         finally{gate.Release();}
                     }
                 }
+                continue;
+            }
+            if(type.GetString()=="password_vault_request")
+            {
+                if(passwordRequest==null)continue;
+                var response=await passwordRequest(m.Clone(),passwordConnection,ct);
+                await gate.WaitAsync(ct);
+                try{await Send(ws,response,ct);}finally{gate.Release();}
                 continue;
             }
             if(type.GetString()=="files_request")

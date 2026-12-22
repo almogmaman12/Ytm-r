@@ -37,6 +37,7 @@ const jsFiles=[
   "ai-link-wallet.js",
   "ai-documents.js",
   "direct.js",
+  "password-vault.js",
   "bootstrap.js"
 ];
 function readGroup(kind,files){return files.map(name=>fs.readFileSync(path.join(root,'phone',kind,name),'utf8')).join('');}

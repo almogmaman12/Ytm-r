@@ -217,6 +217,67 @@ else if (args[0] == "read")
         Console.WriteLine("PASS: password recovery auth success, denial/cancel, validation, salt rotation, full settings and backup preservation, mirror reload");
     }
     finally { Directory.Delete(recoveryDir,true); }
+    var vaultSettings=new Settings{ExtensionFolder="fixture",NativeFilesDocuments=true,NativeFilesUnsavedWord=false,NativeFilesLiveDefaultApplied=true};
+    const string vaultOriginal="synthetic-vault-password";
+    Store.SetPassword(vaultSettings,vaultOriginal);
+    var wrongEnrollment=false;
+    try{PasswordVault.Enroll(vaultSettings,"incorrect");}catch(InvalidOperationException){wrongEnrollment=true;}
+    Check(wrongEnrollment,"Vault enrollment accepted an incorrect current password");
+    var enrollment=PasswordVault.Enroll(vaultSettings,vaultOriginal);
+    vaultSettings.PasswordVaultState=enrollment.protectedState;
+    Check(!vaultSettings.PasswordVaultState.Contains(vaultOriginal)&&!vaultSettings.PasswordVaultState.Contains(enrollment.recoveryKey),"Plaintext persisted in vault state");
+    byte[] DecodeVault(string b)=>Convert.FromBase64String(b.Replace('-','+').Replace('_','/').PadRight((b.Length+3)/4*4,'='));
+    var seed=DecodeVault(enrollment.recoveryKey);
+    var auth=PasswordVault.Derive(seed,"auth");
+    var vault=PasswordVault.Derive(seed,"vault");
+    System.Security.Cryptography.CryptographicOperations.ZeroMemory(seed);
+    var handler=new PasswordVault();int committed=0;
+    void CommitVault(Settings updated){vaultSettings=updated;committed++;}
+    System.Text.Json.JsonElement VaultCall(object message,string connection="fixture-session")=>
+        System.Text.Json.JsonSerializer.SerializeToElement(handler.Process(vaultSettings,System.Text.Json.JsonSerializer.SerializeToElement(message),connection,CommitVault,CancellationToken.None));
+    var requestId=new string('a',32);
+    string Challenge(string op)=>VaultCall(new{target="companion",request=requestId,action="challenge",operation=op}).GetProperty("challenge").GetString()!;
+    byte[] Aad(string op,string ch,string dir)=>System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new[]{"ytmr-password-v1","companion",op,ch,dir});
+    (string iv,string data) Seal(byte[] key,byte[] clear,byte[] aad)
+    {
+        var iv=System.Security.Cryptography.RandomNumberGenerator.GetBytes(12);var bytes=new byte[clear.Length+16];
+        using(var aes=new System.Security.Cryptography.AesGcm(key,16))aes.Encrypt(iv,clear,bytes.AsSpan(0,clear.Length),bytes.AsSpan(clear.Length),aad);
+        return(PasswordVault.Encode(iv),PasswordVault.Encode(bytes));
+    }
+    byte[] Open(byte[] key,string iv,string data,byte[] aad)
+    {
+        var ciphertext=DecodeVault(data);var clear=new byte[ciphertext.Length-16];
+        using(var aes=new System.Security.Cryptography.AesGcm(key,16))aes.Decrypt(DecodeVault(iv),ciphertext.AsSpan(0,clear.Length),ciphertext.AsSpan(clear.Length),clear,aad);
+        return clear;
+    }
+    var revealChallenge=Challenge("reveal");
+    var revealEnvelope=Seal(auth,"{}"u8.ToArray(),Aad("reveal",revealChallenge,"request"));
+    var revealRequest=new{target="companion",request=requestId,action="execute",operation="reveal",challenge=revealChallenge,iv=revealEnvelope.iv,data=revealEnvelope.data};
+    var remoteReveal=VaultCall(revealRequest);
+    using(var revealed=System.Text.Json.JsonDocument.Parse(Open(auth,remoteReveal.GetProperty("iv").GetString()!,remoteReveal.GetProperty("data").GetString()!,Aad("reveal",revealChallenge,"response"))))
+    {
+        var copy=Open(vault,revealed.RootElement.GetProperty("copyIv").GetString()!,revealed.RootElement.GetProperty("copyData").GetString()!,System.Text.Encoding.UTF8.GetBytes("ytmr-password-v1/companion/copy"));
+        Check(System.Text.Encoding.UTF8.GetString(copy)==vaultOriginal,"Opted-in synthetic password copy did not decrypt");
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(copy);
+    }
+    Check(VaultCall(revealRequest).TryGetProperty("error",out _)&&committed==0,"Replay accepted or reveal mutated settings");
+    var wrongChallenge=Challenge("reveal");
+    var wrongEnvelope=Seal(auth,"{}"u8.ToArray(),Aad("reveal",wrongChallenge,"request"));
+    var wrongRequest=new{target="companion",request=requestId,action="execute",operation="reveal",challenge=wrongChallenge,iv=wrongEnvelope.iv,data=wrongEnvelope.data};
+    Check(VaultCall(wrongRequest,"another-session").TryGetProperty("error",out _)&&VaultCall(wrongRequest).TryGetProperty("error",out _),"Cross-session or consumed challenge accepted");
+    const string replacement="synthetic-remote-reset";
+    var newCopy=Seal(vault,System.Text.Encoding.UTF8.GetBytes(replacement),System.Text.Encoding.UTF8.GetBytes("ytmr-password-v1/companion/copy"));
+    var resetChallenge=Challenge("recover");
+    var resetEnvelope=Seal(auth,System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new{password=replacement,copyIv=newCopy.iv,copyData=newCopy.data}),Aad("recover",resetChallenge,"request"));
+    var resetResponse=VaultCall(new{target="companion",request=requestId,action="execute",operation="recover",challenge=resetChallenge,iv=resetEnvelope.iv,data=resetEnvelope.data});
+    Check(resetResponse.TryGetProperty("data",out _)&&Store.Verify(vaultSettings,replacement)&&!Store.Verify(vaultSettings,vaultOriginal)&&vaultSettings.NativeFilesDocuments&&!vaultSettings.NativeFilesUnsavedWord&&committed==1,"Remote recovery did not preserve synthetic settings or rotate verifier");
+    var disableChallenge=Challenge("disable");
+    var disableEnvelope=Seal(auth,"{}"u8.ToArray(),Aad("disable",disableChallenge,"request"));
+    var disabled=VaultCall(new{target="companion",request=requestId,action="execute",operation="disable",challenge=disableChallenge,iv=disableEnvelope.iv,data=disableEnvelope.data});
+    Check(disabled.TryGetProperty("data",out _)&&string.IsNullOrEmpty(vaultSettings.PasswordVaultState)&&committed==2&&Store.Verify(vaultSettings,replacement),"Opt-out changed password or retained recovery");
+    System.Security.Cryptography.CryptographicOperations.ZeroMemory(auth);
+    System.Security.Cryptography.CryptographicOperations.ZeroMemory(vault);
+    Console.WriteLine("PASS: Companion vault enrollment, encrypted local copy, one-use and session-bound challenge, recovery, unchanged permissions, opt-out");
     Console.WriteLine("PASS: settings persistence, schema migration, current mirror, pre-update backup, corruption recovery and fail-closed handling");
 }
 else throw new ArgumentException("Unknown test mode.");

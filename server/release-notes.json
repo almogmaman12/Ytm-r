@@ -413,6 +413,19 @@
           "Preserve existing settings, permissions and credentials when replacing the password."
         ]
       ]
+    },
+    "0.1.0.39": {
+      "title": "Opt-in encrypted password management",
+      "changes": [
+        [
+          "New",
+          "Enroll independent recovery codes to manage Companion passwords securely from the owner phone."
+        ],
+        [
+          "Security",
+          "Split authentication and encrypted-copy keys, preserve local PBKDF2 and Windows permissions."
+        ]
+      ]
     }
   },
   "extension": {
@@ -527,6 +540,19 @@
         [
           "Fix",
           "Avoid bringing minimized Chrome windows to the foreground for playback and remote tab commands."
+        ]
+      ]
+    },
+    "2.4.12": {
+      "title": "Opt-in browser password recovery",
+      "changes": [
+        [
+          "New",
+          "Enroll an encrypted password copy and independent recovery code in local extension settings."
+        ],
+        [
+          "Security",
+          "Use one-time encrypted owner requests; guest phones and unverified requests cannot access passwords."
         ]
       ]
     }

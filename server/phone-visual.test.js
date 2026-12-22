@@ -265,6 +265,7 @@ async function inspectHebrew(send){
     await inspectHebrew(send);
     await inspectAiDocuments(send);
     await inspectAiLinkVault(send);
+    await inspectPasswordVaultUi(send);
     await inspectSliderGestures(send);
   }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
 })().catch(e=>{console.error(e);process.exitCode=1;});
@@ -412,5 +413,51 @@ async function inspectAiLinkVault(send){
       return [current,foreign,rotated,await aiLinkRecall('fixture-owner',row)];
     `),[fixture.url,null,null,null]);
     console.log('PASS: encrypted phone link vault survives reload, isolates owners, respects rotation and removes revoked URLs');
+  }finally{await new Promise(r=>endpoint.close(r));}
+}
+
+async function inspectPasswordVaultUi(send){
+  const http=require('node:http');
+  const source=fs.readFileSync(path.join(__dirname,'phone/js/password-vault.js'),'utf8');
+  const endpoint=http.createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(html);});
+  await new Promise(r=>endpoint.listen(0,'127.0.0.1',r));
+  const url='http://127.0.0.1:'+endpoint.address().port;
+  try{
+    await send('Page.navigate',{url});
+    for(let i=0;i<120;i++){const r=await send('Runtime.evaluate',{expression:"location.origin+'|'+Boolean(document.getElementById('settings'))",returnByValue:true}).catch(()=>null);if(r?.result?.value===url+'|true')break;await delay(40);}
+    const body=`const $=id=>document.getElementById(id),phoneHebrew={},phoneT=x=>phoneHebrew[x]||x,toast=()=>{};
+      let guest=false,phonePaused=false;const getToken=()=>guest?'':'test-owner',getCode=()=>guest?'':'test-auth',getDevice=()=>guest?'test-guest':'';
+      const commandIdentity=()=>guest?'guest':'owner';
+      const messages=[];let testHandler=()=>{};
+      const ws={readyState:1,phoneAuthed:true,directGuarded:true,send:raw=>{messages.push(raw);void testHandler(JSON.parse(raw));}};
+      `+source+`
+      const seed=crypto.getRandomValues(new Uint8Array(32)),code=passwordVaultEncode(seed);seed.fill(0);
+      const keys=await passwordVaultKeys(code,'companion'),challenge=passwordVaultEncode(crypto.getRandomValues(new Uint8Array(32)));
+      const sample='fictional-ui-fixture';
+      const copy=await passwordVaultEncrypt(keys.vault,passwordUtf8.encode(sample),passwordCopyAAD('companion'));
+      testHandler=async m=>{
+        const answer={type:'password_vault_result',request:m.request,target:m.target};
+        if(m.action==='status'){passwordVaultReceive({...answer,available:true,connected:true},ws);return;}
+        if(m.action==='challenge'){passwordVaultReceive({...answer,challenge},ws);return;}
+        const clear=await passwordVaultDecrypt(keys.auth,m.iv,m.data,passwordVaultAAD(m.target,m.operation,m.challenge,'request'),6144);
+        const data=await passwordVaultEncrypt(keys.auth,passwordUtf8.encode(JSON.stringify({copyIv:copy.iv,copyData:copy.data})),passwordVaultAAD(m.target,m.operation,m.challenge,'response'));clear.fill(0);
+        passwordVaultReceive({...answer,challenge,...data},ws);
+      };
+      document.documentElement.lang='he';document.documentElement.dir='rtl';
+      $('passwordsSec').hidden=false;$('passwordsSec').open=true; $('settings').showModal();
+      passwordUiOpen();await new Promise(r=>setTimeout(r,10));
+      const p=passwordUiPanels.get('companion'); const available=p.available&&p.connected&&!p.reveal.disabled&&p.value.hidden;
+      p.code.value=code;await passwordUiRun('companion','reveal');
+      const revealed=p.value.value===sample&&!p.value.hidden&&p.revealedUntil-Date.now()>29000&&p.code.value==='';
+      const onlyCipher=messages.every(x=>!x.includes(sample)&&!x.includes(code));
+      p.revealedUntil=Date.now()-1;await new Promise(r=>setTimeout(r,650));
+      const hidden=p.value.hidden&&p.value.value===''&&p.copy.hidden;
+      const count=messages.length;guest=true;passwordUiLeave();
+      await passwordUiRun('companion','reveal');const guestBlocked=messages.length===count&&!passwordUiAllowed()&&p.reveal.disabled;
+      return {available,revealed,onlyCipher,hidden,guestBlocked,translated:$('passwordPanel-companion').textContent.includes('סיסמת Windows Companion')};`;
+    const r=await send('Runtime.evaluate',{expression:'(async()=>{'+body+'})()',awaitPromise:true,returnByValue:true});
+    assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));
+    for(const [name,value] of Object.entries(r.result.value))assert.equal(value,true,name);
+    console.log('PASS: phone password vault authenticated encrypted reveal, 30-second deadline and auto-hide, guest protection and Hebrew UI');
   }finally{await new Promise(r=>endpoint.close(r));}
 }

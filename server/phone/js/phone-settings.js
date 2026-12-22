@@ -134,7 +134,7 @@ $('forget').addEventListener('click',phoneClearPins);
 
 /* Phone-only submenu navigation and confirmations. */
 function phoneTrackKey(s=last){return JSON.stringify([s?.videoId||'',s?.title||'',s?.artist||'',s?.art||'',s?.site||'']);}
-const phoneSettingsMeta=[['Appearance & feel','Theme, colors, density and gestures','i-sliders','theme accent dark amoled haptic gestures'],['Do-not-play list','Manage blocked songs and artists','i-block','blocked blacklist music'],['On this phone','Device name, lock screen, display and volume limit','i-vol-hi','rename profile name screen volume media'],['Connection & diagnostics','Chrome profile, relay and PC health, repair tools','i-swap','chrome user browser profile health database check reload troubleshoot'],['Paired phones','Pair, pause, resume and view activity','i-user','devices guest calendar permission history'],['Security','Change access code or connection token','i-block','password authentication token'],['System Center','Notifications, analytics, Neon, logs, security and updates','i-swap','alerts report update database usage optimization log latency'],['Calendar appearance','Timeline, event colors and Now Playing preview','i-sliders','calendar agenda color event upcoming month week timeline privacy'],['Cache manager','View and clear data saved on this phone','i-lib','cache storage clear local library history']];
+const phoneSettingsMeta=[['Appearance & feel','Theme, colors, density and gestures','i-sliders','theme accent dark amoled haptic gestures'],['Do-not-play list','Manage blocked songs and artists','i-block','blocked blacklist music'],['On this phone','Device name, lock screen, display and volume limit','i-vol-hi','rename profile name screen volume media'],['Connection & diagnostics','Chrome profile, relay and PC health, repair tools','i-swap','chrome user browser profile health database check reload troubleshoot'],['Paired phones','Pair, pause, resume and view activity','i-user','devices guest calendar permission history'],['Security','Change access code or connection token','i-block','password authentication token'],['System Center','Notifications, analytics, Neon, logs, security and updates','i-swap','alerts report update database usage optimization log latency'],['Calendar appearance','Timeline, event colors and Now Playing preview','i-sliders','calendar agenda color event upcoming month week timeline privacy'],['Cache manager','View and clear data saved on this phone','i-lib','cache storage clear local library history'],['Passwords & Recovery','Manage encrypted copies and recovery codes','i-block','password recovery reveal copy reset vault']];
 const phoneSettingsSections=Array.from($('settings').querySelectorAll('.sheetBody > details'));
 const settingsBody=$('settings').querySelector('.sheetBody');
 let settingsIndex=-1,settingsHomeScroll=0,settingsSystemScroll=0;
@@ -152,7 +152,7 @@ function phoneSettingsFilter(){
   for(const group of $('settingsGroups').querySelectorAll('.settings-group')){
     let visible=0;
     for(const row of group.querySelectorAll('[data-settings-index]')){
-      const index=Number(row.dataset.settingsIndex),allowed=index!==5||!!getToken();
+      const index=Number(row.dataset.settingsIndex),allowed=index===9?(!!getToken()&&!getDevice()):index!==5||!!getToken();
       const words=q.split(/\s+/).filter(Boolean);const hay=(phoneSettingsMeta[index].join(' ')+' '+phoneSettingsMeta[index].map(phoneT).join(' ')+' '+Array.from(phoneSettingsSections[index]?.querySelectorAll('label,button,summary,option,[aria-label]')||[]).map(el=>el.textContent+' '+(el.getAttribute('aria-label')||'')).join(' ')).toLowerCase();
       row.hidden=!allowed||!words.every(word=>hay.includes(word));
       if(!row.hidden){visible++;count++;}
@@ -162,6 +162,8 @@ function phoneSettingsFilter(){
   $('settingsEmpty').hidden=!!count;
 }
 function phoneSettingsPage(index){
+  if(index===9&&(!getToken()||getDevice()))index=-1;
+  if(settingsIndex===9&&index!==9)passwordUiLeave();
   if(settingsIndex===-1&&index>=0)settingsHomeScroll=settingsBody.scrollTop;
   settingsIndex=index;const detail=phoneSettingsSections[index];$('settings').dataset.page=detail?'sub':'home';
   $('settingsHome').hidden=!!detail;$('settingsBack').hidden=!detail;$('settingsHeading').textContent=detail?phoneSettingsMeta[index][0]:'Settings';$('settingsBreadcrumb').textContent=detail?'Settings':'YTM Remote';$('closeSettings').textContent=detail?'Back to settings':'Close';
@@ -170,12 +172,13 @@ function phoneSettingsPage(index){
   if(index===3){$('healCard').hidden=!getToken()||!getCode();$('migrationCard').hidden=!getToken()||!getCode();$('relayHealthCard').hidden=!getToken();$('chromeProfilePanel').hidden=!getToken()||!getCode();if(getToken()){relayHealthRequest();chromeProfileRefresh();}}
   if(index===6)systemOpen();
   if(index===8)phoneCacheDraw();
+  if(index===9)passwordUiOpen();
 }
 function phoneSettingsBack(){
   if(settingsIndex===6&&systemTab){systemShowMenu(true);return;}
   phoneSettingsPage(-1);
 }
-for(const [title,indices] of [['Personalize',[0,2,7]],['Music',[1]],['Devices & access',[4,5]],['Support & system',[3,6,8]]]){
+for(const [title,indices] of [['Personalize',[0,2,7]],['Music',[1]],['Devices & access',[4,5,9]],['Support & system',[3,6,8]]]){
   const section=document.createElement('section'),heading=document.createElement('h3'),body=document.createElement('div');section.className='settings-group';heading.textContent=title;body.className='settings-group-body';
   for(const i of indices){const [name,sub,icon]=phoneSettingsMeta[i],button=document.createElement('button'),badge=document.createElement('span'),copy=document.createElement('span'),strong=document.createElement('strong'),desc=document.createElement('small'),arrow=document.createElement('span');button.type='button';button.className='settings-nav-row';button.dataset.settingsIndex=i;badge.className='settings-section-icon';badge.innerHTML='<svg class="i"><use href="#'+icon+'"/></svg>';copy.className='settings-section-copy';strong.textContent=name;desc.textContent=sub;copy.append(strong,desc);arrow.className='settings-section-arrow';arrow.textContent='›';button.append(badge,copy,arrow);button.onclick=()=>{phoneSettingsPage(i);buzz();};body.append(button);}
   section.append(heading,body);$('settingsGroups').append(section);

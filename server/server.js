@@ -442,6 +442,8 @@ function send(ws, obj) {
   }
 }
 
+const passwordVaultRouter=require('./password-vault-router').createPasswordVaultRouter(send);
+
 // Receipts are ephemeral, scoped to the exact tab and originating phone.
 const remoteReceipts=new Map();
 function remoteProbe(room,phone,request,kind,out){
@@ -686,6 +688,10 @@ wss.on('connection', async (ws, info) => {
 
     if(viaDevice&&!deviceActive(viaDevice)){if(devices.has(viaDevice.id))return pauseSocket(ws,room);return ws.close(4005,'removed');}
     if(ws.pauseNotified)return;
+    if(msg.type==='password_vault_request'||msg.type==='password_vault_result'){
+      if(calendarSecure())passwordVaultRouter.handle(room,ws,role,calendarOwner(),msg,raw.length,overLimit(8));
+      return;
+    }
     if((msg.type==='cmd'&&msg.cmd==='ai_share')||msg.type==='ai_share'){
       const v=msg.type==='cmd'?msg.value:msg, request=v?.request;
       if(role!=='phone'||!room.phones.has(ws)||typeof request!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(request))return;
@@ -1415,6 +1421,7 @@ wss.on('connection', async (ws, info) => {
 
   ws.on('close', (code) => {
     clearTimeout(authTimer);
+    passwordVaultRouter.disconnect(room,ws);
     const peer=room.directPeer;if(peer&&(peer.phone===ws||peer.pc===ws)){room.directPeer=null;send(peer.phone===ws?peer.pc:peer.phone,{type:'direct_close',id:peer.id});}
     const sync=room.aiSyncPending;
     if(sync&&(sync.native===ws||sync.phone===ws)){

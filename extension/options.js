@@ -240,6 +240,10 @@ setInterval(() => { if (unlocked) refresh(); }, 3000);
    connect on its own), so it is not protection against someone with full control of the PC. */
 let unlocked = false;
 let fails = 0;
+let vaultTimer=null,localVaultBusy=false;
+function hideLocalVaultKey(){clearTimeout(vaultTimer);$('vaultKey').value='';$('vaultKeyWrap').hidden=true;}
+async function localVault(action,extra={}){return chrome.runtime.sendMessage({type:'local-password-vault',action,...extra});}
+async function drawLocalVault(){try{const r=await localVault('status');$('vaultStatus').textContent=r?.available?'Encrypted password recovery is enrolled.':'Password is unavailable for recovery until explicitly enrolled.';}catch{$('vaultStatus').textContent='Recovery status unavailable.';}}
 let hiddenAt = 0;
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const unhex = (s) => new Uint8Array(s.match(/../g).map((x) => parseInt(x, 16)));
@@ -264,7 +268,10 @@ function showLock(mode) {
   $('pw1').autocomplete = first ? 'new-password' : 'current-password';
   $('pw2Wrap').hidden = !first;
   $('lockGo').textContent = first ? 'Set password' : 'Unlock';
-  $('lockHint').textContent = first ? 'There is no way to recover a forgotten password. If you lose it, remove and reinstall the extension.' : '';
+  $('lockHint').textContent = first ? 'Password hashes cannot be decrypted. After setup, explicitly enroll an independent recovery key if you want secure recovery.' : 'Existing password hashes cannot be recovered unless you enrolled a recovery key.';
+  $('recoverToggle').hidden=first;$('recoverPanel').hidden=true;
+  $('recoverKey').value='';$('recoverNew').value='';$('recoverConfirm').value='';
+  hideLocalVaultKey();clearVaultFields();
   $('pw1').value = ''; $('pw2').value = ''; $('lockMsg').textContent = '';
   setTimeout(() => $('pw1').focus(), 50);
 }
@@ -273,7 +280,7 @@ function open_() {
   $('lock').hidden = true;
   $('app').hidden = false;
   $('pw1').value = ''; $('pw2').value = '';
-  load();
+  load();drawLocalVault();
 }
 async function gate() {
   const { lock } = await chrome.storage.local.get('lock');
@@ -294,7 +301,8 @@ $('lockGo').onclick = async () => {
   }
   $('lockGo').disabled = true;
   const ok = (await derive(pw, unhex(lock.salt))) === lock.hash;
-  if (ok) { fails = 0; $('lockGo').disabled = false; return open_(); }
+  const latest=(await chrome.storage.local.get('lock')).lock;
+  if (ok && latest?.hash===lock.hash && latest?.salt===lock.salt) { fails = 0; $('lockGo').disabled = false; return open_(); }
   fails++;
   msg.textContent = 'Wrong password.';
   $('pw1').value = '';
@@ -303,15 +311,43 @@ $('lockGo').onclick = async () => {
   setTimeout(() => { $('lockGo').disabled = false; }, wait * 1000);
 };
 for (const id of ['pw1', 'pw2']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') $('lockGo').click(); });
-$('changepw').onclick = async () => {
-  const pw = $('newpw').value;
-  if (pw.length < 8) return say('Use 8 or more characters for the password.', 'bad');
-  await chrome.storage.local.set({ lock: await makeLock(pw) });
-  $('newpw').value = '';
-  say('Password changed.', 'ok');
+function clearVaultFields(){for(const id of ['vaultCurrent','newpw','confirmNewpw'])$(id).value='';}
+async function runLocalVault(action,extra={}) {
+  if(localVaultBusy||!unlocked)return;
+  localVaultBusy=true;hideLocalVaultKey();
+  try{
+    const result=await localVault(action,{currentPassword:$('vaultCurrent').value,...extra});
+    if(!result?.ok)return say(result?.error||'Password operation failed.','bad');
+    if(action==='enroll'){
+      if(document.hidden||!unlocked){say('Recovery key was enrolled but not shown while the page was locked or hidden. Re-enroll to obtain a new key.','warn');return;}
+      $('vaultKey').value=result.recoveryKey;$('vaultKeyWrap').hidden=false;
+      vaultTimer=setTimeout(hideLocalVaultKey,30000);
+      say('Recovery key enrolled. Save it securely now.','ok');
+    }else if(action==='disable'){say('Recoverable password disabled.','ok');}
+    else {say('Password changed. Unlock with your new password. Recovery must be enrolled again.','ok');await gate();}
+    await drawLocalVault();
+  }catch{say('Password operation failed.','bad');}
+  finally{clearVaultFields();localVaultBusy=false;}
+}
+$('changepw').onclick=()=>{if(!unlocked||!confirm('Set the new password and disable any previously enrolled recovery key?'))return;runLocalVault('change',{password:$('newpw').value,confirmation:$('confirmNewpw').value});};
+$('vaultEnroll').onclick=()=>{if(!unlocked||!confirm('Opt in to an encrypted password copy and independent phone recovery key? This replaces any existing enrolled key.'))return;runLocalVault('enroll');};
+$('vaultDisable').onclick=()=>{if(!unlocked||!confirm('Delete the encrypted copy and invalidate the recovery key?'))return;runLocalVault('disable');};
+$('vaultKeyHide').onclick=hideLocalVaultKey;
+$('vaultKeyCopy').onclick=async()=>{if(!unlocked||$('vaultKeyWrap').hidden)return;try{await navigator.clipboard.writeText($('vaultKey').value);say('Recovery key copied. Store it securely.','ok');}catch{say('Clipboard unavailable.','bad');}};
+$('recoverToggle').onclick=()=>{$('recoverPanel').hidden=!$('recoverPanel').hidden;};
+$('recoverGo').onclick=async()=>{
+  if(localVaultBusy||unlocked||$('lockGo').disabled)return;
+  localVaultBusy=true;$('recoverGo').disabled=true;$('lockGo').disabled=true;
+  try{
+    const result=await localVault('recover',{recoveryKey:$('recoverKey').value.trim(),password:$('recoverNew').value,confirmation:$('recoverConfirm').value});
+    if(result?.ok){fails=0;await gate();$('lockMsg').textContent='Password reset. Unlock using your new password.';}
+    else {$('lockMsg').textContent='Recovery failed or no recovery key has been enrolled.';fails++;await new Promise(r=>setTimeout(r,Math.min(30,2**(fails-1))*1000));}
+  }catch{$('lockMsg').textContent='Recovery failed.';}
+  finally{for(const id of ['recoverKey','recoverNew','recoverConfirm'])$(id).value='';$('recoverGo').disabled=false;$('lockGo').disabled=false;localVaultBusy=false;}
 };
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.lock&&unlocked&&!localVaultBusy)gate();if(area==='local'&&changes.passwordVault&&unlocked)drawLocalVault();});
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) hiddenAt = Date.now();
+  if (document.hidden) {hiddenAt = Date.now();hideLocalVaultKey();clearVaultFields();for(const id of ['recoverKey','recoverNew','recoverConfirm'])$(id).value='';}
   else if (unlocked && hiddenAt && Date.now() - hiddenAt > 60000) gate();
 });
 gate();

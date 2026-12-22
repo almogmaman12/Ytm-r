@@ -56,3 +56,7 @@ Enable remote tabs, then opt into Advanced browser tools locally in extension se
 
 ### Update center (2.4.8)
 The authenticated helper reports only shell version/API, current cached payload version and bounded update state. If Chrome rejects registration of a newly verified OTA payload, the shell attempts to restore the previously cached payload for the same configuration after rechecking its file fingerprints. This is registration recovery, not a general runtime health guarantee.
+
+## Passwords & Recovery (2.4.12)
+
+Encrypted recovery is an explicit local opt-in. See the [Passwords & Recovery guide](../docs/password-recovery.md) for enrollment, phone access and limitations.

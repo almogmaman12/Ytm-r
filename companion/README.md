@@ -74,6 +74,8 @@ Recovery is local and does not read back the old password, change the Windows ac
 
 The password is a local settings gate, not protection against a Windows administrator or other software already running as the same Windows account. If no supported Windows account verification method is available, recovery cannot proceed. Use the normal signed update channel; if an unlock/settings dialog is open, close it before waiting for the update.
 
+For the opt-in phone vault starting with Companion 0.1.0.39, see [Passwords & Recovery](../docs/password-recovery.md).
+
 ## Settings durability (companion 0.1.0.10 and later)
 
 The settings file now has a versioned schema. Existing unversioned settings migrate automatically without resetting the password, extension folder, update options, relay credentials or remote-control permissions. The app keeps a validated current mirror (`settings.json.bak`) alongside the primary file. It updates both on a successful settings save and repairs the mirror from the valid primary on startup. A phone-requested MSIX update additionally creates `settings.json.pre-update.bak` before asking Windows to update; if this backup fails, the update is cancelled. Windows' automatic App Installer background/launch updates are controlled by the OS, so the current mirror protects them rather than a guaranteed pre-install callback.

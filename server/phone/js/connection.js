@@ -151,6 +151,7 @@ function connect() {
     else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
     else if(m.type==='extension_settings')pcPreferenceReceive(m);
     else if(m.type==='pc_files')fileReceive(m);
+    else if(m.type==='password_vault_result')passwordVaultReceive(m,sock);
     else if(m.type==='ai_share')aiDocsReceive(m);
     else if(m.type==='ai_share_changed'&&$('aiDocs').querySelector('details')?.open)aiDocsRequest('list',{quiet:true});
     else if(m.type==='document_changed'&&getToken()&&getCode()){
@@ -175,6 +176,7 @@ function connect() {
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
+    passwordUiLeave();
     directStop(false);commandDisconnect();connectionCheckDisconnect();clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;dashboardResetConnection();clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
     $('app').dataset.pc = 'off';renderPlaybackIndicator();
     if(ev.code===4008){phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
@@ -205,6 +207,7 @@ function connect() {
 
 // Close the current connection without scheduling a retry.
 function drop() {
+  passwordUiLeave();
   directStop();commandDisconnect();connectionCheckDisconnect();
   const s = ws;
   ws = null;wasOnline=false;dashboardResetConnection();$('app').dataset.pc='off';renderPlaybackIndicator();

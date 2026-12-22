@@ -35,6 +35,7 @@ internal sealed class Settings
     public bool AutomaticCrashRecovery { get; set; }
     public string Salt { get; set; } = "";
     public string PasswordHash { get; set; } = "";
+    public string PasswordVaultState { get; set; } = "";
     public string CloudAutoConfig { get; set; } = ""; // DPAPI-protected recovery password and room binding
     public string NativeConfig { get; set; } = ""; // DPAPI-protected; empty means disabled
     public bool NativeCompanionUpdates { get; set; } // Separate opt-in for updating the native app
@@ -47,7 +48,7 @@ internal sealed class Settings
     public bool NativeControls { get; set; } // Off by default, including existing installs
 }
 
-internal static class Store
+internal static partial class Store
 {
     public static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YTM Remote Companion");
     private static string FilePath => Path.Combine(Folder, "settings.json");
@@ -127,7 +128,7 @@ internal static class Store
     private static void Validate(Settings s)
     {
         if (s.SchemaVersion != CurrentSchema) throw new NotSupportedException("Unsupported settings schema.");
-        if (s.ExtensionFolder == null || s.PublicKey == null || s.Salt == null || s.PasswordHash == null || s.NativeConfig == null || s.CloudAutoConfig == null)
+        if (s.ExtensionFolder == null || s.PublicKey == null || s.Salt == null || s.PasswordHash == null || s.PasswordVaultState == null || s.NativeConfig == null || s.CloudAutoConfig == null)
             throw new InvalidDataException("Invalid companion settings.");
         if (s.PasswordHash.Length == 0 || Convert.FromBase64String(s.Salt).Length != 32 ||
             Convert.FromBase64String(s.PasswordHash).Length != 32)
@@ -202,6 +203,7 @@ internal static class Store
         var salt = RandomNumberGenerator.GetBytes(32);
         s.Salt = Convert.ToBase64String(salt);
         s.PasswordHash = Convert.ToBase64String(Rfc2898DeriveBytes.Pbkdf2(password, salt, 600000, HashAlgorithmName.SHA256, 32));
+        s.PasswordVaultState = "";
     }
     // Recovery is local-only: validate confirmation, obtain fresh Windows account proof,
     // then commit a clone. The caller must not unlock or swap its live settings before this succeeds.
@@ -217,28 +219,7 @@ internal static class Store
 
         var next = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(current))!;
         SetPassword(next, password);
-        // The pre-update snapshot is historical, not a second source of settings.
-        // Rotate its authentication fields too, without replacing its historical settings.
-        var backup = UpdateBackupPath(path);
-        byte[]? oldBackup = null;
-        if (File.Exists(backup))
-        {
-            oldBackup = File.ReadAllBytes(backup);
-            _ = ReadValidated(backup, out _); // Reject invalid/future backup before writing.
-            var prior = System.Text.Json.Nodes.JsonNode.Parse(oldBackup)!.AsObject();
-            prior["Salt"] = next.Salt;
-            prior["PasswordHash"] = next.PasswordHash;
-            WriteAtomic(backup, JsonSerializer.SerializeToUtf8Bytes(prior));
-        }
-        try { SaveTo(next, path); }
-        catch
-        {
-            if (oldBackup != null)
-            {
-                try { WriteAtomic(backup, oldBackup); } catch { }
-            }
-            throw;
-        }
+        SavePasswordStateTo(next,path);
         return next;
     }
     internal static Task<Settings?> RecoverPassword(Settings current, string password, string confirmation,
@@ -271,7 +252,7 @@ internal static class Store
     }
 }
 
-internal sealed class CompanionContext : ApplicationContext
+internal sealed partial class CompanionContext : ApplicationContext
 {
     private readonly NotifyIcon tray;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 60000 };
@@ -317,7 +298,7 @@ internal sealed class CompanionContext : ApplicationContext
     {
         backgroundLaunch = background;
         _ = dispatcher.Handle; // Marshal remote updater work onto the same UI thread as the tray updater.
-        native = new NativeMonitor(RemoteSnapshot, CompanionSnapshot, DispatchRemoteUpdate, ()=>new FileAccessPolicy(!settingsUnreadable && settings.NativeFiles && !string.IsNullOrEmpty(settings.NativeConfig),settings.NativeFilesDocuments,settings.NativeFilesDownloads,settings.NativeFiles&&settings.NativeFilesUnsavedWord&&!settingsUnreadable&&!string.IsNullOrEmpty(settings.NativeConfig)));
+        native = new NativeMonitor(RemoteSnapshot, CompanionSnapshot, DispatchRemoteUpdate, ()=>new FileAccessPolicy(!settingsUnreadable && settings.NativeFiles && !string.IsNullOrEmpty(settings.NativeConfig),settings.NativeFilesDocuments,settings.NativeFilesDownloads,settings.NativeFiles&&settings.NativeFilesUnsavedWord&&!settingsUnreadable&&!string.IsNullOrEmpty(settings.NativeConfig)), DispatchPasswordVault);
         try
         {
             settings = Store.Load();
@@ -567,7 +548,8 @@ internal sealed class CompanionContext : ApplicationContext
                 if(busy)throw new InvalidOperationException("An operation is in progress.");
                 bool wasConfigured=!string.IsNullOrEmpty(settings.PasswordHash);
                 bool recoveryChanged=settings.AutomaticCrashRecovery!=next.AutomaticCrashRecovery;
-                Store.Save(next);settings=next;
+                if(wasConfigured&&(settings.PasswordHash!=next.PasswordHash||settings.PasswordVaultState!=next.PasswordVaultState))Store.SavePasswordState(next);else Store.Save(next);
+                settings=next;
                 if(recoveryChanged)crashRecovery.Start(next.AutomaticCrashRecovery);
                 remotePreview=null;latestVersion=null;remoteMessage="Check for a signed extension release.";nextCheck=DateTime.MinValue;
                 try{Store.SetStartup(next.StartWithWindows);Status(next.AutomaticUpdates?"Automatic extension updates enabled":"Automatic extension updates off");}
@@ -886,11 +868,13 @@ internal sealed class CompanionContext : ApplicationContext
                         bool sameRelay = prior != null && NativeCredentials.NormalizeRelay(prior.RelayUrl) == origin;
                         var next = sameRelay && token.Text.Length == 0 && code.Text.Length == 0
                             ? prior! : new NativeCredentials(token.Text.Trim(), code.Text, origin);
-                        config = next.Protect();
+                        config = next==prior?settings.NativeConfig:next.Protect();
                         if ((!sameRelay || prior?.Token != next.Token) && MessageBox.Show("Allow this trusted relay and room to receive the selected PC status and control permissions? Only connect to a relay you control.",
                             "Confirm relay", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
                     }
                     var old = settings.NativeConfig;
+                    var oldVault = settings.PasswordVaultState;
+                    if(old!=config)settings.PasswordVaultState="";
                     var oldControls = settings.NativeControls;
                     var oldFiles = settings.NativeFiles; var oldDocuments = settings.NativeFilesDocuments; var oldDownloads = settings.NativeFilesDownloads; var oldUnsavedWord=settings.NativeFilesUnsavedWord;
                     var oldUpdates = settings.NativeRemoteUpdates;
@@ -900,8 +884,8 @@ internal sealed class CompanionContext : ApplicationContext
                     settings.NativeControls = enable.Checked && control.Checked;
                     settings.NativeRemoteUpdates = settings.NativeControls && updates.Checked;
                     settings.NativeCompanionUpdates = settings.NativeControls && companionUpdates.Checked;
-                    try { Store.Save(settings); }
-                    catch { settings.NativeFilesUnsavedWord=oldUnsavedWord; settings.NativeFiles=oldFiles; settings.NativeFilesDocuments=oldDocuments; settings.NativeFilesDownloads=oldDownloads; settings.NativeConfig = old; settings.NativeControls = oldControls; settings.NativeRemoteUpdates = oldUpdates; settings.NativeCompanionUpdates = oldCompanionUpdates; throw; }
+                    try { if(oldVault!=settings.PasswordVaultState)Store.SavePasswordState(settings);else Store.Save(settings); }
+                    catch { settings.PasswordVaultState=oldVault; settings.NativeFilesUnsavedWord=oldUnsavedWord; settings.NativeFiles=oldFiles; settings.NativeFilesDocuments=oldDocuments; settings.NativeFilesDownloads=oldDownloads; settings.NativeConfig = old; settings.NativeControls = oldControls; settings.NativeRemoteUpdates = oldUpdates; settings.NativeCompanionUpdates = oldCompanionUpdates; throw; }
                     remotePreview = null; companionLatest = null; companionReviewUntil = DateTime.MinValue;
                     native.Start(config, settings.NativeControls); ReadCloudState();
                     prior=enable.Checked?NativeCredentials.Unprotect(config):null;token.Clear();code.Clear();
@@ -1261,6 +1245,7 @@ internal sealed class CompanionContext : ApplicationContext
             catch (Exception ex) when (ex is ArgumentException or IOException or CryptographicException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
             { MessageBox.Show(ex.Message, "Cannot save settings"); }
         };
+        AppendPasswordVaultControls(panel);
         return panel;
     }
 }

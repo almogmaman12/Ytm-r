@@ -1012,6 +1012,20 @@ let port;
     await change('full');
     dev.send(JSON.stringify({type:'cmd',cmd:'extension_settings',value:{request:'guest_preferences',action:'get'}}));await wait(100);
     assert(!dev.msgs.some(m=>m.type==='extension_settings'),'even full paired phones cannot access extension preferences');
+    const vaultNative=await new Promise((resolve,reject)=>{
+      const w=new WebSocket('ws://localhost:'+port+'/ws?role=native&token='+PT);
+      w.msgs=[];w.on('message',raw=>{const m=JSON.parse(raw);w.msgs.push(m);if(m.type==='challenge')w.send(JSON.stringify({type:'auth',proof:require('crypto').createHmac('sha256','profile-pc-code').update(PT+'|native|'+m.nonce).digest('hex')}));if(m.type==='authed')resolve(w);});w.on('error',reject);
+    });
+    const vaultReq={type:'password_vault_request',request:'a'.repeat(32),target:'companion',action:'status'};
+    dev.send(JSON.stringify(vaultReq));await wait(100);
+    assert(!vaultNative.msgs.some(m=>m.type==='password_vault_request')&&!dev.msgs.some(m=>m.type==='password_vault_result'),'full guest cannot query password status or reach target');
+    owner.send(JSON.stringify(vaultReq));await wait(100);
+    assert(vaultNative.msgs.some(m=>m.type==='password_vault_request'&&m.request===vaultReq.request),'guarded owner status reaches intended native endpoint');
+    vaultNative.send(JSON.stringify({type:'password_vault_result',target:'companion',request:vaultReq.request,available:false,connected:true}));await wait(100);
+    assert(owner.msgs.some(m=>m.type==='password_vault_result'&&m.request===vaultReq.request&&m.available===false),'owner received bound password status');
+    assert(!dev.msgs.some(m=>m.type==='password_vault_result'),'password reply not broadcast to guest');
+    vaultNative.close();await wait(100);
+
     delete process.env.ACCESS_CODE;delete process.env.PC_CODE;
     // Wrong key
     const wrongKey = await new Promise((resolve) => {

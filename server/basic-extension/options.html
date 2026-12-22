@@ -48,6 +48,17 @@
     <input id="pw2" type="password" autocomplete="new-password" spellcheck="false">
   </div>
   <div class="row"><button id="lockGo" type="button" class="primary">Unlock</button></div>
+  <button id="recoverToggle" type="button" hidden>Forgot password?</button>
+  <section id="recoverPanel" hidden>
+    <p class="small">Enter the recovery key you explicitly enrolled before forgetting this password. The existing password hash cannot be decrypted.</p>
+    <label for="recoverKey">Recovery key</label>
+    <input id="recoverKey" type="password" autocomplete="off" spellcheck="false">
+    <label for="recoverNew">New settings password</label>
+    <input id="recoverNew" type="password" autocomplete="new-password" spellcheck="false">
+    <label for="recoverConfirm">Confirm new password</label>
+    <input id="recoverConfirm" type="password" autocomplete="new-password" spellcheck="false">
+    <button id="recoverGo" type="button">Reset password securely</button>
+  </section>
   <div id="lockMsg" class="msg" aria-live="polite"></div>
   <p class="small" id="lockHint"></p>
 </main>
@@ -90,9 +101,23 @@
   </details>
   <details>
     <summary>Settings password</summary>
-    <p class="small">These settings are locked behind a password. Pick a new one here. It takes effect the next time this page opens.</p>
-    <input id="newpw" type="password" placeholder="New password (8 or more characters)" autocomplete="new-password" spellcheck="false">
+    <p class="small">Re-enter the current settings password to protect new password and recovery operations even if this page is already unlocked.</p>
+    <label for="vaultCurrent">Current settings password</label>
+    <input id="vaultCurrent" type="password" autocomplete="current-password" spellcheck="false">
+    <label for="newpw">New password (8 or more characters)</label>
+    <input id="newpw" type="password" autocomplete="new-password" spellcheck="false">
+    <label for="confirmNewpw">Confirm new password</label>
+    <input id="confirmNewpw" type="password" autocomplete="new-password" spellcheck="false">
     <div class="row"><button id="changepw" type="button">Change password</button></div>
+    <h3>Passwords &amp; Recovery</h3>
+    <p class="small" id="vaultStatus" role="status"></p>
+    <p class="small">Optional: enroll an encrypted copy and independent recovery key for your owner phone. Only the recovery key can decrypt the stored copy; the relay never sees the plaintext password or key. Save your recovery key securely when shown. It cannot be shown again. A local password change disables the old recovery key and copy.</p>
+    <div class="row"><button id="vaultEnroll" type="button">Enable / replace encrypted recovery key</button><button id="vaultDisable" type="button">Disable recoverable password</button></div>
+    <div id="vaultKeyWrap" hidden>
+      <label for="vaultKey">Recovery key (shown for 30 seconds only)</label>
+      <input id="vaultKey" type="text" readonly spellcheck="false" autocomplete="off">
+      <div class="row"><button id="vaultKeyCopy" type="button">Copy recovery key</button><button id="vaultKeyHide" type="button">Hide</button></div>
+    </div>
   </details>
   <div id="msg" aria-live="polite"></div>
 
