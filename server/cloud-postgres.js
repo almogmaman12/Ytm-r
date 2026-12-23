@@ -23,7 +23,8 @@ function poolFor(name,env){
   pool.on('error',()=>{});
   return pool;
 }
-function endpoint(name,pool,observe){
+function endpoint(name,pool,observe,store){
+  let nextSize=0;
   const schema=name==='Neon'?'public':'ytmr_live';
   async function transaction(fn){
     const start=Date.now();
@@ -34,6 +35,16 @@ function endpoint(name,pool,observe){
       const rows=async(sql,p)=>(await c.query(sql,p)).rows;
       const result=await fn(rows,c);
       await c.query('COMMIT');
+      // Sample only on an already active connection, outside the committed
+      // transaction. Diagnostics must never turn a success into a retry.
+      if(store&&Date.now()>=nextSize){
+        nextSize=Date.now()+3600000;
+        try{
+          const {rows:[row]}=await c.query({text:'SELECT pg_database_size(current_database()) AS bytes',query_timeout:1000});
+          if(Number(row.bytes)>0){store.bytes=Number(row.bytes);store.sizeAt=Date.now();}
+        }catch{failed=true;/* discard this connection after a diagnostic timeout */}
+      }
+      store?.activity?.();
       return result;
     }catch(e){
       failed=true;
@@ -76,6 +87,14 @@ async function schemaOf(q){
      WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped) AS columns,
     (SELECT string_agg(pg_get_constraintdef(k.oid),', ' ORDER BY pg_get_constraintdef(k.oid))
      FROM pg_constraint k WHERE k.conrelid=c.oid AND k.contype IN ('p','u','c','f')) AS constraints,
+    (SELECT string_agg(a.attname,',' ORDER BY x.pos)
+     FROM pg_constraint k CROSS JOIN LATERAL unnest(k.conkey) WITH ORDINALITY x(num,pos)
+     JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.num
+     LEFT JOIN pg_collation coll ON coll.oid=a.attcollation
+     WHERE k.conrelid=c.oid AND k.contype='p'
+     HAVING bool_and(a.attname ~ '^[a-z_][a-z0-9_]*$'
+       AND a.atttypid IN ('text'::regtype,'uuid'::regtype,'date'::regtype,'smallint'::regtype,'integer'::regtype,'bigint'::regtype)
+       AND coalesce(coll.collisdeterministic,true))) AS key_columns,
     EXISTS(SELECT FROM pg_trigger t WHERE t.tgrelid=c.oid AND t.tgname='ytmr_fence' AND t.tgenabled='O'
       AND t.tgfoid='ytmr_guard_write()'::regprocedure) AS guarded
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -102,9 +121,98 @@ async function verify(q,state){
   const tables=await schemaOf(q);
   if(tables.some(t=>!t.guarded)||fingerprint(tables,await hashes(q,tables))!==state.digest)throw Error('Verification failed');
 }
+
+const BATCH_ROWS=512;
+const MAX_PAYLOAD=16*1024*1024;
+const MAX_MANIFEST_ROWS=8192;
+const MAX_MANIFEST_BYTES=2*1024*1024;
+const EMPTY_TABLE=hash('');
+const digestSql=expression=>"encode(sha256(convert_to("+expression+",'UTF8')),'hex')";
+const batches=(rows,size)=>Array.from({length:Math.ceil(rows.length/size)},(_,i)=>rows.slice(i*size,(i+1)*size));
+
+function manifestSql(table,keys){
+  // Keep key JSON as text in Node. Parsing a key through JavaScript numbers
+  // would change bigint values before the typed PostgreSQL join.
+  const key='jsonb_build_object('+keys.flatMap(k=>["'"+k+"'",'r.'+ident(k)]).join(',')+')::text';
+  return 'SELECT key, left('+digestSql('key')+',2) AS bucket, digest FROM (SELECT '+key+
+    ' AS key, '+digestSql('to_jsonb(r)::text')+' AS digest FROM '+table+' r) entries';
+}
+
+async function buckets(query,manifest){
+  return query(`SELECT bucket, ${digestSql("string_agg(digest,'' ORDER BY key COLLATE \"C\")")} AS digest
+    FROM (${manifest}) records GROUP BY bucket`);
+}
+
+// The two guarded connections can scan in parallel. Exchange compact bucket
+// hashes first and send key inventories only for mismatched buckets.
+async function delta(source,target,table,keys){
+  const manifest=manifestSql(table,keys);
+  const [left,right]=await Promise.all([buckets(source,manifest),buckets(target,manifest)]);
+  // Initial copy or complete deletion has no rows to preserve.
+  if(!left.length||!right.length)return null;
+  const a=new Map(left.map(({bucket,digest})=>[bucket,digest]));
+  const b=new Map(right.map(({bucket,digest})=>[bucket,digest]));
+  const differing=[...new Set([...a.keys(),...b.keys()])].filter(k=>a.get(k)!==b.get(k));
+  if(!differing.length)return null;
+  const sql=`SELECT CASE WHEN count(*)<=${MAX_MANIFEST_ROWS}
+      AND coalesce(sum(octet_length(row_to_json(entries)::text)),0)+count(*)+2<=${MAX_MANIFEST_BYTES}
+      AND coalesce(max(octet_length(key)),0)<=16384
+    THEN coalesce(json_agg(entries),'[]'::json)::text END AS payload
+    FROM (SELECT key,digest FROM (${manifest}) records
+      WHERE bucket=ANY($1::text[]) LIMIT ${MAX_MANIFEST_ROWS+1}) entries`;
+  const [from,to]=await Promise.all([source(sql,[differing]),target(sql,[differing])].map(async result=>{
+    const [{payload}]=await result;
+    if(!payload||Buffer.byteLength(payload)>MAX_MANIFEST_BYTES)return null;
+    return JSON.parse(payload);
+  }));
+  if(!from||!to)return null;
+  const outgoing=new Map(to.map(({key,digest})=>[key,digest]));
+  const incoming=new Map(from.map(({key,digest})=>[key,digest]));
+  return {
+    remove:to.map(x=>x.key).filter(key=>incoming.get(key)!==outgoing.get(key)),
+    insert:from.map(x=>x.key).filter(key=>incoming.get(key)!==outgoing.get(key))
+  };
+}
+
+async function applyDelta(source,target,table,keys,{remove,insert}){
+  const typedKeys='jsonb_populate_recordset(NULL::'+table+',$1::jsonb) k';
+  const match=keys.map(k=>'r.'+ident(k)+'=k.'+ident(k)).join(' AND ');
+  const encode=rows=>'['+rows.join(',')+']';
+  // Clear every changed old key before inserting. This lets two source rows
+  // exchange a UNIQUE value across batches without touching unchanged rows.
+  for(const rows of batches(remove,BATCH_ROWS)){
+    await target('DELETE FROM '+table+' r USING '+typedKeys+' WHERE '+match,[encode(rows)]);
+  }
+  async function insertBatch(rows){
+    const [{payload,count}]=await source(`SELECT CASE WHEN coalesce(sum(octet_length(row)),0)+count(*)+2<=${MAX_PAYLOAD}
+      THEN '['||coalesce(string_agg(row,','),'')||']' END AS payload,count(*)
+      FROM (SELECT row_to_json(r)::text AS row FROM ${table} r JOIN ${typedKeys} ON ${match}) batch`,[encode(rows)]);
+    if(Number(count)!==rows.length)throw Error('Missing incremental rows');
+    if(!payload||Buffer.byteLength(payload)>MAX_PAYLOAD){
+      if(rows.length===1)throw Error('Copy limit');
+      const middle=Math.ceil(rows.length/2);
+      await insertBatch(rows.slice(0,middle));
+      await insertBatch(rows.slice(middle));
+      return;
+    }
+    await target('INSERT INTO '+table+' SELECT * FROM json_populate_recordset(NULL::'+table+',$1::json)',[payload]);
+  }
+  for(const rows of batches(insert,BATCH_ROWS))await insertBatch(rows);
+}
+
+async function replaceTable(source,target,table){
+  const [{payload}]=await source(`SELECT CASE WHEN coalesce(sum(octet_length(row)),0)+count(*)+2<=${MAX_PAYLOAD}
+    THEN '['||coalesce(string_agg(row,','),'')||']' END AS payload
+    FROM (SELECT row_to_json(r)::text AS row FROM ${table} r) records`);
+  if(!payload||Buffer.byteLength(payload)>MAX_PAYLOAD)throw Error('Copy limit');
+  await target('DELETE FROM '+table);
+  await target('INSERT INTO '+table+' SELECT * FROM json_populate_recordset(NULL::'+table+',$1::json)',[payload]);
+}
+
 // Both guard rows stay locked throughout copy. Only changed relations move.
 // The destination transaction rolls back in full on any missing or extra row.
-async function copy(source,target,epoch,revision,allowCreate){
+async function copy(source,target,epoch,revision,allowCreate,stats={}){
+  stats.incremental=stats.full=0;
   const tables=await schemaOf(source);
   await install(source,tables);
   const before=await schemaOf(target);
@@ -116,15 +224,18 @@ async function copy(source,target,epoch,revision,allowCreate){
   const dest=await schemaOf(target);
   if(signature(dest)!==signature(tables))throw Error('Schema mismatch');
   await install(target,dest);
-  const a=await hashes(source,tables),b=await hashes(target,tables);
+  const [a,b]=await Promise.all([hashes(source,tables),hashes(target,tables)]);
+  const changed=tables.filter(t=>a[t.name]!==b[t.name]);
   await target("UPDATE ytmr_writer_guard SET phase='copying' WHERE id=1");
-  for(const t of tables){
-    if(a[t.name]===b[t.name])continue;
+  for(const t of changed){
     const table=ident(t.name);
-    const [{payload}]=await source("SELECT coalesce(json_agg(r),'[]'::json)::text AS payload FROM "+table+" r");
-    if(!payload||Buffer.byteLength(payload)>16777216)throw Error('Copy limit');
-    await target('DELETE FROM '+table);
-    await target('INSERT INTO '+table+' SELECT * FROM json_populate_recordset(NULL::'+table+',$1::json)',[payload]);
+    const keys=t.key_columns?.split(',');
+    const diff=a[t.name]!==EMPTY_TABLE&&b[t.name]!==EMPTY_TABLE&&
+      keys?.every(k=>/^[a-z_][a-z0-9_]*$/.test(k))&&dest.find(x=>x.name===t.name)?.key_columns===t.key_columns
+      ?await delta(source,target,table,keys):null;
+    stats[diff?'incremental':'full']++;
+    if(diff)await applyDelta(source,target,table,keys,diff);
+    else await replaceTable(source,target,table);
   }
   const digest=fingerprint(tables,a);
   if(fingerprint(dest,await hashes(target,tables))!==digest)throw Error('Verification failed');

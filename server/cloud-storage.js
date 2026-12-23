@@ -21,6 +21,14 @@ function budget(name,role,limit,configured,now){
     used++;
     recordLatency(ms);
   }
+  // Optional analytics failures (e.g. a missing billing scope) must not
+  // open the data-plane circuit breaker.
+  async function meter(fn){
+    const status=info();
+    if(!configured||status.pressure==='critical'||status.used>=limit)throw Error('No analytics budget');
+    observe();
+    return fn();
+  }
   async function run(fn){
     const start=now();
     reset(start);
@@ -50,10 +58,10 @@ function budget(name,role,limit,configured,now){
     if(!configured)status='not_configured';
     else if(used>=limit)status='budget_exhausted';
     else if(blockedUntil>at)status='cooldown';
-    else if(verifiedAt)status='verified';
+    else if(verifiedAt&&(!status||status==='connected'))status='verified';
     return {name,role,limit,used,forecast,pressure,latency:latency===null?null:Math.round(latency),blockedUntil,verifiedAt,status:status||'pending'};
   }
-  return {run,info,observe,verify(){verifiedAt=now();},configured};
+  return {run,meter,info,observe,verify(){verifiedAt=now();},configured};
 }
 
 function storage(env,fetchImpl,now){
@@ -78,6 +86,34 @@ function storage(env,fetchImpl,now){
     return r;
   }
   const {redis,kv,d1,turso,supabase}=stores;
+  // Partial counts only. These are successful operations observed by this
+  // relay, never account totals. D1 reports the actual rows in response meta.
+  for(const store of [d1,kv]){
+    let day,counts;
+    store.track=values=>{
+      const current=Math.floor(now()/DAY);
+      if(current!==day){counts={};day=current;}
+      for(const key of ['rows_read','rows_written','reads','writes']){
+        if(Number.isSafeInteger(values[key])&&values[key]>=0)counts[key]=(counts[key]||0)+values[key];
+      }
+    };
+    store.counts=()=>day===Math.floor(now()/DAY)?counts:{};
+  }
+  let activeMs=0,lastSeen,month;
+  stores.neon.activity=()=>{
+    const at=now(),current=new Date(at).toISOString().slice(0,7);
+    if(current!==month){activeMs=0;lastSeen=undefined;month=current;}
+    if(lastSeen!==undefined)activeMs+=Math.min(300000,Math.max(0,at-lastSeen));
+    lastSeen=at;
+  };
+  stores.neon.computeHours=()=>lastSeen===undefined||new Date(now()).toISOString().slice(0,7)!==month?null:
+    (activeMs+Math.min(300000,Math.max(0,now()-lastSeen)))*0.25/HOUR;
+  redis.size=()=>redis.meter(async()=>{
+    const url=endpoint(env.UPSTASH_REDIS_REST_URL,'.upstash.io');
+    const r=await (await request(url,redisToken,'POST',JSON.stringify(['INFO','memory']))).json();
+    const match=/^used_memory:(\d+)/m.exec(r.result);
+    return match?Number(match[1]):null;
+  });
   redis.access=(id,value)=>redis.run(async()=>{
     const url=endpoint(env.UPSTASH_REDIS_REST_URL,'.upstash.io');
     const key='ytmr:layout:v1:'+id;
@@ -89,8 +125,9 @@ function storage(env,fetchImpl,now){
     if(![account,ns].every(x=>/^[a-f0-9]{32}$/i.test(x)))throw Error();
     const url='https://api.cloudflare.com/client/v4/accounts/'+account+'/storage/kv/namespaces/'+ns+'/values/ytmr-layout-v1-'+id;
     const r=await request(url+(value?'?expiration_ttl=86400':''),token,value?'PUT':'GET',value,{'Content-Type':'text/plain'},!value);
-    if(!value)return r?r.text():null;
+    if(!value){if(r)kv.track({reads:1});return r?r.text():null;}
     if(!(await r.json()).success)throw Error();
+    kv.track({writes:1});
   });
   function sqlite(store,execute){
     let ready;
@@ -103,15 +140,17 @@ function storage(env,fetchImpl,now){
         'SELECT payload FROM ytmr_layout_replica_v1 WHERE id=?',value?[id,value]:[id]));
     };
   }
-  sqlite(d1,async(sql,args)=>(await createD1(env,fetchImpl)(sql,args))[0]?.payload);
-  sqlite(turso,async(sql,args)=>{
+  sqlite(d1,async(sql,args)=>(await createD1(env,fetchImpl,d1.track)(sql,args))[0]?.payload);
+  async function tursoQuery(sql,args){
     const url=endpoint(env.TURSO_DATABASE_URL,'.turso.io',true)+'/v2/pipeline';
     const stmt={sql,args:args.map(value=>({type:'text',value}))};
     const r=await (await request(url,tursoToken,'POST',JSON.stringify({requests:[{type:'execute',stmt},{type:'close'}]}))).json();
     const result=r.results?.[0];
     if(result?.type!=='ok'||result.response?.type!=='execute')throw Error();
     return result.response.result.rows?.[0]?.[0]?.value;
-  });
+  }
+  sqlite(turso,tursoQuery);
+  turso.size=()=>turso.meter(async()=>Number(await tursoQuery('SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()',[])));
   const bucket='ytmr-private-backups-v1';
   supabase.save=async(path,value)=>{
     if((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL)){

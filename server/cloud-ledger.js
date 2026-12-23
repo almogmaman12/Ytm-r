@@ -13,8 +13,8 @@ function transition(current,source,reason,now=Date.now()){
   }
   return next;
 }
-function ledger(env,observe){
-  const d1=createD1(env);
+function ledger(env,observe,onUsage){
+  const d1=createD1(env,globalThis.fetch,onUsage);
   if(!d1)throw Error('Missing witness');
   async function run(sql,params,requirePrimary=false){
     const start=Date.now();

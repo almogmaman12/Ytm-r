@@ -214,16 +214,19 @@ function systemSelect(tab){
   if(!systemTab)settingsSystemScroll=settingsBody.scrollTop;
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsSearch='';opsSeverity='all';opsReport=null;systemTab=tab;
   $('systemMenu').hidden=true;$('systemOwner').hidden=tab==='updates';$('systemUpdateCard').hidden=tab!=='updates';
-  $('settingsHeading').textContent=systemTitles[tab];$('settingsBreadcrumb').textContent='Settings / System Center';$('closeSettings').textContent='Back to System Center';$('systemViewTitle').textContent=systemTitles[tab];settingsBody.scrollTop=0;
+  $('settingsHeading').textContent=phoneT(systemTitles[tab]);$('settingsBreadcrumb').textContent=phoneT('Settings / System Center');$('closeSettings').textContent=phoneT('Back to System Center');$('systemViewTitle').textContent=phoneT(systemTitles[tab]);settingsBody.scrollTop=0;
   if(tab==='updates')checkAppUpdate(false);else systemRequest();
 }
-function systemRequest(live=false,action){
+function systemRequest(live=false,action,preferences){
   if(!getToken()||!getCode()||!systemTab||systemTab==='updates')return;
   if(systemTab==='cloud'&&systemId)return;
   opsPendingAction='';opsLive=live===true;
-  clearTimeout(systemTimer);systemId=reqId();$('systemRefresh').disabled=true;$('systemStatus').textContent=opsLive?'Refreshing live events…':'Loading…';if(!opsLive)$('systemResults').textContent='';
-  if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive,...(systemTab==='cloud'?{action}:{})})){systemDisconnected();return;}
-  systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent='No response. Try again.';},25000);
+  clearTimeout(systemTimer);systemId=reqId();$('systemRefresh').disabled=true;
+  $('systemStatus').textContent=phoneT(action==='preferences'?'Saving…':opsLive?'Refreshing live events…':'Loading…');
+  if(!opsLive&&(systemTab!=='cloud'||!opsData))$('systemResults').textContent='';
+  const cloudParams=systemTab==='cloud'?{action,...(action==='preferences'?{preferences}:{})}:{};
+  if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive,...cloudParams})){systemDisconnected();return;}
+  systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent=phoneT('No response. Try again.');},25000);
 }
 $('systemRefresh').onclick=()=>systemRequest();
 document.querySelectorAll('[data-system-tab]').forEach(b=>b.onclick=()=>{systemSelect(b.dataset.systemTab);buzz();});
@@ -632,14 +635,14 @@ function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return
 function opsReceive(m){
   if(!getToken()||(systemTab==='cloud'&&!getCode())||m.request!==systemId||m.type!=='ops_'+(opsPendingAction||systemTab))return;
   clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
-  if(m.error){opsPendingAction='';$('systemStatus').textContent=m.error;return;}
+  if(m.error){opsPendingAction='';$('systemStatus').textContent=phoneT(m.error);return;}
   if(opsPendingAction){opsPendingAction='';if(opsData)opsData.prefs=m.data.prefs;opsDraw();return;}
   const data=m.data||{};
   if(systemTab==='logs'&&opsLive&&opsData){data.events=[...new Map([...(opsData.events||[]),...(data.events||[])].map(e=>[e.id,e])).values()].sort((a,b)=>b.at-a.at).slice(0,400);}
   opsData=data;opsDraw();
 }
 function opsEvents(root,events){
-  for(const e of events){const row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',e.message),sysEl('small','',dateTime(e.at)+' · '+e.severity+' · '+e.category));root.append(row);}
+  for(const e of events){const row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',phoneT(e.message)),sysEl('small','',dateTime(e.at)+' · '+e.severity+' · '+e.category));root.append(row);}
   if(!events.length)root.append(sysEl('p','relay-health-caption','No matching events yet.'));
 }
 let notificationFilter='all';
@@ -719,106 +722,229 @@ function opsDraw(){
     const a=sysEl('div','ops-actions');opsButton(a,'Download JSON',()=>{const url=URL.createObjectURL(new Blob([report],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download='ytmr-diagnostics.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});opsButton(a,'Copy report',async()=>{try{await navigator.clipboard.writeText(report);toast('Diagnostic report copied');}catch{toast('Copy unavailable. Download the report instead.');}});root.append(a,sysEl('pre','ops-report',report));
   }
 }
+const cloudOpenCards=new Set();
 function cloudDraw(root,status,data){
-  function label(value){
+  const locale=phoneLocale==='he'?'he-IL':'en-US';
+  const number=new Intl.NumberFormat(locale,{maximumFractionDigits:2});
+  const date=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'});
+  const hasNumber=value=>Number.isFinite(value)&&value>=0;
+  const hasDate=value=>hasNumber(value)&&value>0&&value<=8.64e15;
+  const count=value=>hasNumber(value)?number.format(value):'—';
+  const timestamp=value=>hasDate(value)?date.format(value):phoneT('No record yet');
+  const sequence=value=>typeof value==='string'&&/^\d{1,20}$/.test(value)?value:count(value);
+  const duration=value=>hasNumber(value)?number.format(Math.round(value))+' '+phoneT('ms'):'—';
+  const label=value=>{
     if(typeof value!=='string'||!value)return phoneT('Unknown');
     const words=value.replace(/_/g,' ');
     return phoneT(words.charAt(0).toUpperCase()+words.slice(1));
+  };
+  function tagged(tag,cls,text){const result=sysEl(tag,cls,text);result.dir='auto';return result;}
+  function note(host,text){host.append(sysEl('p','cloud-note',phoneT(text)));}
+  function section(title){
+    const panel=sysEl('section','cloud-section');
+    sysTitle(panel,title);screen.append(panel);
+    return panel;
   }
-  function timestamp(value){
-    return Number.isFinite(value)&&value>0&&value<=8.64e15 ? dateTime(value) : phoneT('No record yet');
+  function row(host,title,value){
+    const line=sysEl('div','cloud-data-row');
+    line.append(sysEl('span','',phoneT(title)),tagged('strong','',value));
+    host.append(line);
   }
-  const count=value=>Number.isSafeInteger(value)&&value>=0 ? value.toLocaleString() : '—';
-  const sequence=value=>typeof value==='string'&&/^\d{1,20}$/.test(value) ? value : count(value);
-  const duration=value=>Number.isFinite(value)&&value>=0 ? count(Math.round(value))+' ms' : '—';
-  const checked=Number.isFinite(data.checkedAt)&&data.checkedAt>0 ? ' · '+timestamp(data.checkedAt) : '';
-  status.textContent=phoneT('Primary database')+' · '+(data.primary||phoneT('Unknown'))+checked;
+  function bar(host,value,limit,caption){
+    if(!hasNumber(value)||!hasNumber(limit)||limit===0)return;
+    const fraction=value/limit;
+    const meter=sysEl('meter','cloud-meter'+(fraction>=.9?' cloud-meter-critical':fraction>=.7?' cloud-meter-watch':''));
+    meter.max=limit;meter.value=Math.min(value,limit);
+    meter.setAttribute('aria-label',caption);
+    meter.setAttribute('aria-valuetext',count(value)+' / '+count(limit));
+    host.append(meter);
+  }
+  function chart(host,history,title){
+    if(!Array.isArray(history))return;
+    const series=history.filter(p=>p&&hasDate(p.at)&&hasNumber(p.value)).sort((a,b)=>a.at-b.at).slice(-24);
+    if(series.length<2)return;
+    const peak=Math.max(1,...series.map(p=>p.value));
+    const figure=sysEl('figure','cloud-chart');
+    figure.append(sysEl('figcaption','cloud-note',phoneT(title)));
+    const bars=sysEl('div','cloud-chart-bars');
+    bars.dir='ltr';
+    bars.setAttribute('role','img');
+    bars.setAttribute('aria-label',series.map(p=>timestamp(p.at)+' · '+count(p.value)).join(', '));
+    for(const point of series){
+      const column=sysEl('span','cloud-chart-column');
+      column.title=timestamp(point.at)+' · '+count(point.value);
+      column.style.setProperty('--cloud-column-height',Math.max(4,100*point.value/peak)+'%');
+      bars.append(column);
+    }
+    const dates=sysEl('div','cloud-chart-dates');
+    dates.dir='ltr';
+    dates.append(tagged('small','',timestamp(series[0].at)),tagged('small','',timestamp(series.at(-1).at)));
+    figure.append(bars,dates);host.append(figure);
+  }
+  function details(host,key,name,summaryValue,good){
+    const panel=sysEl('details','cloud-card');
+    panel.open=cloudOpenCards.has(key);
+    panel.ontoggle=()=>{if(panel.open)cloudOpenCards.add(key);else cloudOpenCards.delete(key);};
+    const summary=sysEl('summary','cloud-card-summary');
+    summary.append(tagged('strong','',name));
+    if(summaryValue)summary.append(sysEl('span','cloud-pill '+(good?'cloud-pill-good':'cloud-pill-muted'),summaryValue));
+    panel.append(summary);
+    const body=sysEl('div','cloud-card-body');
+    panel.append(body);host.append(panel);
+    return body;
+  }
+  function events(host,entries,empty,render){
+    const queue=Array.isArray(entries)?entries.filter(e=>e&&hasDate(e.at)).sort((a,b)=>b.at-a.at).slice(0,12):[];
+    if(!queue.length)note(host,empty);
+    for(const event of queue){
+      const [name,metadata]=render(event);
+      row(host,name,[metadata,timestamp(event.at)].filter(Boolean).join(' · '));
+    }
+  }
 
-  sysTitle(root,'Replication and failover');
+  const screen=sysEl('div','cloud-overview');
+  screen.dir=phoneLocale==='he'?'rtl':'ltr';
+  root.append(screen);
   const replication=data.replication;
+  const providers=Array.isArray(data.providers)?data.providers.filter(p=>p&&typeof p.name==='string'):[];
+  status.textContent=hasDate(data.checkedAt)?phoneT('Last refreshed')+' · '+timestamp(data.checkedAt):phoneT('Cloud Manager');
+
+  const hero=sysEl('section','cloud-hero');
+  const heroHeading=sysEl('div','cloud-hero-heading');
+  const primary=sysEl('div','cloud-primary');
+  primary.append(sysEl('small','',phoneT('Primary database')),tagged('strong','',data.primary||phoneT('Unknown')));
+  heroHeading.append(primary);
+  const readiness=replication?.ready===true;
+  heroHeading.append(sysEl('span','cloud-pill '+(readiness?'cloud-pill-good':'cloud-pill-muted'),
+    phoneT(readiness?'Failover ready':'Failover not ready')));
+  hero.append(heroHeading);
   if(replication){
     const route=[replication.source,replication.target].filter(Boolean).join(' → ');
-    sysEvent(root,label(replication.state),route,replication.ready===true?'good':'warn');
-    opsMetric(root,[
-      ['Failover readiness',replication.ready===true?'Ready':'Not ready'],
-      ['Replication lag',duration(replication.lagMs)],
-      ['Replication epoch',sequence(replication.epoch)],
-      ['Replication cursor',sequence(replication.cursor)],
-      ['Tables in scope',count(Array.isArray(replication.tables)?replication.tables.length:replication.tables)],
-      ['Last verification',timestamp(replication.verifiedAt)]
-    ]);
-    if(replication.reason)root.append(sysEl('p','relay-health-caption',label(replication.reason)));
-  }else{
-    root.append(sysEl('p','relay-health-caption',phoneT('Replication status is unavailable.')));
+    hero.append(tagged('p','cloud-note',route));
+    const facts=sysEl('div','cloud-facts');
+    row(facts,'Replication lag',duration(replication.lagMs));
+    row(facts,'Tables in scope',count(Array.isArray(replication.tables)?replication.tables.length:replication.tables));
+    row(facts,'Pending replication',count(data.pending));
+    hero.append(facts);
+  }else note(hero,'Replication status is unavailable.');
+  screen.append(hero);
+
+  const replicaSection=section('Replication and failover');
+  if(replication){
+    const body=details(replicaSection,'replication',phoneT('Replication details'),label(replication.state),readiness);
+    row(body,'Failover readiness',phoneT(readiness?'Ready':'Not ready'));
+    row(body,'Replication epoch',sequence(replication.epoch));
+    row(body,'Replication cursor',sequence(replication.cursor));
+    row(body,'Last verification',timestamp(replication.verifiedAt));
+    if(replication.reason)note(body,label(replication.reason));
+    note(body,'Automatic failover requires a verified, synchronized replica.');
   }
-  root.append(sysEl('p','relay-health-caption',phoneT('Automatic failover requires a verified, synchronized replica.')));
-  const replicaActions=sysEl('div','ops-actions');
+  const replicaActions=sysEl('div','ops-actions cloud-actions');
   if(replication&&replication.state!=='disabled'){
     const sync=opsButton(replicaActions,'Sync now',()=>systemRequest(false,'sync'));
     sync.disabled=replication.state==='syncing';
   }
-  if(!data.nextCheck||data.nextCheck<=Date.now()){
-    opsButton(replicaActions,'Verify replicas',()=>systemRequest(false,'verify'));
-  }else{
-    replicaActions.append(sysEl('p','relay-health-caption',phoneT('Next replica check available')+' · '+timestamp(data.nextCheck)));
-  }
-  root.append(replicaActions);
+  if(!data.nextCheck||data.nextCheck<=Date.now())opsButton(replicaActions,'Verify replicas',()=>systemRequest(false,'verify'));
+  else note(replicaActions,phoneT('Next replica check available')+' · '+timestamp(data.nextCheck));
+  replicaSection.append(replicaActions);
 
-  sysTitle(root,'Providers');
-  const providers=Array.isArray(data.providers) ? data.providers : [];
-  if(!providers.length)root.append(sysEl('p','relay-health-caption',phoneT('Provider status is unavailable.')));
+  const providersSection=section('Providers');
+  if(!providers.length)note(providersSection,'Provider status is unavailable.');
+  const keys={compute:'Compute',storage:'Storage',rows_read:'Rows read',rows_written:'Rows written',reads:'Reads',writes:'Writes',commands:'Commands'};
+  const periods={day:'Daily usage',month:'Monthly usage',storage:'Current storage'};
+  const sources={provider:'Provider-reported usage',measured:'Measured resource usage',reference:'Free tier reference',estimate:'Estimated consumption'};
   for(const provider of providers){
-    if(!provider||typeof provider.name!=='string')continue;
-    const state=label(provider.status);
-    const tone=['connected','verified'].includes(provider.status) ? 'good' : 'warn';
-    sysEvent(root,provider.name,state,tone);
-    const details=[label(provider.role)];
-    if(Number.isSafeInteger(provider.limit)&&provider.limit>0){
-      details.push(count(provider.used)+' / '+count(provider.limit)+' '+phoneT('requests today (UTC)'));
-    }
-    if(Number.isFinite(provider.forecast)&&provider.forecast>=0){
-      details.push(phoneT('Projected requests today')+' · '+count(Math.round(provider.forecast)));
-    }
-    if(['normal','watch','critical'].includes(provider.pressure)){
-      details.push(phoneT('Budget pressure')+' · '+label(provider.pressure));
-    }
-    if(Number.isFinite(provider.latency)&&provider.latency>=0){
-      details.push(phoneT('Latency')+' · '+duration(provider.latency));
-    }
-    if(Number.isFinite(provider.blockedUntil)&&provider.blockedUntil>Date.now()){
-      details.push(phoneT('Requests paused until')+' '+timestamp(provider.blockedUntil));
-    }
-    if(Number.isFinite(provider.verifiedAt)&&provider.verifiedAt>0){
-      details.push(phoneT('Replica verified')+' · '+timestamp(provider.verifiedAt));
-    }
-    root.append(sysEl('p','relay-health-caption',details.join(' · ')));
-  }
-  root.append(sysEl('p','relay-health-caption',phoneT('Budgets count application requests on this relay during the UTC day. Check your provider for billing and plan limits.')));
+    const connected=['connected','verified'].includes(provider.status);
+    const body=details(providersSection,'provider:'+provider.name,provider.name,label(provider.status),connected);
+    row(body,'Role',label(provider.role));
+    if(provider.diagnostic)row(body,'Diagnostics',label(provider.diagnostic));
+    if(hasNumber(provider.latency))row(body,'Latency',duration(provider.latency));
+    if(hasDate(provider.blockedUntil)&&provider.blockedUntil>Date.now())row(body,'Requests paused until',timestamp(provider.blockedUntil));
+    if(hasDate(provider.verifiedAt))row(body,'Replica verified',timestamp(provider.verifiedAt));
 
-  sysTitle(root,'Cache and recovery');
-  opsMetric(root,[
-    ['Cache hits',count(data.hits)],
-    ['Cache misses',count(data.misses)],
-    ['Read recoveries',count(data.recoveries)],
-    ['Pending replication',count(data.pending)]
-  ]);
-  sysTitle(root,'Encrypted backup');
-  sysEvent(root,label(data.backupStatus),[data.backupTarget,timestamp(data.backupAt)].filter(Boolean).join(' · '));
-  const actions=sysEl('div','ops-actions');
+    const usage=sysEl('div','cloud-usage');
+    usage.append(sysEl('h5','',phoneT('Provider usage')));
+    const metrics=Array.isArray(provider.metrics)?provider.metrics.filter(m=>m&&Object.hasOwn(keys,m.key)):[];
+    if(!metrics.some(m=>hasNumber(m.used)))note(usage,'Provider usage data unavailable');
+    for(const metric of metrics){
+      const group=sysEl('div','cloud-quota');
+      const unit=typeof metric.unit==='string'?phoneT(metric.unit):'';
+      const amount=value=>[count(value),unit].filter(Boolean).join(' ');
+      group.append(sysEl('strong','',phoneT(keys[metric.key])));
+      const source=Object.hasOwn(sources,metric.source)?sources[metric.source]:'Usage source unavailable';
+      const period=Object.hasOwn(periods,metric.period)?phoneT(periods[metric.period]):'';
+      if(metric.source==='reference')note(group,phoneT('Provider usage data unavailable')+' · '+period);
+      if(metric.source!=='reference'||!hasNumber(metric.limit)){
+        note(group,[phoneT(source),metric.source==='estimate'?'':period].filter(Boolean).join(' · '));
+      }
+      if(metric.source==='measured'&&metric.period==='day')note(group,'This relay only, since startup or UTC midnight.');
+      if(metric.source==='estimate'&&metric.key==='compute'){
+        note(group,'The estimate uses 0.25 CU and a 5-minute idle window for activity observed since relay start.');
+      }
+      if(hasNumber(metric.used))row(group,'Usage',amount(metric.used));
+      if(hasNumber(metric.limit))row(group,'Free tier reference',amount(metric.limit));
+      bar(group,metric.used,metric.limit,phoneT(keys[metric.key]));
+      if(hasNumber(metric.forecast))row(group,'Estimated usage',amount(metric.forecast));
+      if(hasDate(metric.exhaustAt))row(group,'Estimated exhaustion',timestamp(metric.exhaustAt));
+      if(hasDate(metric.at))row(group,'Sample time',timestamp(metric.at));
+      chart(group,metric.history,'Usage history');
+      usage.append(group);
+    }
+    body.append(usage);
+
+    if(hasNumber(provider.limit)&&provider.limit>0){
+      const budget=sysEl('div','cloud-usage');
+      budget.append(sysEl('h5','',phoneT('Relay request budget')));
+      row(budget,'Requests today (UTC)',count(provider.used)+' / '+count(provider.limit));
+      bar(budget,provider.used,provider.limit,phoneT('Relay request budget'));
+      if(hasNumber(provider.forecast))row(budget,'Projected requests today',count(provider.forecast));
+      if(['normal','watch','critical'].includes(provider.pressure))row(budget,'Budget pressure',label(provider.pressure));
+      if(hasDate(provider.exhaustAt))row(budget,'Estimated exhaustion',timestamp(provider.exhaustAt));
+      chart(budget,provider.history,'Relay request history');
+      body.append(budget);
+    }
+  }
+  note(providersSection,'Provider usage and relay request budgets use separate measurements. Free tier limits are shown for reference.');
+
+  const backupSection=section('Encrypted backup');
+  row(backupSection,'Latest backup',[label(data.backupStatus),data.backupTarget,timestamp(data.backupAt)].filter(Boolean).join(' · '));
   if(['scheduled','failed','verified','running'].includes(data.backupStatus)){
+    const actions=sysEl('div','ops-actions cloud-actions');
     const backup=opsButton(actions,'Run backup',()=>systemRequest(false,'backup'));
     backup.disabled=data.backupStatus==='running'||data.nextBackup>Date.now();
-    if(data.nextBackup>Date.now())actions.append(sysEl('p','relay-health-caption',phoneT('Next backup available')+' · '+timestamp(data.nextBackup)));
-    root.append(actions);
+    if(data.nextBackup>Date.now())note(actions,phoneT('Next backup available')+' · '+timestamp(data.nextBackup));
+    backupSection.append(actions);
   }
+  events(details(backupSection,'backups',phoneT('Backup history')),data.backups,'No backups recorded.',
+    e=>[label(e.status),e.target]);
 
-  sysTitle(root,'Routing history');
-  const history=Array.isArray(data.history)?data.history.filter(event=>event&&Number.isFinite(event.at)):[];
-  if(!history.length)root.append(sysEl('p','relay-health-caption',phoneT('No routing events recorded.')));
-  for(const event of history.slice().sort((a,b)=>b.at-a.at).slice(0,20)){
-    const route=[event.from,event.to].filter(Boolean).join(' → ');
-    const reason=event.reason ? label(event.reason) : '';
-    sysEvent(root,label(event.kind),[route,timestamp(event.at),reason].filter(Boolean).join(' · '));
+  const recovery=section('Cache and recovery');
+  const cache=sysEl('div','cloud-facts');
+  row(cache,'Cache hits',count(data.hits));
+  row(cache,'Cache misses',count(data.misses));
+  row(cache,'Read recoveries',count(data.readRecoveries??data.recoveries));
+  recovery.append(cache);
+  events(details(recovery,'recoveries',phoneT('Recovery history')),data.recoveryHistory??data.recoveries,'No recovery events recorded.',
+    e=>[label(e.kind),e.provider]);
+  events(details(recovery,'routing',phoneT('Routing history')),data.history,'No routing events recorded.',
+    e=>[label(e.kind),[[e.from,e.to].filter(Boolean).join(' → '),e.reason?label(e.reason):''].filter(Boolean).join(' · ')]);
+
+  const notifications=section('Notification preferences');
+  const options={quota:'Quota warnings',provider:'Provider outages',sync:'Synchronization failures',routing:'Failover and failback',backup:'Backup failures'};
+  const notificationBody=details(notifications,'notifications',phoneT('Cloud notifications'));
+  if(!data.notifications){note(notificationBody,'Notification preferences unavailable');return;}
+  for(const [key,title] of Object.entries(options)){
+    const toggle=sysEl('label','cloud-toggle');
+    const input=sysEl('input');
+    input.type='checkbox';input.checked=data.notifications[key]!==false;
+    input.onchange=()=>{
+      const enabled=input.checked;
+      // Keep the setting confirmed by the relay until the save returns.
+      input.checked=data.notifications[key]!==false;
+      systemRequest(false,'preferences',{[key]:enabled});
+    };
+    toggle.append(sysEl('span','',phoneT(title)),input);
+    notificationBody.append(toggle);
   }
 }
 setInterval(()=>{if(systemTab==='logs'&&!systemId&&!document.hidden&&$('settings').open&&$('systemSec').open&&!$('systemSec').hidden&&ws?.readyState===1&&getToken()&&getCode()){const active=document.activeElement;if(active&&active.matches('#systemResults input,#systemResults select'))return;systemRequest(true);}},15000);

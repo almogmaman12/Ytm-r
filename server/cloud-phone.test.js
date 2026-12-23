@@ -18,6 +18,12 @@ class Element {
   children = [];
   content = '';
   disabled = false;
+  attrs = {};
+  style = { setProperty() {} };
+
+  constructor(tag) { this.tag = tag; }
+
+  setAttribute(name, value) { this.attrs[name] = value; }
 
   get textContent() {
     return this.content + this.children.map(child => child.textContent).join(' ');
@@ -48,11 +54,11 @@ const context = vm.createContext({
   $: element,
   document: {
     querySelectorAll: selector => selector === '[data-system-tab]' ? [menuEntry] : [],
-    createElement: () => new Element()
+    createElement: tag => new Element(tag)
   },
   getToken: () => 'test-room',
   getCode: () => ownerCode,
-  phoneT: value => value,
+  localStorage: { getItem: () => 'en' },
   dateTime: value => String(value),
   rawCmd: (cmd, value) => { sent.push({ cmd, value }); return true; },
   reqId: () => String(++nextRequest),
@@ -61,12 +67,14 @@ const context = vm.createContext({
   settingsBody: {},
   buzz: () => {}
 });
-vm.runInContext([
+const viewScripts=[
   'let systemId="",systemTab="",systemTimer,settingsSystemScroll,opsData,opsSearch,opsSeverity,opsReport,opsPendingAction,opsLive;',
   scriptSection('const systemTitles=', 'function nativeAction('),
   scriptSection('function opsMetric(', 'function opsEvents('),
   scriptSection('function opsDraw(){', "setInterval(()=>{if(systemTab==='")
-].join('\n'), context);
+].join('\n');
+const localization=scriptSection('const phoneLocale=', 'document.documentElement.lang=phoneLocale');
+vm.runInContext(localization+viewScripts, context);
 
 menuEntry.onclick();
 assert.equal(sent.length, 0, 'Paired phones cannot open owner Cloud Manager');
@@ -78,13 +86,27 @@ const now = Date.now();
 const report = {
   primary: 'Supabase',
   checkedAt: now,
-  providers: [{ name: 'Neon', role: 'Standby', status: 'connected', limit: 100, used: 91, forecast: 145, latency: 32, pressure: 'critical' }],
+  providers: [
+    {
+      name: 'Neon', role: 'Standby', status: 'connected', limit: 100, used: 91, forecast: 145, latency: 32, pressure: 'critical',
+      diagnostic: 'management_key_missing', exhaustAt: now+10000, history: [{at:now-10000,value:52},{at:now,value:91}],
+      metrics: [
+        {key:'compute',unit:'CUh',limit:100,used:5.2,source:'estimate',period:'month',at:now},
+        {key:'storage',unit:'MB',limit:500,used:null,source:'reference'}
+      ]
+    },
+    {name:'Supabase',status:'connected',metrics:[{key:'storage',unit:'MB',limit:500,used:4.1,source:'measured',at:now}]},
+    {name:'Cloudflare KV',status:'unavailable',diagnostic:'analytics_unavailable',metrics:[{key:'reads',unit:'requests',limit:100000,used:10000,period:'day',source:'provider'}]}
+  ],
   replication: {
     state: 'ready', ready: true, source: 'Supabase', target: 'Neon', epoch: 2, cursor: '9007199254740993',
     tables: ['ytmr_devices_v1', 'ytmr_phone_layout_v1'], verifiedAt: now, lagMs: 1
   },
-  hits: 3, misses: 2, recoveries: 1, pending: 0, backupAt: now, backupStatus: 'verified',
-  history: [{ at: now, kind: 'failover', from: 'Neon', to: 'Supabase', reason: 'quota_pressure' }]
+  hits: 3, misses: 2, readRecoveries: 1, pending: 0, backupAt: now, backupStatus: 'verified',
+  history: [{ at: now, kind: 'failover', from: 'Neon', to: 'Supabase', reason: 'quota_pressure' }],
+  backups: [{at:now,status:'verified',target:'Supabase'}],
+  recoveries: [{at:now,kind:'sync_recovered',provider:'Supabase'}],
+  notifications: {quota:false,provider:true,sync:true,routing:true,backup:true}
 };
 const results = element('systemResults');
 const refresh = element('systemRefresh');
@@ -98,14 +120,35 @@ receive(report);
 assert.equal(results.textContent, '', 'A response cannot repopulate Cloud Manager after owner access is cleared');
 ownerCode = 'owner-code';
 receive(report);
-assert.match(element('systemStatus').textContent, /Primary database · Supabase/);
-assert.match(results.textContent, /Failover readiness Ready.*Replication lag 1 ms.*Replication epoch 2.*Replication cursor 9007199254740993.*Tables in scope 2/);
-assert.match(results.textContent, /91 \/ 100 requests today.*Projected requests today · 145.*Budget pressure · Critical.*Latency · 32 ms/);
-assert.match(results.textContent, /Failover.*Neon → Supabase.*Quota pressure/);
+assert.match(results.textContent, /Primary database Supabase.*Failover ready.*Replication lag 1 ms.*Tables in scope 2/);
+assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 2.*Replication cursor 9007199254740993/);
+assert.match(results.textContent, /Latency 32 ms.*Requests today \(UTC\) 91 \/ 100.*Projected requests today 145.*Budget pressure Critical/);
+assert.match(results.textContent, /Failover Neon → Supabase · Quota pressure/);
+assert.match(results.textContent, /Management key missing.*Estimated consumption.*activity observed since relay start.*5\.2 CUh.*100 CUh/);
+assert.match(results.textContent, /Measured resource usage.*4\.1 MB.*Provider-reported usage.*10,000 requests/);
+assert.match(results.textContent, /Estimated exhaustion.*Relay request history.*Backup history.*Verified Supabase.*Read recoveries 1.*Recovery history.*Sync recovered Supabase/);
 
-function button(text) {
-  return results.children.flatMap(child => child.children).find(child => child.textContent === text);
+function descendants(node) {
+  return node.children.flatMap(child => [child,...descendants(child)]);
 }
+const button=text=>descendants(results).find(child=>child.tag==='button'&&child.textContent===text);
+assert(descendants(results).some(child=>child.tag==='meter'&&child.value===91&&child.max===100));
+assert(descendants(results).some(child=>child.className==='cloud-chart-bars'&&child.children.length===2));
+const neonCard=descendants(results).find(child=>child.tag==='details'&&child.textContent.startsWith('Neon'));
+assert.equal(neonCard.open,false);
+neonCard.open=true;
+neonCard.ontoggle();
+
+const quota=descendants(results).find(child=>child.tag==='label'&&child.textContent.startsWith('Quota warnings')).children[1];
+assert.equal(quota.checked,false);
+quota.checked=true;quota.onchange();
+assert.equal(quota.checked,false,'The setting stays confirmed by the server while saving');
+assert.equal(sent.at(-1).value.action,'preferences');
+assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1).value.preferences)),{quota:true});
+receive({...report,notifications:{...report.notifications,quota:true}});
+assert.equal(descendants(results).find(child=>child.tag==='input').checked,true);
+assert.equal(descendants(results).find(child=>child.tag==='details'&&child.textContent.startsWith('Neon')).open,true);
+
 for (const [text, action] of [['Sync now', 'sync'], ['Verify replicas', 'verify'], ['Run backup', 'backup']]) {
   const oldRequest = sent.at(-1).value.request;
   button(text).onclick();
@@ -133,4 +176,18 @@ refresh.onclick();
 context.opsReceive({ type: 'ops_cloud', request: sent.at(-1).value.request, error: 'Cloud unavailable' });
 assert.equal(element('systemStatus').textContent, 'Cloud unavailable');
 assert.equal(refresh.disabled, false);
-console.log('PASS: Cloud Manager access, active routing, replication, budgets, cloud actions and request handling');
+assert.match(results.textContent, /No routing events recorded\./,'A failed refresh retains the previous report');
+
+const hebrewRoot=new Element('main');
+const hebrewStatus=new Element('p');
+const hebrew=vm.createContext({localStorage:{getItem:()=> 'he'},report,hebrewRoot,hebrewStatus,
+  document:{createElement:tag=>new Element(tag)}});
+vm.runInContext(localization+
+  scriptSection('function sysEl(', 'function nativeAction(')+
+  scriptSection('function opsButton(', 'function opsAction(')+
+  scriptSection('const cloudOpenCards=', "setInterval(()=>{if(systemTab==='")+
+  'cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
+assert.equal(hebrewRoot.children[0].dir,'rtl');
+assert.match(hebrewRoot.textContent,/מוכן למעבר בעת תקלה.*מכסת בקשות בממסר.*היסטוריית גיבויים.*העדפות התראות/);
+assert(hebrewStatus.textContent.includes(new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeStyle:'short'}).format(now)));
+console.log('PASS: Cloud Manager access, replication, quota metrics, charts, histories, settings and Hebrew locale');

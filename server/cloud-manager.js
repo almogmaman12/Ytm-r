@@ -37,9 +37,11 @@ async function snapshot(query){
   return gzip(row.payload);
 }
 
-function createManager({databaseRouter,primary,query,probes,serviceHealth,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
+function createManager({notify=()=>{},databaseRouter,primary,query,probes,serviceHealth,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
   const secret=env.CLOUD_BACKUP_KEY||env.DATABASE_URL;
   const crypt=secret?codec(secret):null;
+  const usage=require('./cloud-usage').usage(env,stores,now);
+  const monitor=require('./cloud-monitor').monitor({env,crypt,stores,now,notify,usage});
   const replicas=['redis','kv','d1','turso'].map(k=>stores[k]).filter(s=>s.configured);
   const records=new Map(),locks=new Map();
   let hits=0,misses=0,recoveries=0,backupAt=0,backupFlight;
@@ -57,6 +59,7 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
     if(r.busy||records.get(room)!==r)return;
     r.busy=true;
     await Promise.all([...r.pending].map(async store=>{
+      if(store.deferOptional)return;
       try{
         await store.access(r.id,r.value);
         if(await store.access(r.id)===r.value){store.verify();r.pending.delete(store);}
@@ -88,7 +91,7 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
       const cost=s=>{const i=s.info();return (i.pressure==='critical'?10000:i.pressure==='watch'?1000:0)+(i.latency||0);};
       return cost(a)-cost(b);
     })){
-      if(r.pending.has(store)||store.info().pressure==='critical')continue;
+      if(store.deferOptional||r.pending.has(store)||store.info().pressure==='critical')continue;
       try{
         const value=await store.access(r.id);
         if(value!==r.value){r.pending.add(store);continue;}
@@ -121,7 +124,7 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
       }catch(e){
         if(r&&now()>=r.at&&now()-r.at<5000){
           const verified=await read(r,replicas);
-          if(verified&&now()>=r.at&&now()-r.at<5000){recoveries++;return verified;}
+          if(verified&&now()>=r.at&&now()-r.at<5000){recoveries++;monitor.event("read_recovery","",false);return verified;}
         }
         throw e;
       }
@@ -156,7 +159,8 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
     let stage='snapshot';
     backupFlight=(async()=>{
       const path='snapshot-'+Math.floor(now()/86400000)%7+'.gz.enc';
-      const bytes=await snapshot(query);
+      const standby=await databaseRouter?.standbySnapshot?.(snapshot).catch(()=>null);
+      const bytes=standby||await snapshot(query);
       stage='encryption';
       const value=crypt.seal(bytes,path);
       try{
@@ -173,7 +177,7 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
       stage='restore';
       await recover(crypt,path,value);
       backupAt=now();backupStatus='verified';
-    })().catch(e=>{backupStatus='failed';console.warn('Encrypted cloud snapshot stage:',stage,['Snapshot size','Missing schema','Archive mismatch','Manifest mismatch','Archive limit','Neon database request failed'].includes(e.message)?e.message:'unavailable');}).finally(()=>{console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);backupFlight=null;});
+    })().catch(e=>{backupStatus='failed';console.warn('Encrypted cloud snapshot stage:',stage,['Snapshot size','Missing schema','Archive mismatch','Manifest mismatch','Archive limit','Neon database request failed'].includes(e.message)?e.message:'unavailable');}).finally(()=>{monitor.backup(backupStatus,backupStatus==='verified'?backupTarget:'');console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);backupFlight=null;});
     return backupFlight;
   }
   let lastCheck=-Infinity;
@@ -184,6 +188,7 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
     const value=crypt.seal(crypto.randomBytes(32),id);
     const results=await Promise.all(replicas.map(async s=>{
       const name=s.info().name;
+      if(s.deferOptional)return [name,'deferred'];
       try{
         await s.access(id,value);
         if(await s.access(id)===value){s.verify();return [name,'verified'];}
@@ -200,6 +205,11 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
         else if(r.pending.size)void replicate(room,r);
       }
     };
+    void monitor.init().finally(()=>{
+      void usage.refresh().then(()=>sample()).then(({providers})=>console.log('Cloud usage sources:',JSON.stringify(providers.map(p=>[p.name,p.diagnostic,p.metrics.map(m=>m.key+'='+m.source)])))).catch(()=>{});
+      setInterval(()=>void usage.refresh().catch(()=>{}),3600000).unref();
+      setInterval(()=>void sample().catch(()=>{}),60000).unref();
+    });
     setInterval(tick,60000).unref();
     setInterval(backup,3600000).unref();
     setTimeout(backup,30000).unref();
@@ -209,20 +219,26 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
     if(action==='sync')void databaseRouter?.tick(true);
     if(action==='verify')void verify();
     if(action==='backup')void backup(true);
-    const [checks,health]=await Promise.all([probes.probe(),serviceHealth.probe()]);
+    if(action==='verify')void usage.refresh().catch(()=>{});
+    return sample();
+  }
+  async function sample(){
+    const checks=await probes.probe();
+    const health=databaseRouter?null:await serviceHealth.probe();
     const routing=databaseRouter?.status();
     const providers=Object.entries(stores).map(([name,s])=>{
-      const info=s.info(name==='neon'?health.neon.status:checks.providers[name]);
+      const info=s.info(name==='neon'?health?.neon.status:checks.providers[name]);
       if(routing&&['neon','supabase'].includes(name)){
         info.role=info.name===routing.primary?'Primary database':'PostgreSQL replica';
         if(name==='supabase')info.role+=' · Encrypted snapshots';
         if(routing.health[info.name]!=='pending')info.status=routing.health[info.name];
       }
       if(name==='d1'&&routing)info.role='Writer election · Layout replica';
-      return info;
+      return usage.describe(name,info);
     });
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
-    return {providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
+    monitor.inspect(providers,routing);
+    return {...monitor.view(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
   return {layout,report,start,backup,prepare:()=>primary.init()};
 }

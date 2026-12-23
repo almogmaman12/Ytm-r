@@ -5,7 +5,7 @@ const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
 function router({witness,db,stores,now=Date.now,log=console.log}){
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
-  let pendingSince=0,healthySince=0,reads=0;
+  let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
   const health={Neon:'pending',Supabase:'pending'};
   const initialized=new Set();
   function serial(fn){
@@ -88,6 +88,7 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
     log('Cloud ownership changed:',name,state.epoch,why);
   }
   async function execute(sql,params){
+    lastWork=now();
     const read=readOnly(sql);
     let sent=false;
     for(let attempt=0;attempt<2;attempt++){
@@ -140,6 +141,7 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
   async function synchronize(){
     const old=state,source=old.source,target=NEXT[source];
     await prepare(target);
+    const stats={};
     const proof=await db[source].transaction(async q=>{
       let r=await guard(q);
       if(r.epoch===old.epoch-1){await activate(q,r,old);r=await guard(q);}
@@ -147,7 +149,7 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
       const evidence=await db[target].transaction(async t=>{
         const other=await guard(t);
         if(other.epoch>old.epoch||other.phase==='active')throw Error('Target is not fenced');
-        return copy(q,t,old.epoch,r.revision,target==='Supabase');
+        return copy(q,t,old.epoch,r.revision,target==='Supabase',stats);
       });
       await q("UPDATE ytmr_writer_guard SET phase='frozen',digest=$1 WHERE id=1",[evidence.digest]);
       return evidence;
@@ -155,17 +157,34 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
     // Both PostgreSQL commits must be acknowledged before readiness is published.
     state=await witness.cas(old,{...old,...proof,ready:true,verifiedAt:now()});
     pendingSince=0;reason='';
-    log('Cloud checkpoint verified:',state.epoch,state.tables);
+    log('Cloud checkpoint verified:',state.epoch,state.tables,'incremental',stats.incremental,'full',stats.full);
   }
   async function tick(force=false){
     if(syncing||!state||now()-lastSync<10000)return;
-    if(!force&&state.ready&&!reason&&now()-lastHealth<300000)return;
+    if(!force){
+      if(now()<nextRetry)return;
+      const quiet=now()-lastWork>240000;
+      // A sealed, idle primary can scale to zero. Foreground requests still
+      // check the witness and probe immediately on failure. Keep a shorter
+      // recovery cadence while Supabase is serving writes.
+      const interval=state.source==='Supabase'?300000:quiet?21600000:900000;
+      if(state.ready&&!reason&&now()-lastHealth<interval)return;
+    }
     syncing=true;lastSync=now();
     try{
       await serial(async()=>{
         state=await witness.load();
         const name=state.source,other=NEXT[name];
-        const [up,available]=await Promise.all([probe(name),probe(other)]);
+        // A normal checkpoint already contacts both databases. Only probe
+        // separately for scheduled health checks or to diagnose a failure.
+        const copying=!state.ready&&!reason;
+        if(copying){
+          await synchronize();
+          health[name]=health[other]='connected';lastHealth=now();
+          healthySince||=now();
+        }
+        const [up,available]=copying?
+          [true,true]:await Promise.all([probe(name),probe(other)]);
         lastHealth=now();
         if(!up){
           healthySince=0;
@@ -177,7 +196,7 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
         if(!available){healthySince=0;reason='replica_unavailable';return;}
         healthySince||=now();
         if(!state.ready)await synchronize();
-        else if(force||reason||now()-Math.max(state.verifiedAt,lastAudit)>=1800000){
+        else if(!copying&&(force||reason||now()-Math.max(state.verifiedAt,lastAudit)>=1800000)){
           await audit();
           lastAudit=now();
         }
@@ -190,18 +209,39 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
       const code=/^[A-Z0-9_]{4,30}$/.test(e.code||'')?e.code:'blocked';
       const detail=['Source fenced','Target is not fenced','Unsupported schema','Schema mismatch','Verification failed','Missing original table','Copy limit','Lost ownership race'].includes(e.message)?e.message:'check';
       log('Cloud checkpoint blocked:',code,detail);
-    }finally{syncing=false;}
+    }finally{
+      if(reason){failures++;nextRetry=now()+Math.min(900000,30000*2**Math.min(failures-1,5));}
+      else{failures=0;nextRetry=0;}
+      syncing=false;
+    }
+  }
+  // Read a backup from a sealed standby while holding its database fence.
+  // Recheck the witness after the export. If ownership changed, discard it.
+  async function standbySnapshot(exporter){
+    return serial(async()=>{
+      const prior=state;
+      if(!prior?.ready||reason||prior.source!=='Neon'||pressure('Supabase')==='critical')return null;
+      return db.Supabase.transaction(async q=>{
+        const row=await guard(q);
+        if(row.phase!=='standby'||!matches(row,prior))return null;
+        await verify(q,prior);
+        const bytes=await exporter(q);
+        const current=await witness.load();
+        if(!current.ready||current.epoch!==prior.epoch||current.digest!==prior.digest)return null;
+        return bytes;
+      });
+    });
   }
   function start(){
     setTimeout(()=>void tick(true),12000).unref();
     setInterval(()=>void tick(),30000).unref();
   }
-  return {init,start,status,tick,query:(sql,p=[])=>serial(()=>execute(sql,p))};
+  return {init,start,status,tick,standbySnapshot,query:(sql,p=[])=>serial(()=>execute(sql,p))};
 }
 function createRouter(env,stores){
   if(!env.DATABASE_URL||!env.SUPABASE_REPLICA_DATABASE_URL)return null;
   const observe=(name,ms)=>stores[name]?.observe?.(ms);
-  return router({stores,witness:ledger(env,observe),db:Object.fromEntries(
-    Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe)]))});
+  return router({stores,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
+    Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe,stores[name.toLowerCase()])]))});
 }
 module.exports={router,createRouter};

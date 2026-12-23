@@ -43,11 +43,13 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   await r.query("INSERT INTO ytmr_devices_v1(id,data) VALUES ('device','{}')");
   const stale=make();await stale.init();
   await r.tick(true);assert.equal(state.ready,true);
+  assert.equal(await r.standbySnapshot(async()=>42),42);
   const read="SELECT clock::text AS clock,secret_hash FROM ytmr_docs_v1 WHERE id='a'";
   assert.equal((await r.query(read))[0].clock,'9223372036854775807');
   await assert.rejects(engines.Neon.query('DELETE FROM ytmr_docs_v1'),/fenced/);
   // Inject replica corruption outside normal application permissions.
   await engines.Supabase.exec("ALTER TABLE ytmr_live.ytmr_docs_v1 DISABLE TRIGGER ytmr_fence; UPDATE ytmr_live.ytmr_docs_v1 SET clock=0; ALTER TABLE ytmr_live.ytmr_docs_v1 ENABLE TRIGGER ytmr_fence");
+  await assert.rejects(r.standbySnapshot(async()=>42),/Verification failed/);
   offline.add('Neon');
   await assert.rejects(r.query('SELECT 1'),/Verification failed/);
   assert.equal(state.source,'Neon','a diverged standby never wins the election');

@@ -1,6 +1,6 @@
 'use strict';
 // Optional D1 transport. Explicit SQLite statements only; never forward PostgreSQL SQL.
-function createD1(env=process.env,fetchImpl=globalThis.fetch){
+function createD1(env=process.env,fetchImpl=globalThis.fetch,onUsage){
  const account=env.CLOUDFLARE_ACCOUNT_ID, database=env.CLOUDFLARE_D1_DATABASE_ID, token=env.CLOUDFLARE_API_TOKEN;
  if(!account&&!database&&!token)return null;
  if(!/^[a-f0-9]{32}$/i.test(account||'')||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(database||'')||!token)throw new Error('Invalid D1 configuration');
@@ -11,6 +11,7 @@ function createD1(env=process.env,fetchImpl=globalThis.fetch){
    if(!response.ok)throw Object.assign(Error(),{status:response.status});
    const data=await response.json(), result=data.result?.[0];
    if(!data.success||!result?.success||!Array.isArray(result.results))throw Error();
+   if(result.meta)onUsage?.(result.meta);
    if(requirePrimary&&result.meta?.served_by_primary!==true)return null;
    return result.results;
   }catch(e){throw Object.assign(new Error('D1 database request failed'),{status:e.status});}

@@ -233,7 +233,7 @@ const devices = new Map();        // id -> { id, name, hash, token, created, las
 const stores=require('./cloud-storage').storage(process.env,globalThis.fetch,Date.now);
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores);
 const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
-const ops=createOps(rawQuery,{onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if(scope!=='*'&&roomKey(token)!==scope)continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
+const ops=createOps(rawQuery,{onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
 const system=createSystem(rawQuery);
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
 const serviceHealth=createServiceHealth(cloudQuery);
@@ -247,7 +247,7 @@ const aiShares=createAiShares(cloudQuery,{isOnline:key=>{
 }});
 const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
 const cloudManager=require('./cloud-manager').createManager({
-  stores,databaseRouter,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
+  notify:kind=>ops.emit(null,kind),stores,databaseRouter,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
 });
 const phoneLayout=cloudManager.layout;
 const listening=require('./listening-stats').createListeningStore(cloudQuery);
@@ -1089,7 +1089,17 @@ wss.on('connection', async (ws, info) => {
         lastOpsRead=Date.now();
         try{
           let data;
-          if(msg.cmd==='ops_cloud')data=await cloudManager.report(msg.value?.action);
+          if(msg.cmd==='ops_cloud'){
+            const {action,preferences}=msg.value||{};
+            const cloud=require('./cloud-monitor');
+            if(action==='preferences'){
+              if(!preferences||typeof preferences!=='object'||Array.isArray(preferences)||!Object.keys(preferences).length||
+                !Object.entries(preferences).every(([k,v])=>cloud.categories.includes(k)&&typeof v==='boolean'))
+                return send(ws,{type:msg.cmd,request,error:'Invalid notification preference.'});
+              await ops.setPreference(token,{cloud:preferences});
+            }
+            data={...await cloudManager.report(action),notifications:cloud.preferences(ops.preference(token).cloud)};
+          }
           else if(msg.cmd==='ops_mark_read')data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
           else if(msg.cmd==='ops_push'){
             if(typeof msg.value.enabled!=='boolean')return;
