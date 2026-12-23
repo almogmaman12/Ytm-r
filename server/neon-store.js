@@ -15,7 +15,10 @@ function neonQuery(connectionString, fetchImpl = globalThis.fetch) {
   parsed.search = '';
   parsed.hash = '';
   const auth = parsed.toString();
+  // Avoid repeated requests during provider outages; never retry ambiguous writes.
+  let failures=0,blockedUntil=0;
   return async (query, params = []) => {
+    if(Date.now()<blockedUntil)throw new Error('Neon temporarily unavailable; retry later');
     let response;
     try {
       response = await fetchImpl(endpoint, {
@@ -27,8 +30,11 @@ function neonQuery(connectionString, fetchImpl = globalThis.fetch) {
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const data = await response.json();
       if (!Array.isArray(data.rows)) throw new Error('Invalid result');
+      failures=0;blockedUntil=0;
       return data.rows;
     } catch {
+      failures++;
+      if(failures>=3)blockedUntil=Date.now()+Math.min(300000,15000*2**Math.min(failures-3,5));
       throw new Error('Neon database request failed');
     }
   };
