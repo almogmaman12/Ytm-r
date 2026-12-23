@@ -219,6 +219,7 @@ function systemSelect(tab){
 }
 function systemRequest(live=false,action){
   if(!getToken()||!getCode()||!systemTab||systemTab==='updates')return;
+  if(systemTab==='cloud'&&systemId)return;
   opsPendingAction='';opsLive=live===true;
   clearTimeout(systemTimer);systemId=reqId();$('systemRefresh').disabled=true;$('systemStatus').textContent=opsLive?'Refreshing live events…':'Loading…';if(!opsLive)$('systemResults').textContent='';
   if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive,...(systemTab==='cloud'?{action}:{})})){systemDisconnected();return;}
@@ -629,7 +630,7 @@ function opsMetric(root,pairs){const g=sysEl('div','system-metrics');for(const [
 function opsButton(root,label,fn){const b=sysEl('button','secondary',phoneT(label));b.type='button';b.onclick=fn;root.append(b);return b;}
 function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return;systemId=reqId();opsPendingAction=command;$('systemRefresh').disabled=true;$('systemStatus').textContent='Saving…';if(!rawCmd('ops_'+command,{request:systemId,...value})){systemDisconnected();return;}clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;$('systemStatus').textContent='No response. Refresh to try again.';},20000);}
 function opsReceive(m){
-  if(!getToken()||m.request!==systemId||m.type!=='ops_'+(opsPendingAction||systemTab))return;
+  if(!getToken()||(systemTab==='cloud'&&!getCode())||m.request!==systemId||m.type!=='ops_'+(opsPendingAction||systemTab))return;
   clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
   if(m.error){opsPendingAction='';$('systemStatus').textContent=m.error;return;}
   if(opsPendingAction){opsPendingAction='';if(opsData)opsData.prefs=m.data.prefs;opsDraw();return;}
@@ -728,8 +729,40 @@ function cloudDraw(root,status,data){
     return Number.isFinite(value)&&value>0&&value<=8.64e15 ? dateTime(value) : phoneT('No record yet');
   }
   const count=value=>Number.isSafeInteger(value)&&value>=0 ? value.toLocaleString() : '—';
+  const sequence=value=>typeof value==='string'&&/^\d{1,20}$/.test(value) ? value : count(value);
+  const duration=value=>Number.isFinite(value)&&value>=0 ? count(Math.round(value))+' ms' : '—';
   const checked=Number.isFinite(data.checkedAt)&&data.checkedAt>0 ? ' · '+timestamp(data.checkedAt) : '';
-  status.textContent=phoneT('Primary database')+' · '+(data.primary||'Neon')+checked;
+  status.textContent=phoneT('Primary database')+' · '+(data.primary||phoneT('Unknown'))+checked;
+
+  sysTitle(root,'Replication and failover');
+  const replication=data.replication;
+  if(replication){
+    const route=[replication.source,replication.target].filter(Boolean).join(' → ');
+    sysEvent(root,label(replication.state),route,replication.ready===true?'good':'warn');
+    opsMetric(root,[
+      ['Failover readiness',replication.ready===true?'Ready':'Not ready'],
+      ['Replication lag',duration(replication.lagMs)],
+      ['Replication epoch',sequence(replication.epoch)],
+      ['Replication cursor',sequence(replication.cursor)],
+      ['Tables in scope',count(Array.isArray(replication.tables)?replication.tables.length:replication.tables)],
+      ['Last verification',timestamp(replication.verifiedAt)]
+    ]);
+    if(replication.reason)root.append(sysEl('p','relay-health-caption',label(replication.reason)));
+  }else{
+    root.append(sysEl('p','relay-health-caption',phoneT('Replication status is unavailable.')));
+  }
+  root.append(sysEl('p','relay-health-caption',phoneT('Automatic failover requires a verified, synchronized replica.')));
+  const replicaActions=sysEl('div','ops-actions');
+  if(replication&&replication.state!=='disabled'){
+    const sync=opsButton(replicaActions,'Sync now',()=>systemRequest(false,'sync'));
+    sync.disabled=replication.state==='syncing';
+  }
+  if(!data.nextCheck||data.nextCheck<=Date.now()){
+    opsButton(replicaActions,'Verify replicas',()=>systemRequest(false,'verify'));
+  }else{
+    replicaActions.append(sysEl('p','relay-health-caption',phoneT('Next replica check available')+' · '+timestamp(data.nextCheck)));
+  }
+  root.append(replicaActions);
 
   sysTitle(root,'Providers');
   const providers=Array.isArray(data.providers) ? data.providers : [];
@@ -743,6 +776,15 @@ function cloudDraw(root,status,data){
     if(Number.isSafeInteger(provider.limit)&&provider.limit>0){
       details.push(count(provider.used)+' / '+count(provider.limit)+' '+phoneT('requests today (UTC)'));
     }
+    if(Number.isFinite(provider.forecast)&&provider.forecast>=0){
+      details.push(phoneT('Projected requests today')+' · '+count(Math.round(provider.forecast)));
+    }
+    if(['normal','watch','critical'].includes(provider.pressure)){
+      details.push(phoneT('Budget pressure')+' · '+label(provider.pressure));
+    }
+    if(Number.isFinite(provider.latency)&&provider.latency>=0){
+      details.push(phoneT('Latency')+' · '+duration(provider.latency));
+    }
     if(Number.isFinite(provider.blockedUntil)&&provider.blockedUntil>Date.now()){
       details.push(phoneT('Requests paused until')+' '+timestamp(provider.blockedUntil));
     }
@@ -751,7 +793,7 @@ function cloudDraw(root,status,data){
     }
     root.append(sysEl('p','relay-health-caption',details.join(' · ')));
   }
-  root.append(sysEl('p','relay-health-caption',phoneT('Request limits apply to this relay process. Provider usage may differ.')));
+  root.append(sysEl('p','relay-health-caption',phoneT('Budgets count application requests on this relay during the UTC day. Check your provider for billing and plan limits.')));
 
   sysTitle(root,'Cache and recovery');
   opsMetric(root,[
@@ -760,15 +802,23 @@ function cloudDraw(root,status,data){
     ['Read recoveries',count(data.recoveries)],
     ['Pending replication',count(data.pending)]
   ]);
-  root.append(sysEl('p','relay-health-caption',phoneT('Neon remains the primary. Only verified copies of the current phone layout can serve recovery reads.')));
-
   sysTitle(root,'Encrypted backup');
   sysEvent(root,label(data.backupStatus),[data.backupTarget,timestamp(data.backupAt)].filter(Boolean).join(' · '));
   const actions=sysEl('div','ops-actions');
-  if(data.backupStatus==='scheduled'||data.backupStatus==='failed')opsButton(actions,'Run backup',()=>systemRequest(false,'backup'));
-  if(!data.nextCheck||data.nextCheck<=Date.now())opsButton(actions,'Verify replicas',()=>systemRequest(false,'verify'));
-  else actions.append(sysEl('p','relay-health-caption',phoneT('Next replica check available')+' · '+timestamp(data.nextCheck)));
-  root.append(actions);
+  if(['scheduled','failed','verified','running'].includes(data.backupStatus)){
+    const backup=opsButton(actions,'Run backup',()=>systemRequest(false,'backup'));
+    backup.disabled=data.backupStatus==='running';
+    root.append(actions);
+  }
+
+  sysTitle(root,'Routing history');
+  const history=Array.isArray(data.history)?data.history.filter(event=>event&&Number.isFinite(event.at)):[];
+  if(!history.length)root.append(sysEl('p','relay-health-caption',phoneT('No routing events recorded.')));
+  for(const event of history.slice().sort((a,b)=>b.at-a.at).slice(0,20)){
+    const route=[event.from,event.to].filter(Boolean).join(' → ');
+    const reason=event.reason ? label(event.reason) : '';
+    sysEvent(root,label(event.kind),[route,timestamp(event.at),reason].filter(Boolean).join(' · '));
+  }
 }
 setInterval(()=>{if(systemTab==='logs'&&!systemId&&!document.hidden&&$('settings').open&&$('systemSec').open&&!$('systemSec').hidden&&ws?.readyState===1&&getToken()&&getCode()){const active=document.activeElement;if(active&&active.matches('#systemResults input,#systemResults select'))return;systemRequest(true);}},15000);
 /* Local-only calendar preferences, upcoming event card and mix builder. */

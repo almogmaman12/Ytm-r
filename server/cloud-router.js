@@ -1,0 +1,180 @@
+'use strict';
+const {ledger,transition,NEXT}=require('./cloud-ledger');
+const {endpoint,poolFor,guard,verify,copy}=require('./cloud-postgres');
+const rawTypes={getTypeParser:()=>v=>v};
+const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
+function router({witness,db,stores,now=Date.now,log=console.log}){
+  let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0;
+  let pendingSince=0,healthySince=0,reads=0;
+  const health={Neon:'pending',Supabase:'pending'};
+  const initialized=new Set();
+  function serial(fn){
+    const p=tail.then(fn);
+    tail=p.catch(()=>{});
+    return p;
+  }
+  async function prepare(name){
+    if(!initialized.has(name)){await db[name].init();initialized.add(name);}
+  }
+  function pressure(name){return stores[name.toLowerCase()]?.info().pressure||'normal';}
+  function status(){
+    const target=NEXT[state?.source],ready=!!state?.ready&&!reason&&!syncing;
+    return {primary:state?.source,health:{...health},history:state?.history||[],
+      replication:{source:state?.source,target,ready,reason,
+        state:syncing?'syncing':reason?'blocked':ready?'ready':'dirty',
+        epoch:state?.epoch,cursor:state?.cursor,verifiedAt:state?.verifiedAt,tables:state?.tables,
+        lagMs:ready?0:pendingSince?Math.max(0,now()-pendingSince):null}};
+  }
+  async function init(){
+    state=await witness.init();
+    try{await prepare(state.source);}
+    catch(e){
+      if(!state.ready)throw e;
+      await switchTo(NEXT[state.source],'source_unavailable');
+    }
+    if(!state.ready)pendingSince=now();
+  }
+  function matches(r,s){
+    return r.epoch===s.epoch&&r.digest===s.digest&&r.revision===s.cursor&&['standby','frozen'].includes(r.phase);
+  }
+  async function activate(q,r,s){
+    if(r.phase==='active'&&r.epoch===s.epoch)return;
+    // A lost CAS acknowledgement may leave the elected writer frozen. Only
+    // the exact previous sealed generation can finish that election.
+    if(s.ready||!matches(r,{...s,epoch:s.epoch-1}))throw Error('Fenced');
+    await verify(q,s);
+    await q("UPDATE ytmr_writer_guard SET epoch=$1,phase='active' WHERE id=1",[s.epoch]);
+  }
+  async function switchTo(name,why){
+    const prior=state;
+    if(!prior.ready||NEXT[prior.source]!==name)throw Error('Not synchronized');
+    await prepare(name);
+    await db[name].transaction(async q=>{
+      const row=await guard(q);
+      if(!matches(row,prior)||row.phase!=='standby')throw Error('Standby mismatch');
+      await verify(q,prior);
+      state=await witness.cas(prior,transition(prior,name,why,now()));
+      await activate(q,row,state);
+    });
+    pendingSince=now();healthySince=0;reason='';
+    log('Cloud ownership changed:',name,state.epoch,why);
+  }
+  async function execute(sql,params){
+    const read=readOnly(sql);
+    let sent=false;
+    for(let attempt=0;attempt<2;attempt++){
+      const current=state;
+      // Only identical sealed generations may serve reads outside the owner.
+      const balance=read&&/\bFROM\s+ytmr_[a-z0-9_]+_v[0-9]+\b/i.test(sql)&&!/(pg_|to_regclass|current_schema)/i.test(sql)&&current.ready&&!attempt&&health[NEXT[current.source]]==='connected'&&
+        pressure(NEXT[current.source])==='normal'&&(pressure(current.source)!=='normal'||++reads%3===0);
+      const name=balance?NEXT[current.source]:current.source;
+      try{
+        await prepare(name);
+        return await db[name].transaction(async(q,c)=>{
+          const row=await guard(q);
+          if(current.ready){
+            if(!matches(row,current)||row.phase!==(balance?'standby':'frozen'))throw Error('Fenced');
+            if(read){
+              const live=await witness.load();
+              if(!live.ready||live.epoch!==current.epoch||live.digest!==current.digest)throw Error('Stale generation');
+            }else{
+              state=await witness.cas(current,transition(current,name,'write_pending',now()));
+              pendingSince=now();
+              await activate(q,row,state);
+            }
+          }else await activate(q,row,current);
+          if(!read)await q("SELECT set_config('ytmr.writer_epoch',$1,true)",[String(state.epoch)]);
+          sent=true;
+          const result=await c.query({text:sql,values:params,types:rawTypes});
+          health[name]='connected';
+          return result.rows;
+        });
+      }catch(e){
+        if(sent||attempt)throw e; // never replay a possibly committed statement
+        state=await witness.load();
+        if(balance||state.epoch!==current.epoch||state.ready!==current.ready)continue;
+        if(!state.ready){reason='write_pending';throw e;}
+        // Only promote after an independent failed primary check. A local
+        // verification or witness error cannot initiate a switch.
+        if(await probe(name)){reason='verification_failed';throw e;}
+        await switchTo(NEXT[name],'source_unavailable');
+      }
+    }
+  }
+  async function probe(name){
+    try{
+      await prepare(name);
+      await db[name].transaction(async q=>{await q('SELECT 1');});
+      health[name]='connected';return true;
+    }catch{health[name]='unavailable';return false;}
+  }
+  async function synchronize(){
+    const old=state,source=old.source,target=NEXT[source];
+    await prepare(target);
+    const proof=await db[source].transaction(async q=>{
+      let r=await guard(q);
+      if(r.epoch===old.epoch-1){await activate(q,r,old);r=await guard(q);}
+      if(r.epoch!==old.epoch||!['active','frozen'].includes(r.phase))throw Error('Source fenced');
+      const evidence=await db[target].transaction(async t=>{
+        const other=await guard(t);
+        if(other.epoch>old.epoch||other.phase==='active')throw Error('Target is not fenced');
+        return copy(q,t,old.epoch,r.revision,target==='Supabase');
+      });
+      await q("UPDATE ytmr_writer_guard SET phase='frozen',digest=$1 WHERE id=1",[evidence.digest]);
+      return evidence;
+    });
+    // Both PostgreSQL commits must be acknowledged before readiness is published.
+    state=await witness.cas(old,{...old,...proof,ready:true,verifiedAt:now()});
+    pendingSince=0;reason='';
+    log('Cloud checkpoint verified:',state.epoch,state.tables);
+  }
+  async function tick(force=false){
+    if(syncing||!state||now()-lastSync<10000)return;
+    if(!force&&state.ready&&!reason&&now()-lastHealth<300000)return;
+    syncing=true;lastSync=now();
+    try{
+      await serial(async()=>{
+        state=await witness.load();
+        const name=state.source,other=NEXT[name];
+        const [up,available]=await Promise.all([probe(name),probe(other)]);
+        lastHealth=now();
+        if(!up){
+          healthySince=0;
+          if(state.ready&&available)await switchTo(other,'source_unavailable');
+          else reason='source_unavailable';
+          return;
+        }
+
+        if(!available){healthySince=0;reason='replica_unavailable';return;}
+        healthySince||=now();
+        if(!state.ready)await synchronize();
+        else if(force){
+          for(const key of [name,other])await db[key].transaction(async q=>{
+            if(!matches(await guard(q),state))throw Error('Stale generation');
+            await verify(q,state);
+          });
+        }
+        reason='';
+        if(pressure(name)==='critical'&&pressure(other)==='normal')await switchTo(other,'quota_pressure');
+        else if(name==='Supabase'&&pressure('Neon')==='normal'&&now()-healthySince>=300000)await switchTo('Neon','recovered');
+      });
+    }catch(e){
+      reason='verification_failed';
+      const code=/^[A-Z0-9_]{4,30}$/.test(e.code||'')?e.code:'blocked';
+      const detail=['Source fenced','Target is not fenced','Unsupported schema','Schema mismatch','Verification failed','Missing original table','Copy limit','Lost ownership race'].includes(e.message)?e.message:'check';
+      log('Cloud checkpoint blocked:',code,detail);
+    }finally{syncing=false;}
+  }
+  function start(){
+    setTimeout(()=>void tick(true),12000).unref();
+    setInterval(()=>void tick(),30000).unref();
+  }
+  return {init,start,status,tick,query:(sql,p=[])=>serial(()=>execute(sql,p))};
+}
+function createRouter(env,stores){
+  if(!env.DATABASE_URL||!env.SUPABASE_REPLICA_DATABASE_URL)return null;
+  const observe=(name,ms)=>stores[name]?.observe?.(ms);
+  return router({stores,witness:ledger(env,observe),db:Object.fromEntries(
+    Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe)]))});
+}
+module.exports={router,createRouter};

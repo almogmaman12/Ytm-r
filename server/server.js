@@ -230,7 +230,9 @@ const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // no 0/O/1/I, so it
 const MAX_DEVICES_PER_ROOM = 8;
 const pairCodes = new Map();      // code -> { token, exp }
 const devices = new Map();        // id -> { id, name, hash, token, created, lastSeen }
-const rawQuery=process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
+const stores=require('./cloud-storage').storage(process.env,globalThis.fetch,Date.now);
+const databaseRouter=require('./cloud-router').createRouter(process.env,stores);
+const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
 const ops=createOps(rawQuery,{onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if(scope!=='*'&&roomKey(token)!==scope)continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
 const system=createSystem(rawQuery);
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
@@ -245,7 +247,7 @@ const aiShares=createAiShares(cloudQuery,{isOnline:key=>{
 }});
 const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
 const cloudManager=require('./cloud-manager').createManager({
-  primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
+  stores,databaseRouter,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
 });
 const phoneLayout=cloudManager.layout;
 const listening=require('./listening-stats').createListeningStore(cloudQuery);
@@ -1529,6 +1531,7 @@ if (require.main === module) {
   process.on('SIGINT', shutdown);
 
   async function start(){
+    if(databaseRouter)await databaseRouter.init();
     if(cloudDevices){
       const saved=await cloudDevices.init([...devices.values()]);
       devices.clear();for(const d of saved)devices.set(d.id,d);
@@ -1554,11 +1557,12 @@ if (require.main === module) {
     console.log('System Center ready ('+(cloudQuery?'Neon':'memory')+').');
     console.log('Device activity history ready ('+activity.mode+').');
     server.listen(PORT,()=>console.log(`YTM remote relay listening on :${PORT}`));
+    databaseRouter?.start();
     cloudManager.start();
     // Optional provider probe must never block startup or expose credentials.
     void cloudProbes.probe().then(result=>console.log('Optional cloud connectivity:',JSON.stringify(result.providers))).catch(()=>console.warn('Optional cloud connectivity unavailable'));
   }
-  start().catch(()=>{console.error('Neon initialization failed. Verify DATABASE_URL and the database connection. The relay will not start with stale credentials.');process.exit(1);});
+  start().catch(e=>{console.error('Database startup code:',/^[A-Z0-9_]{4,30}$/.test(e.code||'')?e.code:'unavailable');console.error('Neon initialization failed. Verify DATABASE_URL and the database connection. The relay will not start with stale credentials.');process.exit(1);});
 }
 
 module.exports = { server, wss };

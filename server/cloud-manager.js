@@ -29,15 +29,15 @@ function codec(secret){
 // A single SELECT gives every table the same PostgreSQL snapshot. Keep the
 // JSON text intact so bigint values survive export without JS rounding.
 async function snapshot(query){
-  const tables=await query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename ~ '^ytmr_[a-z0-9_]+_v[0-9]+$' ORDER BY tablename");
+  const tables=await query("SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND tablename ~ '^ytmr_[a-z0-9_]+_v[0-9]+$' ORDER BY tablename");
   if(!tables.length||tables.some(t=>!/^ytmr_[a-z0-9_]+_v[0-9]+$/.test(t.tablename)))throw Error('Missing schema');
-  const fields=tables.map(({tablename:t})=>"'"+t+"',(SELECT coalesce(json_agg(r),'[]'::json) FROM public."+t+" r)");
+  const fields=tables.map(({tablename:t})=>"'"+t+"',(SELECT coalesce(json_agg(r),'[]'::json) FROM "+t+" r)");
   const [row]=await query('SELECT json_build_object('+fields.join(',')+')::text AS payload');
   if(!row?.payload||Buffer.byteLength(row.payload)>10*1024*1024)throw Error('Snapshot size');
   return gzip(row.payload);
 }
 
-function createManager({primary,query,probes,serviceHealth,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
+function createManager({databaseRouter,primary,query,probes,serviceHealth,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
   const secret=env.CLOUD_BACKUP_KEY||env.DATABASE_URL;
   const crypt=secret?codec(secret):null;
   const replicas=['redis','kv','d1','turso'].map(k=>stores[k]).filter(s=>s.configured);
@@ -84,8 +84,11 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
     }finally{clearTimeout(timer);}
   }
   async function lookup(r,choices){
-    for(const store of choices){
-      if(r.pending.has(store))continue;
+    for(const store of [...choices].sort((a,b)=>{
+      const cost=s=>{const i=s.info();return (i.pressure==='critical'?10000:i.pressure==='watch'?1000:0)+(i.latency||0);};
+      return cost(a)-cost(b);
+    })){
+      if(r.pending.has(store)||store.info().pressure==='critical')continue;
       try{
         const value=await store.access(r.id);
         if(value!==r.value){r.pending.add(store);continue;}
@@ -203,13 +206,23 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
     setTimeout(()=>void verify(),15000).unref();
   }
   async function report(action){
+    if(action==='sync')void databaseRouter?.tick(true);
     if(action==='verify')void verify();
     if(action==='backup')void backup();
     const [checks,health]=await Promise.all([probes.probe(),serviceHealth.probe()]);
-    const providers=[{name:'Neon',role:'Primary database',status:health.neon.status},
-      ...Object.entries(stores).map(([name,s])=>s.info(checks.providers[name]))];
+    const routing=databaseRouter?.status();
+    const providers=Object.entries(stores).map(([name,s])=>{
+      const info=s.info(name==='neon'?health.neon.status:checks.providers[name]);
+      if(routing&&['neon','supabase'].includes(name)){
+        info.role=info.name===routing.primary?'Primary database':'PostgreSQL replica';
+        if(name==='supabase')info.role+=' · Encrypted snapshots';
+        if(routing.health[info.name]!=='pending')info.status=routing.health[info.name];
+      }
+      if(name==='d1'&&routing)info.role='Writer election · Layout replica';
+      return info;
+    });
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
-    return {providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at};
+    return {providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
   return {layout,report,start,backup};
 }

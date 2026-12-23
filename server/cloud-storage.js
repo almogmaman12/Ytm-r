@@ -2,16 +2,29 @@
 const {createD1}=require('./cloudflare-d1');
 const {endpoint}=require('./cloud-probes');
 const DAY=86400000;
+const HOUR=3600000;
 
 function budget(name,role,limit,configured,now){
-  let day=-1,used=0,blockedUntil=0,failures=0,verifiedAt=0;
-  function reset(){
-    const today=Math.floor(now()/DAY);
-    if(today!==day){day=today;used=0;}
+  let day=null,firstAt=0,used=0,blockedUntil=0,failures=0,verifiedAt=0,latency=null;
+  function reset(at){
+    const today=Math.floor(at/DAY);
+    if(today!==day){day=today;firstAt=at;used=0;latency=null;}
+  }
+  function recordLatency(ms){
+    if(Number.isFinite(ms)&&ms>=0){
+      latency=latency===null?ms:latency*.8+ms*.2;
+    }
+  }
+  function observe(ms){
+    if(!configured)return;
+    reset(now());
+    used++;
+    recordLatency(ms);
   }
   async function run(fn){
-    reset();
-    if(!configured||now()<blockedUntil||used>=limit)throw Error('Provider paused');
+    const start=now();
+    reset(start);
+    if(!configured||start<blockedUntil||used>=limit)throw Error('Provider paused');
     used++;
     try{
       const value=await fn();
@@ -20,17 +33,27 @@ function budget(name,role,limit,configured,now){
     }catch(e){
       blockedUntil=Math.max(blockedUntil,now()+(e.status===429?DAY:Math.min(3600000,60000*2**Math.min(6,failures++))));
       throw Error('Provider unavailable');
+    }finally{
+      const end=now();
+      reset(end);
+      if(Math.floor(start/DAY)===day)recordLatency(end-start);
     }
   }
   function info(status){
-    reset();
+    const at=now();
+    reset(at);
+    // Extrapolate to UTC midnight. A minimum sample window avoids predicting
+    // a full day's traffic from the requests immediately after startup.
+    const remaining=Math.max(0,(day+1)*DAY-at);
+    const forecast=Math.ceil(used+used*remaining/Math.max(3*HOUR,at-firstAt));
+    const pressure=forecast>=limit||blockedUntil>at?'critical':forecast>=limit*.75?'watch':'normal';
     if(!configured)status='not_configured';
     else if(used>=limit)status='budget_exhausted';
-    else if(blockedUntil>now())status='cooldown';
+    else if(blockedUntil>at)status='cooldown';
     else if(verifiedAt)status='verified';
-    return {name,role,limit,used,blockedUntil,verifiedAt,status:status||'pending'};
+    return {name,role,limit,used,forecast,pressure,latency:latency===null?null:Math.round(latency),blockedUntil,verifiedAt,status:status||'pending'};
   }
-  return {run,info,verify(){verifiedAt=now();},configured};
+  return {run,info,observe,verify(){verifiedAt=now();},configured};
 }
 
 function storage(env,fetchImpl,now){
@@ -38,11 +61,14 @@ function storage(env,fetchImpl,now){
   const redisToken=env.UPSTASH_REDIS_REST_TOKEN,tursoToken=env.TURSO_AUTH_TOKEN;
   const secret=env.SUPABASE_SERVICE_ROLE_KEY||env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_KEY;
   const stores={
+    // Essential database traffic is observed after the request. Only calls
+    // made through run() are subject to the local hard cap.
+    neon:budget('Neon','Primary database',5000,!!env.DATABASE_URL,now),
     redis:budget('Upstash Redis','Layout cache',500,!!(env.UPSTASH_REDIS_REST_URL&&redisToken),now),
     kv:budget('Cloudflare KV','Layout cache',200,!!(token&&account&&ns),now),
-    d1:budget('Cloudflare D1','Layout replica',400,!!(token&&account&&env.CLOUDFLARE_D1_DATABASE_ID),now),
+    d1:budget('Cloudflare D1','Layout replica',env.SUPABASE_REPLICA_DATABASE_URL?15000:400,!!(token&&account&&env.CLOUDFLARE_D1_DATABASE_ID),now),
     turso:budget('Turso','Layout replica',400,!!(env.TURSO_DATABASE_URL&&tursoToken),now),
-    supabase:budget('Supabase','Encrypted snapshots',32,!!((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL)||env.SUPABASE_URL&&secret),now)
+    supabase:budget('Supabase','Encrypted snapshots',env.SUPABASE_REPLICA_DATABASE_URL?5000:32,!!((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL)||env.SUPABASE_URL&&secret),now)
   };
   async function request(url,key,method,body,extra={},allowMissing=false){
     const r=await fetchImpl(url,{method,body,redirect:'error',signal:AbortSignal.timeout(5000),

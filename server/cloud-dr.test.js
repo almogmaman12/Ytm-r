@@ -1,0 +1,79 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {test}=require('node:test');
+const {PGlite}=require('@electric-sql/pglite');
+const {endpoint}=require('./cloud-postgres');
+const {router}=require('./cloud-router');
+const {initial}=require('./cloud-ledger');
+const {budget}=require('./cloud-storage');
+test('two PostgreSQL databases, failover, failback, stale writers and quota pressure',async t=>{
+  const engines={},db={},offline=new Set();
+  let at=Date.parse('2026-01-01T00:00:00Z'),state=initial(),witnessDown=false;
+  const now=()=>at;
+  const stores={neon:budget('Neon','writer',50,true,now),supabase:budget('Supabase','copy',500,true,now)};
+  const witness={
+    async init(){return this.load();},
+    async load(){if(witnessDown)throw Error('witness down');return structuredClone(state);},
+    async cas(a,b){if(witnessDown||JSON.stringify(state)!==JSON.stringify(a))throw Error('CAS rejected');state=structuredClone(b);return b;}
+  };
+  for(const name of ['Neon','Supabase']){
+    const pg=engines[name]=new PGlite();
+    t.after(()=>pg.close());
+    await pg.exec('CREATE SCHEMA ytmr_live');
+    db[name]=endpoint(name,{async connect(){
+      if(offline.has(name))throw Error('offline');
+      return {release(){},async query(sql,p){
+        if(typeof sql==='object')return pg.query(sql.text,sql.values);
+        if(sql.startsWith('BEGIN;'))return pg.exec(sql);
+        return pg.query(sql,p);
+      }};
+    }},()=>{});
+  }
+  const make=()=>router({db,witness,now,stores,log:(...a)=>t.diagnostic(a.join(' '))});
+  const r=make();await r.init();
+  await r.query('CREATE TABLE ytmr_docs_v1(id text PRIMARY KEY, config jsonb NOT NULL, clock bigint, secret_hash text UNIQUE)');
+  await r.query("INSERT INTO ytmr_docs_v1 VALUES ('a',$1,9223372036854775807,'hash')",['{"title":"saved"}']);
+  for(const [file,fn] of [['neon-store','createDeviceStore'],['calendar-neon','createCalendarCloud'],
+    ['device-activity','createActivity'],['listening-stats','createListeningStore'],['ai-shares','createAiShares'],
+    ['companion-backup','createCompanionBackup'],['system-center','createSystem'],['system-ops','createOps']]){
+    await require('./'+file)[fn](r.query).init();
+  }
+  await require('./phone-layout').createPhoneLayoutStore(r.query,{leases:true}).load('a'.repeat(64));
+  await r.query("INSERT INTO ytmr_ai_shares_v1(id,room,secret_hash,config) VALUES ('doc','room','link-hash','{}')");
+  await r.query("INSERT INTO ytmr_devices_v1(id,data) VALUES ('device','{}')");
+  const stale=make();await stale.init();
+  await r.tick(true);assert.equal(state.ready,true);
+  const read="SELECT clock::text AS clock,secret_hash FROM ytmr_docs_v1 WHERE id='a'";
+  assert.equal((await r.query(read))[0].clock,'9223372036854775807');
+  await assert.rejects(engines.Neon.query('DELETE FROM ytmr_docs_v1'),/fenced/);
+  witnessDown=true;offline.add('Neon');
+  await assert.rejects(r.query(read));
+  assert.equal(state.source,'Neon');
+  witnessDown=false;
+  assert.equal((await r.query(read))[0].secret_hash,'hash');
+  if(state.source==='Neon')await r.query(read);
+  assert.equal(state.source,'Supabase');
+  assert.equal((await r.query("SELECT secret_hash FROM ytmr_ai_shares_v1 WHERE id='doc'"))[0].secret_hash,'link-hash');
+  assert.equal((await r.query("SELECT id FROM ytmr_devices_v1"))[0].id,'device');
+  await r.query("UPDATE ytmr_docs_v1 SET clock=10 WHERE id='a'");
+  offline.add('Supabase');
+  await assert.rejects(r.query(read));
+  offline.delete('Neon');
+  await assert.rejects(r.query(read));
+  assert.equal(state.source,'Supabase','a dirty writer cannot be replaced');
+  offline.clear();
+  await stale.query("UPDATE ytmr_docs_v1 SET clock=11 WHERE id='a'");
+  assert.equal((await r.query(read))[0].clock,'11');
+  at+=61000;await r.tick(true);
+  assert.equal(state.ready,true);
+  at+=310000;await r.tick(true);
+  assert.equal(state.source,'Neon');
+  assert.equal((await r.query(read))[0].clock,'11');
+  await r.query("DELETE FROM ytmr_docs_v1 WHERE id='a'");
+  for(let i=0;i<50;i++)stores.neon.observe(10);
+  at+=60000;await r.tick(true);
+  assert.equal(state.source,'Supabase');
+  assert.deepEqual(await r.query(read),[]);
+  assert.equal(state.history[0].reason,'quota_pressure');
+  assert.equal(state.history.length,3);
+});
