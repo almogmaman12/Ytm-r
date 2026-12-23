@@ -1476,7 +1476,7 @@ const calendarTimer = setInterval(() => {
 }, 30000); calendarTimer.unref();
 wss.on('close', () => clearInterval(calendarTimer));
 let shuttingDown=false;
-let lastOpsFlush=0;const pushedAt=new Map();const alertStart=Date.now();
+let lastOpsFlush=Date.now();const pushedAt=new Map();const alertStart=Date.now();
 function dispatchSystemAlerts(){
   if(!accessCode())return;
   const now=Date.now();
@@ -1489,7 +1489,7 @@ function dispatchSystemAlerts(){
   }
   for(const url of pushedAt.keys())if(!calendarSubscriptions.has(url))pushedAt.delete(url);
 }
-const systemTimer=setInterval(()=>{if(shuttingDown)return;system.observe([...rooms.values()].some(r=>r.pc||r.agent||r.phones.size));void system.flush();ops.tick();dispatchSystemAlerts();if(Date.now()-lastOpsFlush>=300000){lastOpsFlush=Date.now();void ops.flush();}},60000);systemTimer.unref();wss.on('close',()=>clearInterval(systemTimer));
+const systemTimer=setInterval(()=>{if(shuttingDown)return;system.observe([...rooms.values()].some(r=>r.pc||r.agent||r.phones.size));ops.tick();dispatchSystemAlerts();if(Date.now()-lastOpsFlush>=1800000){lastOpsFlush=Date.now();void system.flush();void ops.flush();}},60000);systemTimer.unref();wss.on('close',()=>clearInterval(systemTimer));
 const listeningTimer=setInterval(()=>{void listening.flush();void listening.prune();},60000);listeningTimer.unref();wss.on('close',()=>clearInterval(listeningTimer));
 const activityTimer=setInterval(()=>{void activity.flush();},15000);activityTimer.unref();wss.on('close',()=>clearInterval(activityTimer));
 
