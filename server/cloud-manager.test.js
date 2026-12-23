@@ -112,3 +112,14 @@ test('Turso failover verifies a multi-part archive before publishing the manifes
   assert([...map.values()].some(v=>v.startsWith('a:2:')));
   assert(!JSON.stringify(report).includes(data));
 });
+
+test('verified session endpoint preserves the encoded database password and enforces TLS',()=>{
+  const {connection}=require('./supabase-postgres');
+  const source='postgresql://postgres:abc%23%40@db.example.supabase.co/postgres';
+  const endpoint='postgresql://postgres.abcdefghijklmnopqrst@aws-0-eu-central-1.pooler.supabase.com:5432/postgres';
+  const config=connection(source,endpoint);
+  assert.equal(config.password,'abc#@');
+  assert.equal(config.ssl.rejectUnauthorized,true);
+  assert.equal(config.user,'postgres.abcdefghijklmnopqrst');
+  assert.throws(()=>connection(source,endpoint.replace('.com:','.com.invalid:')));
+});
