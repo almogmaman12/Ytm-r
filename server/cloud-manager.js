@@ -62,12 +62,12 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
     }));
     r.busy=false;
   }
-  function remember(room,data){
+  function remember(room,data,at){
     if(!crypt||!replicas.length||!data.layout){records.delete(room);return;}
     const id=digest('layout:'+room);
     const raw=JSON.stringify(data),prev=records.get(room);
-    if(prev?.hash===digest(raw)){prev.at=now();return;}
-    const r={id,at:now(),hash:digest(raw),value:crypt.seal(raw,id),pending:new Set(replicas)};
+    if(prev?.hash===digest(raw)){prev.at=at;return;}
+    const r={id,at,hash:digest(raw),value:crypt.seal(raw,id),pending:new Set(replicas)};
     if(records.size>=128)records.delete(records.keys().next().value);
     records.set(room,r);
     void replicate(room,r);
@@ -87,25 +87,27 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
     save:(room,input)=>serial(room,async()=>{
       const layout=cleanLayout(input);
       records.delete(room);
+      const at=now();
       const result=await primary.save(room,layout);
-      remember(room,{layout,updated:result.updated});
+      remember(room,{layout,updated:result.updated},at);
       return result;
     }),
     load:room=>serial(room,async()=>{
       const r=records.get(room);
-      if(r&&now()-r.at<60000){
+      if(r&&now()>=r.at&&now()-r.at<5000){
         const cached=await read(r,[stores.redis,stores.kv]);
-        if(cached){hits++;return cached;}
+        if(cached&&now()>=r.at&&now()-r.at<5000){hits++;return cached;}
       }
       misses++;
       try{
+        const at=now();
         const data=await primary.load(room);
-        remember(room,data);
+        remember(room,data,at);
         return data;
       }catch(e){
-        if(r&&now()-r.at<3600000){
+        if(r&&now()>=r.at&&now()-r.at<5000){
           const verified=await read(r,replicas);
-          if(verified){recoveries++;return verified;}
+          if(verified&&now()>=r.at&&now()-r.at<5000){recoveries++;return verified;}
         }
         throw e;
       }

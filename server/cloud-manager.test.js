@@ -22,7 +22,7 @@ test('confirmed cache, outage recovery, mismatched and ambiguous replicas',async
   assert(!stores.redis.value.includes('dashboard'));
   assert.deepEqual((await m.layout.load('room')).layout,layout);
   assert.equal(reads,0);
-  now+=61000;
+  now+=1000;
   stores.redis.value=stores.kv.value='stale';
   assert.deepEqual((await m.layout.load('room')).layout,layout);
   assert.equal((await m.report()).recoveries,1);
@@ -68,4 +68,30 @@ test('private storage requires matching readback and rejects untrusted hosts',as
   assert.equal(calls,0);
   await assert.rejects(s.supabase.save('test','expected'),/verification/);
   assert.equal(s.supabase.info().verifiedAt,0);
+});
+
+test('overlapping relays cannot overwrite a layout while its read lease is active',async()=>{
+  const {PGlite}=require('@electric-sql/pglite');
+  const {createPhoneLayoutStore}=require('./phone-layout');
+  const db=new PGlite(),room='b'.repeat(64);
+  try{
+    const q=async(sql,p)=>(await db.query(sql,p)).rows;
+    const first=createPhoneLayoutStore(q,{leases:true});
+    let blocked=false;
+    const second=createPhoneLayoutStore(async(sql,p)=>{
+      const rows=await q(sql,p);
+      if(sql.startsWith('INSERT')&&!rows.length){
+        blocked=true;
+        throw Error('Lease held');
+      }
+      return rows;
+    },{leases:true});
+    await first.save(room,layout);
+    await assert.rejects(second.save(room,{...layout,density:'normal'}),/Lease held/);
+    assert(blocked);
+    assert.equal((await first.load(room)).layout.density,'compact');
+    await db.exec("UPDATE ytmr_phone_layout_v1 SET lease_until=now()-interval '1 second'");
+    await second.save(room,{...layout,density:'normal'});
+    assert.equal((await first.load(room)).layout.density,'normal');
+  }finally{await db.close();}
 });

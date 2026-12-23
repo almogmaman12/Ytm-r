@@ -8,11 +8,11 @@ function createD1(env=process.env,fetchImpl=globalThis.fetch){
  return async(sql,params=[])=>{
   try{
    const response=await fetchImpl(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({sql,params})});
-   if(!response.ok)throw Error();
+   if(!response.ok)throw Object.assign(Error(),{status:response.status});
    const data=await response.json(), result=data.result?.[0];
    if(!data.success||!result?.success||!Array.isArray(result.results))throw Error();
    return result.results;
-  }catch{throw new Error('D1 database request failed');}
+  }catch(e){throw Object.assign(new Error('D1 database request failed'),{status:e.status});}
  };
 }
 module.exports={createD1};

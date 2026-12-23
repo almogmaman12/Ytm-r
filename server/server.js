@@ -245,7 +245,7 @@ const aiShares=createAiShares(cloudQuery,{isOnline:key=>{
 }});
 const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
 const cloudManager=require('./cloud-manager').createManager({
-  primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery),query:cloudQuery,probes:cloudProbes,serviceHealth
+  primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
 });
 const phoneLayout=cloudManager.layout;
 const listening=require('./listening-stats').createListeningStore(cloudQuery);

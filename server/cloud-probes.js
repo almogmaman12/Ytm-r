@@ -22,8 +22,8 @@ function createCloudProbes(env=process.env,fetchImpl=globalThis.fetch){
    const ns=env.CLOUDFLARE_KV_NAMESPACE_ID.trim().replaceAll('-','');
    if(!/^[a-f0-9]{32}$/i.test(ns))return 'invalid_namespace';
    if(!/^[a-f0-9]{32}$/i.test(env.CLOUDFLARE_ACCOUNT_ID))return 'invalid_account';
-   const r=await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+env.CLOUDFLARE_ACCOUNT_ID+'/storage/kv/namespaces/'+ns+'/keys?limit=1',{redirect:'error',signal:AbortSignal.timeout(5000),headers:{Authorization:'Bearer '+env.CLOUDFLARE_API_TOKEN}});
-   if(!r.ok)return 'http_'+r.status;
+   const r=await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+env.CLOUDFLARE_ACCOUNT_ID+'/storage/kv/namespaces/'+ns+'/keys?limit=10',{redirect:'error',signal:AbortSignal.timeout(5000),headers:{Authorization:'Bearer '+env.CLOUDFLARE_API_TOKEN}});
+   if(!r.ok){const code=(await r.json().catch(()=>({}))).errors?.[0]?.code;return 'http_'+r.status+(Number.isInteger(code)?'_code_'+code:'');}
    return (await r.json()).success===true;
   }],
   redis:[env.UPSTASH_REDIS_REST_URL,async()=>{const r=await request(endpoint(env.UPSTASH_REDIS_REST_URL,'.upstash.io'),env.UPSTASH_REDIS_REST_TOKEN,['PING']);return r.result==='PONG';}],

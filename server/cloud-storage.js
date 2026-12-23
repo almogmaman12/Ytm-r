@@ -15,10 +15,10 @@ function budget(name,role,limit,configured,now){
     used++;
     try{
       const value=await fn();
-      failures=0;blockedUntil=0;
+      if(blockedUntil<=now()){failures=0;blockedUntil=0;}
       return value;
     }catch(e){
-      blockedUntil=now()+(e.status===429?DAY:Math.min(3600000,60000*2**Math.min(6,failures++)));
+      blockedUntil=Math.max(blockedUntil,now()+(e.status===429?DAY:Math.min(3600000,60000*2**Math.min(6,failures++))));
       throw Error('Provider unavailable');
     }
   }
@@ -89,7 +89,7 @@ function storage(env,fetchImpl,now){
   const bucket='ytmr-private-backups-v1';
   supabase.save=async(path,value)=>{
     if(env.SUPABASE_DATABASE_URL){
-      await require('./supabase-postgres').savePostgres(env.SUPABASE_DATABASE_URL,path,value,supabase.run);
+      await supabase.run(()=>require('./supabase-postgres').savePostgres(env.SUPABASE_DATABASE_URL,path,value,supabase.run));
       supabase.verify();
       return;
     }
