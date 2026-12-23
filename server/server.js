@@ -1087,7 +1087,7 @@ wss.on('connection', async (ws, info) => {
         lastOpsRead=Date.now();
         try{
           let data;
-          if(msg.cmd==='ops_cloud')data=await cloudManager.report();
+          if(msg.cmd==='ops_cloud')data=await cloudManager.report(msg.value?.action);
           else if(msg.cmd==='ops_mark_read')data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
           else if(msg.cmd==='ops_push'){
             if(typeof msg.value.enabled!=='boolean')return;

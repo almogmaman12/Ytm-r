@@ -64,10 +64,34 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
   const batch=pending.slice(),points=samples.slice(),counts=[...metrics.values()].filter(d=>d.saved!==d.calls||d.savedMs!==d.ms||d.savedErrors!==d.errors).map(d=>({day:d.day,name:d.name,calls:d.calls,errors:d.errors,ms:d.ms}));
   if(!batch.length&&!points.length&&!counts.length&&now()-lastPrune<DAY)return true;
   flight=(async()=>{try{
-   if(batch.length){await raw("INSERT INTO ytmr_ops_events_v1 SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind' FROM jsonb_array_elements($1::jsonb) t(x) ON CONFLICT DO NOTHING",[JSON.stringify(batch)]);const ids=new Set(batch.map(r=>r.id));pending=pending.filter(r=>!ids.has(r.id));}
-   if(points.length){await raw("INSERT INTO ytmr_ops_latency_v1 SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'role',(x->>'ms')::integer FROM jsonb_array_elements($1::jsonb) t(x) ON CONFLICT DO NOTHING",[JSON.stringify(points)]);const ids=new Set(points.map(r=>r.id));samples=samples.filter(r=>!ids.has(r.id));}
-   if(counts.length){await raw("INSERT INTO ytmr_ops_metrics_v1 SELECT $1,x->>'day',x->>'name',(x->>'calls')::bigint,(x->>'errors')::bigint,(x->>'ms')::bigint FROM jsonb_array_elements($2::jsonb) t(x) ON CONFLICT(boot,day,name) DO UPDATE SET calls=EXCLUDED.calls,errors=EXCLUDED.errors,ms=EXCLUDED.ms",[boot,JSON.stringify(counts)]);for(const c of counts){const d=metrics.get(c.day+'|'+c.name);if(d){d.saved=c.calls;d.savedMs=c.ms;d.savedErrors=c.errors;}}}
-   if(now()-lastPrune>=DAY){const cut=String(now()-TTL);await raw('DELETE FROM ytmr_ops_events_v1 WHERE at_ms<=$1::bigint',[cut]);await raw('DELETE FROM ytmr_ops_latency_v1 WHERE at_ms<=$1::bigint',[cut]);const day=new Date(now()-TTL).toISOString().slice(0,10);await raw('DELETE FROM ytmr_ops_metrics_v1 WHERE day<$1',[day]);for(const [k,d] of metrics)if(d.day<day)metrics.delete(k);lastPrune=now();}
+   if(batch.length||points.length||counts.length){
+    await raw(`WITH events AS (
+      INSERT INTO ytmr_ops_events_v1 (id,scope,at_ms,kind)
+      SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind'
+      FROM jsonb_array_elements($2::jsonb) t(x) ON CONFLICT DO NOTHING
+    ), latency AS (
+      INSERT INTO ytmr_ops_latency_v1 (id,scope,at_ms,role,ms)
+      SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'role',(x->>'ms')::integer
+      FROM jsonb_array_elements($3::jsonb) t(x) ON CONFLICT DO NOTHING
+    ), metrics AS (
+      INSERT INTO ytmr_ops_metrics_v1 (boot,day,name,calls,errors,ms)
+      SELECT $1,x->>'day',x->>'name',(x->>'calls')::bigint,(x->>'errors')::bigint,(x->>'ms')::bigint
+      FROM jsonb_array_elements($4::jsonb) t(x)
+      ON CONFLICT (boot,day,name) DO UPDATE SET calls=EXCLUDED.calls,errors=EXCLUDED.errors,ms=EXCLUDED.ms
+    ) SELECT 1`,[boot,JSON.stringify(batch),JSON.stringify(points),JSON.stringify(counts)]);
+    const eventIds=new Set(batch.map(r=>r.id)),sampleIds=new Set(points.map(r=>r.id));
+    pending=pending.filter(r=>!eventIds.has(r.id));
+    samples=samples.filter(r=>!sampleIds.has(r.id));
+    for(const c of counts){const d=metrics.get(c.day+'|'+c.name);if(d){d.saved=c.calls;d.savedMs=c.ms;d.savedErrors=c.errors;}}
+   }
+   if(now()-lastPrune>=DAY){
+    const cut=now()-TTL,day=new Date(cut).toISOString().slice(0,10);
+    await raw(`WITH old_events AS (DELETE FROM ytmr_ops_events_v1 WHERE at_ms<=$1::bigint),
+      old_latency AS (DELETE FROM ytmr_ops_latency_v1 WHERE at_ms<=$1::bigint),
+      old_metrics AS (DELETE FROM ytmr_ops_metrics_v1 WHERE day<$2) SELECT 1`,[String(cut),day]);
+    for(const [k,d] of metrics)if(d.day<day)metrics.delete(k);
+    lastPrune=now();
+   }
    failed=false;return true;
   }catch{if(!failed)warn();failed=true;return false;}})().finally(()=>{flight=null;});return flight;
  }

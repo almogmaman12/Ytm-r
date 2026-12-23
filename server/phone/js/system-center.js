@@ -217,11 +217,11 @@ function systemSelect(tab){
   $('settingsHeading').textContent=systemTitles[tab];$('settingsBreadcrumb').textContent='Settings / System Center';$('closeSettings').textContent='Back to System Center';$('systemViewTitle').textContent=systemTitles[tab];settingsBody.scrollTop=0;
   if(tab==='updates')checkAppUpdate(false);else systemRequest();
 }
-function systemRequest(live=false){
+function systemRequest(live=false,action){
   if(!getToken()||!getCode()||!systemTab||systemTab==='updates')return;
   opsPendingAction='';opsLive=live===true;
   clearTimeout(systemTimer);systemId=reqId();$('systemRefresh').disabled=true;$('systemStatus').textContent=opsLive?'Refreshing live events…':'Loading…';if(!opsLive)$('systemResults').textContent='';
-  if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive})){systemDisconnected();return;}
+  if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive,...(systemTab==='cloud'?{action}:{})})){systemDisconnected();return;}
   systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent='No response. Try again.';},25000);
 }
 $('systemRefresh').onclick=()=>systemRequest();
@@ -763,7 +763,12 @@ function cloudDraw(root,status,data){
   root.append(sysEl('p','relay-health-caption',phoneT('Neon remains the primary. Only verified copies of the current phone layout can serve recovery reads.')));
 
   sysTitle(root,'Encrypted backup');
-  sysEvent(root,label(data.backupStatus),timestamp(data.backupAt));
+  sysEvent(root,label(data.backupStatus),[data.backupTarget,timestamp(data.backupAt)].filter(Boolean).join(' · '));
+  const actions=sysEl('div','ops-actions');
+  if(data.backupStatus==='scheduled'||data.backupStatus==='failed')opsButton(actions,'Run backup',()=>systemRequest(false,'backup'));
+  if(!data.nextCheck||data.nextCheck<=Date.now())opsButton(actions,'Verify replicas',()=>systemRequest(false,'verify'));
+  else actions.append(sysEl('p','relay-health-caption',phoneT('Next replica check available')+' · '+timestamp(data.nextCheck)));
+  root.append(actions);
 }
 setInterval(()=>{if(systemTab==='logs'&&!systemId&&!document.hidden&&$('settings').open&&$('systemSec').open&&!$('systemSec').hidden&&ws?.readyState===1&&getToken()&&getCode()){const active=document.activeElement;if(active&&active.matches('#systemResults input,#systemResults select'))return;systemRequest(true);}},15000);
 /* Local-only calendar preferences, upcoming event card and mix builder. */

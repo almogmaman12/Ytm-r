@@ -1,6 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
 const {promisify}=require('node:util');
+const gunzip=promisify(require('node:zlib').gunzip);
 const gzip=promisify(require('node:zlib').gzip);
 const {storage}=require('./cloud-storage');
 const {cleanLayout}=require('./phone-layout');
@@ -42,7 +43,8 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
   const replicas=['redis','kv','d1','turso'].map(k=>stores[k]).filter(s=>s.configured);
   const records=new Map(),locks=new Map();
   let hits=0,misses=0,recoveries=0,backupAt=0,backupFlight;
-  let backupStatus=query&&crypt&&stores.supabase.configured?'scheduled':'not_configured';
+  let backupTarget='',lastAttempt=-Infinity;
+  let backupStatus=query&&crypt&&(stores.supabase.configured||stores.turso.configured)?'scheduled':'not_configured';
 
   // Serialize primary operations per room. Forget the proof BEFORE a write,
   // including when the response is lost. Never queue or retry a Neon write.
@@ -73,6 +75,15 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
     void replicate(room,r);
   }
   async function read(r,choices){
+    // Never let a secondary consume the phone's entire request timeout.
+    let timer;
+    try{
+      return await Promise.race([lookup(r,choices),new Promise(resolve=>{
+        timer=setTimeout(resolve,Math.max(0,Math.min(1250,5000-(now()-r.at))));
+      })]);
+    }finally{clearTimeout(timer);}
+  }
+  async function lookup(r,choices){
     for(const store of choices){
       if(r.pending.has(store))continue;
       try{
@@ -114,16 +125,51 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
     })
   };
   function backup(){
-    if(backupStatus==='not_configured'||backupFlight||now()-backupAt<86400000&&backupAt)return backupFlight;
-    if(['budget_exhausted','cooldown'].includes(stores.supabase.info().status))return;
+    if(backupStatus==='not_configured'||backupFlight||now()-lastAttempt<1800000)return backupFlight;
+    if(backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
+    const usable=s=>s.configured&&!['budget_exhausted','cooldown'].includes(s.info().status);
+    if(!usable(stores.supabase)&&!usable(stores.turso))return;
+    lastAttempt=now();
     backupStatus='running';
     backupFlight=(async()=>{
       const path='snapshot-'+Math.floor(now()/86400000)%7+'.gz.enc';
-      const value=crypt.seal(await snapshot(query),path);
-      await stores.supabase.save(path,value);
+      const bytes=await snapshot(query);
+      const value=crypt.seal(bytes,path);
+      try{
+        if(!usable(stores.supabase))throw Error();
+        await stores.supabase.save(path,value);
+        backupTarget='Supabase';
+      }catch{
+        if(!usable(stores.turso)||value.length>512*1024)throw Error('Backup unavailable');
+        const key=digest('archive:'+path);
+        await stores.turso.access(key,value);
+        if(await stores.turso.access(key)!==value)throw Error('Archive mismatch');
+        backupTarget='Turso';
+      }
+      // save() checks byte-for-byte equality against the remote readback.
+      const restored=crypt.open(value,path);
+      if(!restored.equals(bytes))throw Error('Corrupt archive');
+      const tables=JSON.parse((await gunzip(restored,{maxOutputLength:4194304})).toString());
+      if(!Object.keys(tables).length||!Object.values(tables).every(Array.isArray))throw Error('Invalid archive');
       backupAt=now();backupStatus='verified';
-    })().catch(()=>{backupStatus='failed';}).finally(()=>{console.log('Encrypted cloud snapshot:',backupStatus);backupFlight=null;});
+    })().catch(()=>{backupStatus='failed';}).finally(()=>{console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);backupFlight=null;});
     return backupFlight;
+  }
+  let lastCheck=-Infinity;
+  async function verify(){
+    if(!crypt||now()-lastCheck<1800000)return;
+    lastCheck=now();
+    const id=digest('ytmr-replica-check-v1');
+    const value=crypt.seal(crypto.randomBytes(32),id);
+    const results=await Promise.all(replicas.map(async s=>{
+      const name=s.info().name;
+      try{
+        await s.access(id,value);
+        if(await s.access(id)===value){s.verify();return [name,'verified'];}
+        return [name,'readback_pending'];
+      }catch{return [name,'unavailable'];}
+    }));
+    console.log('Cloud replica verification:',JSON.stringify(Object.fromEntries(results)));
   }
   function start(){
     if(!query)return;
@@ -136,13 +182,16 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
     setInterval(tick,60000).unref();
     setInterval(backup,3600000).unref();
     setTimeout(backup,30000).unref();
+    setTimeout(()=>void verify(),15000).unref();
   }
-  async function report(){
+  async function report(action){
+    if(action==='verify')void verify();
+    if(action==='backup')void backup();
     const [checks,health]=await Promise.all([probes.probe(),serviceHealth.probe()]);
     const providers=[{name:'Neon',role:'Primary database',status:health.neon.status},
       ...Object.entries(stores).map(([name,s])=>s.info(checks.providers[name]))];
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
-    return {providers,hits,misses,recoveries,pending,backupAt,backupStatus,primary:query?'Neon':'Local',checkedAt:checks.at};
+    return {providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at};
   }
   return {layout,report,start,backup};
 }

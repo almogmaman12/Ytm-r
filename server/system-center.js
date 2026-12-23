@@ -45,20 +45,33 @@ function createSystem(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('
     if(!events.length&&!usage.length&&!dirtySession&&now()-lastPrune<DAY)return true;
     flight=(async()=>{
       try{
-        const batch=events.slice(),stamp=lastObserved,stop=ended;
-        if(batch.length){await raw(`INSERT INTO ytmr_connections_v1 (id,scope,at_ms,kind)
-          SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind' FROM jsonb_array_elements($1::jsonb) t(x) ON CONFLICT DO NOTHING`,[JSON.stringify(batch)]);
-          const ids=new Set(batch.map(r=>r.id));for(let i=events.length-1;i>=0;i--)if(ids.has(events[i].id))events.splice(i,1);}
-        if(usage.length){await raw(`INSERT INTO ytmr_usage_v1 (boot,day,calls,errors,ms)
-          SELECT $1,x->>'day',(x->>'calls')::bigint,(x->>'errors')::bigint,(x->>'ms')::bigint FROM jsonb_array_elements($2::jsonb) t(x)
-          ON CONFLICT (boot,day) DO UPDATE SET calls=EXCLUDED.calls,errors=EXCLUDED.errors,ms=EXCLUDED.ms`,[boot,JSON.stringify(usage)]);
-          for(const u of usage){const d=days.get(u.day);if(d){d.saved=u.calls;d.savedMs=u.ms;d.savedErrors=u.errors;d.dirty=false;}}}
-        if(dirtySession){await raw('UPDATE ytmr_relay_sessions_v1 SET observed_ms=GREATEST(observed_ms,$2::bigint),ended_ms=$3::bigint WHERE id=$1',[boot,String(stamp),stop===null?null:String(stop)]);if(stamp===lastObserved&&stop===ended)dirtySession=false;}
+        const batch=events.slice(),stamp=lastObserved,stop=ended,saveSession=dirtySession;
+        if(batch.length||usage.length||saveSession){
+          // Keep the checkpoints pending until all three changes commit together.
+          await raw(`WITH connection_events AS (
+            INSERT INTO ytmr_connections_v1 (id,scope,at_ms,kind)
+            SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind'
+            FROM jsonb_array_elements($2::jsonb) t(x) ON CONFLICT DO NOTHING
+          ), usage_totals AS (
+            INSERT INTO ytmr_usage_v1 (boot,day,calls,errors,ms)
+            SELECT $1,x->>'day',(x->>'calls')::bigint,(x->>'errors')::bigint,(x->>'ms')::bigint
+            FROM jsonb_array_elements($3::jsonb) t(x)
+            ON CONFLICT (boot,day) DO UPDATE SET calls=EXCLUDED.calls,errors=EXCLUDED.errors,ms=EXCLUDED.ms
+          ), session_checkpoint AS (
+            UPDATE ytmr_relay_sessions_v1 SET observed_ms=GREATEST(observed_ms,$4::bigint),ended_ms=$5::bigint
+            WHERE id=$1 AND $6::boolean
+          ) SELECT 1`,[boot,JSON.stringify(batch),JSON.stringify(usage),String(stamp),stop===null?null:String(stop),String(saveSession)]);
+          const ids=new Set(batch.map(r=>r.id));
+          for(let i=events.length-1;i>=0;i--)if(ids.has(events[i].id))events.splice(i,1);
+          for(const u of usage){const d=days.get(u.day);if(d){d.saved=u.calls;d.savedMs=u.ms;d.savedErrors=u.errors;d.dirty=false;}}
+          if(saveSession&&stamp===lastObserved&&stop===ended)dirtySession=false;
+        }
         if(now()-lastPrune>=DAY){const cutoff=String(now()-TTL);
-          await raw('DELETE FROM ytmr_connections_v1 WHERE at_ms<=$1::bigint',[cutoff]);
-          await raw('DELETE FROM ytmr_relay_sessions_v1 WHERE observed_ms<=$1::bigint',[cutoff]);
-          await raw('DELETE FROM ytmr_usage_v1 WHERE day<$1',[dayKey(now()-TTL)]);
-          for(const k of days.keys())if(k<dayKey(now()-TTL))days.delete(k);
+          const day=dayKey(Number(cutoff));
+          await raw(`WITH old_connections AS (DELETE FROM ytmr_connections_v1 WHERE at_ms<=$1::bigint),
+            old_sessions AS (DELETE FROM ytmr_relay_sessions_v1 WHERE observed_ms<=$1::bigint),
+            old_usage AS (DELETE FROM ytmr_usage_v1 WHERE day<$2) SELECT 1`,[cutoff,day]);
+          for(const k of days.keys())if(k<day)days.delete(k);
           lastPrune=now();}
         failed=false;return true;
       }catch{if(!failed)warn();failed=true;return false;}

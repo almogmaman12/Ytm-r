@@ -11,7 +11,14 @@ function createCloudProbes(env=process.env,fetchImpl=globalThis.fetch){
   supabase:[env.SUPABASE_DATABASE_URL||env.SUPABASE_URL,async()=>{
    if(env.SUPABASE_DATABASE_URL){
     try{return await require('./supabase-postgres').withSupabase(env.SUPABASE_DATABASE_URL,async c=>(await c.query('SELECT 1 AS ok')).rows[0].ok===1);}
-    catch(e){return ['ENETUNREACH','ENOTFOUND','ECONNREFUSED','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_GET_ISSUER_CERT_LOCALLY','28P01'].includes(e.code)?e.code:'unavailable';}
+    catch(e){
+     if(/tenant or user not found/i.test(e.message))return 'unknown_tenant';
+     if(/password authentication failed/i.test(e.message))return 'authentication_failed';
+     if(/timeout/i.test(e.message))return 'timeout';
+     if(/certificate|hostname/i.test(e.message))return 'certificate_error';
+     if(/invalid supabase endpoint/i.test(e.message))return 'invalid_endpoint';
+     if(/^[0-9A-Z]{5}$/.test(e.code||''))return 'sql_'+e.code;
+     return ['ENETUNREACH','ENOTFOUND','ECONNREFUSED','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_GET_ISSUER_CERT_LOCALLY','28P01'].includes(e.code)?e.code:'unavailable';}
    }
    if(!supa)throw Error();
    const r=await fetchImpl(endpoint(env.SUPABASE_URL,'.supabase.co')+'/storage/v1/bucket',{redirect:'error',signal:AbortSignal.timeout(5000),headers:{apikey:supa,Authorization:'Bearer '+supa}});
