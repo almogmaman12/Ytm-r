@@ -89,10 +89,12 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
   let ready=false;
   const limits=new Map();
   const syncLists=new Map();let listGeneration=0;
+  const heartbeats=new Map();
   const cleanRow=row=>{
     const {room,id,config:cfg,history,synced,requests,bytes,last_access,full_requests,change_requests,failures,saved_bytes,streak}=parse(row);
     const latest=history[0];
-    return {id,...cfg,linkVersion:row.secret_hash?.slice(0,24),revision:latest?.revision??0,syncedAt:synced?Number(synced):null,requests:Number(requests),bytes:Number(bytes),lastAccess:last_access?Number(last_access):null,fullRequests:Number(full_requests),changeRequests:Number(change_requests),failures:Number(failures),storageBytes:measure(rawJson(row.history)||'[]'),stale:!isOnline(room)||!synced||now()-Number(synced)>300000,online:isOnline(room),tokens:Math.ceil(Number(bytes)/4),estimatedTokensSaved:Math.floor(Number(saved_bytes)/4),warnings:Number(streak)>=3?['Document sync repeatedly failed; showing the last successful snapshot.']:[],...(cfg.mode==='schedule'&&latest?{schedule:{...latest.content,...summarizeSchedule(latest.content,now())},scheduleHistory:history.slice(0,3).flatMap((x,i)=>history[i+1]?[{revision:x.revision,...diffWorkSchedules(history[i+1].content,x.content)}]:[])}: {})};
+    const effectiveSync=Math.max(Number(synced)||0,heartbeats.get(room+':'+id+':'+cfg.configVersion)?.at||0);
+    return {id,...cfg,linkVersion:row.secret_hash?.slice(0,24),revision:latest?.revision??0,syncedAt:effectiveSync||null,requests:Number(requests),bytes:Number(bytes),lastAccess:last_access?Number(last_access):null,fullRequests:Number(full_requests),changeRequests:Number(change_requests),failures:Number(failures),storageBytes:measure(rawJson(row.history)||'[]'),stale:!isOnline(room)||!effectiveSync||now()-effectiveSync>300000,online:isOnline(room),tokens:Math.ceil(Number(bytes)/4),estimatedTokensSaved:Math.floor(Number(saved_bytes)/4),warnings:Number(streak)>=3?['Document sync repeatedly failed; showing the last successful snapshot.']:[],...(cfg.mode==='schedule'&&latest?{schedule:{...latest.content,...summarizeSchedule(latest.content,now())},scheduleHistory:history.slice(0,3).flatMap((x,i)=>history[i+1]?[{revision:x.revision,...diffWorkSchedules(history[i+1].content,x.content)}]:[])}: {})};
   };
   const available=()=>{
     if(!query)throw fail(503,'AI document storage is not configured on this relay.');
@@ -112,7 +114,7 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
   }
   async function manage(room,msg){
     if(msg.action==='list')return manageInternal(room,msg);
-    listGeneration++;syncLists.delete(room);
+    listGeneration++;syncLists.delete(room);for(const [key,h] of heartbeats)if(h.room===room)heartbeats.delete(key);
     try{return await manageInternal(room,msg);}finally{listGeneration++;syncLists.delete(room);}
   }
   async function manageInternal(room,msg){
@@ -173,9 +175,18 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
       return {shares};
     }
     if(!idPattern.test(msg.id||'')||!idPattern.test(msg.configVersion||''))throw fail(400,'Invalid share snapshot.');
+    const heartbeatKey=room+':'+msg.id+':'+msg.configVersion;
+    if(msg.action!=='unchanged')heartbeats.delete(heartbeatKey);
     if(msg.action==='unchanged'){
+      const h=heartbeats.get(heartbeatKey);
+      if(h&&now()-h.persisted<1800000){h.at=now();return {id:msg.id,changed:false,revision:h.revision};}
+      const generation=listGeneration;
       const [updated]=await query("UPDATE ytmr_ai_shares_v1 SET synced=$4,streak=0 WHERE room=$1 AND id=$2 AND slot IS NOT NULL AND config->>'configVersion'=$3 AND jsonb_array_length(history)>0 RETURNING history",[room,msg.id,msg.configVersion,String(now())]);
-      if(updated)return {id:msg.id,changed:false,revision:(typeof updated.history==='string'?JSON.parse(updated.history):updated.history)[0].revision};
+      if(updated){
+        const revision=parseJson(updated.history)[0].revision,at=now();
+        if(generation===listGeneration){if(heartbeats.size>=1000&&!heartbeats.has(heartbeatKey))heartbeats.delete(heartbeats.keys().next().value);heartbeats.set(heartbeatKey,{room,at,persisted:at,revision});}
+        return {id:msg.id,changed:false,revision};
+      }
       // Preserve the existing distinction between missing shares and unpublished snapshots.
     }
     const [row]=await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND config->>\'configVersion\'=$3',[room,msg.id,msg.configVersion]);
@@ -220,12 +231,14 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
       if(!db)throw fail(404,'Share not found.');
       const row=parse(db),latest=row.history[0];
       if(!latest)throw fail(503,'Waiting for the first successful synchronization.');
-      const online=isOnline(row.room),stale=!online||stamp-Number(row.synced)>300000;
+      const heartbeat=heartbeats.get(row.room+':'+row.id+':'+row.config.configVersion);
+      const synced=Math.max(Number(row.synced)||0,heartbeat?.at||0);
+      const online=isOnline(row.room),stale=!online||stamp-synced>300000;
       if(!row.config.allowOffline&&stale)throw fail(503,'The source is offline and offline access is disabled.');
       const view=u.searchParams.get('view')||'overview',format=u.searchParams.get('format')||'json';
       if(!['json','text','md'].includes(format))throw fail(400,'Unknown format.');
       let data,body,type='application/json; charset=utf-8';
-      const meta={revision:latest.revision,syncedAt:new Date(Number(row.synced)).toISOString(),stale};
+      const meta={revision:latest.revision,syncedAt:new Date(synced).toISOString(),stale};
       const sections=latest.content.paragraphs;
       if(view==='changes'){
         const rev=Number(u.searchParams.get('since')),prev=row.history.find(x=>x.revision===rev);
