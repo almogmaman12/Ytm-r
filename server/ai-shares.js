@@ -173,6 +173,11 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
       return {shares};
     }
     if(!idPattern.test(msg.id||'')||!idPattern.test(msg.configVersion||''))throw fail(400,'Invalid share snapshot.');
+    if(msg.action==='unchanged'){
+      const [updated]=await query("UPDATE ytmr_ai_shares_v1 SET synced=$4,streak=0 WHERE room=$1 AND id=$2 AND slot IS NOT NULL AND config->>'configVersion'=$3 AND jsonb_array_length(history)>0 RETURNING history",[room,msg.id,msg.configVersion,String(now())]);
+      if(updated)return {id:msg.id,changed:false,revision:(typeof updated.history==='string'?JSON.parse(updated.history):updated.history)[0].revision};
+      // Preserve the existing distinction between missing shares and unpublished snapshots.
+    }
     const [row]=await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND config->>\'configVersion\'=$3',[room,msg.id,msg.configVersion]);
     if(!row)throw fail(404,'Share not found.');
     if(msg.action==='failure'){
@@ -181,6 +186,7 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
     }
     if(msg.action==='unchanged'){
       if(!parse(row).history.length)throw fail(409,'Publish a full snapshot first.');
+      // A concurrent first publication may have completed since the guarded update.
       await query("UPDATE ytmr_ai_shares_v1 SET synced=$4,streak=0 WHERE room=$1 AND id=$2 AND config->>'configVersion'=$3",[room,msg.id,msg.configVersion,String(now())]);
       return {id:msg.id,changed:false,revision:parse(row).history[0].revision};
     }
