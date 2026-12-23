@@ -20,7 +20,7 @@ const EVENTS={
  calendar_allowed:['info','device','Calendar permission granted'],calendar_denied:['info','device','Calendar permission revoked']
 };
 const ALERTS=new Set(['pc_long_offline','pc_recovered','database_error','database_recovered','backup_failed','backup_recovered','blocked','paired','document_changed','calendar_reminder']);
-function feature(sql){const q=String(sql);if(/ytmr_device_activity_v1/.test(q))return 'Device activity';if(/ytmr_calendar_v1/.test(q))return 'Calendar';if(/ytmr_push_v1|ytmr_private_config_v1/.test(q))return 'Notifications';if(/ytmr_devices_v1|ytmr_migrations_v1/.test(q))return 'Paired devices';return 'Diagnostics / setup';}
+function feature(sql){const q=String(sql);if(/ytmr_ai_shares_v1/.test(q))return 'AI document sync';if(/ytmr_listening_/.test(q))return 'Listening statistics';if(/ytmr_device_activity_v1/.test(q))return 'Device activity';if(/ytmr_calendar_v1/.test(q))return 'Calendar';if(/ytmr_push_v1|ytmr_private_config_v1/.test(q))return 'Notifications';if(/ytmr_devices_v1|ytmr_migrations_v1/.test(q))return 'Paired devices';return 'Diagnostics / setup';}
 function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{}}={}){
  let pending=[],local=[],samples=[],metrics=new Map(),flight=null,ready=false,lastPrune=0,dbState=null,failed=false;
  const prefs=new Map(),states=new Map(),lastEvent=new Map(),lastSample=new Map(),boot=id();
