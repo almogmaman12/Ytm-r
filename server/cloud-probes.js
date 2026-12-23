@@ -13,7 +13,11 @@ function createCloudProbes(env=process.env,fetchImpl=globalThis.fetch){
     try{return await require('./supabase-postgres').withSupabase(env.SUPABASE_DATABASE_URL,async c=>(await c.query('SELECT 1 AS ok')).rows[0].ok===1);}
     catch(e){
      if(/tenant or user not found/i.test(e.message))return 'unknown_tenant';
-     if(/password authentication failed/i.test(e.message))return 'authentication_failed';
+     if(/circuit breaker|too many authentication/i.test(e.message))return 'auth_cooldown';
+     if(/authentication|password|sasl|scram|invalid credentials/i.test(e.message))return 'authentication_failed';
+     if(/tenant|project|user not found/i.test(e.message))return 'tenant_unavailable';
+     if(/pool_size|pool size|client connections/i.test(e.message))return 'pool_limit';
+     if(/connect|econn|nxdomain/i.test(e.message))return 'upstream_connection_failed';
      if(/timeout/i.test(e.message))return 'timeout';
      if(/certificate|hostname/i.test(e.message))return 'certificate_error';
      if(/invalid supabase endpoint/i.test(e.message))return 'invalid_endpoint';

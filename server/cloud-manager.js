@@ -33,7 +33,7 @@ async function snapshot(query){
   if(!tables.length||tables.some(t=>!/^ytmr_[a-z0-9_]+_v[0-9]+$/.test(t.tablename)))throw Error('Missing schema');
   const fields=tables.map(({tablename:t})=>"'"+t+"',(SELECT coalesce(json_agg(r),'[]'::json) FROM public."+t+" r)");
   const [row]=await query('SELECT json_build_object('+fields.join(',')+')::text AS payload');
-  if(!row?.payload||Buffer.byteLength(row.payload)>4*1024*1024)throw Error('Snapshot size');
+  if(!row?.payload||Buffer.byteLength(row.payload)>10*1024*1024)throw Error('Snapshot size');
   return gzip(row.payload);
 }
 
@@ -124,6 +124,25 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
       }
     })
   };
+  async function saveChunks(path,value){
+    const store=stores.turso;
+    const manifestKey=digest('archive-manifest:'+path);
+    const old=await store.access(manifestKey);
+    const bank=old?.startsWith('a:')?'b':'a';
+    const chunks=[];
+    for(let i=0;i<value.length;i+=393216)chunks.push(value.slice(i,i+393216));
+    if(!chunks||chunks.length>36)throw Error('Archive limit');
+    // Write the inactive bank first. A failed upload leaves the previous
+    // manifest intact. The authenticated archive binds all parts to the slot.
+    for(const [i,chunk] of chunks.entries()){
+      const key=digest('archive:'+path+':'+bank+':'+i);
+      await store.access(key,chunk);
+      if(await store.access(key)!==chunk)throw Error('Archive mismatch');
+    }
+    const manifest=[bank,chunks.length,digest(value)].join(':');
+    await store.access(manifestKey,manifest);
+    if(await store.access(manifestKey)!==manifest)throw Error('Manifest mismatch');
+  }
   function backup(){
     if(backupStatus==='not_configured'||backupFlight||now()-lastAttempt<1800000)return backupFlight;
     if(backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
@@ -131,28 +150,30 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
     if(!usable(stores.supabase)&&!usable(stores.turso))return;
     lastAttempt=now();
     backupStatus='running';
+    let stage='snapshot';
     backupFlight=(async()=>{
       const path='snapshot-'+Math.floor(now()/86400000)%7+'.gz.enc';
       const bytes=await snapshot(query);
+      stage='encryption';
       const value=crypt.seal(bytes,path);
       try{
         if(!usable(stores.supabase))throw Error();
         await stores.supabase.save(path,value);
         backupTarget='Supabase';
       }catch{
-        if(!usable(stores.turso)||value.length>512*1024)throw Error('Backup unavailable');
-        const key=digest('archive:'+path);
-        await stores.turso.access(key,value);
-        if(await stores.turso.access(key)!==value)throw Error('Archive mismatch');
+        stage='turso_upload';
+        if(!usable(stores.turso))throw Error('Backup unavailable');
+        await saveChunks(path,value);
         backupTarget='Turso';
       }
       // save() checks byte-for-byte equality against the remote readback.
+      stage='restore';
       const restored=crypt.open(value,path);
       if(!restored.equals(bytes))throw Error('Corrupt archive');
-      const tables=JSON.parse((await gunzip(restored,{maxOutputLength:4194304})).toString());
+      const tables=JSON.parse((await gunzip(restored,{maxOutputLength:10485760})).toString());
       if(!Object.keys(tables).length||!Object.values(tables).every(Array.isArray))throw Error('Invalid archive');
       backupAt=now();backupStatus='verified';
-    })().catch(()=>{backupStatus='failed';}).finally(()=>{console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);backupFlight=null;});
+    })().catch(e=>{backupStatus='failed';console.warn('Encrypted cloud snapshot stage:',stage,['Snapshot size','Missing schema','Archive mismatch','Manifest mismatch','Archive limit','Neon database request failed'].includes(e.message)?e.message:'unavailable');}).finally(()=>{console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);backupFlight=null;});
     return backupFlight;
   }
   let lastCheck=-Infinity;

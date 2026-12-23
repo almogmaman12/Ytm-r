@@ -95,3 +95,20 @@ test('overlapping relays cannot overwrite a layout while its read lease is activ
     assert.equal((await first.load(room)).layout.density,'normal');
   }finally{await db.close();}
 });
+
+test('Turso failover verifies a multi-part archive before publishing the manifest',async()=>{
+  let time=100000000;
+  const now=()=>time,map=new Map(),stores=storage({TURSO_DATABASE_URL:'libsql://test.turso.io',TURSO_AUTH_TOKEN:'test'},null,now);
+  const data=require('node:crypto').randomBytes(400000).toString('base64');
+  stores.turso.access=async(k,v)=>{if(v)map.set(k,v);return map.get(k);};
+  const m=createManager({env:{DATABASE_URL:'test'},stores,now,
+    query:async q=>q.includes('pg_tables')?[{tablename:'ytmr_test_v1'}]:[{payload:JSON.stringify({ytmr_test_v1:[{data}]})}],
+    probes:{probe:async()=>({providers:{}})},serviceHealth:{probe:async()=>({neon:{status:'connected'}})}});
+  await m.backup();
+  const report=await m.report();
+  assert.equal(report.backupStatus,'verified');
+  assert.equal(report.backupTarget,'Turso');
+  assert.equal(map.size,3);
+  assert([...map.values()].some(v=>v.startsWith('a:2:')));
+  assert(!JSON.stringify(report).includes(data));
+});
