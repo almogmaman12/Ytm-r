@@ -9,6 +9,25 @@ Object.assign(phoneHebrew,{"Original page layout":"פריסת העמוד המק�
 Object.assign(phoneHebrew,{"Original Word layout unavailable":"פריסת Word המקורית אינה זמינה","No approximate document is shown. The original file was not changed.":"לא מוצגת תצוגה משוערת. הקובץ המקורי לא השתנה.","Microsoft Word is not available on this PC.":"Microsoft Word אינו זמין במחשב זה.","Exact preview blocked: this document contains active content, linked content, unsupported fields, or invalid XML.":"התצוגה המקורית נחסמה: המסמך מכיל תוכן פעיל, קישורים חיצוניים, שדות לא נתמכים או XML לא תקין.","Word could not start an isolated preview instance. Close Word if convenient and retry.":"לא ניתן להפעיל מופע Word נפרד. אם אפשר, סגרו את Word ונסו שוב.","Word could not open the temporary document copy.":"Word לא הצליח לפתוח את עותק המסמך הזמני.","Word could not export the document to PDF.":"Word לא הצליח לייצא את המסמך ל-PDF.","The temporary preview file could not be accessed.":"לא ניתן לגשת לקובץ התצוגה הזמני.","Word preview timed out. Retry after Word is ready.":"תם הזמן ליצירת התצוגה. נסו שוב כאשר Word זמין.","Word could not create an exact preview.":"Word לא הצליח ליצור תצוגה מקורית.","Word exported the document, but its PDF page could not be displayed.":"Word ייצא את המסמך, אך לא ניתן להציג את עמוד ה-PDF.","Update the Windows companion for exact Word page rendering.":"יש לעדכן את יישום המחשב כדי להציג את פריסת Word המקורית."});
 Object.assign(phoneHebrew,{"Favorites saved on your PC.":"המועדפים נשמרו במחשב.","Update the Windows companion to save favorites.":"יש לעדכן את יישום המחשב כדי לשמור מועדפים.","Add to favorites":"הוספה למועדפים","Remove from favorites":"הסרה מהמועדפים","Favorites limit reached (100 files).":"הגעתם למגבלת 100 קבצים מועדפים.","Could not save or load favorites. The original files were not changed.":"לא ניתן לשמור או לטעון מועדפים. הקבצים המקוריים לא השתנו."});
 Object.assign(phoneHebrew,{"Live updates: on":"עדכונים חיים: פועל","Live updates: off":"עדכונים חיים: כבוי","Live updates paused":"עדכונים חיים מושהים","In foreground on PC":"בחזית במחשב","Open in Word on PC":"פתוח ב-Word במחשב","Word is closed":"Word סגור","Word activity unavailable":"מצב Word אינו זמין","Saved file sync":"סנכרון קובץ שמור","Unsaved changes":"שינויים שלא נשמרו","Changed recently":"השתנה לאחרונה","Live unsaved Word snapshot":"תצוגת Word חיה לפני שמירה","Unsaved snapshot unavailable · showing saved version":"תצוגה לפני שמירה אינה זמינה · מוצגת גרסה שמורה","Saved version · unsaved preview disabled on PC":"גרסה שמורה · צפייה לפני שמירה כבויה במחשב","Latest saved version":"הגרסה השמורה האחרונה","Unsaved preview disabled on PC.":"צפייה לפני שמירה כבויה במחשב.","Update the Windows companion for live document sync.":"יש לעדכן את יישום המחשב לסנכרון מסמכים חי."});
+Object.assign(phoneHebrew,{
+  'Cloud Manager':'ניהול ענן',
+  'Providers, quotas, replication and backups':'ספקים, מכסות, שכפול וגיבויים',
+  'Primary database':'מסד נתונים ראשי',
+  'Providers':'ספקים',
+  'No record yet':'אין רישום עדיין',
+  'Provider status is unavailable.':'מצב הספקים אינו זמין.',
+  'requests today (UTC)':'בקשות היום (UTC)',
+  'Requests paused until':'הבקשות מושהות עד',
+  'Replica verified':'העותק המשוכפל אומת',
+  'Request limits apply to this relay process. Provider usage may differ.':'המגבלות חלות על תהליך הממסר הזה. נתוני השימוש אצל הספקים עשויים להיות שונים.',
+  'Cache and recovery':'מטמון והתאוששות',
+  'Cache hits':'בקשות שנענו מהמטמון',
+  'Cache misses':'בקשות ללא נתונים במטמון',
+  'Read recoveries':'קריאות ששוחזרו',
+  'Pending replication':'ממתינים לשכפול',
+  'Neon remains the primary. Only verified copies of the current phone layout can serve recovery reads.':'Neon הוא מסד הנתונים הראשי. בעת התאוששות אפשר לקרוא רק מעותקים מאומתים של פריסת הטלפון הנוכחית.',
+  'Encrypted backup':'גיבוי מוצפן'
+});
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;
   if(Object.hasOwn(phoneHebrew,value))return phoneHebrew[value];

@@ -199,7 +199,7 @@ $('connectionCheckRun').onclick=connectionCheckStart;
 function systemDisconnected(){
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;$('systemRefresh').disabled=false;$('systemResults').textContent='';$('systemStatus').textContent='Disconnected. Refresh after reconnecting.';
 }
-const systemTitles={native:'Windows status',overview:'Notifications',history:'Connection history',analytics:'Connection analytics',usage:'Database usage',optimization:'Neon optimization',logs:'Live relay logs',security:'Security monitor',report:'Diagnostic report',updates:'App updates'};
+const systemTitles={native:'Windows status',overview:'Notifications',history:'Connection history',analytics:'Connection analytics',usage:'Database usage',optimization:'Neon optimization',cloud:'Cloud Manager',logs:'Live relay logs',security:'Security monitor',report:'Diagnostic report',updates:'App updates'};
 function systemShowMenu(restore=false){
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;systemTab='';
   $('systemMenu').hidden=false;$('systemOwner').hidden=true;$('systemUpdateCard').hidden=true;
@@ -682,6 +682,8 @@ function opsDraw(){
     const list=sysEl('div');root.append(list);
     const draw=()=>{list.textContent='';opsEvents(list,events.filter(e=>(opsSeverity==='all'||e.severity===opsSeverity)&&[e.message,e.category,e.severity].join(' ').toLowerCase().includes(opsSearch.toLowerCase())));};
     input.oninput=()=>{opsSearch=input.value;draw();};select.onchange=()=>{opsSeverity=select.value;draw();};draw();
+  }else if(systemTab==='cloud'){
+    cloudDraw(root,status,d);
   }else if(systemTab==='optimization'){
     if(!d.usage?.configured){status.textContent='Neon is not configured.';return;}
     status.textContent='Today (UTC) · measured application requests by feature. System telemetry SQL is excluded.';
@@ -715,6 +717,53 @@ function opsDraw(){
     opsMetric(root,[['App build',d.appBuild||'Unknown'],['PC',d.pc?'Connected':'Offline'],['Helper',d.helper?'Connected':'Offline'],['Calendar backup',d.calendar?.savedAt?'Saved':'Not saved']]);
     const a=sysEl('div','ops-actions');opsButton(a,'Download JSON',()=>{const url=URL.createObjectURL(new Blob([report],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download='ytmr-diagnostics.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});opsButton(a,'Copy report',async()=>{try{await navigator.clipboard.writeText(report);toast('Diagnostic report copied');}catch{toast('Copy unavailable. Download the report instead.');}});root.append(a,sysEl('pre','ops-report',report));
   }
+}
+function cloudDraw(root,status,data){
+  function label(value){
+    if(typeof value!=='string'||!value)return phoneT('Unknown');
+    const words=value.replace(/_/g,' ');
+    return phoneT(words.charAt(0).toUpperCase()+words.slice(1));
+  }
+  function timestamp(value){
+    return Number.isFinite(value)&&value>0&&value<=8.64e15 ? dateTime(value) : phoneT('No record yet');
+  }
+  const count=value=>Number.isSafeInteger(value)&&value>=0 ? value.toLocaleString() : '—';
+  const checked=Number.isFinite(data.checkedAt)&&data.checkedAt>0 ? ' · '+timestamp(data.checkedAt) : '';
+  status.textContent=phoneT('Primary database')+' · '+(data.primary||'Neon')+checked;
+
+  sysTitle(root,'Providers');
+  const providers=Array.isArray(data.providers) ? data.providers : [];
+  if(!providers.length)root.append(sysEl('p','relay-health-caption',phoneT('Provider status is unavailable.')));
+  for(const provider of providers){
+    if(!provider||typeof provider.name!=='string')continue;
+    const state=label(provider.status);
+    const tone=['connected','verified'].includes(provider.status) ? 'good' : 'warn';
+    sysEvent(root,provider.name,state,tone);
+    const details=[label(provider.role)];
+    if(Number.isSafeInteger(provider.limit)&&provider.limit>0){
+      details.push(count(provider.used)+' / '+count(provider.limit)+' '+phoneT('requests today (UTC)'));
+    }
+    if(Number.isFinite(provider.blockedUntil)&&provider.blockedUntil>Date.now()){
+      details.push(phoneT('Requests paused until')+' '+timestamp(provider.blockedUntil));
+    }
+    if(Number.isFinite(provider.verifiedAt)&&provider.verifiedAt>0){
+      details.push(phoneT('Replica verified')+' · '+timestamp(provider.verifiedAt));
+    }
+    root.append(sysEl('p','relay-health-caption',details.join(' · ')));
+  }
+  root.append(sysEl('p','relay-health-caption',phoneT('Request limits apply to this relay process. Provider usage may differ.')));
+
+  sysTitle(root,'Cache and recovery');
+  opsMetric(root,[
+    ['Cache hits',count(data.hits)],
+    ['Cache misses',count(data.misses)],
+    ['Read recoveries',count(data.recoveries)],
+    ['Pending replication',count(data.pending)]
+  ]);
+  root.append(sysEl('p','relay-health-caption',phoneT('Neon remains the primary. Only verified copies of the current phone layout can serve recovery reads.')));
+
+  sysTitle(root,'Encrypted backup');
+  sysEvent(root,label(data.backupStatus),timestamp(data.backupAt));
 }
 setInterval(()=>{if(systemTab==='logs'&&!systemId&&!document.hidden&&$('settings').open&&$('systemSec').open&&!$('systemSec').hidden&&ws?.readyState===1&&getToken()&&getCode()){const active=document.activeElement;if(active&&active.matches('#systemResults input,#systemResults select'))return;systemRequest(true);}},15000);
 /* Local-only calendar preferences, upcoming event card and mix builder. */

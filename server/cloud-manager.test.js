@@ -1,0 +1,71 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {createManager,codec,snapshot}=require('./cloud-manager');
+const {budget,storage}=require('./cloud-storage');
+const {gunzipSync}=require('node:zlib');
+const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+test('confirmed cache, outage recovery, mismatched and ambiguous replicas',async()=>{
+  let now=100000000,reads=0,writes=0,fail=false;
+  const stores={};
+  for(const key of ['redis','kv','d1','turso','supabase']){
+    const s=stores[key]=budget(key,key,10,true,()=>now);
+    s.access=async(id,value)=>value?s.value=value:s.value;
+  }
+  const primary={save:async()=>{writes++;if(fail)throw Error('ambiguous');return {updated:now};},
+    load:async()=>{reads++;throw Error('offline');}};
+  const m=createManager({primary,env:{DATABASE_URL:'secret'},now:()=>now,stores,
+    probes:{probe:async()=>({providers:{}})},serviceHealth:{probe:async()=>({neon:{status:'connected'}})}});
+  await m.layout.save('room',layout);await flush();
+  assert.equal((await m.report()).pending,0);
+  assert(!stores.redis.value.includes('dashboard'));
+  assert.deepEqual((await m.layout.load('room')).layout,layout);
+  assert.equal(reads,0);
+  now+=61000;
+  stores.redis.value=stores.kv.value='stale';
+  assert.deepEqual((await m.layout.load('room')).layout,layout);
+  assert.equal((await m.report()).recoveries,1);
+  stores.d1.value=stores.turso.value='stale';
+  await assert.rejects(m.layout.load('room'),/offline/);
+  await m.layout.save('room',layout);await flush();
+  fail=true;
+  await assert.rejects(m.layout.save('room',layout),/ambiguous/);
+  await assert.rejects(m.layout.load('room'),/offline/);
+  assert.equal(writes,3);
+});
+test('UTC budget and cooldown',async()=>{
+  let now=1;
+  const s=budget('x','x',2,true,()=>now);
+  await assert.rejects(s.run(async()=>{throw Error();}));
+  await assert.rejects(s.run(async()=>true));
+  assert.equal(s.info().used,1);
+  now+=61000;await s.run(async()=>true);
+  await assert.rejects(s.run(async()=>true));
+  now+=86400000;await s.run(async()=>true);
+  assert.equal(s.info().used,1);
+});
+test('Postgres snapshot preserves bigint, authenticates context and rejects corruption',async()=>{
+  const {PGlite}=require('@electric-sql/pglite');
+  const db=new PGlite();
+  try{
+    await db.exec('CREATE TABLE ytmr_example_v1 (id bigint); INSERT INTO ytmr_example_v1 VALUES (9223372036854775807); CREATE TABLE unrelated(id int)');
+    const bytes=await snapshot(async sql=>(await db.query(sql)).rows);
+    const c=codec('test'),value=c.seal(bytes,'a');
+    assert.equal(gunzipSync(c.open(value,'a')).toString().replace(/\s/g,''),'{"ytmr_example_v1":[{"id":9223372036854775807}]}');
+    assert.throws(()=>c.open(value,'b'));
+    assert.throws(()=>c.open(value.slice(4),'a'));
+  }finally{await db.close();}
+});
+test('private storage requires matching readback and rejects untrusted hosts',async()=>{
+  let calls=0;
+  const env={SUPABASE_URL:'https://demo.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'test',UPSTASH_REDIS_REST_URL:'https://x.upstash.io.attacker.example',UPSTASH_REDIS_REST_TOKEN:'test'};
+  const s=storage(env,async url=>{
+    calls++;
+    return new Response(url.includes('/bucket/')?'{"public":false}':'bad');
+  },Date.now);
+  await assert.rejects(s.redis.access('key'));
+  assert.equal(calls,0);
+  await assert.rejects(s.supabase.save('test','expected'),/verification/);
+  assert.equal(s.supabase.info().verifiedAt,0);
+});

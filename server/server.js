@@ -244,7 +244,10 @@ const aiShares=createAiShares(cloudQuery,{isOnline:key=>{
   return false;
 }});
 const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
-const phoneLayout=require('./phone-layout').createPhoneLayoutStore(cloudQuery);
+const cloudManager=require('./cloud-manager').createManager({
+  primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery),query:cloudQuery,probes:cloudProbes,serviceHealth
+});
+const phoneLayout=cloudManager.layout;
 const listening=require('./listening-stats').createListeningStore(cloudQuery);
 const relayStarted=Date.now();
 const pendingPairs=new Map();
@@ -1077,14 +1080,15 @@ wss.on('connection', async (ws, info) => {
         lastSystemRead=Date.now();
         return send(ws,{type:'native_status',request,data:nativeView(room)});
       }
-      if(['ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push','ops_notification_pref'].includes(msg.cmd)){
+      if(['ops_cloud','ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push','ops_notification_pref'].includes(msg.cmd)){
         if(viaDevice||!accessCode())return;
         const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
         if(Date.now()-lastOpsRead<1000)return send(ws,{type:msg.cmd,request,error:'Wait a moment before refreshing.'});
         lastOpsRead=Date.now();
         try{
           let data;
-          if(msg.cmd==='ops_mark_read')data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
+          if(msg.cmd==='ops_cloud')data=await cloudManager.report();
+          else if(msg.cmd==='ops_mark_read')data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
           else if(msg.cmd==='ops_push'){
             if(typeof msg.value.enabled!=='boolean')return;
             if(msg.value.enabled&&!subscriptionsFor(token).length)return send(ws,{type:msg.cmd,request,error:'Enable calendar notifications on your owner phone first.'});
@@ -1550,6 +1554,7 @@ if (require.main === module) {
     console.log('System Center ready ('+(cloudQuery?'Neon':'memory')+').');
     console.log('Device activity history ready ('+activity.mode+').');
     server.listen(PORT,()=>console.log(`YTM remote relay listening on :${PORT}`));
+    cloudManager.start();
     // Optional provider probe must never block startup or expose credentials.
     void cloudProbes.probe().then(result=>console.log('Optional cloud connectivity:',JSON.stringify(result.providers))).catch(()=>console.warn('Optional cloud connectivity unavailable'));
   }
