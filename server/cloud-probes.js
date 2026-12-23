@@ -8,9 +8,9 @@ function createCloudProbes(env=process.env,fetchImpl=globalThis.fetch){
  }
  const supa=env.SUPABASE_SERVICE_ROLE_KEY||env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_KEY;
  const providers={
-  supabase:[env.SUPABASE_DATABASE_URL||env.SUPABASE_URL,async()=>{
-   if(env.SUPABASE_DATABASE_URL){
-    try{return await require('./supabase-postgres').withSupabase(env.SUPABASE_DATABASE_URL,async c=>(await c.query('SELECT 1 AS ok')).rows[0].ok===1);}
+  supabase:[(env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL)||env.SUPABASE_URL,async()=>{
+   if((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL)){
+    try{return await require('./supabase-postgres').withSupabase((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL),async c=>(await c.query('SELECT 1 AS ok')).rows[0].ok===1);}
     catch(e){
      if(/tenant or user not found/i.test(e.message))return 'unknown_tenant';
      if(/circuit breaker|too many authentication/i.test(e.message))return 'auth_cooldown';

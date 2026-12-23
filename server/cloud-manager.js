@@ -1,7 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
 const {promisify}=require('node:util');
-const gunzip=promisify(require('node:zlib').gunzip);
+const {recover}=require('./cloud-recovery');
 const gzip=promisify(require('node:zlib').gzip);
 const {storage}=require('./cloud-storage');
 const {cleanLayout}=require('./phone-layout');
@@ -168,10 +168,7 @@ function createManager({primary,query,probes,serviceHealth,env=process.env,now=D
       }
       // save() checks byte-for-byte equality against the remote readback.
       stage='restore';
-      const restored=crypt.open(value,path);
-      if(!restored.equals(bytes))throw Error('Corrupt archive');
-      const tables=JSON.parse((await gunzip(restored,{maxOutputLength:10485760})).toString());
-      if(!Object.keys(tables).length||!Object.values(tables).every(Array.isArray))throw Error('Invalid archive');
+      await recover(crypt,path,value);
       backupAt=now();backupStatus='verified';
     })().catch(e=>{backupStatus='failed';console.warn('Encrypted cloud snapshot stage:',stage,['Snapshot size','Missing schema','Archive mismatch','Manifest mismatch','Archive limit','Neon database request failed'].includes(e.message)?e.message:'unavailable');}).finally(()=>{console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);backupFlight=null;});
     return backupFlight;

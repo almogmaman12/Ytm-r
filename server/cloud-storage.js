@@ -42,7 +42,7 @@ function storage(env,fetchImpl,now){
     kv:budget('Cloudflare KV','Layout cache',200,!!(token&&account&&ns),now),
     d1:budget('Cloudflare D1','Layout replica',400,!!(token&&account&&env.CLOUDFLARE_D1_DATABASE_ID),now),
     turso:budget('Turso','Layout replica',400,!!(env.TURSO_DATABASE_URL&&tursoToken),now),
-    supabase:budget('Supabase','Encrypted snapshots',32,!!(env.SUPABASE_DATABASE_URL||env.SUPABASE_URL&&secret),now)
+    supabase:budget('Supabase','Encrypted snapshots',32,!!((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL)||env.SUPABASE_URL&&secret),now)
   };
   async function request(url,key,method,body,extra={},allowMissing=false){
     const r=await fetchImpl(url,{method,body,redirect:'error',signal:AbortSignal.timeout(5000),
@@ -88,8 +88,8 @@ function storage(env,fetchImpl,now){
   });
   const bucket='ytmr-private-backups-v1';
   supabase.save=async(path,value)=>{
-    if(env.SUPABASE_DATABASE_URL){
-      await supabase.run(()=>require('./supabase-postgres').savePostgres(env.SUPABASE_DATABASE_URL,path,value,supabase.run));
+    if((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL)){
+      await supabase.run(()=>require('./supabase-postgres').savePostgres((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL),path,value,supabase.run));
       supabase.verify();
       return;
     }

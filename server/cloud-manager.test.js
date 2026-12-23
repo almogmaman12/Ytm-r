@@ -109,6 +109,12 @@ test('Turso failover verifies a multi-part archive before publishing the manifes
   assert.equal(report.backupStatus,'verified');
   assert.equal(report.backupTarget,'Turso');
   assert.equal(map.size,3);
+  const {readTurso,recover}=require('./cloud-recovery');
+  const path='snapshot-1.gz.enc';
+  const ciphertext=await readTurso(stores.turso,path);
+  assert.equal(JSON.parse((await recover(codec('test'),path,ciphertext)).toString()).ytmr_test_v1[0].data,data);
+  map.delete(map.keys().next().value);
+  await assert.rejects(readTurso(stores.turso,path),/Missing archive part/);
   assert([...map.values()].some(v=>v.startsWith('a:2:')));
   assert(!JSON.stringify(report).includes(data));
 });
@@ -118,6 +124,8 @@ test('verified session endpoint preserves the encoded database password and enfo
   const source='postgresql://postgres:abc%23%40@db.example.supabase.co/postgres';
   const endpoint='postgresql://postgres.abcdefghijklmnopqrst@aws-0-eu-central-1.pooler.supabase.com:5432/postgres';
   const config=connection(source,endpoint);
+  const restricted=connection(endpoint.replace('postgres.','ytmr_backup.').replace('@',':test@'),endpoint);
+  assert.equal(restricted.user,'ytmr_backup.abcdefghijklmnopqrst');
   assert.equal(config.password,'abc#@');
   assert.equal(config.ssl.rejectUnauthorized,true);
   assert.equal(config.user,'postgres.abcdefghijklmnopqrst');
