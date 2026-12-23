@@ -46,7 +46,18 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   const read="SELECT clock::text AS clock,secret_hash FROM ytmr_docs_v1 WHERE id='a'";
   assert.equal((await r.query(read))[0].clock,'9223372036854775807');
   await assert.rejects(engines.Neon.query('DELETE FROM ytmr_docs_v1'),/fenced/);
-  witnessDown=true;offline.add('Neon');
+  // Inject replica corruption outside normal application permissions.
+  await engines.Supabase.exec("ALTER TABLE ytmr_live.ytmr_docs_v1 DISABLE TRIGGER ytmr_fence; UPDATE ytmr_live.ytmr_docs_v1 SET clock=0; ALTER TABLE ytmr_live.ytmr_docs_v1 ENABLE TRIGGER ytmr_fence");
+  offline.add('Neon');
+  await assert.rejects(r.query('SELECT 1'),/Verification failed/);
+  assert.equal(state.source,'Neon','a diverged standby never wins the election');
+  offline.clear();at+=30000;
+  await r.tick(true);
+  assert.equal(state.ready,true);
+  assert.equal(state.history[0].kind,'repair');
+  assert.equal((await engines.Supabase.query("SELECT clock::text AS value FROM ytmr_live.ytmr_docs_v1")).rows[0].value,'9223372036854775807');
+  offline.add('Neon');
+  witnessDown=true;
   await assert.rejects(r.query(read));
   assert.equal(state.source,'Neon');
   witnessDown=false;
@@ -75,5 +86,17 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal(state.source,'Supabase');
   assert.deepEqual(await r.query(read),[]);
   assert.equal(state.history[0].reason,'quota_pressure');
-  assert.equal(state.history.length,3);
+  assert.equal(state.history.length,4);
+  at+=60000;await r.tick(true);
+  assert.equal(state.ready,true);
+  // Lose the response after the witness commits but before sending the SQL.
+  const cas=witness.cas.bind(witness);
+  witness.cas=async(a,b)=>{await cas(a,b);witness.cas=cas;throw Error('reply lost');};
+  await r.query("INSERT INTO ytmr_docs_v1 VALUES ('once','{}',1,NULL)");
+  assert.equal((await r.query("SELECT count(*)::text AS n FROM ytmr_docs_v1"))[0].n,'1');
+  // A lost database commit acknowledgement MUST NOT replay the application write.
+  const tx=db.Supabase.transaction;
+  db.Supabase.transaction=async fn=>{await tx(fn);db.Supabase.transaction=tx;throw Error('ambiguous commit');};
+  await assert.rejects(r.query("UPDATE ytmr_docs_v1 SET clock=clock+1 WHERE id='once'"),/ambiguous commit/);
+  assert.equal((await r.query("SELECT clock::text AS value FROM ytmr_docs_v1 WHERE id='once'"))[0].value,'2');
 });

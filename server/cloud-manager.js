@@ -146,9 +146,9 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
     await store.access(manifestKey,manifest);
     if(await store.access(manifestKey)!==manifest)throw Error('Manifest mismatch');
   }
-  function backup(){
+  function backup(manual=false){
     if(backupStatus==='not_configured'||backupFlight||now()-lastAttempt<1800000)return backupFlight;
-    if(backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
+    if(!manual&&backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
     const usable=s=>s.configured&&!['budget_exhausted','cooldown'].includes(s.info().status);
     if(!usable(stores.supabase)&&!usable(stores.turso))return;
     lastAttempt=now();
@@ -208,7 +208,7 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
   async function report(action){
     if(action==='sync')void databaseRouter?.tick(true);
     if(action==='verify')void verify();
-    if(action==='backup')void backup();
+    if(action==='backup')void backup(true);
     const [checks,health]=await Promise.all([probes.probe(),serviceHealth.probe()]);
     const routing=databaseRouter?.status();
     const providers=Object.entries(stores).map(([name,s])=>{
@@ -222,8 +222,8 @@ function createManager({databaseRouter,primary,query,probes,serviceHealth,env=pr
       return info;
     });
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
-    return {providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
+    return {providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
-  return {layout,report,start,backup};
+  return {layout,report,start,backup,prepare:()=>primary.init()};
 }
 module.exports={createManager,codec,snapshot};

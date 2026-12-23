@@ -807,7 +807,8 @@ function cloudDraw(root,status,data){
   const actions=sysEl('div','ops-actions');
   if(['scheduled','failed','verified','running'].includes(data.backupStatus)){
     const backup=opsButton(actions,'Run backup',()=>systemRequest(false,'backup'));
-    backup.disabled=data.backupStatus==='running';
+    backup.disabled=data.backupStatus==='running'||data.nextBackup>Date.now();
+    if(data.nextBackup>Date.now())actions.append(sysEl('p','relay-health-caption',phoneT('Next backup available')+' · '+timestamp(data.nextBackup)));
     root.append(actions);
   }
 

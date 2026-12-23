@@ -16,14 +16,16 @@ function transition(current,source,reason,now=Date.now()){
 function ledger(env,observe){
   const d1=createD1(env);
   if(!d1)throw Error('Missing witness');
-  async function run(sql,params){
+  async function run(sql,params,requirePrimary=false){
     const start=Date.now();
-    try{return await d1(sql,params);}
+    try{return await d1(sql,params,requirePrimary);}
     finally{observe('d1',Date.now()-start);}
   }
   async function load(){
-    // Use RETURNING on the primary, never an eventually consistent KV read.
-    const [r]=await run('UPDATE ytmr_writer_v1 SET id=id WHERE id=1 RETURNING body');
+    // Accept only primary-confirmed reads. Older D1 responses may omit
+    // that metadata, in which case RETURNING forces a primary round trip.
+    const rows=await run('SELECT body FROM ytmr_writer_v1 WHERE id=1',[],true);
+    const [r]=rows??await run('UPDATE ytmr_writer_v1 SET id=id WHERE id=1 RETURNING body');
     if(!r)throw Error('Missing witness');
     const state=JSON.parse(r.body);
     if(!NEXT[state.source]||!Number.isSafeInteger(state.epoch)||typeof state.ready!=='boolean')throw Error('Invalid witness');

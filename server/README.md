@@ -47,3 +47,18 @@ The relay prints connection and command information to its normal output (on Ren
 - The token is never logged; `room` is a short fingerprint of it, so lines from one setup can be matched up. An unfamiliar address next to a command is worth investigating; it may be a legitimate paired device, a changed network or an unauthorized client. Revoke suspicious devices and rotate leaked credentials.
 - Volume, seek and state requests fire constantly, so they are left out. Set `LOG_ALL=1` to include them, or `LOG_COMMANDS=0` to log only connections.
 - The address comes from your host's proxy header, so it is the real client address on Render, Fly and similar hosts. It can be faked by someone talking to the server directly, so treat it as a clue.
+
+## Multi-cloud operations
+
+Open **Settings → System Center → Cloud Manager** on an owner phone. The page shows the writer, standby, checkpoint, recent ownership changes, backup status and local request budgets. The relay estimates requests through UTC midnight using observed traffic and a minimum three-hour sample window. Counters reset on restart or UTC midnight and exclude external clients. They cannot measure the provider's actual account-wide billing or storage usage. Optional provider work has hard caps. Essential database transactions and ownership checks remain available above a soft target.
+
+### Safe switching
+
+The relay uses a private Supabase application schema and a separate backup role. Cloudflare D1 stores one compare-and-set record for the writer epoch. Keep that record and both database guards intact across deployments. Do not run older unfenced relay versions against a fenced deployment or remove the live replica configuration to force a writer change.
+
+* While writes are pending, the current writer is authoritative. A checkpoint runs on a 30-second maintenance loop while the relay is awake. It serializes writes, compares schemas and hashes of all application rows, copies changed tables transactionally, and publishes readiness only after both databases have committed their fences. Large transfers can delay requests. A changed relation over 16 MiB blocks replication until addressed.
+* A sealed checkpoint allows verified reads on either provider. A new writer must win the next epoch. A failed or ambiguous application write is never replayed. If the owner disappears before sealing a checkpoint, the relay waits for the authoritative copy. Loss of D1 prevents elections, startup and access to sealed generations.
+* The relay checks a healthy sealed pair every five minutes and audits contents every 30 minutes. Failback requires verified reverse synchronization and a healthy preferred database. **Sync now** requests an immediate check. **Verify replicas** checks encrypted readback for Redis, KV, D1 and Turso.
+* The system retains seven rotating encrypted snapshot slots. Supabase is preferred and Turso is the fallback. The backup input limit is 10 MiB. Recovery requires the original CLOUD_BACKUP_KEY or, when unset, the exact original DATABASE_URL. Retain the applicable secret securely across rotations. Recovery verification never replaces production data.
+
+Run the isolated two-database drill with `node cloud-dr.test.js` from this directory. To verify an existing encrypted archive without writing to a database, run `node cloud-recovery.js supabase 0` or `node cloud-recovery.js turso 0` in a configured relay environment, substituting the slot number 0–6. A readable historical archive does not authorize promotion.

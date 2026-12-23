@@ -1531,7 +1531,10 @@ if (require.main === module) {
   process.on('SIGINT', shutdown);
 
   async function start(){
-    if(databaseRouter)await databaseRouter.init();
+    if(databaseRouter){
+      await databaseRouter.init();
+      await cloudManager.prepare();
+    }
     if(cloudDevices){
       const saved=await cloudDevices.init([...devices.values()]);
       devices.clear();for(const d of saved)devices.set(d.id,d);

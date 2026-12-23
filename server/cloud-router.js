@@ -4,7 +4,7 @@ const {endpoint,poolFor,guard,verify,copy}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
 function router({witness,db,stores,now=Date.now,log=console.log}){
-  let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0;
+  let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0;
   const health={Neon:'pending',Supabase:'pending'};
   const initialized=new Set();
@@ -37,13 +37,41 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
   function matches(r,s){
     return r.epoch===s.epoch&&r.digest===s.digest&&r.revision===s.cursor&&['standby','frozen'].includes(r.phase);
   }
-  async function activate(q,r,s){
+  async function activate(q,r,s,verified=false){
     if(r.phase==='active'&&r.epoch===s.epoch)return;
     // A lost CAS acknowledgement may leave the elected writer frozen. Only
     // the exact previous sealed generation can finish that election.
     if(s.ready||!matches(r,{...s,epoch:s.epoch-1}))throw Error('Fenced');
-    await verify(q,s);
+    if(!verified)await verify(q,s);
     await q("UPDATE ytmr_writer_guard SET epoch=$1,phase='active' WHERE id=1",[s.epoch]);
+  }
+  async function checkSealed(name,prior,phase){
+    return db[name].transaction(async q=>{
+      const row=await guard(q);
+      if(!matches(row,prior)||row.phase!==phase)throw Error('Stale generation');
+      await verify(q,prior);
+    });
+  }
+  async function audit(){
+    const prior=state,name=prior.source,other=NEXT[name];
+    await checkSealed(name,prior,'frozen');
+    try{await checkSealed(other,prior,'standby');}
+    catch(e){
+      // Only a proven data mismatch can trigger repair. Never interpret a
+      // timeout as permission to overwrite data or to elect another owner.
+      if(e.message!=='Verification failed')throw e;
+      await db[name].transaction(async q=>{
+        const row=await guard(q);
+        if(!matches(row,prior)||row.phase!=='frozen')throw Error('Source fenced');
+        await verify(q,prior);
+        const next=transition(prior,name,'verification_failed',now());
+        next.history=[{at:now(),kind:'repair',from:name,to:other,reason:'verification_failed'},...next.history].slice(0,24);
+        state=await witness.cas(prior,next);
+        await activate(q,row,state,true);
+      });
+      pendingSince=now();
+      await synchronize();
+    }
   }
   async function switchTo(name,why){
     const prior=state;
@@ -52,9 +80,9 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
     await db[name].transaction(async q=>{
       const row=await guard(q);
       if(!matches(row,prior)||row.phase!=='standby')throw Error('Standby mismatch');
-      await verify(q,prior);
+      try{await verify(q,prior);}catch(e){reason='verification_failed';throw e;}
       state=await witness.cas(prior,transition(prior,name,why,now()));
-      await activate(q,row,state);
+      await activate(q,row,state,true);
     });
     pendingSince=now();healthySince=0;reason='';
     log('Cloud ownership changed:',name,state.epoch,why);
@@ -65,7 +93,7 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
     for(let attempt=0;attempt<2;attempt++){
       const current=state;
       // Only identical sealed generations may serve reads outside the owner.
-      const balance=read&&/\bFROM\s+ytmr_[a-z0-9_]+_v[0-9]+\b/i.test(sql)&&!/(pg_|to_regclass|current_schema)/i.test(sql)&&current.ready&&!attempt&&health[NEXT[current.source]]==='connected'&&
+      const balance=!reason&&read&&/\bFROM\s+ytmr_[a-z0-9_]+_v[0-9]+\b/i.test(sql)&&!/(pg_|to_regclass|current_schema)/i.test(sql)&&current.ready&&!attempt&&health[NEXT[current.source]]==='connected'&&
         pressure(NEXT[current.source])==='normal'&&(pressure(current.source)!=='normal'||++reads%3===0);
       const name=balance?NEXT[current.source]:current.source;
       try{
@@ -78,9 +106,10 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
               const live=await witness.load();
               if(!live.ready||live.epoch!==current.epoch||live.digest!==current.digest)throw Error('Stale generation');
             }else{
+              await verify(q,current);
               state=await witness.cas(current,transition(current,name,'write_pending',now()));
               pendingSince=now();
-              await activate(q,row,state);
+              await activate(q,row,state,true);
             }
           }else await activate(q,row,current);
           if(!read)await q("SELECT set_config('ytmr.writer_epoch',$1,true)",[String(state.epoch)]);
@@ -148,11 +177,9 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
         if(!available){healthySince=0;reason='replica_unavailable';return;}
         healthySince||=now();
         if(!state.ready)await synchronize();
-        else if(force){
-          for(const key of [name,other])await db[key].transaction(async q=>{
-            if(!matches(await guard(q),state))throw Error('Stale generation');
-            await verify(q,state);
-          });
+        else if(force||reason||now()-Math.max(state.verifiedAt,lastAudit)>=1800000){
+          await audit();
+          lastAudit=now();
         }
         reason='';
         if(pressure(name)==='critical'&&pressure(other)==='normal')await switchTo(other,'quota_pressure');

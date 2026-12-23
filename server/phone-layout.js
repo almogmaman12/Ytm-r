@@ -40,6 +40,6 @@ function createPhoneLayoutStore(query,{leases=false}={}){
   async function load(room){const scope=key(room);await init();const rows=await query(leases?
     "UPDATE ytmr_phone_layout_v1 SET lease_until=clock_timestamp()+interval '6 seconds' WHERE room=$1 RETURNING layout::text AS layout,updated":
     'SELECT layout::text AS layout,updated FROM ytmr_phone_layout_v1 WHERE room=$1',[scope]);return rows.length?{layout:cleanLayout(JSON.parse(rows[0].layout)),updated:Number(rows[0].updated)}:{layout:null};}
-  return {save,load};
+  return {init,save,load};
 }
 module.exports={cleanLayout,createPhoneLayoutStore};

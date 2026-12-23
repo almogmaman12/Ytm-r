@@ -5,12 +5,13 @@ function createD1(env=process.env,fetchImpl=globalThis.fetch){
  if(!account&&!database&&!token)return null;
  if(!/^[a-f0-9]{32}$/i.test(account||'')||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(database||'')||!token)throw new Error('Invalid D1 configuration');
  const url='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+database+'/query';
- return async(sql,params=[])=>{
+ return async(sql,params=[],requirePrimary=false)=>{
   try{
    const response=await fetchImpl(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({sql,params})});
    if(!response.ok)throw Object.assign(Error(),{status:response.status});
    const data=await response.json(), result=data.result?.[0];
    if(!data.success||!result?.success||!Array.isArray(result.results))throw Error();
+   if(requirePrimary&&result.meta?.served_by_primary!==true)return null;
    return result.results;
   }catch(e){throw Object.assign(new Error('D1 database request failed'),{status:e.status});}
  };
