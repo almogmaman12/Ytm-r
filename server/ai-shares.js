@@ -88,6 +88,7 @@ function ics(id,shifts,synced,assumed=false){
 function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
   let ready=false;
   const limits=new Map();
+  const syncLists=new Map();let listGeneration=0;
   const cleanRow=row=>{
     const {room,id,config:cfg,history,synced,requests,bytes,last_access,full_requests,change_requests,failures,saved_bytes,streak}=parse(row);
     const latest=history[0];
@@ -110,6 +111,11 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
     ready=true;
   }
   async function manage(room,msg){
+    if(msg.action==='list')return manageInternal(room,msg);
+    listGeneration++;syncLists.delete(room);
+    try{return await manageInternal(room,msg);}finally{listGeneration++;syncLists.delete(room);}
+  }
+  async function manageInternal(room,msg){
     available();
     if(msg.action==='list')return {shares:(await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND slot IS NOT NULL ORDER BY id LIMIT 10',[room])).map(cleanRow)};
     if(msg.action!=='create'&&!idPattern.test(msg.id||''))throw fail(400,'Invalid share.');
@@ -159,7 +165,12 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
       return {shares:[{id:row.id,...parse(row).config}]};
     }
     if(msg.action==='list'){
-      return {shares:(await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND slot IS NOT NULL LIMIT 10',[room])).map(row=>({id:row.id,...parse(row).config}))};
+      const cached=syncLists.get(room);
+      if(cached&&now()-cached.at<1800000)return {shares:cached.shares};
+      const generation=listGeneration;
+      const shares=(await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND slot IS NOT NULL LIMIT 10',[room])).map(row=>({id:row.id,...parse(row).config}));
+      if(generation===listGeneration){if(syncLists.size>=1000&&!syncLists.has(room))syncLists.delete(syncLists.keys().next().value);syncLists.set(room,{at:now(),shares});}
+      return {shares};
     }
     if(!idPattern.test(msg.id||'')||!idPattern.test(msg.configVersion||''))throw fail(400,'Invalid share snapshot.');
     const [row]=await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND config->>\'configVersion\'=$3',[room,msg.id,msg.configVersion]);
