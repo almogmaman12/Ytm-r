@@ -15,6 +15,7 @@ const {createCalendarCloud,roomKey,hashKey}=require('./calendar-neon');
 const {createActivity}=require('./device-activity');
 const {createSystem}=require('./system-center');
 const {createOps}=require('./system-ops');
+const {createD1}=require('./cloudflare-d1');
 const {createCompanionBackup}=require('./companion-backup');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
 const {createServiceHealth}=require('./service-health');
@@ -1548,6 +1549,8 @@ if (require.main === module) {
     console.log('System Center ready ('+(cloudQuery?'Neon':'memory')+').');
     console.log('Device activity history ready ('+activity.mode+').');
     server.listen(PORT,()=>console.log(`YTM remote relay listening on :${PORT}`));
+    // Optional provider probe must never block startup or expose credentials.
+    void (async()=>{try{const d1=createD1();if(d1){const rows=await d1('SELECT 1 AS ok');if(Number(rows[0]?.ok)!==1)throw Error();console.log('Cloudflare D1 connectivity verified');}}catch{console.warn('Cloudflare D1 connectivity unavailable');}})();
   }
   start().catch(()=>{console.error('Neon initialization failed. Verify DATABASE_URL and the database connection. The relay will not start with stale credentials.');process.exit(1);});
 }
