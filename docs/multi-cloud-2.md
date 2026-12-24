@@ -556,3 +556,26 @@ retirement with arbitrary external witness restoration and an already-running
 legacy process remains demonstrably unsafe for activation. Newer data is never
 overwritten. The experiment does not elect any writer, start a live migration,
 or claim protection against privileged concurrent catalog changes.
+
+## Phase 14: conservative static quota coverage
+
+Live read-only diagnostics established a billing-cycle location count of two
+and a separately retrieved current inventory containing a single location.
+All exact group and database membership checks agreed. This does not prove
+what caused the difference, or that two locations are currently allocated.
+The [usage API](https://docs.turso.tech/api-reference/organizations/usage)
+reports billing-cycle usage; the [groups API](https://docs.turso.tech/api-reference/groups/list)
+reports current inventory.
+
+The preflight now always obtains the complete current group inventory. Both
+the reported billing-cycle and actual inventory counts must independently
+fit the verified plan. Zero remains an unconfirmed static billing counter;
+a larger positive billing-cycle counter is a conservative quota bound only,
+not additional permission or a current inventory count. A positive
+underreported count, ambiguous/incomplete listing, plan excess, identity/
+location mismatch or database membership discrepancy still blocks. Creation
+requests only the same existing verified single-location group, no new
+topology, with disabled overages, one durable attempt, the existing small size
+cap, bounded verification and exact cleanup. Dynamic quota reserves remain
+unchanged. This does not reserve provider capacity or qualify a production
+writer.

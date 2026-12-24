@@ -45,6 +45,7 @@ function fixture(options={}){
     if(rel==='/usage')return ok({organization:{uuid:'44444444-4444-4444-4444-444444444444',
       usage:{rows_read:20,rows_written:3,databases:exists?2:1,storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}});
     if(rel==='/groups/default')return ok({group:{name:'default',uuid:groupId,locations:['aws-us-east-1']}});
+    if(rel==='/groups')return ok({groups:[{name:'default',uuid:groupId,locations:['aws-us-east-1']}]});
     if(rel==='/databases/'+original){assert.equal(init.method,'GET');return ok({database:db});}
     if(rel==='/databases'&&init.method==='POST'){
       assert.deepEqual(JSON.parse(init.body),{name,group:'default',size_limit:String(MAX_SIZE)});
@@ -186,12 +187,13 @@ test('read-only preflight supports existing aliases, path-safe org casing/unders
           storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}});
         if(rel==='/databases/existing')return ok({database:existing});
         if(rel==='/groups/default')return ok({group:{name:'default',uuid:groupId,locations:['region']}});
+        if(rel==='/groups')return ok({groups:[{name:'default',uuid:groupId,locations:['region']}]});
         assert.fail('unexpected endpoint');
       }};
       const input={TURSO_ORGANIZATION:organization,TURSO_PLATFORM_TOKEN:platform,TURSO_DATABASE_URL:address};
       const result=await preflight(input,options);
       assert.equal(result.status,'metadata_verified');assert.equal(result.liveGroupVerified,true);
-      assert(!result.eligible);assert.equal(calls.length,7);
+      assert(!result.eligible);assert.equal(calls.length,8);
       for(const value of [organization,hostname,platform])assert(!JSON.stringify(result).includes(value));
       if(organization.includes('_')){
         const write=await lifecycle(input,{...options,allowCreate:true,runSynthetic:async()=>true,nonce:()=>suffix}).validate();
@@ -255,7 +257,7 @@ test('historical starter name alone is not billing proof: exact current zero-pri
   assert.equal(result.status,'metadata_verified');assert.equal(result.plan,'free');
   assert.deepEqual(result.planEvidence,{catalogStatus:'available',subscriptionStatus:'available',verified:true,check:'billing_verified',timelineEvidence:'explicit_agreement'});
   assert.deepEqual(result.accessEvidence,{reads:'allowed',writes:'allowed',management:'direct'});
-  assert(result.readyForIsolatedCheck&&!result.eligible);assert.equal(f.calls.length,7);noMutations(f);
+  assert(result.readyForIsolatedCheck&&!result.eligible);assert.equal(f.calls.length,8);noMutations(f);
   const zeroTimeline=starterFixture({catalog:freeCatalog('starter',{price:'0.00',prices:[{value:'0',timeline:'monthly'}]})});
   assert.equal((await preflight(env,zeroTimeline.testConfig)).plan,'free');
   for(const options of [
@@ -390,7 +392,7 @@ test('multiple existing groups/locations are accepted only when static plan boun
   catalog.plans[0].quotas.groups=2;catalog.plans[0].quotas.locations=2;
   for(const [groupRows,counts,plan,check] of [
     [groups,usage,catalog,'group_verified'],
-    [[groups[0]],usage,catalog,'group_inventory_usage_mismatch'],
+    [[groups[0]],usage,catalog,'group_verified'],
     [[{...groups[0],uuid:testId},groups[1]],usage,catalog,'group_inventory_usage_mismatch'],
     [[groups[0],{...groups[1],uuid:groupId}],usage,catalog,'group_inventory_ambiguous'],
     [groups,{...usage,locations:3},catalog,'group_plan_quota_exceeded'],
@@ -459,7 +461,7 @@ test('zero billing-cycle static counters require complete bounded inventory befo
     }
   }
 });
-test('zero group counters do not permit undisclosed database memberships, dynamic quota changes, or a positive count mismatch',async()=>{
+test('zero group counters do not permit undisclosed database memberships, dynamic quota changes, or a positive undercount',async()=>{
   const current={name:'default',uuid:groupId,locations:['aws-us-east-1']};
   const extra={...created,Name:'another-db',Hostname:'another-db-fixture-org.turso.io',group:'unlisted'};
   const base={rows_read:1,rows_written:1,databases:2,storage_bytes:4096,bytes_synced:0,groups:0,locations:0};
@@ -473,8 +475,8 @@ test('zero group counters do not permit undisclosed database memberships, dynami
   const catalog=freeCatalog();catalog.plans[0].quotas.groups=3;catalog.plans[0].quotas.locations=3;
   const other=fixture({handle:({u})=>{
     if(u.pathname.endsWith('/plans'))return ok(catalog);
-    if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage:{...base,databases:1,locations:2}}});
-    if(u.pathname.endsWith('/groups'))return ok({groups:[current]});
+    if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage:{...base,databases:1,locations:1}}});
+    if(u.pathname.endsWith('/groups'))return ok({groups:[current,{name:'other',uuid:testId,locations:['private-region']}]});
   }});
   assert.equal((await lifecycle(env,other.testConfig).validate()).groupEvidence.check,'group_inventory_usage_mismatch');noMutations(other);
   const dynamic=fixture({handle:({u})=>u.pathname.endsWith('/usage')?ok({organization:{uuid:groupId,
@@ -500,8 +502,8 @@ test('inventory mismatch diagnostics separate every exact comparison without exp
   const base={rows_read:1,rows_written:1,databases:1,storage_bytes:4096,bytes_synced:0,groups:0,locations:0};
   const catalog=freeCatalog();catalog.plans[0].quotas.groups=3;catalog.plans[0].quotas.locations=3;
   for(const [groups,usage,failed] of [
-    [[current],{...base,groups:2},['groupCount']],
-    [[current],{...base,locations:2},['locationCount']],
+    [[current,{name:'other',uuid:testId,locations:['private-region']}],{...base,groups:1},['groupCount']],
+    [[current,{name:'other',uuid:testId,locations:['private-region']}],{...base,locations:1},['locationCount']],
     [[{...current,name:'private-other'}],base,['selectedName','selectedUuid','selectedLocations','databaseMembership']],
     [[{...current,uuid:testId}],base,['selectedUuid']],
     [[{...current,locations:['private-region']}],base,['selectedLocations']]
@@ -516,5 +518,55 @@ test('inventory mismatch diagnostics separate every exact comparison without exp
     assert.deepEqual(Object.keys(result.groupEvidence.inventoryAgreement).filter(key=>result.groupEvidence.inventoryAgreement[key]===false),failed);
     assert.equal(f.claims(),0);noMutations(f);
     for(const privateValue of ['private-other','private-region','aws-us-east-1',groupId,testId])assert(!JSON.stringify(result).includes(privateValue));
+  }
+});
+
+test('overreported billing-cycle counts are conservative bounds for the same existing topology, not new capacity',async()=>{
+  const current={name:'default',uuid:groupId,locations:['aws-us-east-1']};
+  const catalog=freeCatalog();catalog.plans[0].quotas.groups=2;catalog.plans[0].quotas.locations=2;
+  for(const usage of [{groups:0,locations:2},{groups:2,locations:2}]){
+    const f=fixture({handle:({u,exists})=>{
+      if(u.pathname.endsWith('/plans'))return ok(catalog);
+      if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage:{
+        rows_read:20,rows_written:3,databases:exists?2:1,storage_bytes:4096,bytes_synced:0,...usage}}});
+      if(u.pathname.endsWith('/groups'))return ok({groups:[current]});
+    }});
+    const pre=await preflight(env,f.testConfig);
+    assert.equal(pre.status,'metadata_verified');assert(pre.readyForIsolatedCheck&&!pre.eligible);noMutations(f);
+    assert.deepEqual([pre.groupEvidence.accountGroups,pre.groupEvidence.accountLocations],[usage.groups,usage.locations]);
+    assert.deepEqual([pre.groupEvidence.inventoryGroups,pre.groupEvidence.inventoryLocations],[1,1]);
+    const runner=lifecycle(env,f.testConfig),result=await runner.validate();
+    assert.equal(result.status,'verified');assert.equal(result.cleanup,'verified');assert(!result.eligible);
+    assert.equal(f.claims(),1);assert(!f.exists());assert.deepEqual(await runner.validate(),result);
+    const managementMutations=f.calls.filter(([method,host])=>method!=='GET'&&host==='api.turso.tech');
+    assert.equal(managementMutations.length,3);
+    assert(managementMutations.some(([m,,p])=>m==='POST'&&p.endsWith('/databases')));
+    assert(managementMutations.some(([m,,p])=>m==='POST'&&p.includes('/auth/tokens')));
+    assert(managementMutations.some(([m,,p])=>m==='DELETE'&&p.endsWith('/databases/'+name)));
+    assert(!managementMutations.some(([, ,p])=>p.includes('/groups')));
+  }
+});
+test('every billing count combination requires complete inventory, with positive underreporting and over-limit static counts blocked',async()=>{
+  const current={name:'default',uuid:groupId,locations:['aws-us-east-1']};
+  const extra={name:'other',uuid:testId,locations:['private-region']};
+  const catalog=freeCatalog();catalog.plans[0].quotas.groups=2;catalog.plans[0].quotas.locations=2;
+  const cases=[
+    {groups:[current,extra],g:1,l:1,reason:'group_inventory_usage_mismatch'},
+    {groups:[current],g:3,l:1,reason:'group_plan_quota_exceeded'},
+    {groups:[current],g:0,l:3,reason:'group_plan_quota_exceeded'},
+    {groups:[current,{...extra,locations:['a','b']}],g:0,l:0,reason:'group_plan_quota_exceeded'},
+    {groups:null,g:1,l:1,reason:'group_inventory_unconfirmed'},
+    {groups:[current],g:1,l:1,partial:true,reason:'group_inventory_unconfirmed'}
+  ];
+  for(const row of cases){
+    const f=fixture({handle:({u})=>{
+      if(u.pathname.endsWith('/plans'))return ok(catalog);
+      if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage:{
+        rows_read:20,rows_written:3,databases:1,storage_bytes:4096,bytes_synced:0,groups:row.g,locations:row.l}}});
+      if(u.pathname.endsWith('/groups'))return row.groups===null?httpError(403):ok({groups:row.groups,...(row.partial?{pagination:{next:'unknown'}}:{})});
+    }});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.groupEvidence.check,row.reason);assert(!result.eligible&&!result.readyForIsolatedCheck);
+    assert.equal(f.claims(),0);noMutations(f);
   }
 });

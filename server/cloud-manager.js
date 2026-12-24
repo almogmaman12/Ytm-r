@@ -136,7 +136,8 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
         Number.isSafeInteger(result.groupEvidence?.inventoryLocations)?result.groupEvidence.inventoryLocations:'unknown',
         ...['groupCount','locationCount','selectedName','selectedUuid','selectedLocations','databaseMembership'].map(key=>
           result.groupEvidence?.inventoryAgreement?.[key]===true?
-            ((key==='groupCount'&&result.groupEvidence.accountGroups===0)||(key==='locationCount'&&result.groupEvidence.accountLocations===0)?'compatible_zero':'match'):
+            ((key==='groupCount'&&result.groupEvidence.accountGroups===0)||(key==='locationCount'&&result.groupEvidence.accountLocations===0)?'compatible_zero':
+              (key==='groupCount'&&result.groupEvidence.accountGroups>result.groupEvidence.inventoryGroups)||(key==='locationCount'&&result.groupEvidence.accountLocations>result.groupEvidence.inventoryLocations)?'billing_covers_inventory':'match'):
             result.groupEvidence?.inventoryAgreement?.[key]===false?'mismatch':'unknown'));
     }).catch(()=>{isolatedPreflight={status:'blocked',reason:'metadata_unconfirmed',eligible:false};})
       .finally(()=>{planFlight=null;});
