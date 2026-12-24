@@ -17,7 +17,23 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
   async function prepare(name){
     if(!initialized.has(name)){await db[name].init();initialized.add(name);}
   }
-  function pressure(name){return stores[name.toLowerCase()]?.info().pressure||'normal';}
+  function providerPressure(name,after){return stores[name.toLowerCase()]?.providerPressure?.(after)||'unknown';}
+  function pressure(name){
+    const internal=stores[name.toLowerCase()]?.info().pressure;
+    const provider=providerPressure(name);
+    if(internal==='critical'||provider==='critical')return 'critical';
+    return internal==='watch'||provider==='watch'?'watch':'normal';
+  }
+  function quotaHold(){
+    if(state?.source!=='Supabase')return undefined;
+    const transfer=state.history?.find(e=>e.kind==='failover'||e.kind==='failback');
+    return state.neonQuotaHoldAt??(transfer?.reason==='provider_quota'?transfer.at:undefined);
+  }
+  function canRouteTo(name){
+    if(pressure(name)!=='normal')return false;
+    const hold=name==='Neon'?quotaHold():undefined;
+    return hold===undefined||providerPressure(name,hold)==='normal';
+  }
   function status(){
     const target=NEXT[state?.source],ready=!!state?.ready&&!reason&&!syncing;
     return {primary:state?.source,health:{...health},history:state?.history||[],
@@ -86,9 +102,17 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
       const row=await guard(q);
       if(!matches(row,prior)||row.phase!=='standby')throw Error('Standby mismatch');
       try{await verify(q,prior);}catch(e){reason='verification_failed';throw e;}
-      state=await witness.cas(prior,transition(prior,name,why,now()));
+      // A telemetry refresh can land during verification. Recheck before the CAS.
+      if(why!=='source_unavailable'&&!canRouteTo(name))return;
+      if(why==='provider_quota'&&providerPressure(prior.source)!=='critical')return;
+      if(why==='quota_pressure'&&pressure(prior.source)!=='critical')return;
+      const next=transition(prior,name,why,now());
+      if(why==='provider_quota'&&prior.source==='Neon')next.neonQuotaHoldAt=next.history[0].at;
+      if(name==='Neon')delete next.neonQuotaHoldAt;
+      state=await witness.cas(prior,next);
       await activate(q,row,state,true);
     });
+    if(state===prior)return;
     pendingSince=now();healthySince=0;reason='';
     log('Cloud ownership changed:',name,state.epoch,why);
   }
@@ -99,7 +123,7 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
       const current=state;
       // Only identical sealed generations may serve reads outside the owner.
       const balance=!reason&&read&&/\bFROM\s+ytmr_[a-z0-9_]+_v[0-9]+\b/i.test(sql)&&!/(pg_|to_regclass|current_schema)/i.test(sql)&&current.ready&&!attempt&&health[NEXT[current.source]]==='connected'&&
-        pressure(NEXT[current.source])==='normal'&&(pressure(current.source)!=='normal'||(current.source==='Neon'&&now()-lastWork>=240000)||++reads%3===0);
+        canRouteTo(NEXT[current.source])&&(pressure(current.source)!=='normal'||(current.source==='Neon'&&now()-lastWork>=240000)||++reads%3===0);
       const name=balance?NEXT[current.source]:current.source;
       // Sparse, sealed reads can stay on the standby without extending the
       // Neon activity window. A failed standby check retries the owner.
@@ -179,8 +203,8 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
       // A sealed, idle primary can scale to zero. Foreground requests still
       // check the witness and probe immediately on failure. Keep a shorter
       // recovery cadence while Supabase is serving writes.
-      const interval=state.source==='Supabase'?(pressure('Neon')==='normal'?300000:1800000):quiet?21600000:900000;
-      const redistribute=pressure(state.source)==='critical'&&pressure(NEXT[state.source])==='normal';
+      const interval=state.source==='Supabase'?(canRouteTo('Neon')?300000:1800000):quiet?21600000:900000;
+      const redistribute=pressure(state.source)==='critical'&&canRouteTo(NEXT[state.source]);
       if(state.ready&&!reason&&!redistribute&&now()-lastHealth<interval)return;
     }
     syncing=true;lastSync=now();
@@ -214,8 +238,11 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
           lastAudit=now();
         }
         reason='';
-        if(pressure(name)==='critical'&&pressure(other)==='normal')await switchTo(other,'quota_pressure');
-        else if(name==='Supabase'&&pressure('Neon')==='normal'&&now()-healthySince>=300000)await switchTo('Neon','recovered');
+        if(pressure(name)==='critical'&&canRouteTo(other)){
+          await switchTo(other,name==='Neon'&&providerPressure(name)==='critical'?'provider_quota':'quota_pressure');
+        }else if(name==='Supabase'&&canRouteTo('Neon')&&now()-healthySince>=300000){
+          await switchTo('Neon','recovered');
+        }
       });
     }catch(e){
       reason='verification_failed';

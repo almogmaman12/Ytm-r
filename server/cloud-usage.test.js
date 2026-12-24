@@ -108,3 +108,89 @@ test('pending checks still trigger high quota warning and identify the provider'
   assert.equal(ops.cloudEnabled(key,alerts[0].kind),false);
   assert.deepEqual(await ops.list(token),[]);
 });
+
+test('management monitoring discovers the configured Redis database and accepts group-scoped Turso usage',async()=>{
+  let at=Date.parse('2026-03-02T12:00:00Z');
+  const calls=[];
+  const env={UPSTASH_REDIS_REST_URL:'https://correct.upstash.io',UPSTASH_API_KEY:'redis-secret',UPSTASH_EMAIL:'test@example.invalid',
+    TURSO_DATABASE_URL:'libsql://music-org.turso.io',TURSO_ORG_SLUG:'org',TURSO_API_TOKEN:'turso-secret'};
+  const stores={redis:store(),turso:store()};
+  const fetch=async(url,options)=>{
+    calls.push(url);assert.equal(options.redirect,'error');
+    if(url.endsWith('/redis/databases'))return {ok:true,json:async()=>[
+      {endpoint:'wrong',database_id:'wrong-id'},{endpoint:'correct',database_id:'target-id'}]};
+    if(url.includes('/redis/stats/target-id?'))return {ok:true,json:async()=>({total_monthly_requests:1234,daily_net_commands:20,current_storage:2500000})};
+    if(url.endsWith('/organizations/org/usage'))return {ok:false,status:403};
+    if(url.includes('/databases/music/usage?'))return {ok:true,json:async()=>({database:{total:{rows_read:321,rows_written:12,storage_bytes:4200000}}})};
+    assert.fail('Unexpected management URL');
+  };
+  const u=usage(env,stores,()=>at,fetch);
+  await u.refresh();
+  const redis=u.describe('redis',info),turso=u.describe('turso',info);
+  assert.equal(get(redis,'commands').used,1234);
+  assert.equal(get(redis,'commands').scope,'database');
+  assert.equal(get(redis,'daily_commands').used,20);
+  assert.equal(get(redis,'storage').used,2.5);
+  assert.equal(turso.diagnostic,'partial');
+  assert.equal(get(turso,'rows_read').used,321);
+  assert.equal(get(turso,'rows_read').scope,'database');
+  assert.equal(get(turso,'storage').used,4.2);
+  assert(!JSON.stringify({redis,turso}).includes('secret'));
+  assert(!calls.some(url=>url.includes('wrong-id')));
+  at+=HOUR;await u.refresh();
+  assert.equal(calls.filter(url=>url.endsWith('/redis/databases')).length,1,'database identity is cached');
+  assert.equal(calls.filter(url=>url.endsWith('/organizations/org/usage')).length,1,'denied organization lookup backs off');
+});
+
+test('Cloudflare samples distinguish account operation counts and namespace storage',async()=>{
+  const at=Date.parse('2026-03-02T12:00:00Z');
+  const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'private-token',CLOUDFLARE_KV_NAMESPACE_ID:'b'.repeat(32)};
+  const u=usage(env,{kv:store(),d1:store()},()=>at,async(url,options)=>{
+    assert.equal(url,'https://api.cloudflare.com/client/v4/graphql');
+    const q=JSON.parse(options.body).query;
+    const account=q.includes('d1AnalyticsAdaptiveGroups')?
+      {d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:135,rowsWritten:23}}]}:
+      {kvOperationsAdaptiveGroups:[{dimensions:{actionType:'read'},sum:{requests:64}},{dimensions:{actionType:'write'},sum:{requests:3}}],kvStorageAdaptiveGroups:[{max:{byteCount:6000000}}]};
+    return {ok:true,json:async()=>({data:{viewer:{accounts:[account]}}})};
+  });
+  await u.refresh();
+  const d1=u.describe('d1',info),kv=u.describe('kv',info);
+  assert.equal(get(d1,'rows_read').used,135);assert.equal(get(d1,'rows_read').scope,'account');
+  assert.equal(get(kv,'reads').used,64);assert.equal(get(kv,'reads').scope,'account');
+  assert.equal(get(kv,'peak_storage').used,6);assert.equal(get(kv,'peak_storage').scope,'database');
+  assert.equal(get(kv,'writes').resetAt,Date.UTC(2026,2,3));
+  assert(!JSON.stringify({d1,kv}).includes('private-token'));
+});
+
+test('Neon pressure requires current verified project telemetry and a matching compute endpoint',async()=>{
+  let at=Date.parse('2026-03-02T12:00:00Z'),failed=false;
+  const env={DATABASE_URL:'postgresql://user:password@ep-safe-pooler.example.neon.tech/db',NEON_API_KEY:'neon-secret',NEON_PROJECT_ID:'project-one'};
+  const neon={...store(),computeHours:()=>4};
+  const u=usage(env,{neon},()=>at,async url=>{
+    if(url.endsWith('/endpoints'))return {ok:true,json:async()=>({endpoints:[{project_id:'project-one',host:'ep-safe.example.neon.tech',current_state:'idle'}]})};
+    if(failed)return {ok:false,status:403};
+    return {ok:true,json:async()=>({project:{id:'project-one',compute_time_seconds:96*3600,
+      consumption_period_start:'2026-03-01T00:00:00Z',consumption_period_end:'2026-04-01T00:00:00Z'}})};
+  });
+  await u.refresh();
+  assert.equal(neon.providerPressure(),'critical');
+  assert.equal(u.describe('neon',info).computeState,'idle');
+  assert.equal(neon.providerPressure(at),'unknown','a prior sample cannot release a quota hold');
+  assert.equal(get(u.describe('neon',info),'compute').resetAt,Date.UTC(2026,3,1));
+  failed=true;at+=HOUR/4;await u.refresh();
+  assert.equal(neon.providerPressure(),'unknown','failed refresh cannot authorize routing');
+  assert(!JSON.stringify(u.describe('neon',info)).includes('neon-secret'));
+});
+
+test('rate limits honor Retry-After and missing credentials never initiate management calls',async()=>{
+  let at=Date.parse('2026-03-02T12:00:00Z'),calls=0;
+  const u=usage({UPSTASH_REDIS_REST_URL:'https://test.upstash.io',UPSTASH_EMAIL:'a@example.invalid',UPSTASH_API_KEY:'secret'},
+    {redis:store()},()=>at,async()=>{calls++;return {ok:false,status:429,headers:{get:()=>String(4*3600)}};});
+  await u.refresh();assert.equal(u.describe('redis',info).diagnostic,'rate_limited');
+  at+=3*HOUR;await u.refresh();assert.equal(calls,1);
+  at+=HOUR;await u.refresh();assert.equal(calls,2);
+  let missingCalls=0;
+  const absent=usage({}, {neon:store(),redis:store(),turso:store()},()=>at,async()=>{missingCalls++;throw Error();});
+  await absent.refresh();assert.equal(missingCalls,0);
+  assert.equal(absent.describe('redis',info).diagnostic,'management_key_missing');
+});

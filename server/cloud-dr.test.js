@@ -112,4 +112,41 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   db.Supabase.transaction=async fn=>{await tx(fn);db.Supabase.transaction=tx;throw Error('ambiguous commit');};
   await assert.rejects(r.query("UPDATE ytmr_docs_v1 SET clock=clock+1 WHERE id='once'"),/ambiguous commit/);
   assert.equal((await r.query("SELECT clock::text AS value FROM ytmr_docs_v1 WHERE id='once'"))[0].value,'2');
+
+  // Verified provider telemetry changes routing while keeping the internal
+  // request budget separate. Reset the internal budget before this scenario.
+  at+=86400000;await r.tick(true);
+  at+=310000;await r.tick(true);
+  assert.equal(state.source,'Neon');
+  let sample={at,pressure:'critical'};
+  stores.neon.providerPressure=after=>sample&&sample.at>(after??-Infinity)?sample.pressure:'unknown';
+  await r.query("UPDATE ytmr_docs_v1 SET clock=3 WHERE id='once'");
+  offline.add('Supabase');
+  at+=30000;await r.tick(true);
+  assert.equal(state.ready,false);
+  assert.equal(state.source,'Neon','quota pressure cannot transfer a dirty generation');
+  offline.clear();
+  at+=30000;await r.tick(true);
+  assert.equal(state.source,'Supabase');
+  assert.equal(state.history[0].reason,'provider_quota');
+  assert.equal(state.neonQuotaHoldAt,at);
+  assert.equal((await r.query("SELECT clock::text AS value FROM ytmr_docs_v1 WHERE id='once'"))[0].value,'3');
+
+  const restarted=make();await restarted.init();
+  sample=null;
+  at+=30000;await restarted.tick(true);
+  at+=310000;await restarted.tick(true);
+  assert.equal(state.ready,true);
+  assert.equal(state.source,'Supabase','lost telemetry does not lift a quota hold');
+  sample={at:state.neonQuotaHoldAt,pressure:'normal'};
+  const heldConnections=neonConnections;
+  for(let i=0;i<4;i++)assert.deepEqual(await restarted.query(read),[]);
+  assert.equal(neonConnections,heldConnections,'held Neon does not receive optional reads');
+  at+=310000;await restarted.tick(true);
+  assert.equal(state.source,'Supabase','an old normal sample does not clear the hold');
+  sample={at,pressure:'normal'};
+  at+=310000;await restarted.tick(true);
+  assert.equal(state.source,'Neon');
+  assert.equal(state.neonQuotaHoldAt,undefined);
+  assert.equal((await restarted.query("SELECT clock::text AS value FROM ytmr_docs_v1 WHERE id='once'"))[0].value,'3');
 });

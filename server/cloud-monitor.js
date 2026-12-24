@@ -58,7 +58,7 @@ function monitor({env,crypt,stores,now,notify,usage}){
       if(p.status==='not_configured')continue;
       const down=!['connected','verified','budget_exhausted','pending'].includes(p.status);
       if(p.status!=='pending')change('outage:'+p.name,down,'provider_down','provider_up',p.name);
-      const levels=p.metrics.filter(m=>m.used!==null&&m.source!=='estimate'&&m.at>=now()-21600000)
+      const levels=p.metrics.filter(m=>!m.partialScope&&m.limit>0&&m.used!==null&&m.source!=='estimate'&&m.at>=now()-21600000)
         .map(m=>Math.max(m.used/m.limit,(m.forecast||0)/m.limit,m.exhaustAt&&m.exhaustAt-now()<3600000?1:0));
       const ratio=Math.max(...levels,p.limit?p.used/p.limit:0,!down&&p.limit?p.forecast/p.limit:0);
       const level=ratio>=.95?2:ratio>=.8?1:0,k='quota:'+p.name;

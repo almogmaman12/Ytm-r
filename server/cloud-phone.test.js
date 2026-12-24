@@ -89,14 +89,22 @@ const report = {
   providers: [
     {
       name: 'Neon', role: 'Standby', status: 'connected', limit: 100, used: 91, forecast: 145, latency: 32, pressure: 'critical',
-      diagnostic: 'management_key_missing', exhaustAt: now+10000, history: [{at:now-10000,value:52},{at:now,value:91}],
+      diagnostic: 'partial', computeState: 'idle', lastIdleAt: now-60000, providerPressure: 'normal',
+      lastSuccessAt: now-60000, nextRefreshAt: now+60000, exhaustAt: now+10000,
+      history: [{at:now-10000,value:52},{at:now,value:91}],
       metrics: [
         {key:'compute',unit:'CUh',limit:100,used:5.2,source:'estimate',period:'month',at:now},
         {key:'storage',unit:'MB',limit:500,used:null,source:'reference'}
       ]
     },
     {name:'Supabase',status:'connected',metrics:[{key:'storage',unit:'MB',limit:500,used:4.1,source:'measured',at:now}]},
-    {name:'Cloudflare KV',status:'unavailable',diagnostic:'analytics_unavailable',metrics:[{key:'reads',unit:'requests',limit:100000,used:10000,period:'day',source:'provider'}]}
+    {name:'Cloudflare KV',status:'unavailable',diagnostic:'rate_limited',metrics:[
+      {key:'reads',unit:'requests',limit:100000,used:10000,period:'day',source:'provider',scope:'account',resetAt:now+300000},
+      {key:'lists',unit:'requests',limit:1000,used:10,period:'day',source:'provider',scope:'account'}
+    ]},
+    {name:'Upstash',status:'connected',metrics:[
+      {key:'commands',unit:'commands',limit:500000,limitSource:'provider',used:50000,period:'month',source:'provider',scope:'database'}
+    ]}
   ],
   replication: {
     state: 'ready', ready: true, source: 'Supabase', target: 'Neon', epoch: 2, cursor: '9007199254740993',
@@ -124,8 +132,12 @@ assert.match(results.textContent, /Primary database Supabase.*Failover ready.*Re
 assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 2.*Replication cursor 9007199254740993/);
 assert.match(results.textContent, /Latency 32 ms.*Requests today \(UTC\) 91 \/ 100.*Projected requests today 145.*Budget pressure Critical/);
 assert.match(results.textContent, /Failover Neon → Supabase · Quota pressure/);
-assert.match(results.textContent, /Management key missing.*Estimated consumption.*activity observed since relay start.*5\.2 CUh.*100 CUh/);
+assert.match(results.textContent, /Partial.*Compute state Idle.*Last observed idle.*Provider quota pressure Normal.*Last successful usage refresh.*Next usage check/);
+assert.match(results.textContent, /Estimated consumption.*activity observed since relay start.*5\.2 CUh.*100 CUh/);
 assert.match(results.textContent, /Measured resource usage.*4\.1 MB.*Provider-reported usage.*10,000 requests/);
+assert.match(results.textContent, /Rate limited.*Account scope.*Free tier reference used 10%.*Remaining to free tier reference 90,000 requests.*Quota reset .*in 5 min\..*Lists/);
+assert.match(results.textContent, /Provider quota limit 500,000 commands.*Provider quota used 10%.*Remaining allowance 450,000 commands.*Quota reset Reset time unavailable/);
+assert.equal((results.textContent.match(/Quota reset/g)||[]).length,2);
 assert.match(results.textContent, /Estimated exhaustion.*Relay request history.*Backup history.*Verified Supabase.*Read recoveries 1.*Recovery history.*Sync recovered Supabase/);
 
 function descendants(node) {
@@ -189,5 +201,8 @@ vm.runInContext(localization+
   'cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
 assert.equal(hebrewRoot.children[0].dir,'rtl');
 assert.match(hebrewRoot.textContent,/מוכן למעבר בעת תקלה.*מכסת בקשות בממסר.*היסטוריית גיבויים.*העדפות התראות/);
+assert.match(hebrewRoot.textContent,/מצב המחשוב במצב המתנה.*עדכון שימוש מוצלח אחרון.*בדיקת השימוש הבאה/);
+assert.match(hebrewRoot.textContent,/קצב הבקשות הוגבל.*שיעור השימוש ממכסת הייחוס 10%.*יתרה עד למכסת הייחוס 90,000 בקשות.*איפוס מכסה/);
+assert.match(hebrewRoot.textContent,/מכסת הספק 500,000 פקודות.*יתרה זמינה 450,000 פקודות.*מועד האיפוס אינו זמין/);
 assert(hebrewStatus.textContent.includes(new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeStyle:'short'}).format(now)));
 console.log('PASS: Cloud Manager access, replication, quota metrics, charts, histories, settings and Hebrew locale');

@@ -5,15 +5,14 @@
 // https://upstash.com/pricing/redis  https://turso.tech/pricing
 const HOUR=3600000,DAY=24*HOUR;
 const references={
-  neon:{compute:[100,'CUh','month'],storage:[1000,'MB','storage']},
+  neon:{transfer:[5000,'MB','month'],compute:[100,'CUh','month'],storage:[1000,'MB','storage']},
   supabase:{storage:[500,'MB','storage']},
   d1:{rows_read:[5000000,'rows','day'],rows_written:[100000,'rows','day'],storage:[500,'MB','storage']},
-  kv:{reads:[100000,'requests','day'],writes:[1000,'requests','day']},
-  redis:{commands:[500000,'commands','month'],storage:[250,'MB','storage']},
+  kv:{lists:[1000,'requests','day'],deletes:[1000,'requests','day'],peak_storage:[1000,'MB','storage'],reads:[100000,'requests','day'],writes:[1000,'requests','day']},
+  redis:{daily_commands:[null,'commands','day'],commands:[500000,'commands','month'],storage:[250,'MB','storage']},
   turso:{rows_read:[500000000,'rows','month'],rows_written:[10000000,'rows','month'],storage:[5000,'MB','storage']}
 };
 const valid=n=>Number.isFinite(n)&&n>=0;
-const slug=x=>typeof x==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(x);
 function bounds(at,period){
   if(period==='day'){const start=Math.floor(at/DAY)*DAY;return [start,start+DAY];}
   const d=new Date(at),y=d.getUTCFullYear(),m=d.getUTCMonth();
@@ -26,10 +25,10 @@ function addPoint(list,at,value){
   list.push(point);
   if(list.length>48)list.shift();
 }
-function project(used,limit,points,at,period){
+function project(used,limit,points,at,period,window){
   if(!valid(used)||!limit)return {};
   if(used>=limit)return {exhaustAt:at};
-  const [start,end]=bounds(at,period);
+  const [start,end]=window||bounds(at,period);
   // A counter can reset mid-month. Discard pre-reset history and use a
   // median of recent slopes so one startup burst cannot dominate a day.
   const slopes=[];
@@ -51,14 +50,28 @@ function project(used,limit,points,at,period){
   return {forecast:Math.round((used+rate*(end-at))*100)/100,...(exhaustAt<=end?{exhaustAt}:{})};
 }
 function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
-  const samples={},diagnostics={},local={},last={},disabled={};
+  const samples={},diagnostics={},local={},due={},failures={},success={};
+  let computeState,lastIdleAt,stateAt=0,matched=false;
+  const emit=(name,key,value,scope,extra)=>record(name,key,value,'provider',now(),{scope,...extra});
+  const api=require('./cloud-management').management(env,now,json,emit);
+  // No cached or estimated metric can authorize a quota transfer. Require
+  // an endpoint belonging to the supplied project and a fresh live sample.
+  if(stores.neon)stores.neon.providerPressure=(after=0)=>{
+    const item=samples['neon.compute'],at=now();
+    if(!matched||diagnostics.neon!=='available'||!success.neon||item?.source!=='provider'||item.at<=after||
+      at-item.at>=2*HOUR||!valid(item.resetAt)||item.resetAt<=at||at-stateAt>2*HOUR)return 'unknown';
+    const transfer=samples['neon.transfer'];
+    const ratio=Math.max(item.used/(item.limit||references.neon.compute[0]),
+      transfer?.source==='provider'&&transfer.at>=item.at&&transfer.at>after?transfer.used/references.neon.transfer[0]:0);
+    return ratio>=.95?'critical':ratio>=.8?'watch':'normal';
+  };
   let flight;
-  function record(name,key,value,source='measured',at=now()){
+  function record(name,key,value,source='measured',at=now(),extra={}){
     if(!valid(value)||!references[name]?.[key])return;
     const id=name+'.'+key,prev=samples[id];
-    const history=prev?.source===source?prev.history:[];
+    const history=prev?.source===source&&prev.scope===extra.scope?prev.history:[];
     addPoint(history,at,value);
-    samples[id]={at,used:value,source,history};
+    samples[id]={at,used:value,source,history,...extra};
   }
   function describe(name,info){
     const at=now(),history=local[name]??=[];
@@ -66,7 +79,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     addPoint(history,at,info.used);
     const metrics=Object.entries(references[name]||{}).map(([key,[limit,unit,period]])=>{
       let item=samples[name+'.'+key];
-      if(item&&period!=='storage'&&item.at<bounds(at,period)[0])item=null;
+      if(item&&period!=='storage'&&(item.resetAt?at>=item.resetAt:item.at<bounds(at,period)[0]))item=null;
       const measured=stores[name]?.counts?.()?.[key];
       if(valid(measured)&&(!item||item.source!=='provider'||item.at<bounds(at,'day')[0])){
         record(name,key,measured);item=samples[name+'.'+key];
@@ -77,20 +90,38 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
         record(name,key,stores.neon.computeHours(),'estimate');item=samples[name+'.'+key];
       }
       const m={key,limit,unit,period,source:'reference',used:null,history:[],...item};
-      if(item&&at-item.at<=6*HOUR&&item.source!=='estimate')Object.assign(m,project(item.used,limit,item.history,item.at,period));
+      // A group-scoped database cannot establish the remaining account quota.
+      if(name==='neon'&&key==='compute'&&m.source==='provider')m.unit='CPU hours';
+      if(name==='turso'&&m.scope!=='account'||key==='peak_storage'){
+        m.partialScope=true;
+        return m;
+      }
+      if(period==='day'&&['kv','d1'].includes(name))m.resetAt=bounds(at,'day')[1];
+      if(item&&at-item.at<=6*HOUR&&item.source!=='estimate'){
+        const window=item.resetAt?[item.startAt||0,item.resetAt]:null;
+        Object.assign(m,project(item.used,m.limit,item.history,item.at,period,window));
+      }
       return m;
     });
-    // Only reduce optional replica work. Telemetry never grants ownership.
-    if(stores[name])stores[name].deferOptional=metrics.some(m=>(m.source==='provider'||(m.source==='measured'&&m.period==='day'))&&at-m.at<=6*HOUR&&
+    const fresh=metrics.filter(m=>!m.partialScope&&m.limit>0&&m.source==='provider'&&at-m.at<=2*HOUR);
+    const peak=Math.max(...fresh.map(m=>Math.max(m.used,m.forecast||0)/m.limit));
+    const providerPressure=name==='neon'?stores.neon?.providerPressure?.()||'unknown':!fresh.length?'unknown':peak>=.95?'critical':peak>=.8?'watch':'normal';
+    if(stores[name])stores[name].deferOptional=metrics.some(m=>!m.partialScope&&m.limit>0&&(m.source==='provider'||(m.source==='measured'&&m.period==='day'))&&at-m.at<=6*HOUR&&
       (m.used>=.9*m.limit||m.forecast>=m.limit));
     const diagnostic=metrics.some(m=>m.at&&at-m.at>6*HOUR)?'stale':diagnostics[name]||'measured_only';
     const {exhaustAt}=project(info.used,info.limit,history,at,'day');
-    return {...info,metrics,diagnostic,history,exhaustAt,deferred:!!stores[name]?.deferOptional};
+    const lastSuccessAt=success[name]||Math.max(0,...metrics.filter(m=>m.source==='provider'||m.key==='storage'&&m.source==='measured').map(m=>m.at));
+    return {...info,metrics,diagnostic,history,exhaustAt,providerPressure,lastSuccessAt,nextRefreshAt:due[name],
+      ...(name==='neon'?{computeState:at-stateAt<=2*HOUR?computeState:undefined,lastIdleAt}:{}),deferred:!!stores[name]?.deferOptional};
   }
   async function json(url,authorization,body){
     const r=await fetchImpl(url,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(7000),
       headers:{Authorization:authorization,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
-    if(!r.ok)throw Object.assign(Error('Usage unavailable'),{denied:r.status===401||r.status===403});
+    if(!r.ok){
+      const header=r.headers?.get?.('retry-after');
+      const retry=header&&/^\d+$/.test(header)?1000*Number(header):Date.parse(header)-now();
+      throw Object.assign(Error('Usage unavailable'),{status:r.status,denied:r.status===401||r.status===403,retry});
+    }
     return r.json();
   }
   async function cloudflare(name){
@@ -99,76 +130,79 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     const date=new Date(now()).toISOString().slice(0,10),d1=name==='d1';
     const dataset=d1?'d1AnalyticsAdaptiveGroups':'kvOperationsAdaptiveGroups';
     const fields=d1?'sum {rowsRead rowsWritten}':'sum {requests} dimensions {actionType}';
+    const ns=env.CLOUDFLARE_KV_NAMESPACE_ID?.replaceAll('-','');
+    const storage=!d1&&/^[a-f0-9]{32}$/i.test(ns)?' kvStorageAdaptiveGroups(limit:1,filter:{namespaceId:"'+ns+'",date_geq:$day,date_leq:$day}){max{byteCount}}':'';
     const query='query($account:string!,$day:Date!){viewer{accounts(filter:{accountTag:$account}){'+dataset+
-      '(limit:100,filter:{date_geq:$day,date_leq:$day}){'+fields+'}}}}';
+      '(limit:100,filter:{date_geq:$day,date_leq:$day}){'+fields+'}'+storage+'}}}';
     const r=await json('https://api.cloudflare.com/client/v4/graphql','Bearer '+token,{query,variables:{account,day:date}});
-    const rows=r.data?.viewer?.accounts?.[0]?.[dataset];
-    if(r.errors?.length||!Array.isArray(rows)||!rows.length){
+    const result=r.data?.viewer?.accounts?.[0],rows=result?.[dataset];
+    const bytes=result?.kvStorageAdaptiveGroups?.[0]?.max?.byteCount;
+    if(valid(bytes))emit('kv','peak_storage',bytes/1e6,'database');
+    if(!r.errors?.length&&Array.isArray(rows)&&!rows.length)return valid(bytes)?'partial':'no_samples';
+    if(r.errors?.length||!Array.isArray(rows)){
       const denied=Array.isArray(r.errors)&&r.errors.some(e=>/permission|not authori[sz]ed|forbidden|access denied|does not have access|authentication/i.test(e?.message));
       throw Object.assign(Error('Usage unavailable'),{denied});
     }
     if(d1){
       for(const [field,key] of [['rowsRead','rows_read'],['rowsWritten','rows_written']]){
         if(!rows.every(row=>valid(row.sum?.[field])))throw Error();
-        record(name,key,rows.reduce((n,row)=>n+row.sum[field],0),'provider');
+        emit(name,key,rows.reduce((n,row)=>n+row.sum[field],0),'account');
       }
     }else{
       let found=false;
-      for(const [action,key] of [['read','reads'],['write','writes']]){
+      for(const [action,key] of [['read','reads'],['write','writes'],['list','lists'],['delete','deletes']]){
         const group=rows.filter(x=>String(x.dimensions?.actionType).toLowerCase()===action);
         if(group.length&&group.every(x=>valid(x.sum?.requests))){
-          record(name,key,group.reduce((n,x)=>n+x.sum.requests,0),'provider');found=true;
+          emit(name,key,group.reduce((n,x)=>n+x.sum.requests,0),'account');found=true;
         }
       }
-      if(!found)throw Error();
+      if(!found)return 'no_samples';
     }
+  }
+  function backoff(name,e){
+    const attempts=failures[name]=Math.min(6,(failures[name]||0)+1);
+    const delay=Math.max(e.denied?6*HOUR:0,Math.min(12*HOUR,2**attempts*HOUR),valid(e.retry)?e.retry:0);
+    due[name]=now()+delay;
+    return e.denied?'analytics_access_denied':e.status===429?'rate_limited':e.unmatched?'resource_unmatched':'analytics_unavailable';
+  }
+  async function observeEndpoint(){
+    const name='endpoint',at=now(),store=stores.neon;
+    if(!store?.configured||!env.NEON_PROJECT_ID||!env.NEON_API_KEY||!env.DATABASE_URL||at<(due[name]||0))return;
+    try{
+      const observation=await api.endpoint();
+      if(!observation)throw Error('Missing endpoint');
+      matched=true;stateAt=now();failures[name]=0;
+      const previous=computeState;
+      computeState=observation.state;
+      lastIdleAt=computeState==='idle'?stateAt:observation.lastIdleAt||lastIdleAt;
+      if(previous!==computeState)console.log('Cloud compute state:',computeState||'unknown','idle observed',!!lastIdleAt);
+      due[name]=stateAt+(computeState==='active'?6*60000:HOUR);
+    }catch(e){matched=false;backoff(name,e);}
   }
   async function load(name){
     const store=stores[name];
-    if(!store?.configured||now()<(disabled[name]||0)||now()-(last[name]??-Infinity)<HOUR)return;
-    last[name]=now();
-    if(name==='supabase')return; // PostgreSQL size is piggybacked on existing work.
+    if(!store?.configured||name==='supabase'||now()<(due[name]||0))return;
+    const started=now();
     try{
-      if(name==='neon'){
-        if(!env.NEON_API_KEY||!slug(env.NEON_PROJECT_ID)){diagnostics[name]='management_key_missing';return;}
-        // Project telemetry is delayed and expressly not invoice data.
-        const {project:p}=await json('https://console.neon.tech/api/v2/projects/'+env.NEON_PROJECT_ID,'Bearer '+env.NEON_API_KEY);
-        if(p?.id!==env.NEON_PROJECT_ID||!valid(p.compute_time_seconds))throw Error();
-        record(name,'compute',p.compute_time_seconds/3600,'provider');
-      }else if(name==='kv'||name==='d1'){
-        await store.meter(()=>cloudflare(name));
-      }else if(name==='redis'){
-        if(env.UPSTASH_API_KEY&&env.UPSTASH_EMAIL&&slug(env.UPSTASH_DATABASE_ID)){
-          const r=await store.meter(()=>json('https://api.upstash.com/v2/redis/stats/'+env.UPSTASH_DATABASE_ID+'?period=1h',
-            'Basic '+Buffer.from(env.UPSTASH_EMAIL+':'+env.UPSTASH_API_KEY).toString('base64')));
-          if(!valid(r.total_monthly_requests))throw Error();
-          record(name,'commands',r.total_monthly_requests,'provider');
-        }else diagnostics[name]='management_key_missing';
-        const bytes=await store.size?.();
+      const status=api[name]?await api[name]():await store.meter(()=>cloudflare(name));
+      diagnostics[name]=status||'available';
+      failures[name]=0;
+      if(['available','partial'].includes(diagnostics[name]))success[name]=now();
+      const high=Object.keys(references[name]).some(key=>{
+        const m=samples[name+'.'+key],limit=m?.limit||references[name][key][0];
+        return limit&&m?.source==='provider'&&m.at>=started&&m.used>=.8*limit;
+      });
+      due[name]=now()+(high?HOUR/4:HOUR);
+    }catch(e){diagnostics[name]=backoff(name,e);}
+    if(store.size&&!(samples[name+'.storage']?.at>=started)){
+      try{
+        const bytes=await store.size();
         if(valid(bytes))record(name,'storage',bytes/1e6);
-        if(!env.UPSTASH_API_KEY||!env.UPSTASH_EMAIL||!slug(env.UPSTASH_DATABASE_ID))return;
-      }else if(name==='turso'){
-        if(env.TURSO_PLATFORM_TOKEN&&slug(env.TURSO_ORGANIZATION)&&slug(env.TURSO_DATABASE_NAME)){
-          const r=await store.meter(()=>json('https://api.turso.tech/v1/organizations/'+env.TURSO_ORGANIZATION+'/databases/'+env.TURSO_DATABASE_NAME+'/usage','Bearer '+env.TURSO_PLATFORM_TOKEN));
-          const stats=r.database?.total;
-          if(!valid(stats?.rows_read)||!valid(stats?.rows_written))throw Error();
-          for(const key of ['rows_read','rows_written'])record(name,key,stats[key],'provider');
-          if(valid(stats.storage_bytes))record(name,'storage',stats.storage_bytes/1e6,'provider');
-        }else{
-          diagnostics[name]='management_key_missing';
-          const bytes=await store.size?.();
-          if(valid(bytes))record(name,'storage',bytes/1e6);
-          return;
-        }
-      }
-      diagnostics[name]='available';
-    }catch(e){
-      diagnostics[name]=e?.denied?'analytics_access_denied':'analytics_unavailable';
-      disabled[name]=now()+6*HOUR;
+      }catch{/* Optional SQL/INFO visibility is independent of the management API. */}
     }
   }
   function refresh(){
-    if(!flight)flight=Promise.all(Object.keys(references).map(load)).finally(()=>{flight=null;});
+    if(!flight)flight=Promise.all([...Object.keys(references).map(load),observeEndpoint()]).finally(()=>{flight=null;});
     return flight;
   }
   function importHistory(data){

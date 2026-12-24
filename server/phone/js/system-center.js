@@ -726,11 +726,21 @@ const cloudOpenCards=new Set();
 function cloudDraw(root,status,data){
   const locale=phoneLocale==='he'?'he-IL':'en-US';
   const number=new Intl.NumberFormat(locale,{maximumFractionDigits:2});
+  const percent=new Intl.NumberFormat(locale,{style:'percent',maximumFractionDigits:1});
   const date=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'});
+  const relative=new Intl.RelativeTimeFormat(locale,{numeric:'always',style:'short'});
+  const now=Date.now();
   const hasNumber=value=>Number.isFinite(value)&&value>=0;
   const hasDate=value=>hasNumber(value)&&value>0&&value<=8.64e15;
   const count=value=>hasNumber(value)?number.format(value):'—';
   const timestamp=value=>hasDate(value)?date.format(value):phoneT('No record yet');
+  function resetCountdown(at){
+    const minutes=Math.ceil((at-now)/60000);
+    if(minutes<=0)return phoneT('Reset time passed');
+    if(minutes>=1440)return relative.format(Math.ceil(minutes/1440),'day');
+    if(minutes>=60)return relative.format(Math.ceil(minutes/60),'hour');
+    return relative.format(minutes,'minute');
+  }
   const sequence=value=>typeof value==='string'&&/^\d{1,20}$/.test(value)?value:count(value);
   const duration=value=>hasNumber(value)?number.format(Math.round(value))+' '+phoneT('ms'):'—';
   const label=value=>{
@@ -850,15 +860,24 @@ function cloudDraw(root,status,data){
 
   const providersSection=section('Providers');
   if(!providers.length)note(providersSection,'Provider status is unavailable.');
-  const keys={compute:'Compute',storage:'Storage',rows_read:'Rows read',rows_written:'Rows written',reads:'Reads',writes:'Writes',commands:'Commands'};
+  const keys={
+    transfer:'Network transfer',peak_storage:'Peak namespace storage today',compute:'Compute',storage:'Storage',rows_read:'Rows read',rows_written:'Rows written',
+    reads:'Reads',writes:'Writes',lists:'Lists',deletes:'Deletes',commands:'Commands',daily_commands:'Daily commands'
+  };
   const periods={day:'Daily usage',month:'Monthly usage',storage:'Current storage'};
   const sources={provider:'Provider-reported usage',measured:'Measured resource usage',reference:'Free tier reference',estimate:'Estimated consumption'};
+  const scopes={database:'Database scope',account:'Account scope',project:'Project scope',branch:'Branch scope'};
   for(const provider of providers){
     const connected=['connected','verified'].includes(provider.status);
     const body=details(providersSection,'provider:'+provider.name,provider.name,label(provider.status),connected);
     row(body,'Role',label(provider.role));
     if(provider.deferred)note(body,'Optional checks paused to conserve quota.');
     if(provider.diagnostic)row(body,'Diagnostics',label(provider.diagnostic));
+    if(['idle','active'].includes(provider.computeState))row(body,'Compute state',label(provider.computeState));
+    if(hasDate(provider.lastIdleAt))row(body,'Last observed idle',timestamp(provider.lastIdleAt));
+    if(['normal','watch','critical','unknown'].includes(provider.providerPressure))row(body,'Provider quota pressure',label(provider.providerPressure));
+    if(hasDate(provider.lastSuccessAt))row(body,'Last successful usage refresh',timestamp(provider.lastSuccessAt));
+    if(hasDate(provider.nextRefreshAt))row(body,'Next usage check',timestamp(provider.nextRefreshAt));
     if(hasNumber(provider.latency))row(body,'Latency',duration(provider.latency));
     if(hasDate(provider.blockedUntil)&&provider.blockedUntil>Date.now())row(body,'Requests paused until',timestamp(provider.blockedUntil));
     if(hasDate(provider.verifiedAt))row(body,'Replica verified',timestamp(provider.verifiedAt));
@@ -873,18 +892,29 @@ function cloudDraw(root,status,data){
       const amount=value=>[count(value),unit].filter(Boolean).join(' ');
       group.append(sysEl('strong','',phoneT(keys[metric.key])));
       const source=Object.hasOwn(sources,metric.source)?sources[metric.source]:'Usage source unavailable';
-      const period=Object.hasOwn(periods,metric.period)?phoneT(periods[metric.period]):'';
-      if(metric.source==='reference')note(group,phoneT('Provider usage data unavailable')+' · '+period);
-      if(metric.source!=='reference'||!hasNumber(metric.limit)){
-        note(group,[phoneT(source),metric.source==='estimate'?'':period].filter(Boolean).join(' · '));
-      }
+      const period=metric.key==='peak_storage'?'':Object.hasOwn(periods,metric.period)?phoneT(periods[metric.period]):'';
+      const scope=Object.hasOwn(scopes,metric.scope)?phoneT(scopes[metric.scope]):'';
+      const description=metric.source==='reference'?'Provider usage data unavailable':source;
+      note(group,[phoneT(description),metric.source==='estimate'?'':period,scope].filter(Boolean).join(' · '));
       if(metric.source==='measured'&&metric.period==='day')note(group,'This relay only, since startup or UTC midnight.');
+      if(metric.source==='provider'&&metric.key==='compute'){
+        note(group,'Delayed project telemetry. Billed compute may differ.');
+      }
       if(metric.source==='estimate'&&metric.key==='compute'){
         note(group,'The estimate uses 0.25 CU and a 5-minute idle window for activity observed since relay start.');
       }
       if(hasNumber(metric.used))row(group,'Usage',amount(metric.used));
-      if(hasNumber(metric.limit))row(group,'Free tier reference',amount(metric.limit));
-      bar(group,metric.used,metric.limit,phoneT(keys[metric.key]));
+      const providerLimit=metric.limitSource==='provider';
+      if(hasNumber(metric.limit))row(group,providerLimit?'Provider quota limit':'Free tier reference',amount(metric.limit));
+      const comparable=metric.source==='provider'||(metric.source==='measured'&&metric.key==='storage');
+      if(metric.partialScope&&hasNumber(metric.used))note(group,'Account totals unavailable for this scope.');
+      if(!metric.partialScope&&comparable&&hasNumber(metric.used)&&hasNumber(metric.limit)&&metric.limit>0){
+        row(group,providerLimit?'Provider quota used':'Free tier reference used',percent.format(metric.used/metric.limit));
+        row(group,providerLimit?'Remaining allowance':'Remaining to free tier reference',amount(Math.max(0,metric.limit-metric.used)));
+      }
+      if(!metric.partialScope)bar(group,metric.used,metric.limit,phoneT(keys[metric.key]));
+      if(hasDate(metric.resetAt))row(group,'Quota reset',[timestamp(metric.resetAt),resetCountdown(metric.resetAt)].join(' · '));
+      else if(metric.source==='provider'&&metric.period==='month')row(group,'Quota reset',phoneT('Reset time unavailable'));
       if(hasNumber(metric.forecast))row(group,'Estimated usage',amount(metric.forecast));
       if(hasDate(metric.exhaustAt))row(group,'Estimated exhaustion',timestamp(metric.exhaustAt));
       if(hasDate(metric.at))row(group,'Sample time',timestamp(metric.at));

@@ -223,9 +223,15 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       backupAt=latest.at;backupTarget=latest.target;backupStatus='verified';
       console.log('Encrypted cloud snapshot: verified Supabase readback');
     }).catch(()=>{/* A missing or invalid archive leaves the scheduled backup due. */}).finally(()=>{
-      void usage.refresh().then(()=>sample()).then(({providers})=>console.log('Cloud usage sources:',JSON.stringify(providers.map(p=>[p.name,p.diagnostic,p.metrics.map(m=>m.key+'='+m.source)])))).catch(()=>{});
-      setInterval(()=>void usage.refresh().catch(()=>{}),3600000).unref();
-      setInterval(()=>void sample().catch(()=>{}),60000).unref();
+      void usage.refresh().then(()=>sample()).then(({providers})=>{
+        // Capability audit only. Never log credentials, resource IDs, amounts or API payloads.
+        console.log('Cloud usage sources:',JSON.stringify(providers.map(p=>[
+          p.name,p.diagnostic,p.metrics.filter(m=>m.used!=null).map(m=>
+            m.key+'='+m.source+(m.scope?'/'+m.scope:'')+(m.limitSource==='provider'?'/limit':'')),
+          p.computeState||'',!!p.lastIdleAt,p.metrics.some(m=>m.resetAt)
+        ])));
+      }).catch(()=>{});
+      setInterval(()=>void usage.refresh().then(()=>sample()).catch(()=>{}),60000).unref();
     });
     setInterval(tick,60000).unref();
     setInterval(backup,3600000).unref();
