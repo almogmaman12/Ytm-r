@@ -37,6 +37,16 @@ async function snapshot(query){
   return gzip(row.payload);
 }
 
+// Encrypted archive replication is independently authenticated. An unavailable
+// optional application shadow must not prevent otherwise eligible backups.
+function secondaryArchiveDue({configured,primary,secondary,busy,now,lastAttempt,budget}){
+  if(!configured||busy||primary?.status!=='verified'||!(/^[0-6]$/.test(primary.slot||'')))return false;
+  if(secondary?.status==='verified'&&secondary.format==='v2'&&secondary.slot===primary.slot&&
+    secondary.sourceAt===primary.at&&now-(secondary.lastVerifiedAt||0)<21600000)return false;
+  if(lastAttempt!==null&&now-lastAttempt<3600000)return false;
+  return budget()===true;
+}
+
 function createManager({notify=()=>{},databaseRouter,primary,query,probes,serviceHealth,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
   const secret=env.CLOUD_BACKUP_KEY||env.DATABASE_URL;
   const crypt=secret?codec(secret):null;
@@ -201,6 +211,9 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   }
   async function maintainShadow(){
     if(secondaryArchiveFlight||appFlight||backupFlight)return;
+    // Give a due archive one bounded attempt before another optional shadow
+    // copy. Its hourly retry floor leaves the next cycle available to shadow.
+    if(ensureSecondaryArchive())return;
     // The explicit deployment bootstrap gate expresses the owner's existing
     // authorization to make a copy. It never provisions a mixed schema and
     // never grants election rights. Live provider validation and quota reserve
@@ -332,17 +345,10 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       parts:result.parts,requests:result.calls,archiveBytes:result.bytes,deduplicated:result.deduplicated===true};
   }
   function ensureSecondaryArchive(){
-    if(!archiveCopier||backupFlight||secondaryArchiveFlight||backupCopies.Supabase.status!=='verified')return;
-    // Prioritize the data replica and the one-shot isolated app test. Only
-    // copy an existing encrypted archive after the shadow is verified.
-    const copy=shadow.status();
-    if(shadowEnabled&&(copy.busy||copy.phase!=='verified'||!copy.nextCheck||now()>=copy.nextCheck))return;
-    if(appFlight)return;
+    if(!secondaryArchiveDue({configured:!!archiveCopier,primary:backupCopies.Supabase,secondary:backupCopies.Turso,
+      busy:!!(backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy),now:now(),lastAttempt:lastSecondaryArchive,
+      budget:()=>tursoBudget(4,true)}))return;
     const slot=backupCopies.Supabase.slot;
-    if(!/^[0-6]$/.test(slot||'')||backupCopies.Turso.status==='verified'&&backupCopies.Turso.format==='v2'&&
-      backupCopies.Turso.slot===slot&&backupCopies.Turso.sourceAt===backupCopies.Supabase.at&&
-      now()-(backupCopies.Turso.lastVerifiedAt||0)<21600000)return;
-    if(lastSecondaryArchive!==null&&now()-lastSecondaryArchive<3600000||!tursoBudget(4,true))return;
     lastSecondaryArchive=now();
     const sourceAt=backupCopies.Supabase.at,path='snapshot-'+slot+'.gz.enc';
     secondaryArchiveFlight=archiveCopy(path,slot).then(result=>{
@@ -499,7 +505,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     });
     // Provider pressure is refreshed by describe() first. No requests are
     // sent when the observed budget is unknown or reserved.
-    if(query){void validateTurso();void validateRedis();void validateTursoPlan();if(validationReport.status==='verified')void maintainShadow();void validateTursoApplication();void ensureSecondaryArchive();void validateD1(providers.find(p=>p.name==='Cloudflare D1')?.metrics||[]);}
+    if(query){void validateTurso();void validateRedis();void validateTursoPlan();void ensureSecondaryArchive();if(validationReport.status==='verified')void maintainShadow();void validateTursoApplication();void validateD1(providers.find(p=>p.name==='Cloudflare D1')?.metrics||[]);}
     const shadowReport={...shadow.status(),automaticBootstrap:shadowBootstrap};
     const liveCheckpoint=routing?.replication;
     if(shadowReport.checkpoint)shadowReport.stale=shadowReport.sourceAdvanced||!liveCheckpoint?.ready||String(liveCheckpoint.epoch)!==shadowReport.checkpoint.epoch||String(liveCheckpoint.cursor)!==shadowReport.checkpoint.cursor;
@@ -509,4 +515,4 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   }
   return {layout,report,start,backup,prepare:()=>primary.init()};
 }
-module.exports={createManager,codec,snapshot};
+module.exports={createManager,codec,snapshot,secondaryArchiveDue};

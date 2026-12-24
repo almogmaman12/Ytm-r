@@ -80,6 +80,43 @@ function client(c,fetchImpl){
     }catch{return {status:'unknown'};}
   };
 }
+// Provider account catalog corroborates exact subscribed plan ID and price.
+// https://docs.turso.tech/api-reference/organizations/plans
+// https://docs.turso.tech/api-reference/organizations/subscription
+// Neither marketing names nor Stripe provisioning aliases prove billing.
+const freePlanIds=new Set(['free','starter']);
+const zeroPrice=value=>value===0||typeof value==='string'&&/^0(?:\.0+)?$/.test(value);
+const quotaKeys=Object.freeze({databases:'databases',storage_bytes:'storage',rows_read:'rowsRead',rows_written:'rowsWritten',bytes_synced:'bytesSynced'});
+async function planEvidence(org,request){
+  const [catalog,current]=await Promise.all([request('GET','/plans'),request('GET','/subscription')]);
+  const planStatus=catalog.status,subscriptionStatus=current.status;
+  const result={planStatus,subscriptionStatus,verified:false};
+  if(planStatus!=='available'||subscriptionStatus!=='available')return result;
+  const plans=catalog.body?.plans,subscription=current.body?.subscription;
+  // The catalog may include legacy price and billing-cycle prices. A paid
+  // price, missing price-schedule field or inconsistent active subscription is
+  // ambiguous, even when a known historical free name has price zero.
+  if(!Array.isArray(plans)||plans.length>100||subscription?.plan!==org.plan_id||
+     subscription.overages!==false||typeof subscription.timeline!=='string'||
+     typeof org.plan_timeline!=='string'||subscription.timeline!==org.plan_timeline)return result;
+  const matches=plans.filter(plan=>plan?.name===org.plan_id);
+  if(matches.length!==1)return result;
+  const plan=matches[0];
+  if(!zeroPrice(plan.price)||!Array.isArray(plan.prices)||plan.prices.length>24||
+    !plan.prices.every(row=>zeroPrice(row?.value)))return result;
+  // Clamp published reference allowances to the provider's plan-specific
+  // quotas; missing or contradictory quota dimensions cannot authorize a
+  // test which could consume capacity not included in this subscription.
+  const limits={};
+  for(const [key,providerKey] of Object.entries(quotaKeys)){
+    const value=plan.quotas?.[providerKey];
+    if(!natural(value)||value<1)return result;
+    limits[key]=Math.min(references[key],value);
+  }
+  if(!natural(plan.quotas?.groups)||plan.quotas.groups<1||
+     !natural(plan.quotas?.locations)||plan.quotas.locations<1)return result;
+  return {...result,verified:true,limits};
+}
 async function inspect(c,request,now){
   const report={status:'blocked',reason:'metadata_unconfirmed',plan:'unknown',overages:'unknown',
     visibleDatabases:null,usage:null,accountScopeVerified:false,liveGroupVerified:false,readyForIsolatedCheck:false,
@@ -89,10 +126,17 @@ async function inspect(c,request,now){
   if(orgResult.status!=='available')return blocked('organization_'+orgResult.status);
   const org=orgResult.body?.organization;
   if(org?.slug!==c.org)return blocked('organization_mismatch');
-  report.plan=org.plan_id==='free'?'free':typeof org.plan_id==='string'?'non_free_or_unknown':'unknown';
+  report.plan=typeof org.plan_id==='string'?'non_free_or_unknown':'unknown';
   report.overages=org.overages===false?'disabled':org.overages===true?'enabled':'unknown';
-  if(report.plan!=='free'||report.overages!=='disabled'||org.blocked_reads!==false||org.blocked_writes!==false||typeof org.platform==='string'&&org.platform!=='')
+  report.accessEvidence={reads:org.blocked_reads===false?'allowed':org.blocked_reads===true?'blocked':'unknown',
+    writes:org.blocked_writes===false?'allowed':org.blocked_writes===true?'blocked':'unknown',
+    management:org.platform===''?'direct':typeof org.platform==='string'?'external':'unknown'};
+  if(!freePlanIds.has(org.plan_id)||report.overages!=='disabled'||org.blocked_reads!==false||org.blocked_writes!==false||org.platform!=='')
     return blocked('free_plan_or_access_unconfirmed');
+  const evidence=await planEvidence(org,request);
+  report.planEvidence={catalogStatus:evidence.planStatus,subscriptionStatus:evidence.subscriptionStatus,verified:evidence.verified};
+  if(!evidence.verified)return blocked('free_plan_catalog_or_subscription_unconfirmed');
+  report.plan='free';
   const [listResult,usageResult]=await Promise.all([request('GET','/databases'),request('GET','/usage')]);
   if(listResult.status!=='available'||usageResult.status!=='available')return blocked('inventory_or_usage_unconfirmed');
   const source=listResult.body?.databases,u=usageResult.body?.organization;
@@ -110,7 +154,7 @@ async function inspect(c,request,now){
   report.accountScopeVerified=true;
   // Keep 20% of every published allowance reserved; do not treat this sample
   // as a hard reservation or exact quota reset timestamp.
-  if(Object.entries(references).some(([key,limit])=>usage[key]+(key==='databases'?1:key==='storage_bytes'?MAX_SIZE:0)>=limit*.8))
+  if(Object.entries(evidence.limits).some(([key,limit])=>usage[key]+(key==='databases'?1:key==='storage_bytes'?MAX_SIZE:0)>=limit*.8))
     return blocked('quota_reserved');
   const live=dbs.filter(db=>db.Hostname===c.live);
   if(live.length!==1)return blocked('live_database_unmatched');

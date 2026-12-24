@@ -529,6 +529,21 @@ Object.assign(phoneHebrew,{
   'The archive copy counters also refer to the previous verified attempt, not the failed attempt.':'גם מוני העתקת הארכיון מתייחסים לניסיון הקודם שאומת, ולא לניסיון שנכשל.'
 });
 Object.assign(phoneHebrew,{'Cloud authorization unavailable. Live playback and connection status only.':'הרשאת הענן אינה זמינה. רק ניגון חי ומצב חיבור זמינים.'});
+
+Object.assign(phoneHebrew,{
+  'Free plan catalog or subscription unconfirmed':'קטלוג החבילות או המנוי החינמי לא אומתו',
+  'Organization read access':'הגדרת קריאה בארגון',
+  'Organization write access':'הגדרת כתיבה בארגון',
+  'Organization management':'אופן ניהול הארגון',
+  'Allowed':'מותר',
+  'Direct':'ישיר',
+  'External':'חיצוני',
+  'Organization access settings are metadata, not verified runtime access.':'הגדרות הגישה בארגון הן מטא-נתונים, ולא הרשאות שנבדקו בפועל.',
+  'Plan catalog metadata':'מטא-נתוני קטלוג חבילות',
+  'Current subscription metadata':'מטא-נתוני המנוי הנוכחי',
+  'Free subscription evidence':'ראיות למנוי חינמי',
+  'Matching catalog and subscription evidence does not reserve quota or authorize production writes.':'התאמה בין הקטלוג למנוי אינה שומרת מכסה ואינה מאשרת כתיבה בייצור.'
+});
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;
   if(Object.hasOwn(phoneHebrew,value))return phoneHebrew[value];

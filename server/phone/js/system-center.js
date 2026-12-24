@@ -1026,8 +1026,26 @@ function cloudDraw(root,status,data){
         row(card,'Status',label(pre.status));
         row(card,'Last verification',timestamp(pre.checkedAt));
         if(typeof pre.reason==='string')row(card,'Reason',label(pre.reason));
-        row(card,'Billing plan evidence',label(['free','non_free_or_unknown','unknown'].includes(pre.plan)?pre.plan:'unknown'));
+        const plan=pre.plan==='free'&&pre.planEvidence&&pre.planEvidence.verified!==true?'unknown':pre.plan;
+        row(card,'Billing plan evidence',label(['free','non_free_or_unknown','unknown'].includes(plan)?plan:'unknown'));
         row(card,'Overages policy',label(['disabled','enabled','unknown'].includes(pre.overages)?pre.overages:'unknown'));
+        if(pre.accessEvidence&&typeof pre.accessEvidence==='object'){
+          const access=pre.accessEvidence;
+          const accessLabel=value=>label(['allowed','blocked','unknown'].includes(value)?value:'unknown');
+          row(card,'Organization read access',accessLabel(access.reads));
+          row(card,'Organization write access',accessLabel(access.writes));
+          row(card,'Organization management',label(['direct','external','unknown'].includes(access.management)?access.management:'unknown'));
+          note(card,'Organization access settings are metadata, not verified runtime access.');
+        }
+        if(pre.planEvidence&&typeof pre.planEvidence==='object'){
+          const evidence=pre.planEvidence;
+          const statusLabel=value=>label(['available','denied','not_found','rate_limited','conflict','unknown'].includes(value)?value:'unknown');
+          row(card,'Plan catalog metadata',statusLabel(evidence.catalogStatus));
+          row(card,'Current subscription metadata',statusLabel(evidence.subscriptionStatus));
+          row(card,'Free subscription evidence',phoneT(evidence.verified===true?'Verified':evidence.verified===false?'Unverified':'Unknown'));
+          note(card,'Matching catalog and subscription evidence does not reserve quota or authorize production writes.');
+        }
+
         row(card,'Visible databases',integerCount(pre.visibleDatabases));
         const tri=value=>phoneT(value===true?'Verified':value===false?'Unverified':'Unknown');
         row(card,'Account scope',tri(pre.accountScopeVerified));

@@ -401,3 +401,32 @@ diagnostics. Guests, private browser tabs, Windows actions/settings, document
 access, password operations, permission changes and other database-backed
 writes remain blocked. This preserves useful status without pretending that
 an outage authorizes protected data or an unverified queue.
+
+## Phase 8: backup scheduling and verified free-plan metadata
+
+The Phase 7 production deployment verified an additional historical Turso
+checkpoint at 12:34:38 UTC on 2026-12-24 (18 tables, 48 source pages,
+104 target requests, 20 inserted and three removed rows). At 12:35:15 UTC,
+readback verified a secondary Turso encrypted archive of 1,175,696 bytes in
+three parts, using 12 requests. These counters describe the observed copy,
+not billed provider usage. Production has not elected a SQLite writer.
+
+The independently authenticated encrypted archive is no longer blocked by a
+perpetually deferred or unhealthy optional application shadow. A due archive
+can consume one bounded attempt before the next optional shadow retry; jobs
+remain mutually exclusive and the hourly retry floor, fresh quota check,
+source authentication, monotonically committed archive proof and final
+readback are unchanged. No D1 ownership decision is involved in copying an
+already committed encrypted backup.
+
+The Turso preflight checks the provider's live organization plan catalog and
+subscription in addition to the organization record, matching a recognized
+free plan ID and exact subscription timeline. The official plan name may be
+`starter`; neither the name nor the published marketing limits alone is
+billing evidence. A matching zero-price catalog entry, disabled overages,
+explicit direct management and read/write access, measured usage, and
+validated provider-specific quotas are required. Contradictory, missing or
+paid metadata cannot authorize creating a test database. The stricter of
+published and provider-specific quotas is retained. See the official
+[Turso plans API](https://docs.turso.tech/api-reference/organizations/plans)
+and [subscription API](https://docs.turso.tech/api-reference/organizations/subscription).

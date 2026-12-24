@@ -13,6 +13,10 @@ const ok=body=>new Response(JSON.stringify(body),{status:200});
 const httpError=status=>new Response(JSON.stringify({error:platform}),{status});
 const db={Name:original,DbId:liveId,Hostname:liveHost,group:'default',delete_protection:false};
 const created={Name:name,DbId:testId,Hostname:newHost,group:'default',delete_protection:false};
+const freeCatalog=(id='free',patch={})=>({plans:[{name:id,price:'0',prices:[],
+  quotas:{rowsRead:500000000,rowsWritten:10000000,databases:100,locations:1,storage:5000000000,groups:1,bytesSynced:3000000000},
+  ...patch}]});
+const freeSubscription=(id='free',patch={})=>({subscription:{name:id,plan:id,timeline:'monthly',overages:false,...patch}});
 function fixture(options={}){
   let exists=false,claimed=0;const calls=[];
   const fetchImpl=async(address,init)=>{
@@ -34,7 +38,9 @@ function fixture(options={}){
     }
     const base='/v1/organizations/'+org;
     const rel=path.slice(base.length);
-    if(rel===''&&init.method==='GET')return ok({organization:{slug:org,plan_id:'free',overages:false,blocked_reads:false,blocked_writes:false}});
+    if(rel===''&&init.method==='GET')return ok({organization:{slug:org,plan_id:'free',plan_timeline:'monthly',platform:'',overages:false,blocked_reads:false,blocked_writes:false}});
+    if(rel==='/plans')return ok(freeCatalog());
+    if(rel==='/subscription')return ok(freeSubscription());
     if(rel==='/databases'&&init.method==='GET')return ok({databases:exists?[db,created]:[db]});
     if(rel==='/usage')return ok({organization:{uuid:'44444444-4444-4444-4444-444444444444',
       usage:{rows_read:20,rows_written:3,databases:exists?2:1,storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}});
@@ -76,7 +82,7 @@ test('free plan, overage, inventory and quota evidence fail closed before create
   const rows=[
     {path:'',body:{organization:{slug:org,plan_id:'developer',overages:false,blocked_reads:false,blocked_writes:false}}},
     {path:'',body:{organization:{slug:org,plan_id:'free',overages:true,blocked_reads:false,blocked_writes:false}}},
-    {path:'',body:{organization:{slug:'unmatched',plan_id:'free',overages:false,blocked_reads:false,blocked_writes:false}}},
+    {path:'',body:{organization:{slug:'unmatched',plan_id:'free',plan_timeline:'monthly',platform:'',overages:false,blocked_reads:false,blocked_writes:false}}},
     {path:'/usage',body:{organization:{uuid:groupId,usage:{rows_read:400000000,rows_written:0,databases:1,storage_bytes:1,bytes_synced:0,groups:1,locations:1}}}},
     {path:'/usage',body:{organization:{uuid:groupId,usage:{rows_read:1,rows_written:0,databases:2,storage_bytes:1,bytes_synced:0,groups:1,locations:1}}}},
     {path:'/usage',body:{organization:{uuid:groupId,usage:{rows_read:1,rows_written:0,databases:1,storage_bytes:1,groups:1,locations:1}}}}
@@ -172,7 +178,9 @@ test('read-only preflight supports existing aliases, path-safe org casing/unders
         assert.equal(init.method,'GET');assert.equal(init.headers.Authorization,'Bearer '+platform);
         assert(u.pathname.startsWith(base));calls.push(u.pathname);
         const rel=u.pathname.slice(base.length);
-        if(rel==='')return ok({organization:{slug:organization,plan_id:'free',overages:false,blocked_reads:false,blocked_writes:false}});
+        if(rel==='')return ok({organization:{slug:organization,plan_id:'free',plan_timeline:'monthly',platform:'',overages:false,blocked_reads:false,blocked_writes:false}});
+        if(rel==='/plans')return ok(freeCatalog());
+        if(rel==='/subscription')return ok(freeSubscription());
         if(rel==='/databases')return ok({databases:[existing]});
         if(rel==='/usage')return ok({organization:{uuid:groupId,usage:{rows_read:1,rows_written:1,databases:1,
           storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}});
@@ -183,7 +191,7 @@ test('read-only preflight supports existing aliases, path-safe org casing/unders
       const input={TURSO_ORGANIZATION:organization,TURSO_PLATFORM_TOKEN:platform,TURSO_DATABASE_URL:address};
       const result=await preflight(input,options);
       assert.equal(result.status,'metadata_verified');assert.equal(result.liveGroupVerified,true);
-      assert(!result.eligible);assert.equal(calls.length,5);
+      assert(!result.eligible);assert.equal(calls.length,7);
       for(const value of [organization,hostname,platform])assert(!JSON.stringify(result).includes(value));
       if(organization.includes('_')){
         const write=await lifecycle(input,{...options,allowCreate:true,runSynthetic:async()=>true,nonce:()=>suffix}).validate();
@@ -229,4 +237,59 @@ test('lexical host normalization rejects ambiguous labels, controls, ports and c
     const result=await preflight({...env,TURSO_DATABASE_URL:'https://'+host},{fetchImpl:async()=>{calls++;throw Error();}});
     assert.equal(result.reason,'live_database_url_invalid');assert.equal(calls,0);assert(!result.eligible);
   }
+});
+
+function starterFixture({organization={},catalog=freeCatalog('starter'),subscription=freeSubscription('starter'),usage=null}={}){
+  return fixture({handle:({u,init})=>{
+    const rel=u.pathname.slice(('/v1/organizations/'+org).length);
+    if(rel==='')return ok({organization:{slug:org,plan_id:'starter',plan_timeline:'monthly',platform:'',
+      overages:false,blocked_reads:false,blocked_writes:false,...organization}});
+    if(rel==='/plans')return catalog instanceof Response?catalog:ok(catalog);
+    if(rel==='/subscription')return subscription instanceof Response?subscription:ok(subscription);
+    if(rel==='/usage'&&usage)return ok({organization:{uuid:groupId,usage}});
+  }});
+}
+test('historical starter name alone is not billing proof: exact current zero-price provider catalog and subscription are required',async()=>{
+  const f=starterFixture();
+  const result=await preflight(env,f.testConfig);
+  assert.equal(result.status,'metadata_verified');assert.equal(result.plan,'free');
+  assert.deepEqual(result.planEvidence,{catalogStatus:'available',subscriptionStatus:'available',verified:true});
+  assert.deepEqual(result.accessEvidence,{reads:'allowed',writes:'allowed',management:'direct'});
+  assert(result.readyForIsolatedCheck&&!result.eligible);assert.equal(f.calls.length,7);noMutations(f);
+  const zeroTimeline=starterFixture({catalog:freeCatalog('starter',{price:'0.00',prices:[{value:'0',timeline:'monthly'}]})});
+  assert.equal((await preflight(env,zeroTimeline.testConfig)).plan,'free');
+  for(const options of [
+    {catalog:httpError(403)},
+    {subscription:httpError(403)},
+    {catalog:freeCatalog('starter',{price:'9'})},
+    {catalog:freeCatalog('starter',{price:'0',prices:[{value:'29',timeline:'monthly'}]})},
+    {catalog:freeCatalog('starter',{prices:undefined})},
+    {catalog:freeCatalog('starter',{quotas:undefined})},
+    {catalog:{plans:[...freeCatalog('starter').plans,...freeCatalog('starter').plans]}},
+    {subscription:freeSubscription('developer')},
+    {subscription:freeSubscription('starter',{overages:true})},
+    {subscription:freeSubscription('starter',{timeline:'yearly'})},
+    {subscription:freeSubscription('starter',{timeline:undefined})},
+    {organization:{blocked_reads:true}},
+    {organization:{blocked_writes:undefined}},
+    {organization:{platform:'marketplace'}},
+    {organization:{platform:undefined}},
+    {organization:{overages:undefined}},
+    {organization:{plan_id:'developer'}}
+  ]){
+    const blocked=starterFixture(options);
+    const result=await lifecycle(env,blocked.testConfig).validate();
+    assert.equal(result.status,'blocked');
+    assert(!result.eligible&&!result.readyForIsolatedCheck);
+    assert.equal(blocked.claims(),0);noMutations(blocked);
+    for(const secret of [org,platform,liveHost])assert(!JSON.stringify(result).includes(secret));
+  }
+});
+test('provider lower plan-specific quota protects reserve rather than trusting published reference alone',async()=>{
+  const catalog=freeCatalog('starter');
+  catalog.plans[0].quotas.rowsRead=100;
+  const f=starterFixture({catalog,usage:{rows_read:80,rows_written:1,databases:1,storage_bytes:1,bytes_synced:0,groups:1,locations:1}});
+  const result=await lifecycle(env,f.testConfig).validate();
+  assert.equal(result.reason,'quota_reserved');
+  assert.equal(f.claims(),0);noMutations(f);
 });

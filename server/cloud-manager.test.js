@@ -203,3 +203,22 @@ test('secondary backup readback failure preserves verified primary status',async
   assert.equal(report.backupCopies.Supabase.status,'verified');
   assert.equal(report.backupCopies.Turso.status,'failed');
 });
+
+test('independent encrypted archive is not starved by an unverified/blocked shadow, and respects reservation and retry floors',()=>{
+  const {secondaryArchiveDue}=require('./cloud-manager');
+  const at=50000000,primary={status:'verified',slot:'1',at:at-1000};
+  let checks=0;
+  const base={configured:true,primary,secondary:{status:'unknown'},busy:false,now:at,lastAttempt:null,budget:()=>{checks++;return true;}};
+  for(const phase of ['deferred','blocked','unprovisioned','verified']){
+    assert.equal(secondaryArchiveDue({...base,shadow:{phase}}),true);
+  }
+  assert.equal(checks,4);
+  for(const change of [{busy:true},{configured:false},{primary:{...primary,status:'failed'}},{primary:{...primary,slot:'7'}},{lastAttempt:at-1000},
+    {secondary:{status:'verified',format:'v2',slot:'1',sourceAt:primary.at,lastVerifiedAt:at-1000}}]){
+    assert.equal(secondaryArchiveDue({...base,...change}),false);
+  }
+  assert.equal(checks,4); // skipped attempts cannot spend quota
+  assert.equal(secondaryArchiveDue({...base,budget:()=>false}),false);
+  assert.equal(secondaryArchiveDue({...base,lastAttempt:at-3600000}),true);
+  assert.equal(secondaryArchiveDue({...base,secondary:{status:'verified',format:'v2',slot:'1',sourceAt:primary.at-1,lastVerifiedAt:at-1000}}),true);
+});
