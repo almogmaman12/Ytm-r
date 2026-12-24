@@ -6,9 +6,15 @@ const ROOT='https://api.cloudflare.com/client/v4';
 const id=/^[a-f0-9]{32}$/i, uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const MAX_BYTES=1024*1024, PAGE=20, MAX_PAGES=3, HOUR=3600000, DAY=86400000;
 const natural=n=>Number.isSafeInteger(n)&&n>=0;
-const references=Object.freeze({databases:10,databaseBytes:500000000,accountBytes:5000000000,
+const validId=(value,pattern)=>typeof value==='string'&&pattern.test(value);
+// Official published free-tier references, not the account's actual plan:
+// https://developers.cloudflare.com/d1/platform/limits/
+// https://developers.cloudflare.com/d1/platform/pricing/
+// https://developers.cloudflare.com/workers/platform/limits/
+const references=Object.freeze({databases:10,databaseBytes:500000000,accountBytes:5000000000,workers:100,
   d1RowsReadDaily:5000000,d1RowsWrittenDaily:100000,workerRequestsDaily:100000});
 const groups=new Map([
+  ['Billing Read','billing_read'],['Billing Write','billing_write'],
   ['D1 Metadata Read','d1_metadata_read'],['D1 Read','d1_read'],['D1 Write','d1_write'],['D1 Edit','d1_write'],
   ['Workers Scripts Read','workers_scripts_read'],['Workers Scripts Write','workers_scripts_write'],
   ['Workers Admin','workers_admin'],['Workers Editor','workers_editor'],
@@ -56,20 +62,59 @@ function policySummary(policies,account){
   // reduce effective rights. No action has been tested.
   return {status:'declared_only',scopes:[...summary.values()],unknownGroups:unknown};
 }
+// Product-level Admin can create a Worker, Editor can change an existing
+// Worker only. Legacy Scripts Write is also accepted by the upload endpoint.
+// These are declared policy indicators, never effective permission proofs:
+// https://developers.cloudflare.com/workers/authorization/workers/
+function deploymentPolicy(policy){
+  const accountScope=x=>['this_account','all_accounts'].includes(x.scope);
+  const writeGroups=new Set(['workers_admin','workers_scripts_write','workers_editor',
+    'individual_workers_admin','individual_workers_editor']);
+  const relevant=policy.status==='declared_only'?policy.scopes.filter(x=>writeGroups.has(x.group)): [];
+  const create=relevant.some(x=>x.effect==='allow'&&accountScope(x)&&['workers_admin','workers_scripts_write'].includes(x.group));
+  const edit=relevant.some(x=>x.effect==='allow');
+  const conflicting=relevant.some(x=>x.effect==='deny');
+  return {status:policy.status==='declared_only'?(conflicting?'conflicting_declarations':create?'account_create_declared':edit?'existing_only_or_specific_declared':'no_write_declaration'):'unconfirmed',
+    effectiveVerified:false};
+}
+const paidPlanIds=new Set(['WORKERS_PAID','PARTNERS_WORKERS_ENT','PARTNERS_WORKERS_SS','PARTNERS_WORKERS_BASIC']);
+function workersSubscription(row,at){
+  // Scope must explicitly be account-level. A Free DNS zone, generic
+  // account item or unrelated $0 product says nothing about Workers.
+  const plan=row?.rate_plan;
+  if(!plan||plan.scope!=='account')return null;
+  const name=typeof plan.public_name==='string'?plan.public_name.trim().toLowerCase():'';
+  const planId=typeof plan.id==='string'?plan.id.toUpperCase():'';
+  const workers=name==='workers free'||name==='workers paid'||name==='workers standard'||name==='workers enterprise'||paidPlanIds.has(planId);
+  if(!workers)return null;
+  const start=Date.parse(row.current_period_start),end=Date.parse(row.current_period_end);
+  const knownPeriod=Number.isFinite(start)&&Number.isFinite(end)&&start<=at&&at<end;
+  if(['Cancelled','Failed','Expired'].includes(row.state))return 'inactive';
+  if(knownPeriod&&['Provisioned','Paid','Trial','AwaitingPayment'].includes(row.state)&&
+     (paidPlanIds.has(planId)||name!=='workers free'||plan.is_contract===true||Number.isFinite(row.price)&&row.price>0))return 'paid_or_contract';
+  if(knownPeriod&&['Provisioned','Paid'].includes(row.state)&&name==='workers free'&&row.price===0&&
+     plan.is_contract===false&&plan.externally_managed===false&&!paidPlanIds.has(planId))return 'explicit_free';
+  // Unknown billing windows/trials/external management cannot establish a
+  // free entitlement. A contradictory paid signal blocks even if expired
+  // metadata has not been corroborated.
+  return 'ambiguous';
+}
 function freshMetric(metrics,key,at){
   const rows=(Array.isArray(metrics)?metrics:[]).filter(m=>m?.key===key&&m.source==='provider'&&
     m.scope==='account'&&m.partialScope!==true&&m.limitScope==='account'&&natural(m.used)&&natural(m.at)&&m.at<=at&&at-m.at<=2*HOUR&&
     m.at>=Math.floor(at/DAY)*DAY&&m.resetAt===(Math.floor(at/DAY)+1)*DAY);
   if(rows.length!==1)return null;
-  return {used:rows[0].used,checkedAt:rows[0].at,resetAt:rows[0].resetAt,source:'provider'};
+  return {used:rows[0].used,checkedAt:rows[0].at,resetAt:rows[0].resetAt,source:'provider',...(rows[0].estimated===true?{estimated:true}:{})};
 }
-async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind='auto',metrics=[]}={}){
+async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind='auto',metrics=[],candidateDatabaseId=null}={}){
   const account=env?.CLOUDFLARE_ACCOUNT_ID,token=env?.CLOUDFLARE_API_TOKEN;
-  const base={mode:'metadata_only',eligible:false,writeVerified:false,plan:'unknown',referencePlan:'published_free',
+  const base={mode:'metadata_only',eligible:false,writeVerified:false,deployReady:false,plan:'unknown',referencePlan:'published_free',
     references,token:{status:'unavailable',type:'unknown'},policy:{status:'unavailable',scopes:[]},
+    billing:{status:'unavailable',completeVisibleInventory:false,workersEvidence:'none'},
+    deploymentPolicy:{status:'unconfirmed',effectiveVerified:false},namespace:{status:'not_selected',isolatedVerified:false},
     d1:{status:'unavailable',visibleCount:null,visibleStorageBytes:null,completeVisibleInventory:false},
     workers:{status:'unavailable',visibleCount:null,countSource:'unknown'}};
-  if(!id.test(account||'')||typeof token!=='string'||!token.length||token.length>4096||
+  if(!validId(account,id)||typeof token!=='string'||!token.length||token.length>4096||
      /[\r\n\0]/.test(token)||!['auto','account','user'].includes(tokenKind))return {...base,status:'not_configured'};
   const accountPath='/accounts/'+account;
   async function get(path){
@@ -96,7 +141,7 @@ async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind=
         continue;
       }
       const proof=result.body.result;
-      if(proof?.status!=='active'||!id.test(proof?.id||''))return {token:{status:'inactive_or_unconfirmed',type}};
+      if(proof?.status!=='active'||!validId(proof?.id,id))return {token:{status:'inactive_or_unconfirmed',type}};
       const detail=await get(prefix+'/'+proof.id);
       const policy=detail.status==='available'&&detail.body.result?.id===proof.id&&detail.body.result.status==='active'
         ?policySummary(detail.body.result.policies,account):{status:detail.status==='available'?'unavailable':detail.status,scopes:[]};
@@ -104,21 +149,53 @@ async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind=
     }
     return {token:last};
   }
+  async function billingMetadata(at){
+    // Billing Read is sufficient for this read-only endpoint. The provider
+    // may omit the default Free plan or restrict subscription visibility.
+    // https://developers.cloudflare.com/api/accounts/subscriptions/methods/get/
+    const seen=new Set(),evidence=new Set();let complete=false,status='available',total;
+    for(let page=1;page<=MAX_PAGES;page++){
+      const result=await get(accountPath+'/subscriptions?page='+page+'&per_page='+PAGE);
+      if(result.status!=='available'){status=result.status;break;}
+      const rows=result.body.result,info=result.body.result_info;
+      if(!Array.isArray(rows)||rows.length>PAGE||!natural(info?.page)||info.page!==page||
+         !natural(info?.per_page)||info.per_page<1||info.per_page>PAGE||rows.length>info.per_page||
+         !natural(info?.count)||info.count!==rows.length||!natural(info?.total_count)||
+         (total!==undefined&&total!==info.total_count)){status='incomplete';break;}
+      total=info.total_count;
+      let malformed=false;
+      for(const row of rows){
+        if(!validId(row?.id,id)||seen.has(row.id.toLowerCase())){malformed=true;break;}
+        seen.add(row.id.toLowerCase());
+        const kind=workersSubscription(row,at);
+        if(kind&&kind!=='inactive')evidence.add(kind);
+      }
+      if(malformed||seen.size>total){status='incomplete';break;}
+      if(seen.size===total){complete=true;break;}
+      if(rows.length<info.per_page){status='incomplete';break;}
+    }
+    const workersEvidence=evidence.has('paid_or_contract')?'paid_or_contract':
+      evidence.has('ambiguous')?'ambiguous':complete&&evidence.has('explicit_free')?'explicit_free':'none';
+    return {status,completeVisibleInventory:complete,workersEvidence};
+  }
   async function d1Metadata(){
-    const seen=new Set();let storage=0,sizeKnown=true,complete=false;
-    let status='available';
+    const seen=new Set();let storage=0,sizeKnown=true,complete=false,maxStorage=0,candidateStorage=null;
+    let status='available',total;
+    const target=validId(candidateDatabaseId,uuid)?candidateDatabaseId.toLowerCase():null;
+    const witness=validId(env.CLOUDFLARE_D1_DATABASE_ID,uuid)?env.CLOUDFLARE_D1_DATABASE_ID.toLowerCase():null;
     for(let page=1;page<=MAX_PAGES;page++){
       const result=await get(accountPath+'/d1/database?page='+page+'&per_page='+PAGE+'&fields=uuid,file_size');
       if(result.status!=='available'){status=result.status;break;}
       const items=result.body.result, info=result.body.result_info;
       if(!Array.isArray(items)||items.length>PAGE||info?.page!==undefined&&info.page!==page||
-         natural(info?.count)&&info.count!==items.length){status='unavailable';break;}
+         natural(info?.count)&&info.count!==items.length||natural(info?.total_count)&&total!==undefined&&info.total_count!==total){status='unavailable';break;}
+      if(natural(info?.total_count))total=info.total_count;
       let malformed=false;
       for(const row of items){
-        if(!uuid.test(row?.uuid||'')||seen.has(row.uuid)){malformed=true;break;}
-        seen.add(row.uuid);
+        if(!validId(row?.uuid,uuid)||seen.has(row.uuid.toLowerCase())){malformed=true;break;}
+        const rowId=row.uuid.toLowerCase();seen.add(rowId);
         if(!natural(row.file_size)||storage+row.file_size>Number.MAX_SAFE_INTEGER)sizeKnown=false;
-        else storage+=row.file_size;
+        else {storage+=row.file_size;maxStorage=Math.max(maxStorage,row.file_size);if(rowId===target)candidateStorage=row.file_size;}
       }
       if(malformed){status='incomplete';break;}
       // The response can be permission-filtered. Pagination completion
@@ -127,8 +204,14 @@ async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind=
         (items.length===0||items.length<(natural(info?.per_page)&&info.per_page>0?info.per_page:PAGE))&&
         (!natural(info?.total_count)||info.total_count===seen.size)){complete=true;break;}
     }
-    return {status,visibleCount:seen.size||status==='available'?seen.size:null,
-      visibleStorageBytes:sizeKnown&&(complete||seen.size>0)?storage:null,completeVisibleInventory:complete};
+    const namespaceStatus=candidateDatabaseId===null?'not_selected':!target?'invalid_candidate':
+      !witness?'witness_unknown':target===witness?'production_witness_not_isolated':
+      seen.has(target)?'distinct_visible_unverified':'candidate_not_visible';
+    return {d1:{status,visibleCount:seen.size||status==='available'?seen.size:null,
+      visibleStorageBytes:sizeKnown&&(complete||seen.size>0)?storage:null,completeVisibleInventory:complete},
+      storageLowerBound:maxStorage, namespace:{status:namespaceStatus,isolatedVerified:false,
+        candidateStorageBytes:namespaceStatus==='distinct_visible_unverified'?candidateStorage:null}};
+
   }
   async function workerMetadata(){
     // Modern metadata list, one page only. Provider reports the count; the
@@ -143,18 +226,31 @@ async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind=
   const auth=await tokenMetadata();
   // Explicit inactive token is not used further. Permission metadata may be
   // unavailable even where a read-only resource list is allowed.
-  const [d1,workers]=auth.token.status==='inactive_or_unconfirmed'?[base.d1,base.workers]:
-    await Promise.all([d1Metadata(),workerMetadata()]);
   const at=now();
+  const [metadata,workers,billing]=auth.token.status==='inactive_or_unconfirmed'?
+    [{d1:base.d1,storageLowerBound:0,namespace:base.namespace},base.workers,base.billing]:
+    await Promise.all([d1Metadata(),workerMetadata(),billingMetadata(at)]);
+  const {d1,namespace,storageLowerBound}=metadata;
+  const plan=billing.workersEvidence==='paid_or_contract'?'paid_or_contract_evidence':
+    billing.workersEvidence==='explicit_free'?'explicit_free_evidence':'unknown';
   const usage={rowsRead:freshMetric(metrics,'rows_read',at),rowsWritten:freshMetric(metrics,'rows_written',at),
     workerRequests:freshMetric(metrics,'worker_requests',at)};
-  const capacityWarning=d1.visibleCount!==null&&d1.visibleCount>=references.databases||
+  const capacityWarning=d1.visibleCount!==null&&d1.visibleCount>=.8*references.databases||
+    workers.visibleCount!==null&&workers.visibleCount>=.8*references.workers||
+    storageLowerBound>=.8*references.databaseBytes||
     d1.visibleStorageBytes!==null&&d1.visibleStorageBytes>=.8*references.accountBytes||
     [[usage.rowsRead,references.d1RowsReadDaily],[usage.rowsWritten,references.d1RowsWrittenDaily],
       [usage.workerRequests,references.workerRequestsDaily]].some(([sample,limit])=>sample&&sample.used>=.8*limit);
-  return {...base,...auth,d1,workers,usage,status:'metadata_checked',checkedAt:at,
+  // A sampled daily budget is a momentary observed allowance, not a
+  // reservation or evidence that billing/namespace/permissions are safe.
+  const dailyWarning=[[usage.rowsRead,references.d1RowsReadDaily],[usage.rowsWritten,references.d1RowsWrittenDaily],
+    [usage.workerRequests,references.workerRequestsDaily]].some(([sample,limit])=>sample&&sample.used>=.8*limit);
+  const dailyStatus=dailyWarning?'reserve_or_limit_reached':Object.values(usage).every(Boolean)?
+    'below_published_reserve_at_sample':'unconfirmed';
+  return {...base,...auth,d1,workers,usage,billing,plan,namespace,dailyStatus,
+    deploymentPolicy:deploymentPolicy(auth.policy||base.policy),status:'metadata_checked',checkedAt:at,
     capacityStatus:capacityWarning?'reserve_or_limit_reached':'unconfirmed',
-    // Even explicit policy declarations cannot verify account billing plan,
+    // Even explicit subscription/policy declarations cannot guarantee billing plan,
     // complete visibility, all other usage, or successful deployment writes.
     deployReady:false};
 }

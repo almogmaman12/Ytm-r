@@ -212,3 +212,58 @@ Redis queue probes expose the precise reason for conservative deferral; a
 verified terminal receipt may be explicitly acknowledged by an authenticated
 owner, never an uncertain dispatch. The queue remains inactive until remote
 durability and current authorization guarantees have been proven.
+
+## Phase 4: historical-shadow catch-up and isolated disaster exercises
+
+Automatic shadow copying waits for the initial PostgreSQL seal rather than
+provisioning before the router is ready. Safe deferral reasons are logged
+once per transition; failed source captures retry on a bounded cadence.
+A copy of an immutable, verified checkpoint may complete after live writes
+advance the authority. The specific proof must have been issued by the
+in-process verified capture, the D1 witness must remain healthy and monotonic,
+and the target marker atomically rejects older/conflicting generations.
+It is a **verified historical copy**, not a current standby: the phone
+dynamically compares the live epoch and cursor, and writer eligibility
+remains false even for current-at-verification copies. Attempts report
+source inventory pages and target batch requests; those are actual operations,
+not a provider's billed row count.
+
+The D1 metadata audit checks available billing subscription evidence,
+visible inventory and declared Worker-management permissions. Worker
+requests from the account's provider adaptive analytics are explicitly
+estimated, not a billing total. A missing/partial read, unknown plan or
+unverified namespace must never establish capacity or authorize deployment.
+No Worker or D1 application namespace is created by these observations.
+
+The isolated portable election fixture tests promotion through all four
+provider roles, monotonic authority transitions and local fences; it does
+not replace the live D1 witness or activate any SQLite writer. The isolated
+reverse recovery path reconstructs an empty dedicated PostgreSQL recovery
+schema from a checked frozen SQLite source, without overwriting live
+schemas; targets remain non-electable. See the component-specific
+recovery and election documentation. The D1 outbox candidate is separate
+from the witness and requires a dedicated verified Worker binding.
+It remains disabled and does not claim durable acknowledgement. The
+checkpoint-cost prototype measures synthetic changed-key discovery savings
+while preserving full verification; it does not change live checkpoint
+cadence or quota consumption.
+
+The existing Render-hosted connections and permanent document URLs still
+depend on Render. The phone's service worker keeps only a generic shell
+available offline. There is no new public health endpoint, independent
+relay, or authentication bypass. All live provider and four-database
+promotion claims require additional real isolation, authority migration,
+provider compatibility and recovery evidence.
+
+Independent review reproduced an inbound foreign-key cascade on both local
+SQLite and PostgreSQL recovery fixtures. The shadow path now checks foreign
+keys in both directions, unexpected triggers/indexes and writer/witness
+metadata *inside every atomic target batch*, before checkpoint or row changes.
+The separate PostgreSQL recovery target restricts the exposed reader to
+named operations, locks only the dedicated qualified schema relations,
+rechecks exact schema and rejects inbound dependencies, inheritance, rules,
+triggers and other incompatible objects. The new regressions verify that
+unrelated rows and the previous marker remain unchanged after rejected
+recovery. Tests also reject direct application mutation of ownership or
+activation-receipt metadata. A provider that cannot execute the dependency
+guard fails closed; real D1 binding behavior remains unproven.

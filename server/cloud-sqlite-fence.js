@@ -12,6 +12,10 @@ const statement=(sql,params=[])=>({sql,params});
 const positive=value=>typeof value==='string'&&/^[1-9][0-9]{0,18}$/.test(value)&&BigInt(value)<=MAX_EPOCH;
 const nonnegative=value=>value==='0'||positive(value);
 const problem=()=>Object.assign(Error('Portable writer batch not confirmed'),{code:'PORTABLE_WRITE_UNCONFIRMED'});
+// Defense in depth for trusted named-operation callers. This is not a SQL
+// sandbox; no client-supplied SQL is permitted. The guard, activation receipt,
+// witness and shadow metadata belong exclusively to protocol operations.
+const reserved=/(?:ytmr_portable_writer_(?:guard|ticket)_v1|portable_election_fixture_receipt|ytmr_writer_guard|ytmr_writer_v1|ytmr_monitor_v1|ytmr_layout_replica_v1|ytmr_outbox_v1|ytmr_shadow_checkpoint|sqlite_(?:schema|master|temp_schema|temp_master|sequence)|_cf_kv)/i;
 function fenceMigration(){
   // Deliberately not IF NOT EXISTS and not a bootstrap on missing guard.
   // Provision only an isolated empty fixture after the portable schema.
@@ -50,7 +54,7 @@ function guardedBatch({epoch,runAtomic}){
     // and direct fence mutation are not portable application operations.
     checked(application);
     if(application.length>97||application.some(({sql})=>!/^\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b/i.test(sql)||
-      /;|--|\/\*|ytmr_portable_writer_(?:guard|ticket)_v1/i.test(sql)))throw Error('Invalid fenced operation');
+      /;|--|\/\*/.test(sql)||reserved.test(sql)))throw Error('Invalid fenced operation');
     const nonce=randomBytes(32).toString('hex');
     const open=statement(`INSERT INTO ${TICKET}(id,epoch,nonce) VALUES (1,
       CASE WHEN EXISTS(SELECT 1 FROM ${GUARD} WHERE id=1 AND phase='active' AND epoch=CAST(?1 AS INTEGER))

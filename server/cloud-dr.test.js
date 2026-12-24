@@ -69,6 +69,8 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal(snapshot.data,'9223372036854775807');
   assert.equal(neonConnections,beforeSnapshot,'optional snapshot uses Supabase and leaves Neon asleep');
   assert.equal(await r.confirmSeal(snapshot.proof),true);
+  assert.equal(await r.confirmShadowSeal(snapshot.proof),'current');
+  assert.equal(await r.confirmShadowSeal({...snapshot.proof}),false,'only the actual captured immutable proof is recognized');
   assert.equal(await r.confirmSeal({...snapshot.proof,digest:'0'.repeat(64)}),false);
   await assert.rejects(r.portableSnapshot(q=>q('UPDATE ytmr_writer_guard SET epoch=99')),/Read-only snapshot export/);
   const read="SELECT clock::text AS clock,secret_hash FROM ytmr_docs_v1 WHERE id='a'";
@@ -105,6 +107,8 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal((await r.query("SELECT id FROM ytmr_devices_v1"))[0].id,'device');
   await r.query("UPDATE ytmr_docs_v1 SET clock=10 WHERE id='a'");
   assert.equal(await r.confirmSeal(snapshot.proof),false);
+  assert.equal(await r.confirmShadowSeal(snapshot.proof),'historical','older exact capture may finish only as a historical shadow');
+  assert.equal(await r.confirmShadowSeal({...snapshot.proof}),false);
   assert.equal(await r.portableSnapshot(async()=>null),null);
   // Reproduce the dangerous exact restore: the old Neon guard is intact,
   // the newly active Supabase has newer writes and is unreachable, and D1
@@ -117,6 +121,7 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.deepEqual(state,oldSeal);
   state=activeSeal;offline.clear();
   witnessDown=true;
+  assert.equal(await r.confirmShadowSeal(snapshot.proof),false,'witness outage blocks historical replication too');
   await assert.rejects(r.query("UPDATE ytmr_docs_v1 SET clock=91 WHERE id='a'"));
   await assert.rejects(r.query(read));
   assert.equal(r.status().witness,'uncertain');

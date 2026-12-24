@@ -116,6 +116,12 @@ test('invalid contexts, direct guard mutations and DDL never reach transport',as
   for(const invalid of [
     op('UPDATE '+GUARD+' SET phase=\'active\''),
     op('DELETE FROM '+TICKET),
+    op('UPDATE portable_election_fixture_receipt SET transfer_id=?1','f'.repeat(64)),
+    op('DELETE FROM main."PORTABLE_ELECTION_FIXTURE_RECEIPT"'),
+    op("WITH bad AS (SELECT 1) UPDATE portable_election_fixture_receipt SET from_provider='Turso'"),
+    op('DELETE FROM ytmr_shadow_checkpoint'),
+    op('UPDATE ytmr_writer_v1 SET body=?1','{}'),
+    op('UPDATE sqlite_schema SET name=?1','untrusted'),
     op('DROP TABLE ytmr_ops_prefs_v1'),
     op('SELECT 1; SELECT 2'),
     op('PRAGMA writable_schema=1')
@@ -126,4 +132,20 @@ test('incomplete provider outcome is rejected without retries',async()=>{
   let calls=0;
   const batch=guardedBatch({epoch,runAtomic:async()=>{calls++;return [[]];}});
   await assert.rejects(batch([op('SELECT 1')]),denied);assert.equal(calls,1);
+});
+
+test('even an active guarded writer cannot mutate the activation receipt through a general SQL batch',async t=>{
+  for(const provider of ['Cloudflare D1','Turso']){
+    const f=fixture(t,provider);f.setGuard('active',epoch);
+    const receipt=require('./cloud-portable-election');
+    for(const {sql} of receipt.receiptMigration())f.db.exec(sql);
+    f.db.prepare(`INSERT INTO ${receipt.RECEIPT} VALUES (1,CAST(?1 AS INTEGER),?2,'Neon',?3,0)`).run(epoch,'a'.repeat(64),'b'.repeat(64));
+    const before=f.db.prepare(`SELECT transfer_id,from_provider FROM ${receipt.RECEIPT}`).get();
+    const calls=f.calls();
+    await assert.rejects(f.batch(epoch)([op(`UPDATE ${receipt.RECEIPT} SET transfer_id=?1`,'c'.repeat(64))]),/Invalid fenced/);
+    assert.equal(f.calls(),calls);assert.deepEqual(f.db.prepare(`SELECT transfer_id,from_provider FROM ${receipt.RECEIPT}`).get(),before);
+    assert.equal(f.guard().revision,'0');assert.equal(f.tickets(),0);
+    await f.api(epoch).savePreferences({scope,data:'{}'});
+    assert.equal(f.count(),1);assert.equal(f.guard().revision,'1');
+  }
 });

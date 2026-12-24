@@ -53,3 +53,46 @@ test('mixed unknown schema is never provisioned or overwritten',async t=>{
   await assert.rejects(provisionEmpty(adapter),/Shadow schema mismatch/);
   assert.equal(db.prepare('SELECT legacy FROM ytmr_devices_v1').get().legacy,'keep');
 });
+
+test('startup waits for a sealed source without provisioning or consuming target quota',async t=>{
+  const target=sqlite(t,'turso');let sourceReady=false,captures=0,requests=0;
+  const counted={...target.adapter,run:async b=>{requests++;return target.adapter.run(b);}};
+  const router={portableSnapshot:async()=>{captures++;return null;},confirmSeal:async()=>false};
+  const messages=[];
+  const runtime=createShadowRuntime({enabled:true,target:counted,router,budget:()=>true,sourceReady:()=>sourceReady,log:(...x)=>messages.push(x)});
+  await runtime.tick();await runtime.initialize();
+  assert.equal(requests,0);assert.equal(captures,0);
+  assert.equal(runtime.status().reason,'source_not_sealed');assert.equal(runtime.status().lastAttempt,null);
+  assert.equal(messages.length,1,'defer reason logs only on state change');
+  sourceReady=true;await runtime.tick();assert.equal(runtime.status().phase,'unprovisioned');
+  await runtime.initialize();assert.equal(runtime.status().phase,'deferred');assert.equal(captures,1);
+});
+test('immutable capture can complete after source advances but remains historical and never eligible',async t=>{
+  const source=sqlite(t,'turso'),target=sqlite(t,'turso');await source.adapter.run(migration());
+  await source.adapter.run([statements('turso','ytmr_devices_v1').upsert({id:'fixture',data:'{"value":"old"}'})]);
+  const proof=Object.freeze({source:'Supabase',epoch:'18',cursor:'7',digest:'a'.repeat(64),ready:true});
+  let calls=0;
+  const router={portableSnapshot:async()=>({proof,data:await inventory(source.adapter)}),
+    confirmSeal:async()=>false,confirmShadowSeal:async p=>{assert.equal(p,proof);return ++calls>1?'historical':'current';}};
+  const runtime=createShadowRuntime({enabled:true,target:target.adapter,router,budget:()=>true});
+  await runtime.tick();await runtime.initialize();
+  const status=runtime.status();assert.equal(status.phase,'verified');assert.equal(status.reason,'source_advanced');
+  assert.equal(status.sourceAdvanced,true);assert.equal(status.eligible,false);assert.equal(status.checkpoint.tables,18);
+  assert.equal((await inventory(source.adapter)).digest,(await inventory(target.adapter)).digest);
+});
+
+test('unsupported shadow provider cannot provision a schema or call its transport',async()=>{
+  let requests=0;const target={provider:'postgres',run:async()=>{requests++;return [[]];}};
+  await assert.rejects(provisionEmpty(target),/Unsupported shadow provider/);
+  const runtime=createShadowRuntime({enabled:true,target,router:{portableSnapshot:async()=>null,confirmSeal:async()=>false},budget:()=>true});
+  await runtime.tick();await runtime.initialize();
+  assert.equal(runtime.status().phase,'blocked');assert.equal(requests,0);
+});
+
+test('legacy writer or D1 ownership witness database can never be provisioned as a shadow',async t=>{
+  for(const name of ['ytmr_writer_guard','ytmr_writer_v1']){
+    const {db,adapter}=sqlite(t,'d1');db.exec(`CREATE TABLE ${name}(id INTEGER PRIMARY KEY,body TEXT);INSERT INTO ${name} VALUES(1,'keep');`);
+    await assert.rejects(provisionEmpty(adapter));assert.equal(db.prepare(`SELECT body FROM ${name}`).get().body,'keep');
+    assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='ytmr_shadow_checkpoint'").get().n,0);
+  }
+});

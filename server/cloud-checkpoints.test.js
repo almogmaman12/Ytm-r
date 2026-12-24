@@ -14,7 +14,7 @@ const key=n=>({id:'event-'+String(n).padStart(3,'0')});
 const event=(n,patch={})=>({...key(n),room_key:'room',at_ms:large,data:largeJson,...patch});
 
 function backend(t,provider,{marker=true}={}){
-  const db=new DatabaseSync(':memory:');
+  const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');
   t.after(()=>db.close());
   const run=async batch=>{
     db.exec('BEGIN IMMEDIATE');
@@ -40,7 +40,7 @@ async function seal(source,epoch='1',cursor='1000'){
   return {ready:true,epoch,cursor,digest:(await inventory(source)).digest,schema:schemaVersion};
 }
 
-const guardBatch=batch=>batch[0].sql.startsWith('INSERT INTO ytmr_shadow_checkpoint');
+const guardBatch=batch=>batch.some(op=>op.sql.startsWith('INSERT INTO ytmr_shadow_checkpoint'));
 const confirm=async()=>true;
 
 test('shadow checkpoints resume a partial generation and retain exact rows and deletions', {skip:!DatabaseSync},async t=>{
@@ -202,4 +202,35 @@ test('sealed captured inventory works without live source reads and rejects alte
   }});
   assert.equal(result.eligible,false);
   assert.equal((await inventory(target)).digest,proof.digest);
+});
+
+test('shadow dependency fence rejects FKs that could cascade into unrelated records', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'d1'),target=backend(t,'turso');
+  await source.put(eventTable,event(1));
+  await mirror({source,target,proof:await seal(source,'1','1'),confirm});
+  const previous=await inspect(target);
+  await target.query('CREATE TABLE unrelated(id INTEGER PRIMARY KEY,parent TEXT REFERENCES ytmr_device_activity_v1(id) ON DELETE CASCADE)');
+  await target.query('INSERT INTO unrelated VALUES(1,?)',[key(1).id]);
+  await source.remove(eventTable,key(1));
+  await assert.rejects(mirror({source,target,proof:await seal(source,'2','2'),confirm}));
+  assert.equal((await target.query('SELECT count(*) AS n FROM unrelated'))[0].n,1);
+  assert.deepEqual(await inspect(target),previous);
+  assert.equal((await target.get(eventTable,key(1))).id,key(1).id);
+});
+test('late inbound dependency is rejected inside the atomic target mutation batch', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'d1'),target=backend(t,'turso');
+  await source.put(eventTable,event(1));await mirror({source,target,proof:await seal(source,'1','1'),confirm});
+  const previous=await inspect(target);await source.remove(eventTable,key(1));const proof=await seal(source,'2','2');
+  let injected=false;
+  const raced={...target,run:async batch=>{
+    if(!injected&&guardBatch(batch)){
+      injected=true;
+      await target.query('CREATE TABLE unrelated(id INTEGER PRIMARY KEY,parent TEXT REFERENCES ytmr_device_activity_v1(id) ON DELETE CASCADE)');
+      await target.query('INSERT INTO unrelated VALUES(1,?)',[key(1).id]);
+    }
+    return target.run(batch);
+  }};
+  await assert.rejects(mirror({source,target:raced,proof,confirm}));
+  assert(injected);assert.equal((await target.query('SELECT COUNT(*) AS n FROM unrelated'))[0].n,1);
+  assert.deepEqual(await inspect(target),previous);
 });

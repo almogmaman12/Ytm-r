@@ -20,10 +20,43 @@ function provision(){
     sql("INSERT INTO "+marker+" VALUES (1,'new','{}')")
   ];
 }
+// A verified shadow may share a database with unrelated archive/cache tables,
+// but it must not be able to cascade deletes or trigger writes into those
+// tables. Recheck this dependency fence in the very SAME atomic target
+// batch as every mirror mutation; metadata from an earlier request alone
+// is not sufficient. Reject writer-guard infrastructure on every target.
+const shadowNames=[...names,marker],indexNames=Object.values(schemas).flatMap(t=>Object.keys(t.indexes||{}));
+const guardedTargets=new WeakSet();
+function sqliteShadowGuard(){
+  const params=[...shadowNames,...shadowNames,...shadowNames,...shadowNames,...indexNames];
+  let n=0;const list=a=>a.map(()=>'?'+(++n)).join(',');
+  const sourceNames=list(shadowNames),foreignNames=list(shadowNames),triggers=list(shadowNames),indexTables=list(shadowNames),indexes=list(indexNames);
+  return sql(`SELECT CASE WHEN
+    (SELECT COUNT(*) FROM sqlite_schema WHERE type='table')>1000
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name) IN ('ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1','portable_election_fixture_receipt','ytmr_writer_guard','ytmr_writer_v1'))
+    OR EXISTS(SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f
+      WHERE s.type='table' AND (lower(s.name) IN (${sourceNames}) OR lower(f."table") IN (${foreignNames})))
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND lower(tbl_name) IN (${triggers}))
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL
+      AND lower(tbl_name) IN (${indexTables}) AND lower(name) NOT IN (${indexes}))
+    THEN json_extract('unsafe shadow dependencies','$') ELSE 1 END AS shadow_safe`,...params);
+}
+function guardedShadowTarget(target){
+  if(!target||!['d1','turso'].includes(target.provider)||guardedTargets.has(target))return target;
+  const safe={...target,run:async ops=>{
+    let result;
+    try{result=await target.run([sqliteShadowGuard(),...ops]);}
+    catch(e){throw e;}
+    if(!Array.isArray(result)||result.length!==ops.length+1||result[0]?.length!==1||
+      ![1,'1'].includes(result[0][0]?.shadow_safe))throw Error('Shadow dependency check unconfirmed');
+    return result.slice(1);
+  }};
+  guardedTargets.add(safe);return safe;
+}
 // Verify the shadow DDL, not merely that known SELECTs happen to work.
 // Unknown application tables fail closed until a portable schema version is
 // explicitly added. The few infrastructure tables are never copied.
-const infrastructure=new Set(['ytmr_writer_v1','ytmr_monitor_v1','ytmr_layout_replica_v1','ytmr_outbox_v1']);
+const infrastructure=new Set(['ytmr_writer_v1','ytmr_monitor_v1','ytmr_layout_replica_v1','ytmr_outbox_v1','ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1']);
 const primaryTypes={text:'text',int16:'smallint',int32:'integer',int64:'bigint',json:'jsonb',uuid:'uuid',date:'date',timestamp:'timestamp with time zone',bytea:'bytea'};
 async function verifySchema(adapter,budget) {
   if(!budget())throw Error('Replica budget reserved');
@@ -130,6 +163,7 @@ async function inspect(target){
 async function mirror({source,sourceInventory,target,proof,confirm,budget=()=>true,progress=()=>{}}){
   if(!target||(!source&&!sourceInventory)||source===target||proof?.ready!==true||!epoch(proof.epoch)||proof.epoch==='0'||!epoch(proof.cursor)||!digest(proof.digest)||
     proof.schema!==schemaVersion||typeof confirm!=='function'||!budget())throw Error('Unverified source');
+  target=guardedShadowTarget(target);
   // Snapshot caller-owned fields once; awaited callbacks cannot mutate the proof.
   proof=Object.freeze({ready:true,epoch:proof.epoch,cursor:proof.cursor,digest:proof.digest,schema:proof.schema});
   const captured=sourceInventory===undefined?null:validateCaptured(sourceInventory);
@@ -201,4 +235,4 @@ async function mirror({source,sourceInventory,target,proof,confirm,budget=()=>tr
   }else await commit([],'verified');
   return {...stats,...plan,eligible:false};
 }
-module.exports={inventory,mirror,inspect,provision};
+module.exports={inventory,mirror,inspect,provision,sqliteShadowGuard,guardedShadowTarget};

@@ -105,14 +105,18 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     const interval=manual?3600000:12*3600000;
     if(lastD1Validation!==null&&now()-lastD1Validation<interval)return;
     lastD1Validation=now();
-    d1ValidationFlight=require('./cloudflare-preflight').preflight(env,{now,metrics}).then(result=>{
+    d1ValidationFlight=(async()=>{
+      const analytics=await require('./cloud-worker-usage').workerUsage(env,{now});
+      const result=await require('./cloudflare-preflight').preflight(env,{now,metrics:[...metrics,...(analytics.sample?[analytics.sample]:[])]});
+      return {...result,workerAnalytics:analytics.status};
+    })().then(result=>{
       d1Validation=result;
-      console.log('D1 isolated metadata preflight:',result.status,result.token?.status,result.d1?.status,result.workers?.status,result.capacityStatus||'unconfirmed');
+      console.log('D1 isolated metadata preflight:',result.status,result.token?.status,result.d1?.status,result.workers?.status,result.capacityStatus||'unconfirmed',result.plan||'unknown',result.billing?.status||'unavailable',result.deploymentPolicy?.status||'unconfirmed',result.dailyStatus||'unconfirmed',result.namespace?.status||'not_configured',result.workerAnalytics||'unavailable');
     }).catch(()=>{d1Validation={status:'blocked',eligible:false,checkedAt:now()};})
       .finally(()=>{d1ValidationFlight=null;});
   }
   const shadow=require('./cloud-shadow-runtime').createShadowRuntime({enabled:shadowEnabled,target:shadowTarget,router:databaseRouter,now,
-    budget:()=>validationReport.status==='verified'&&tursoBudget(),log:(...args)=>console.log(...args)});
+    budget:()=>validationReport.status==='verified'&&tursoBudget(),sourceReady:()=>databaseRouter?.status()?.replication?.ready===true,log:(...args)=>console.log(...args)});
   async function maintainShadow(){
     // The explicit deployment bootstrap gate expresses the owner's existing
     // authorization to make a copy. It never provisions a mixed schema and
@@ -368,10 +372,10 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     });
     // Provider pressure is refreshed by describe() first. No requests are
     // sent when the observed budget is unknown or reserved.
-    if(query){void validateTurso();void validateRedis();void validateD1(providers.find(p=>p.name==='Cloudflare D1')?.metrics||[]);}
+    if(query){void validateTurso();void validateRedis();if(validationReport.status==='verified')void maintainShadow();void validateD1(providers.find(p=>p.name==='Cloudflare D1')?.metrics||[]);}
     const shadowReport={...shadow.status(),automaticBootstrap:shadowBootstrap};
     const liveCheckpoint=routing?.replication;
-    if(shadowReport.checkpoint)shadowReport.stale=!liveCheckpoint?.ready||String(liveCheckpoint.epoch)!==shadowReport.checkpoint.epoch||String(liveCheckpoint.cursor)!==shadowReport.checkpoint.cursor;
+    if(shadowReport.checkpoint)shadowReport.stale=shadowReport.sourceAdvanced||!liveCheckpoint?.ready||String(liveCheckpoint.epoch)!==shadowReport.checkpoint.epoch||String(liveCheckpoint.cursor)!==shadowReport.checkpoint.cursor;
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
     monitor.inspect(providers,routing,shadowReport);
     return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing),shadow:shadowReport,providerValidation:{D1:{...d1Validation,...(d1ValidationFlight?{status:'running'}:{})},Turso:{...validationReport,...(validationFlight?{status:'running'}:{})},Redis:{...redisValidation,...(redisValidationFlight?{status:'running'}:{})}}},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};

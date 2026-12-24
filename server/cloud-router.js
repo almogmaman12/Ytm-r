@@ -328,6 +328,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
       });
     });
   }
+  const issuedShadowProofs=new WeakSet();
   const sealToken=prior=>Object.freeze({source:prior.source,epoch:String(prior.epoch),
     cursor:prior.cursor,digest:prior.digest,verifiedAt:prior.verifiedAt,tables:prior.tables});
   const sameSeal=(live,proof)=>!!live?.ready&&live.source===proof?.source&&String(live.epoch)===proof.epoch&&
@@ -359,6 +360,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
             if(!sameSeal(await witness.load(),proof))return null;
             return {proof,data};
           });
+          if(result)issuedShadowProofs.add(proof);
           return result;
         }catch(e){
           // An exporter/verification failure or uncertain authority never
@@ -380,11 +382,28 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
       catch{return false;}
     });
   }
+  // A captured snapshot is immutable and may finish as a verified historical
+  // shadow if live traffic advances the witness. It must never authorize a
+  // writer or serve live data. Only this exact in-process issued capture can
+  // use the relaxed historical-copy classification. Missing/rolled-back
+  // authority, mismatched tables, or uncertain database state fail closed.
+  async function confirmShadowSeal(proof){
+    return serial(async()=>{
+      if(!proof||!issuedShadowProofs.has(proof)||witnessStatus!=='verified'||databaseStatus!=='verified'||reason)return false;
+      try{
+        const live=await witness.load();
+        if(sameSeal(live,proof))return 'current';
+        if(BigInt(live.epoch)>BigInt(proof.epoch)&&BigInt(live.cursor)>=BigInt(proof.cursor)&&
+          live.verifiedAt>=proof.verifiedAt&&live.tables===proof.tables)return 'historical';
+        return false;
+      }catch{return false;}
+    });
+  }
   function start(){
     setTimeout(()=>void tick(true),12000).unref();
     setInterval(()=>void tick(),30000).unref();
   }
-  return {init,start,status,tick,standbySnapshot,portableSnapshot,confirmSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
+  return {init,start,status,tick,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>execute(batch[0].sql,batch[0].params,batch));}};

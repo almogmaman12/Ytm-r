@@ -745,6 +745,24 @@ function cloudDraw(root,status,data){
   const sequence=value=>typeof value==='string'&&/^\d{1,20}$/.test(value)?value:
     Number.isSafeInteger(value)&&value>=0?String(value):'—';
   const duration=value=>hasNumber(value)?number.format(Math.round(value))+' '+phoneT('ms'):'—';
+  // This is the age of the last verified checkpoint, not transfer latency.
+  const reportAt=hasDate(data.sampledAt??data.checkedAt)?(data.sampledAt??data.checkedAt):null;
+  function checkpointTiming(host,checkpoint){
+    row(host,'Last verification',timestamp(checkpoint?.verifiedAt));
+    if(reportAt&&hasDate(checkpoint?.verifiedAt)&&checkpoint.verifiedAt<=reportAt){
+      const age=Math.floor((reportAt-checkpoint.verifiedAt)/1000);
+      const elapsed=age===0?phoneT('Just now'):age>=86400?relative.format(-Math.floor(age/86400),'day'):
+        age>=3600?relative.format(-Math.floor(age/3600),'hour'):
+        age>=60?relative.format(-Math.floor(age/60),'minute'):relative.format(-age,'second');
+      row(host,'Checkpoint age at report',elapsed);
+    }else row(host,'Checkpoint age at report',phoneT('Unknown'));
+  }
+  function replicationAge(host,checkpoint){
+    // The router reports pendingSince age while not ready, not a measured
+    // replication delay. Never represent unknown freshness as zero.
+    row(host,checkpoint?.ready===true?'Replication lag':'Pending replication age',duration(checkpoint?.lagMs));
+  }
+
   const label=value=>{
     if(typeof value!=='string'||!value)return phoneT('Unknown');
     const words=value.replace(/_/g,' ');
@@ -839,7 +857,7 @@ function cloudDraw(root,status,data){
     const route=[replication.source,replication.target].filter(Boolean).join(' → ');
     hero.append(tagged('p','cloud-note',route));
     const facts=sysEl('div','cloud-facts');
-    row(facts,'Replication lag',duration(replication.lagMs));
+    replicationAge(facts,replication);
     row(facts,'Tables in scope',integerCount(Array.isArray(replication.tables)?replication.tables.length:replication.tables));
     row(facts,'Pending layout copies',integerCount(data.pending));
     hero.append(facts);
@@ -907,8 +925,8 @@ function cloudDraw(root,status,data){
           if(checkpoint){
             row(body,'Replication epoch',sequence(checkpoint.epoch));
             row(body,'Replication cursor',sequence(checkpoint.cursor));
-            row(body,'Last verification',timestamp(checkpoint.verifiedAt));
-            row(body,'Replication lag',duration(checkpoint.lagMs));
+            checkpointTiming(body,checkpoint);
+            replicationAge(body,checkpoint);
             row(body,'Tables in scope',integerCount(Array.isArray(checkpoint.tables)?checkpoint.tables.length:checkpoint.tables));
           }else note(body,'No verified checkpoint is available for this adapter.');
         }
@@ -970,17 +988,56 @@ function cloudDraw(root,status,data){
       row(body,'Last verification',timestamp(d1Validation.checkedAt));
       if(d1Validation.reason)row(body,'Phase',label(d1Validation.reason));
       if(d1Validation.token)row(body,'Token status',label(d1Validation.token.status));
+      note(body,'Metadata checks are read-only. No database write, Worker deployment or promotion is verified.');
+      if(d1Validation.plan)row(body,'Billing plan evidence',label(d1Validation.plan));
+      if(d1Validation.token?.type)row(body,'Token type',label(d1Validation.token.type));
+
       if(d1Validation.policy)row(body,'Policy visibility',label(d1Validation.policy.status));
+      if(d1Validation.billing){
+        row(body,'Billing metadata',label(d1Validation.billing.status));
+        row(body,'Workers subscription evidence',label(d1Validation.billing.workersEvidence));
+        row(body,'Visible billing inventory complete',phoneT(d1Validation.billing.completeVisibleInventory===true?'Yes':d1Validation.billing.completeVisibleInventory===false?'No':'Unknown'));
+        note(body,'Visible subscriptions are evidence only, not a guarantee of free deployment.');
+      }
+      if(d1Validation.deploymentPolicy){
+        row(body,'Deployment policy declaration',label(d1Validation.deploymentPolicy.status));
+        row(body,'Effective deployment permission',phoneT(d1Validation.deploymentPolicy.effectiveVerified===true?'Verified':d1Validation.deploymentPolicy.effectiveVerified===false?'Unverified':'Unknown'));
+      }
+      if(d1Validation.namespace){
+        row(body,'Candidate database namespace',label(d1Validation.namespace.status));
+        row(body,'Namespace isolation',phoneT(d1Validation.namespace.isolatedVerified===true?'Verified':d1Validation.namespace.isolatedVerified===false?'Unverified':'Unknown'));
+        const size=d1Validation.namespace.candidateStorageBytes;
+        row(body,'Candidate database storage bytes',Number.isSafeInteger(size)&&size>=0?integerCount(size):phoneT('Unknown'));
+      }
+
       if(d1Validation.d1){
         row(body,'D1 inventory',label(d1Validation.d1.status));
-        if(Number.isSafeInteger(d1Validation.d1.visibleCount))row(body,'Visible databases',integerCount(d1Validation.d1.visibleCount));
+        row(body,'Visible databases',Number.isSafeInteger(d1Validation.d1.visibleCount)&&d1Validation.d1.visibleCount>=0?integerCount(d1Validation.d1.visibleCount):phoneT('Unknown'));
+        if(Number.isSafeInteger(d1Validation.d1.visibleStorageBytes)&&d1Validation.d1.visibleStorageBytes>=0)
+          row(body,'Visible database storage bytes',integerCount(d1Validation.d1.visibleStorageBytes));
+        else row(body,'Visible database storage bytes',phoneT('Unknown'));
         if(d1Validation.d1.completeVisibleInventory===false)note(body,'Inventory access is incomplete or unverified.');
+        else if(d1Validation.d1.completeVisibleInventory===true)note(body,'Visible inventory is complete; account-wide inventory may still be permission-filtered.');
       }
       if(d1Validation.workers){
         row(body,'Worker inventory',label(d1Validation.workers.status));
-        if(Number.isSafeInteger(d1Validation.workers.visibleCount))row(body,'Visible Workers',integerCount(d1Validation.workers.visibleCount));
+        row(body,'Visible Workers',Number.isSafeInteger(d1Validation.workers.visibleCount)&&d1Validation.workers.visibleCount>=0?integerCount(d1Validation.workers.visibleCount):phoneT('Unknown'));
+        if(d1Validation.workers.countSource)row(body,'Count source',label(d1Validation.workers.countSource));
       }
       if(d1Validation.capacityStatus)row(body,'Capacity assessment',label(d1Validation.capacityStatus));
+      if(d1Validation.workerAnalytics)row(body,'Worker analytics',label(d1Validation.workerAnalytics));
+      if(d1Validation.dailyStatus){
+        row(body,'Daily quota assessment',label(d1Validation.dailyStatus));
+        note(body,'Sampled usage is not reserved emergency capacity.');
+      }
+
+      for(const [key,title] of Object.entries({rowsRead:'D1 rows read',rowsWritten:'D1 rows written',workerRequests:'Worker requests'})){
+        const sample=d1Validation.usage?.[key];
+        if(sample?.source==='provider'&&hasNumber(sample.used)){
+          row(body,title,count(sample.used)+(sample.estimated===true?' · '+phoneT('Estimated usage'):''));
+          row(body,'Sample time',timestamp(sample.checkedAt));
+        }else row(body,title,phoneT('Unknown'));
+      }
       if(d1Validation.deployReady===false)note(body,'Metadata checks do not establish deployment permission or a verified billing plan.');
 
       if(Number.isSafeInteger(d1Validation.batches))row(body,'Validation requests',integerCount(d1Validation.batches));
@@ -997,7 +1054,10 @@ function cloudDraw(root,status,data){
       if(redisValidation.metadata){
         row(body,'Provider configuration',phoneT(redisValidation.metadata.metadataVerified===true?'Verified':'Unverified'));
         row(body,'Queue quota verification',phoneT(redisValidation.metadata.quotaVerified===true?'Verified':'Unverified'));
-        if(redisValidation.metadata.reason)row(body,'Phase',label(redisValidation.metadata.reason));
+        if(redisValidation.metadata.reason){
+          row(body,'Phase',label(redisValidation.metadata.reason));
+          if(redisValidation.metadata.reason==='eviction_not_disabled')note(body,'The provider can evict queue records; durable acknowledgements remain disabled.');
+        }
         for(const [key,title] of Object.entries({free:'Free plan confirmed',evictionDisabled:'Eviction disabled',singleRegion:'Single region',active:'Active',autoUpgradeDisabled:'Automatic paid upgrade disabled',providerReportsStrongConsistency:'Provider reports strong consistency'})){
           if(typeof redisValidation.metadata[key]==='boolean')row(body,title,phoneT(redisValidation.metadata[key]?'Yes':'No'));
         }
@@ -1012,7 +1072,9 @@ function cloudDraw(root,status,data){
     }
     const shadow=resilience.shadow;
     if(shadow&&typeof shadow==='object'){
-      const body=details(topology,'topology:shadow',phoneT('Portable shadow copy'),label(shadow.phase),shadow.phase==='verified'&&shadow.stale===false);
+      const historical=shadow.phase==='verified'&&(shadow.sourceAdvanced===true||shadow.reason==='source_advanced');
+      const body=details(topology,'topology:shadow',phoneT('Portable shadow copy'),
+        historical?phoneT('Verified historical'):label(shadow.phase),shadow.phase==='verified'&&shadow.stale===false&&!historical);
       row(body,'Provider',shadow.provider==='turso'?'Turso':typeof shadow.provider==='string'?shadow.provider:'—');
       row(body,'Failover eligibility',phoneT('Ineligible'));
       note(body,'A verified shadow is a data copy, not an authorized writer.');
@@ -1030,15 +1092,22 @@ function cloudDraw(root,status,data){
         body.append(card);
       }
 
+      if(shadow.attemptMetrics){
+        if(Number.isSafeInteger(shadow.attemptMetrics.targetBatches))row(body,'Target batch requests',integerCount(shadow.attemptMetrics.targetBatches));
+        if(Number.isSafeInteger(shadow.attemptMetrics.sourcePages))row(body,'Source inventory pages',integerCount(shadow.attemptMetrics.sourcePages));
+      }
       if(shadow.phase==='disabled')note(body,'Portable shadow synchronization is disabled by deployment configuration.');
       if(shadow.reason)row(body,'Phase',label(shadow.reason));
+      if(shadow.sourceAdvanced===true||shadow.reason==='source_advanced')
+        note(body,'This immutable historical checkpoint was verified, but the source has advanced. It is not a current standby or eligible writer.');
+
       if(shadow.checkpoint){
         row(body,'Replication epoch',sequence(shadow.checkpoint.epoch));
         row(body,'Replication cursor',sequence(shadow.checkpoint.cursor));
         row(body,'Tables in scope',integerCount(shadow.checkpoint.tables));
         row(body,'Shadow rows',integerCount(shadow.checkpoint.rows));
-        row(body,'Last verification',timestamp(shadow.lastVerified));
-        if(shadow.stale===true)note(body,'This shadow is behind the current writer checkpoint.');
+        checkpointTiming(body,{verifiedAt:shadow.lastVerified});
+        if(shadow.stale===true||shadow.sourceAdvanced===true||shadow.reason==='source_advanced')note(body,'This shadow is behind the current writer checkpoint.');
         else if(shadow.stale!==false)note(body,'Current checkpoint freshness is unconfirmed.');
       }
       if(hasDate(shadow.nextCheck))row(body,'Next scheduled check',timestamp(shadow.nextCheck));
@@ -1074,7 +1143,7 @@ function cloudDraw(root,status,data){
     row(body,'Replication epoch',sequence(replication.epoch));
     row(body,'Replication cursor',sequence(replication.cursor));
     row(body,'Pending database operations',integerCount(replication.pendingOps));
-    row(body,'Last verification',timestamp(replication.verifiedAt));
+    checkpointTiming(body,replication);
     if(replication.reason)note(body,label(replication.reason));
     note(body,'Automatic failover requires a verified, synchronized replica.');
   }
@@ -1102,6 +1171,10 @@ function cloudDraw(root,status,data){
     const panel=body.parentElement;
     providerCards.set(provider.name,{panel,summary:panel.firstElementChild});
     row(body,'Role',label(provider.role));
+    row(body,'Provider health',label(provider.status));
+    if(hasDate(data.checkedAt))row(body,'Health probe batch time',timestamp(data.checkedAt));
+    note(body,'Provider health does not establish transaction or failover capability.');
+
     if(provider.deferred)note(body,'Optional checks paused to conserve quota.');
     if(provider.diagnostic)row(body,'Diagnostics',label(provider.diagnostic));
     if(['idle','active'].includes(provider.computeState))row(body,'Compute state',label(provider.computeState));
@@ -1167,6 +1240,8 @@ function cloudDraw(root,status,data){
     }
   }
   note(providersSection,'Provider usage and relay request budgets use separate measurements. Free tier limits are shown for reference.');
+  note(providersSection,'Per-table storage is not reported by Cloud Manager. Missing table totals are not zero.');
+
 
   const backupSection=section('Encrypted backup');
   row(backupSection,'Latest backup',[label(data.backupStatus),data.backupTarget,timestamp(data.backupAt)].filter(Boolean).join(' · '));

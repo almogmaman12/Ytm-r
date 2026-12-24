@@ -22,6 +22,7 @@ function fixture(overrides={}){
     if(path.endsWith('/tokens/'+tokenId))return ok({id:tokenId,status:'active',name:'private-name',
       token_prefix:'secret-prefix',policies:[{effect:'allow',resources:{['com.cloudflare.api.account.'+account]:'*'},
         permission_groups:[{name:'D1 Metadata Read'},{name:'Workers Metadata Read-Only'},{name:'unknown confidential policy'}]}]});
+    if(path.endsWith('/subscriptions'))return refused(403);
     if(path.endsWith('/d1/database'))return ok([{uuid:dbId(1),name:'private-db',file_size:1024},{uuid:dbId(2),file_size:4096}],
       {page:1,count:2,per_page:20,total_count:2});
     if(path.endsWith('/workers/workers'))return ok([{id:workerId,name:'private-worker',previews_base_config:{env:{private:'sensitive-preview-value'}}}],
@@ -48,7 +49,10 @@ test('metadata preflight counts visible resources and redacts all credentials an
   assert.equal(result.capacityStatus,'unconfirmed');assert.equal(result.plan,'unknown');
   assert(!result.writeVerified&&!result.deployReady&&!result.eligible);
   for(const secret of [account,token,tokenId,workerId,dbId(1),'private-name','private-db','private-worker','secret-prefix','sensitive-preview-value','unknown confidential policy'])assert(!JSON.stringify(result).includes(secret));
-  assert.equal(f.calls.length,4);
+  assert.equal(f.calls.length,5);
+  assert.equal(result.billing.status,'denied');
+  assert.equal(result.deploymentPolicy.status,'no_write_declaration');
+  assert.equal(result.dailyStatus,'below_published_reserve_at_sample');
 });
 test('resource list availability never implies edit or deploy permission, and user token fallback is read-only',async()=>{
   const f=fixture({handle:url=>{
@@ -112,4 +116,73 @@ test('inactive config or token failures never emit diagnostics containing secret
   const failed=await preflight(env,{fetchImpl:async()=>{throw Error(token+account);},now:()=>at});
   assert(!JSON.stringify(failed).includes(token));assert(!JSON.stringify(failed).includes(account));
   assert.equal(failed.d1.status,'unavailable');assert.equal(failed.workers.status,'unavailable');
+});
+
+const subscription=(patch={})=>({
+  id:'1'.repeat(32),state:'Provisioned',price:0,
+  current_period_start:'2026-12-01T00:00:00Z',current_period_end:'2027-01-01T00:00:00Z',
+  rate_plan:{id:'free',scope:'account',public_name:'Workers Free',is_contract:false,externally_managed:false},
+  ...patch
+});
+const subscriptionList=rows=>ok(rows,{page:1,per_page:20,count:rows.length,total_count:rows.length});
+test('explicit current Workers subscription evidence is distinguished from DNS Free and paid plans',async()=>{
+  const explicit=fixture({handle:url=>url.pathname.endsWith('/subscriptions')?
+    subscriptionList([subscription()]):undefined});
+  const free=await preflight(env,{fetchImpl:explicit.fetchImpl,now:()=>at});
+  assert.equal(free.plan,'explicit_free_evidence');
+  assert.deepEqual(free.billing,{status:'available',completeVisibleInventory:true,workersEvidence:'explicit_free'});
+  assert(!free.deployReady&&!free.eligible&&!free.writeVerified);
+  const paid=fixture({handle:url=>url.pathname.endsWith('/subscriptions')?
+    subscriptionList([subscription(),subscription({id:'2'.repeat(32),price:5,state:'Paid',
+      rate_plan:{id:'WORKERS_PAID',scope:'account',public_name:'Workers Paid',is_contract:false}})]):undefined});
+  const conflict=await preflight(env,{fetchImpl:paid.fetchImpl,now:()=>at});
+  assert.equal(conflict.plan,'paid_or_contract_evidence');
+  assert(!conflict.deployReady);
+  assert(!JSON.stringify(conflict).includes('2'.repeat(32)));
+  for(const rows of [[],[subscription({rate_plan:{scope:'zone',public_name:'Workers Free',id:'free'}})],
+    [subscription({state:'Trial'})],[subscription({current_period_end:'2026-12-20T00:00:00Z'})],
+    [subscription({price:0,rate_plan:{scope:'account',public_name:'Workers Free',externally_managed:true,is_contract:false}})]]){
+    const f=fixture({handle:url=>url.pathname.endsWith('/subscriptions')?subscriptionList(rows):undefined});
+    const result=await preflight(env,{fetchImpl:f.fetchImpl,now:()=>at});
+    assert.equal(result.plan,'unknown');assert(!result.deployReady);
+  }
+});
+test('subscription pagination never infers free evidence from a partial or inconsistent list',async()=>{
+  const f=fixture({handle:url=>{
+    if(!url.pathname.endsWith('/subscriptions'))return;
+    const page=Number(url.searchParams.get('page'));
+    if(page===1)return ok(Array.from({length:20},(_,i)=>subscription({id:i.toString(16).padStart(32,'0')})),{page,count:20,per_page:20,total_count:21});
+    return refused(429);
+  }});
+  const result=await preflight(env,{fetchImpl:f.fetchImpl,now:()=>at});
+  assert.equal(result.billing.status,'rate_limited');
+  assert.equal(result.billing.completeVisibleInventory,false);
+  assert.equal(result.plan,'unknown');
+});
+test('declared account Worker create and distinct database metadata never imply deployment or isolation',async()=>{
+  const f=fixture({handle:url=>{
+    if(url.pathname.endsWith('/tokens/'+tokenId))return ok({id:tokenId,status:'active',policies:[
+      {effect:'allow',resources:{['com.cloudflare.api.account.'+account]:'*'},
+        permission_groups:[{name:'Workers Admin'},{name:'D1 Write'},{name:'Billing Read'}]}
+    ]});
+  }});
+  const scoped={...env,CLOUDFLARE_D1_DATABASE_ID:dbId(1)};
+  const distinct=await preflight(scoped,{fetchImpl:f.fetchImpl,now:()=>at,candidateDatabaseId:dbId(2)});
+  assert.equal(distinct.deploymentPolicy.status,'account_create_declared');
+  assert.equal(distinct.deploymentPolicy.effectiveVerified,false);
+  assert.deepEqual(distinct.namespace,{status:'distinct_visible_unverified',isolatedVerified:false,candidateStorageBytes:4096});
+  assert(!distinct.deployReady&&!distinct.eligible);
+  assert(!JSON.stringify(distinct).includes(dbId(2)));
+  const same=await preflight(scoped,{fetchImpl:f.fetchImpl,now:()=>at,candidateDatabaseId:dbId(1)});
+  assert.deepEqual(same.namespace,{status:'production_witness_not_isolated',isolatedVerified:false,candidateStorageBytes:null});
+});
+test('visible worker count and per-database storage warn conservatively without account-wide budget claims',async()=>{
+  const f=fixture({handle:url=>{
+    if(url.pathname.endsWith('/workers/workers'))return ok([{id:workerId}],{page:1,count:1,total_count:80,per_page:1});
+    if(url.pathname.endsWith('/d1/database'))return ok([{uuid:dbId(1),file_size:400000000}],{page:1,count:1,per_page:20,total_count:1});
+  }});
+  const result=await preflight(env,{fetchImpl:f.fetchImpl,now:()=>at});
+  assert.equal(result.capacityStatus,'reserve_or_limit_reached');
+  assert.equal(result.dailyStatus,'unconfirmed');
+  assert(!result.deployReady);
 });

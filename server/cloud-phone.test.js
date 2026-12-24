@@ -122,8 +122,15 @@ const report = {
     queue: { enabled: false, pending: 0 },
     providerValidation:{
       Turso:{status:'verified',eligible:false,checkedAt:now,batches:10,checks:{i64:true,rollback:true,cas:true,freshReadback:true},cleanup:'verified'},
-      D1:{status:'blocked',eligible:false,checkedAt:now,reason:'quota_reserved'},
-      Redis:{status:'blocked',durable:false,checkedAt:now,metadata:{metadataVerified:true,quotaVerified:false,reason:'configuration_not_verified',free:true,evictionDisabled:false,singleRegion:true,autoUpgradeDisabled:true}}
+      D1:{status:'metadata_checked',eligible:false,writeVerified:false,checkedAt:now,plan:'unknown',
+        token:{status:'active',type:'account'},policy:{status:'declared_only'},
+        d1:{status:'available',visibleCount:2,visibleStorageBytes:1240,completeVisibleInventory:true},
+        workers:{status:'denied',visibleCount:null,countSource:'unknown'},capacityStatus:'unconfirmed',
+        deployReady:false,billing:{status:'denied',completeVisibleInventory:false,workersEvidence:'none'},
+        deploymentPolicy:{status:'account_create_declared',effectiveVerified:false},
+        namespace:{status:'production_witness_not_isolated',isolatedVerified:false,candidateStorageBytes:null},
+        dailyStatus:'unconfirmed',usage:{rowsRead:{source:'provider',used:100,checkedAt:now},rowsWritten:null,workerRequests:null}},
+      Redis:{status:'blocked',durable:false,checkedAt:now,metadata:{metadataVerified:true,quotaVerified:false,reason:'eviction_not_disabled',free:true,evictionDisabled:false,singleRegion:true,autoUpgradeDisabled:true}}
     },
     shadow:{provider:'Turso',enabled:true,eligible:false,automaticBootstrap:true,phase:'copying',lastAttempt:now,
       progress:{phase:'copying',batches:2,inserted:9,removed:1,tables:18}}
@@ -165,8 +172,14 @@ assert.match(results.textContent,/Supabase Verified.*Sample time.*Last verificat
 
 assert.doesNotMatch(results.textContent, /Queued operations/);
 assert.match(results.textContent, /Turso transaction validation Verified.*Failover eligibility Ineligible.*Exact integer storage Verified.*Transaction rollback Verified.*Atomic compare and swap Verified.*Fresh readback Verified.*Validation cleanup Verified/);
-assert.match(results.textContent,/Cloudflare D1 capability preflight Blocked.*Failover eligibility Ineligible.*Quota reserved/);
-assert.match(results.textContent,/Redis queue validation Blocked.*Queue quota verification Unverified.*Eviction disabled No.*Durable queue confirmed Unverified/);
+assert.match(results.textContent,/Cloudflare D1 capability preflight Metadata checked.*Failover eligibility Ineligible.*Token status Active.*Billing plan evidence Unknown.*Token type Account.*Policy visibility Declared only.*D1 inventory Available.*Visible databases 2.*Visible database storage bytes 1,240.*Visible inventory is complete; account-wide inventory may still be permission-filtered.*Worker inventory Denied.*Visible Workers Unknown.*Count source Unknown.*Capacity assessment Unconfirmed.*D1 rows read 100.*D1 rows written Unknown.*Worker requests Unknown/);
+assert.match(results.textContent,/Metadata checks do not establish deployment permission or a verified billing plan/);
+assert.match(results.textContent,/Billing metadata Denied.*Workers subscription evidence None.*Visible billing inventory complete No.*Deployment policy declaration Account create declared.*Effective deployment permission Unverified.*Candidate database namespace Production witness not isolated.*Namespace isolation Unverified.*Candidate database storage bytes Unknown.*Daily quota assessment Unconfirmed.*Sampled usage is not reserved emergency capacity/);
+
+assert.match(results.textContent,/Provider health Connected.*Health probe batch time.*Provider health does not establish transaction or failover capability/);
+assert.match(results.textContent,/Per-table storage is not reported by Cloud Manager. Missing table totals are not zero/);
+assert.match(results.textContent,/Checkpoint age at report Just now/);
+assert.match(results.textContent,/Redis queue validation Blocked.*Queue quota verification Unverified.*Eviction not disabled.*provider can evict queue records.*Eviction disabled No.*Durable queue confirmed Unverified/);
 assert.match(results.textContent,/Portable shadow copy Copying.*Failover eligibility Ineligible.*Automatic initialization Enabled.*Writer promotion remains disabled.*Completed batches 2.*Rows staged for insertion 9.*Rows staged for removal 1.*Tables in scope 18.*not a verified checkpoint or a percentage complete/);
 
 assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 9007199254740997.*Replication cursor 9007199254740993.*Pending database operations —/);
@@ -195,6 +208,11 @@ assert(button('Initialize shadow copy'),'Manual initialization remains available
 refresh.onclick();
 receive({...report,resilience:{...report.resilience,shadow:{...report.resilience.shadow,phase:'verified',checkpoint:{epoch:'9007199254740997',cursor:'9007199254740993',tables:18,rows:50},lastVerified:now,stale:undefined}}});
 assert.match(results.textContent,/Portable shadow copy Verified.*Failover eligibility Ineligible.*Current checkpoint freshness is unconfirmed/);
+refresh.onclick();
+receive({...report,resilience:{...report.resilience,shadow:{...report.resilience.shadow,phase:'verified',reason:'source_advanced',sourceAdvanced:true,checkpoint:{epoch:'9007199254740997',cursor:'9007199254740993',tables:18,rows:50},lastVerified:now,stale:false}}});
+assert.match(results.textContent,/Portable shadow copy Verified historical.*Failover eligibility Ineligible.*Source advanced.*This immutable historical checkpoint was verified, but the source has advanced.*not a current standby or eligible writer.*This shadow is behind the current writer checkpoint/);
+assert(descendants(results).some(child=>child.className==='cloud-pill cloud-pill-muted'&&child.textContent==='Verified historical'));
+
 refresh.onclick();receive(report);
 
 assert(descendants(results).some(child=>child.tag==='meter'&&child.value===91&&child.max===100));
@@ -237,10 +255,11 @@ receive({
   ...report,
   nextCheck: now + 60000,
   backupStatus: 'running',
-  replication: { state: 'syncing', ready: false, reason: 'write_pending' },
+  replication: { state: 'syncing', ready: false, reason: 'write_pending', lagMs:50 },
   history: []
 });
 assert.match(results.textContent, /Not ready.*Write pending/);
+assert.match(results.textContent,/Pending replication age 50 ms/);
 assert.match(results.textContent, /Next replica check available/);
 assert.equal(button('Sync now').disabled, true);
 assert.equal(button('Run backup').disabled, true);
@@ -311,6 +330,10 @@ assert.match(hebrewRoot.textContent,/קצב הבקשות הוגבל.*שיעור 
 assert.match(hebrewRoot.textContent,/מכסת הספק 500,000 פקודות.*יתרה זמינה 450,000 פקודות.*מועד האיפוס אינו זמין/);
 assert(hebrewStatus.textContent.includes(new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeStyle:'short'}).format(now)));
 assert.match(hebrewRoot.textContent,/Turso לא ידוע.*טרם דווח גיבוי מאומת עבור ספק זה/);
+assert.match(hebrewRoot.textContent,/בדיקת יכולות מקדימה של Cloudflare D1.*מטא-נתונים נבדקו.*ראיות למסלול החיוב לא ידוע.*Workers גלויים לא ידוע.*שורות D1 שנכתבו לא ידוע/);
+assert.match(hebrewRoot.textContent,/מטא-נתוני חיוב גישה נדחתה.*ראיות למנוי Workers אין.*הרשאת פריסה בפועל לא אומת.*עד הבעלות בייצור אינו מבודד.*בידוד מרחב מסד הנתונים לא אומת/);
+assert.match(hebrewRoot.textContent,/אימות תור Redis.*פינוי רשומות אינו מושבת.*הספק עשוי לפנות רשומות מהתור/);
+assert.match(hebrewRoot.textContent,/ניהול הענן אינו מדווח על אחסון לפי טבלה/);
 assert.match(hebrewRoot.textContent,/אימות עסקאות Turso.*אחסון מספרים שלמים מדויק.*ביטול עסקה.*אימות תור Redis.*עותק צל נייד.*אתחול אוטומטי.*התקדמות סנכרון עותק הצל.*אצוות שהושלמו 2/);
 
 hebrewRoot.textContent='';

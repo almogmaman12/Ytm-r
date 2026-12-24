@@ -312,6 +312,14 @@
   .cloud-data-row{align-items:baseline;min-inline-size:0;font-size:12px}
   .cloud-data-row>span{color:var(--muted);min-inline-size:0}
   .cloud-data-row>strong{text-align:end;min-inline-size:0;font-variant-numeric:tabular-nums}
+  .cloud-data-row>span,.cloud-data-row>strong,.cloud-card-summary>strong,.cloud-pill{overflow-wrap:anywhere}
+  .cloud-card-summary>.cloud-pill{flex-shrink:1;max-inline-size:45%}
+  .cloud-card-body button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  @media(max-width:360px){
+    .cloud-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .cloud-card-body{padding-inline:9px}
+  }
+
   .cloud-usage{border-block-start:1px solid var(--studio-rule);padding-block-start:8px;margin-block-start:3px}
   .cloud-usage h5{margin:0;font-size:13px}
   .cloud-quota{display:grid;gap:5px;padding:8px;border-radius:9px;background:var(--phone-soft);font-size:12px}

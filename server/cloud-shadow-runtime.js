@@ -3,8 +3,8 @@
 // the router's SQL writer or ownership CAS function. A portable checkpoint is
 // evidence of copied rows, not a production promotion authorization.
 const {migration,schemaVersion,schemas}=require('./cloud-portable');
-const {inventory,mirror,inspect,provision}=require('./cloud-checkpoints');
-const SIX_HOURS=6*60*60*1000,ONE_HOUR=3600000,THIRTY_MINUTES=30*60*1000;
+const {inventory,mirror,inspect,provision,guardedShadowTarget}=require('./cloud-checkpoints');
+const SIX_HOURS=6*60*60*1000,ONE_HOUR=3600000,FIVE_MINUTES=300000,THIRTY_MINUTES=30*60*1000;
 const MAX_BATCHES_PER_RUN=120;
 const expectedNames=new Set(Object.keys(schemas).concat(Object.values(schemas).flatMap(t=>Object.keys(t.indexes||{}))));
 const marker='ytmr_shadow_checkpoint';
@@ -18,6 +18,8 @@ const expectedDefinitions=new Map(migration().map(op=>{
 }));
 
 async function schemaState(target){
+  if(!['d1','turso'].includes(target?.provider))throw Error('Unsupported shadow provider');
+  target=guardedShadowTarget(target);
   const [rows]=await target.run([query(schemaSQL)]);
   if(!Array.isArray(rows))throw Error('Invalid shadow schema');
   const own=rows.filter(r=>expectedNames.has(r.name));
@@ -35,6 +37,7 @@ async function schemaState(target){
 }
 
 async function provisionEmpty(target){
+  target=guardedShadowTarget(target);
   if(await schemaState(target)!=='empty')throw Error('Shadow already exists');
   const [create]=provision();
   // Recheck every table/index name inside the same transaction, so racing
@@ -47,66 +50,74 @@ async function provisionEmpty(target){
   if(await schemaState(target)!=='ready')throw Error('Shadow provisioning unverified');
 }
 
-function createShadowRuntime({enabled=false,target,router,budget=()=>false,now=Date.now,log=()=>{},mirrorCaptured=opts=>mirror({...opts,sourceInventory:opts.from})}={}){
-  let phase=enabled?'pending':'disabled',reason='',lastAttempt=null,lastVerified=null,flight=null,progress={},checkpoint;
-  const ready=enabled&&target&&router&&typeof router.portableSnapshot==='function'&&typeof router.confirmSeal==='function'&&typeof mirrorCaptured==='function';
+function createShadowRuntime({enabled=false,target,router,budget=()=>false,sourceReady=()=>true,now=Date.now,log=()=>{},mirrorCaptured=opts=>mirror({...opts,sourceInventory:opts.from})}={}){
+  let phase=enabled?'pending':'disabled',reason='',lastAttempt=null,lastVerified=null,flight=null,progress={},checkpoint,sourceAdvanced=false,attemptMetrics={targetBatches:0,sourcePages:0};
+  function defer(cause){const changed=phase!=='deferred'||reason!==cause;phase='deferred';reason=cause;if(changed)log('Portable shadow deferred:',cause);}
+  const ready=enabled&&['d1','turso'].includes(target?.provider)&&router&&typeof router.portableSnapshot==='function'&&typeof router.confirmSeal==='function'&&typeof mirrorCaptured==='function';
   if(enabled&&!ready){phase='blocked';reason='adapter_unavailable';}
   function available(){return !!ready&&budget();}
   async function run(provisionRequested=false){
     if(flight)return flight;
-    if(!available()){phase=ready?'deferred':phase;reason=ready?'quota_reserved':reason;return;}
-    const at=now();if(lastAttempt!==null&&at-lastAttempt<THIRTY_MINUTES&&!(provisionRequested&&phase==='unprovisioned'))return;
+    if(!available()){if(ready)defer('quota_reserved');return;}
+    if(!sourceReady()){defer('source_not_sealed');return;}
+    const at=now();if(lastAttempt!==null&&at-lastAttempt<Math.min(THIRTY_MINUTES,delay())&&!(provisionRequested&&phase==='unprovisioned'))return;
     lastAttempt=at;
-    let calls=0;
+    let calls=0; attemptMetrics={targetBatches:0,sourcePages:0};
     const permit=()=>available()&&calls<MAX_BATCHES_PER_RUN;
     const bounded={...target,run:async ops=>{
       if(!permit())throw Error('Replica budget reserved');
-      calls++;return target.run(ops);
+      calls++;attemptMetrics.targetBatches++;return target.run(ops);
     }};
     flight=(async()=>{
       try{
         const existing=await schemaState(bounded);
         if(existing==='empty'){
-          if(!provisionRequested){phase='unprovisioned';reason='owner_initialization_required';return;}
+          if(!provisionRequested){phase='unprovisioned';reason='owner_initialization_required';log('Portable shadow awaiting empty schema authorization');return;}
           await provisionEmpty(bounded);
         }else if(provisionRequested){phase='blocked';reason='already_provisioned';return;}
-        if(!permit()){phase='deferred';reason='quota_reserved';return;}
+        if(!permit()){defer('quota_reserved');return;}
         phase='capture';reason='';progress={};
         // Source inventory is captured under a verified sealed guard, and the
         // PostgreSQL transaction ends before any remote SQLite batch runs.
         const capture=await router.portableSnapshot(async q=>inventory({provider:'postgres',run:async ops=>{
           if(!permit())throw Error('Replica budget reserved');
-          calls++;
+          calls++;attemptMetrics.sourcePages++;
           const results=[];for(const op of ops)results.push(await q(op.sql,op.params));
           return results;
         }},permit));
-        if(!capture?.proof||!capture.data){phase='deferred';reason='source_not_sealed';return;}
+        if(!capture?.proof||!capture.data){defer('source_not_sealed');return;}
         const proof={...capture.proof,ready:true,epoch:String(capture.proof.epoch),cursor:String(capture.proof.cursor),
           schema:schemaVersion,digest:capture.data.digest};
-        phase='copying';
+        phase='copying';sourceAdvanced=false;
+        const confirm=async()=> {
+          if(typeof router.confirmShadowSeal!=='function')return router.confirmSeal(capture.proof);
+          const classification=await router.confirmShadowSeal(capture.proof);
+          if(classification==='historical'){sourceAdvanced=true;return true;}
+          return classification==='current';
+        };
         const result=await mirrorCaptured({from:capture.data,target:bounded,proof,
-          confirm:()=>router.confirmSeal(capture.proof),budget:permit,progress:v=>{progress={...v};}});
+          confirm,budget:permit,progress:v=>{progress={...v};}});
         if(result.eligible!==false||result.digest!==proof.digest)throw Error('Unexpected shadow result');
         checkpoint={epoch:proof.epoch,cursor:proof.cursor,tables:result.tables,rows:capture.data.count};
-        lastVerified=now();phase='verified';reason='';
-        log('Portable shadow checkpoint verified:',target.provider,result.tables);
+        lastVerified=now();phase='verified';reason=sourceAdvanced?'source_advanced':'';
+        log('Portable shadow checkpoint verified:',target.provider,result.tables,sourceAdvanced?'historical':'current_at_verification','source_pages',attemptMetrics.sourcePages,'target_batches',attemptMetrics.targetBatches,'inserted',result.inserted,'removed',result.removed);
       }catch(e){
         phase='blocked';
         const reasons={'Replica budget reserved':'quota_reserved','Seal changed':'seal_changed','Shadow schema mismatch':'schema_mismatch',
           'Shadow trigger mismatch':'schema_mismatch','Missing shadow checkpoint':'checkpoint_missing','Invalid shadow checkpoint':'checkpoint_invalid',
           'Stale or conflicting seal':'stale_checkpoint','Source mismatch':'source_mismatch','Target mismatch':'target_mismatch',
           'Shadow capacity exceeded':'capacity_exceeded','Row exceeds shadow limit':'row_limit','Unknown portable table':'schema_mismatch',
-          'Portable schema mismatch':'schema_mismatch','Unsupported schema':'schema_mismatch'};
+          'Portable schema mismatch':'schema_mismatch','Invalid portable schema':'schema_mismatch','Unsupported schema':'schema_mismatch'};
         reason=reasons[e.message]||'verification_required';
         log('Portable shadow blocked:',reason);
       }finally{flight=null;}
     })();
     return flight;
   }
-  function delay(){return ['source_not_sealed','seal_changed'].includes(reason)?ONE_HOUR:SIX_HOURS;}
+  function delay(){return reason==='source_not_sealed'?FIVE_MINUTES:['seal_changed','source_advanced'].includes(reason)?ONE_HOUR:SIX_HOURS;}
   function tick(){if(!enabled||flight||lastAttempt!==null&&now()-lastAttempt<delay())return;return run();}
   return {tick,sync:()=>run(),initialize:()=>run(true),status:()=>({provider:target?.provider||'Turso',enabled:!!enabled,eligible:false,
-    phase,reason,lastAttempt,lastVerified,nextCheck:lastAttempt===null?null:lastAttempt+delay(),
-    ...(checkpoint?{checkpoint:{...checkpoint}}:{}),progress:{...progress}})};
+    phase,reason,sourceAdvanced,lastAttempt,lastVerified,nextCheck:lastAttempt===null?null:lastAttempt+delay(),
+    ...(checkpoint?{checkpoint:{...checkpoint}}:{}),progress:{...progress},attemptMetrics:{...attemptMetrics}})};
 }
 module.exports={schemaState,provisionEmpty,createShadowRuntime};

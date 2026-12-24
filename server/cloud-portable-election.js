@@ -1,0 +1,280 @@
+'use strict';
+// ISOLATED PROTOCOL EXPERIMENT. No live router integration, no authority
+// creation, no fallback witness, no production promotion. A real deployment
+// must extend the ONE existing D1 witness through a reviewed migration.
+const {createHash,randomBytes}=require('node:crypto');
+const {schemas,schemaVersion,migration,statements,canonicalRow}=require('./cloud-portable');
+const {GUARD,TICKET,fenceMigration,guardedBatch}=require('./cloud-sqlite-fence');
+const providers=Object.freeze(['Neon','Supabase','Cloudflare D1','Turso']);
+const RECEIPT='portable_election_fixture_receipt';
+const names=Object.keys(schemas).sort(),MAX_I64=9223372036854775807n;
+const i64=v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=MAX_I64;
+const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const exact=(o,fields)=>!!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===fields.length&&fields.every(k=>Object.hasOwn(o,k));
+const op=(sql,params=[])=>({sql,params});
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const nextEpoch=v=>{if(!i64(v)||BigInt(v)>=MAX_I64)throw Error('Epoch exhausted');return String(BigInt(v)+1n);};
+function checkpoint(p){
+  if(!exact(p,['epoch','revision','digest','schema','tables'])||!i64(p.epoch)||p.epoch==='0'||!i64(p.revision)||
+    !hex(p.digest)||p.schema!==schemaVersion||p.tables!==names.length)throw Error('Invalid checkpoint');
+  return {epoch:p.epoch,revision:p.revision,digest:p.digest,schema:p.schema,tables:p.tables};
+}
+function authority(s){
+  if(!exact(s,['version','source','epoch','ready','checkpoint','transfer'])||s.version!==1||
+    !providers.includes(s.source)||!i64(s.epoch)||s.epoch==='0'||typeof s.ready!=='boolean')throw Error('Invalid authority');
+  const p=checkpoint(s.checkpoint),t=s.transfer;
+  if(t!==null&&(!exact(t,['id','from'])||!hex(t.id)||!providers.includes(t.from)))throw Error('Invalid transfer');
+  if(s.ready?p.epoch!==s.epoch:!t||nextEpoch(p.epoch)!==s.epoch)throw Error('Invalid authority epoch');
+  return {version:1,source:s.source,epoch:s.epoch,ready:s.ready,checkpoint:p,transfer:t&&{id:t.id,from:t.from}};
+}
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const sameSeal=(row,proof,phase)=>row.phase===phase&&row.epoch===proof.epoch&&row.revision===proof.revision&&row.digest===proof.digest;
+// A local receipt binds the exact authority transfer nonce and prior seal
+// to activation in the SAME provider transaction. It cannot elect a writer.
+const receiptDDL=op(`CREATE TABLE ${RECEIPT} (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  epoch INTEGER NOT NULL CHECK(typeof(epoch)='integer' AND epoch>0),
+  transfer_id TEXT NOT NULL CHECK(length(transfer_id)=64),
+  from_provider TEXT NOT NULL,
+  checkpoint_digest TEXT NOT NULL CHECK(length(checkpoint_digest)=64),
+  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=0))`);
+function receiptMigration(){return [receiptDDL];}
+function guardRow(rows,tickets,receipts){
+  if(!Array.isArray(rows)||rows.length!==1||!Array.isArray(tickets)||tickets.length!==1||tickets[0].n!=='0'||
+     !Array.isArray(receipts)||receipts.length>1)throw Error('Guard unavailable');
+  const r=rows[0],receipt=receipts[0];
+  if(!i64(r.epoch)||!i64(r.revision)||!['active','frozen','standby'].includes(r.phase)||
+     !(r.digest===''||hex(r.digest)))throw Error('Invalid local guard');
+  if(receipt&&(!i64(receipt.epoch)||receipt.epoch==='0'||!i64(receipt.revision)||!hex(receipt.transfer_id)||
+    !providers.includes(receipt.from_provider)||!hex(receipt.checkpoint_digest)||BigInt(receipt.epoch)>BigInt(r.epoch)))
+    throw Error('Invalid activation receipt');
+  return {epoch:r.epoch,revision:r.revision,phase:r.phase,digest:r.digest,receipt:receipt?{...receipt}:null};
+}
+const receiptIdentityMatches=(row,state)=>!!row.receipt&&row.receipt.epoch===state.epoch&&
+  row.receipt.transfer_id===state.transfer?.id&&row.receipt.from_provider===state.transfer?.from;
+const receiptMatches=(row,state)=>receiptIdentityMatches(row,state)&&
+  row.receipt.checkpoint_digest===state.checkpoint.digest&&row.receipt.revision===state.checkpoint.revision;
+const guardQuery=op('SELECT CAST(epoch AS TEXT) AS epoch,CAST(revision AS TEXT) AS revision,phase,digest FROM '+GUARD+' WHERE id=1');
+const ticketQuery=op('SELECT CAST(COUNT(*) AS TEXT) AS n FROM '+TICKET);
+const receiptQuery=op('SELECT CAST(epoch AS TEXT) AS epoch,transfer_id,from_provider,checkpoint_digest,CAST(revision AS TEXT) AS revision FROM '+RECEIPT+' WHERE id=1');
+const expectedSchema=new Map([...migration(),...fenceMigration(),...receiptMigration()].filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
+  const name=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? (?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);
+  return [name[1]||name[2],sql.replace(' IF NOT EXISTS','')];
+}));
+function schemaCheck(rows){
+  if(!Array.isArray(rows)||rows.length!==expectedSchema.size)throw Error('Schema mismatch');
+  const seen=new Set();
+  for(const row of rows){
+    if(seen.has(row.name)||expectedSchema.get(row.name)!==row.sql)throw Error('Schema mismatch');
+    seen.add(row.name);
+  }
+}
+function digestRows(results){
+  if(results.length!==names.length)throw Error('Incomplete snapshot');
+  let bytes=0,count=0;const digests={};
+  for(let i=0;i<names.length;i++){
+    const name=names[i],page=results[i];
+    // Bounded single-transaction fixture capture. A production implementation
+    // must separately validate scalable sealed paging/size budgets.
+    if(!Array.isArray(page)||page.length>=512)throw Error('Snapshot bound');
+    const seen=new Set(),rows=[];
+    for(const raw of page){
+      const row=canonicalRow(name,raw),encoded=JSON.stringify(row);
+      const id=JSON.stringify(Object.fromEntries(schemas[name].keys.map(k=>[k,row[k]])));
+      if(seen.has(id)||++count>8192||(bytes+=Buffer.byteLength(encoded))>16*1024*1024)throw Error('Snapshot bound');
+      seen.add(id);rows.push([id,hash(encoded)]);
+    }
+    rows.sort(([a],[b])=>a<b?-1:a>b?1:0);
+    digests[name]=hash(JSON.stringify(rows));
+  }
+  return hash(JSON.stringify([schemaVersion,digests]));
+}
+// Local SQLite adapter for isolated fixtures. It requires the caller to supply
+// a genuinely atomic transport. It cannot provision or connect to production.
+// No credentials, URLs or automatic schema/guard creation.
+function fixtureAdapter({provider,runAtomic}){
+  if(!['d1','turso'].includes(provider)||typeof runAtomic!=='function')throw Error('Fixture transport required');
+  const run=async batch=>{
+    const rows=await runAtomic(batch);
+    if(!Array.isArray(rows)||rows.length!==batch.length||!rows.every(Array.isArray))throw Error('Atomic result unconfirmed');
+    return rows;
+  };
+  async function inspect(){return guardRow(...await run([guardQuery,ticketQuery,receiptQuery]));}
+  async function capture(){
+    // Every application table and the exact guard/DDL are read in one
+    // provider transaction, never a series of unguarded HTTP queries.
+    const rows=await run([guardQuery,ticketQuery,receiptQuery,
+      op("SELECT name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger') AND name NOT GLOB 'sqlite_*' AND name<>'_cf_KV'"),
+      ...names.map(name=>statements(provider,name).page(null,512))]);
+    const guard=guardRow(rows[0],rows[1],rows[2]);schemaCheck(rows[3]);
+    const seal=checkpoint({epoch:guard.epoch,revision:guard.revision,digest:digestRows(rows.slice(4)),schema:schemaVersion,tables:names.length});
+    return {guard,seal};
+  }
+  async function verify(proof,phase){
+    proof=checkpoint(proof);
+    const actual=await capture();
+    if(!sameSeal(actual.guard,proof,phase)||!equal(actual.seal,proof))throw Error('Sealed data mismatch');
+    return true;
+  }
+  async function freeze(expected){
+    const {guard,seal}=expected;
+    if(guard.phase!=='active'||guard.epoch!==seal.epoch||guard.revision!==seal.revision)throw Error('Freeze mismatch');
+    // While the digest was calculated, any newer fenced write increments
+    // revision. The guarded CAS then matches zero rows instead of freezing
+    // an older snapshot. NO publish before acknowledged readback.
+    const [rows]=await run([op(`UPDATE ${GUARD} SET phase='frozen',digest=?1
+      WHERE id=1 AND phase='active' AND epoch=CAST(?2 AS INTEGER) AND revision=CAST(?3 AS INTEGER)
+      AND digest=?4 AND NOT EXISTS(SELECT 1 FROM ${TICKET}) RETURNING phase`,[seal.digest,seal.epoch,seal.revision,guard.digest])]);
+    if(rows.length!==1||rows[0].phase!=='frozen')throw Error('Freeze not confirmed');
+    await verify(seal,'frozen');
+    return seal;
+  }
+  async function activate(proof,newEpoch,fromPhase,transfer){
+    proof=checkpoint(proof);
+    if(!['standby','frozen'].includes(fromPhase)||nextEpoch(proof.epoch)!==newEpoch||
+       !hex(transfer?.id)||!providers.includes(transfer.from))throw Error('Activation mismatch');
+    await verify(proof,fromPhase);
+    const [rows,receipt]=await run([op(`UPDATE ${GUARD} SET phase='active',epoch=CAST(?1 AS INTEGER)
+      WHERE id=1 AND phase=?2 AND epoch=CAST(?3 AS INTEGER) AND revision=CAST(?4 AS INTEGER)
+      AND digest=?5 AND NOT EXISTS(SELECT 1 FROM ${TICKET})
+      AND NOT EXISTS(SELECT 1 FROM ${RECEIPT} WHERE epoch>=CAST(?1 AS INTEGER))
+      RETURNING CAST(epoch AS TEXT) AS epoch`,[newEpoch,fromPhase,proof.epoch,proof.revision,proof.digest]),
+      op(`INSERT INTO ${RECEIPT}(id,epoch,transfer_id,from_provider,checkpoint_digest,revision) VALUES (1,
+      CASE WHEN changes()=1 AND EXISTS(SELECT 1 FROM ${GUARD} WHERE id=1 AND phase='active'
+      AND epoch=CAST(?1 AS INTEGER) AND revision=CAST(?5 AS INTEGER) AND digest=?4)
+      THEN CAST(?1 AS INTEGER) ELSE NULL END,?2,?3,?4,CAST(?5 AS INTEGER))
+      ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch,transfer_id=excluded.transfer_id,
+      from_provider=excluded.from_provider,checkpoint_digest=excluded.checkpoint_digest,revision=excluded.revision
+      RETURNING transfer_id`,[newEpoch,transfer.id,transfer.from,proof.digest,proof.revision])]);
+    if(rows.length!==1||rows[0].epoch!==newEpoch||receipt.length!==1||receipt[0].transfer_id!==transfer.id)
+      throw Error('Activation not confirmed');
+    const row=await inspect();
+    if(row.phase!=='active'||row.epoch!==newEpoch||BigInt(row.revision)<BigInt(proof.revision)||
+      !receiptMatches(row,{epoch:newEpoch,transfer,checkpoint:proof}))throw Error('Activation not confirmed');
+  }
+  return {inspect,capture,verify,freeze,activate,write:(epoch,sql)=>{
+    if(!Array.isArray(sql)||sql.some(item=>typeof item?.sql!=='string'||/portable_election_fixture_receipt/i.test(item.sql)))
+      throw Error('Invalid fixture operation');
+    return guardedBatch({epoch,runAtomic})(sql);
+  }};
+}
+function isolatedElection({witness,adapters}){
+  if(typeof witness?.load!=='function'||typeof witness?.cas!=='function'||
+     !exact(adapters,providers)||providers.some(name=>!['inspect','capture','verify','freeze','activate','write'].every(k=>typeof adapters[name]?.[k]==='function')))
+    throw Error('Four fixture providers and one authoritative witness required');
+  let seen=null,certified=null,booted=false,tail=Promise.resolve();
+  function serial(fn){const result=tail.then(fn);tail=result.catch(()=>{});return result;}
+  async function live(){
+    const s=authority(await witness.load());
+    if(seen&&(BigInt(s.epoch)<BigInt(seen.epoch)||BigInt(s.checkpoint.revision)<BigInt(seen.checkpoint.revision)||s.epoch===seen.epoch&&(
+      s.source!==seen.source||!equal(s.transfer,seen.transfer)||seen.ready&&(!s.ready||!equal(s.checkpoint,seen.checkpoint))||
+      !seen.ready&&!s.ready&&!equal(s.checkpoint,seen.checkpoint))))throw Error('Authority rollback');
+    seen=s;
+    return s;
+  }
+  async function confirm(s){if(!equal(await live(),s))throw Error('Authority changed');}
+  async function transition(old,next){
+    // A lost CAS result may have committed. Never act on the speculative
+    // next state; read the single authority again and match the exact nonce.
+    try{await witness.cas(old,next);}catch{}
+    await confirm(next);
+  }
+  async function boot(){
+    booted=false;certified=null;
+    const s=await live();
+    // A cold start has no trusted prior seal. A missing guard can hide a
+    // newer owner after authoritative storage rollback, so require all four.
+    const guards=Object.fromEntries(await Promise.all(providers.map(async n=>[n,await adapters[n].inspect()])));
+    if(providers.some(n=>BigInt(guards[n].epoch)>BigInt(s.epoch)||n!==s.source&&guards[n].phase==='active'))
+      throw Error('Conflicting guard');
+    const owner=guards[s.source];
+    if(s.ready){
+      if(s.transfer&&!receiptIdentityMatches(owner,s))throw Error('Activation receipt mismatch');
+      await adapters[s.source].verify(s.checkpoint,'frozen');
+      certified=s;
+    }else if(owner.phase==='active'&&owner.epoch===s.epoch){
+      if(BigInt(owner.revision)<BigInt(s.checkpoint.revision)||!receiptMatches(owner,s))throw Error('Activation receipt mismatch');
+    }else if(owner.phase==='frozen'&&owner.epoch===s.epoch){
+      const snapshot=await adapters[s.source].capture();
+      if(snapshot.guard.digest!==snapshot.seal.digest||!receiptMatches(snapshot.guard,s))throw Error('Frozen mismatch');
+    }else{
+      if(owner.phase!==(s.transfer.from===s.source?'frozen':'standby')||!sameSeal(owner,s.checkpoint,owner.phase))throw Error('Activation mismatch');
+      await adapters[s.source].verify(s.checkpoint,owner.phase);
+    }
+    await confirm(s);booted=true;
+    return {source:s.source,epoch:s.epoch,ready:s.ready,eligible:false};
+  }
+  function requireBoot(){if(!booted)throw Error('Cold guard verification required');}
+  async function recover(s){
+    if(s.ready||!s.transfer)throw Error('No elected writer');
+    await confirm(s);
+    const row=await adapters[s.source].inspect();
+    if(row.phase==='active'&&row.epoch===s.epoch){
+      if(BigInt(row.revision)<BigInt(s.checkpoint.revision)||!receiptMatches(row,s))throw Error('Activation receipt mismatch');
+    }else{
+      if(row.phase!==(s.transfer.from===s.source?'frozen':'standby')||!sameSeal(row,s.checkpoint,row.phase))throw Error('Activation mismatch');
+      // After a lost activation response, a subsequent explicit recovery
+      // may verify an already active guard. Never retry app writes.
+      await adapters[s.source].activate(s.checkpoint,s.epoch,row.phase,s.transfer);
+    }
+    await confirm(s);
+    return {source:s.source,epoch:s.epoch,writerConfirmed:true,eligible:false};
+  }
+  async function promote(target){
+    requireBoot();
+    if(!providers.includes(target))throw Error('Invalid target');
+    const prior=await live();
+    if(!prior.ready||!certified||!equal(certified,prior))throw Error('No locally certified sealed checkpoint');
+    const phase=target===prior.source?'frozen':'standby';
+    await adapters[target].verify(prior.checkpoint,phase);
+    await confirm(prior);
+    const next=authority({...prior,source:target,epoch:nextEpoch(prior.epoch),ready:false,
+      transfer:{id:randomBytes(32).toString('hex'),from:prior.source}});
+    await transition(prior,next);certified=null;
+    return recover(next);
+  }
+  async function freeze(){
+    requireBoot();const s=await live();
+    if(s.ready)throw Error('Writer already sealed');
+    const captured=await adapters[s.source].capture();
+    if(captured.guard.epoch!==s.epoch||BigInt(captured.guard.revision)<BigInt(s.checkpoint.revision)||!receiptMatches(captured.guard,s))throw Error('Freeze mismatch');
+    await confirm(s);
+    let seal;
+    if(captured.guard.phase==='frozen'){
+      seal=captured.seal;await adapters[s.source].verify(seal,'frozen');
+    }else{
+      seal=await adapters[s.source].freeze(captured);
+    }
+    await confirm(s);
+    // No automatic publish or promotion. Replication must separately create
+    // a verified identical standby of this exact checkpoint.
+    return checkpoint(seal);
+  }
+  async function publish(seal,standbys){
+    requireBoot();seal=checkpoint(seal);const s=await live();
+    if(s.ready||s.epoch!==seal.epoch||BigInt(seal.revision)<BigInt(s.checkpoint.revision)||
+      !Array.isArray(standbys)||!standbys.length||new Set(standbys).size!==standbys.length||
+      standbys.some(n=>n===s.source||!providers.includes(n)))throw Error('Publish mismatch');
+    await adapters[s.source].verify(seal,'frozen');
+    if(!receiptMatches(await adapters[s.source].inspect(),s))throw Error('Activation receipt mismatch');
+    for(const n of standbys)await adapters[n].verify(seal,'standby');
+    await confirm(s);
+    const next=authority({...s,ready:true,checkpoint:seal});
+    await transition(s,next);certified=next;
+    return {source:next.source,epoch:next.epoch,ready:true,eligible:false};
+  }
+  async function write(application){
+    requireBoot();const s=await live();
+    if(s.ready)throw Error('Sealed writer');
+    const row=await adapters[s.source].inspect();
+    if(row.phase!=='active'||row.epoch!==s.epoch||!receiptMatches(row,s))throw Error('Writer not confirmed');
+    await confirm(s);
+    // Local atomic ticket assertion rejects a stale writer if freeze/election
+    // occurs between this authority read and the data write transaction.
+    return adapters[s.source].write(s.epoch,application);
+  }
+  return Object.freeze({boot:()=>serial(boot),promote:n=>serial(()=>promote(n)),freeze:()=>serial(freeze),
+    publish:(p,n)=>serial(()=>publish(p,n)),recover:()=>serial(async()=>{requireBoot();return recover(await live());}),
+    write:ops=>serial(()=>write(ops)),eligible:false});
+}
+module.exports={RECEIPT,receiptMigration,providers,authority,checkpoint,fixtureAdapter,isolatedElection};
