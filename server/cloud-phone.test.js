@@ -181,7 +181,14 @@ assert.match(results.textContent,/Supabase Verified.*Sample time.*Last verificat
 
 assert.doesNotMatch(results.textContent, /Queued operations/);
 assert.match(results.textContent, /Turso transaction validation Verified.*Failover eligibility Ineligible.*Exact integer storage Verified.*Transaction rollback Verified.*Atomic compare and swap Verified.*Fresh readback Verified.*Validation cleanup Verified/);
-assert.match(results.textContent,/Database identity metadata Available.*Existing group metadata Available.*Group inventory metadata Denied.*Account group count 2.*Account location count 2.*Selected group locations 1.*Group verification detail Group inventory unconfirmed/);
+assert.match(results.textContent,/Database identity metadata Available.*Existing group metadata Available.*Group inventory metadata Denied.*Billing cycle group count 2.*Billing cycle location count 2.*Selected group locations 1.*Group verification detail Group inventory unconfirmed/);
+const observedGroup=structuredClone(report);
+Object.assign(observedGroup.resilience.providerValidation.Turso.isolatedPreflight.groupEvidence,
+  {inventoryStatus:'available',accountGroups:0,accountLocations:0,inventoryGroups:1,inventoryLocations:1,check:'group_verified'});
+refresh.onclick();receive(observedGroup);
+assert.match(results.textContent,/Group inventory metadata Available.*Billing cycle group count 0.*Billing cycle location count 0.*Verified inventory groups 1.*Verified inventory locations 1.*Group verification detail Group verified/);
+refresh.onclick();receive(report);
+
 assert.match(results.textContent,/Isolated application preflight.*Free plan catalog or subscription unconfirmed.*Organization read access Allowed.*Organization write access Blocked.*Organization management Direct.*not verified runtime access.*Plan catalog metadata Available.*Current subscription metadata Denied.*Free subscription evidence Unverified.*Billing verification detail Billing endpoint unconfirmed.*Billing cycle evidence Conflicting billing cycles.*does not reserve quota or authorize production writes/);
 assert.match(results.textContent,/Isolated application preflight.*Billing plan evidence Unknown.*Overages policy Disabled.*Visible databases 2.*Account scope Unverified.*Existing live group verified Verified.*Isolated test prerequisites Unverified.*Rows read 100.*Rows written —.*Storage bytes 1,024.*Bytes synchronized 10.*not reserved capacity/);
 assert.match(results.textContent,/Isolated synthetic application test.*Status Verified.*Validation requests 8.*Tables in scope 18.*Validation cleanup Verified.*Schema creation Verified.*Table round-trip Verified.*Document sharing data Verified.*Synthetic record cleanup Verified.*Failover eligibility Ineligible.*not evidence that production writes or promotion are safe/);

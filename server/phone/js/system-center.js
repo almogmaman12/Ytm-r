@@ -1065,8 +1065,10 @@ function cloudDraw(root,status,data){
           row(card,'Database identity metadata',checked(evidence.databaseStatus));
           row(card,'Existing group metadata',checked(evidence.groupStatus));
           if(evidence.inventoryStatus!==undefined)row(card,'Group inventory metadata',checked(evidence.inventoryStatus));
-          row(card,'Account group count',integerCount(evidence.accountGroups));
-          row(card,'Account location count',integerCount(evidence.accountLocations));
+          row(card,'Billing cycle group count',integerCount(evidence.accountGroups));
+          row(card,'Billing cycle location count',integerCount(evidence.accountLocations));
+          if(evidence.inventoryGroups!==undefined)row(card,'Verified inventory groups',integerCount(evidence.inventoryGroups));
+          if(evidence.inventoryLocations!==undefined)row(card,'Verified inventory locations',integerCount(evidence.inventoryLocations));
           row(card,'Selected group locations',integerCount(evidence.selectedLocations));
           const allowed=['unconfirmed','group_endpoint_unconfirmed','database_metadata_invalid','database_identity_mismatch',
             'group_name_mismatch','group_uuid_invalid','group_locations_invalid','selected_group_multi_location',

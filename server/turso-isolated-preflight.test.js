@@ -394,7 +394,7 @@ test('multiple existing groups/locations are accepted only when static plan boun
     [[{...groups[0],uuid:testId},groups[1]],usage,catalog,'group_inventory_usage_mismatch'],
     [[groups[0],{...groups[1],uuid:groupId}],usage,catalog,'group_inventory_ambiguous'],
     [groups,{...usage,locations:3},catalog,'group_plan_quota_exceeded'],
-    [groups,{...usage,groups:0,locations:0},catalog,'group_usage_count_invalid'],
+    [groups,{...usage,groups:0,locations:0},catalog,'group_verified'],
     [groups,usage,freeCatalog(),'group_plan_quota_exceeded']
   ]){
     const f=fixture({handle:({u})=>{
@@ -421,4 +421,76 @@ test('group UUID/locations are reread before create and before token/cleanup; ch
     assert.equal(f.calls.filter(([method,,path])=>method==='POST'&&path.includes('/auth/tokens')).length,0);
     assert.equal(f.calls.filter(([method])=>method==='DELETE').length,0);
   }
+});
+
+test('zero billing-cycle static counters require complete bounded inventory before any isolated action',async()=>{
+  const current={name:'default',uuid:groupId,locations:['aws-us-east-1']};
+  const base={rows_read:1,rows_written:1,databases:1,storage_bytes:4096,bytes_synced:0,groups:0,locations:0};
+  const another={name:'other',uuid:'77777777-7777-7777-7777-777777777777',locations:['another-region']};
+  const cases=[
+    {data:{groups:[current]},check:'group_verified',counts:[1,1]},
+    {data:{groups:[current]},usage:{...base,groups:1},check:'group_verified',counts:[1,1]},
+    {data:{groups:[current]},usage:{...base,locations:1},check:'group_verified',counts:[1,1]},
+    {data:{groups:[]},check:'group_inventory_unconfirmed'},
+    {data:{groups:[current],pagination:{next:'fixture'}},check:'group_inventory_unconfirmed'},
+    {data:{groups:[current],truncated:true},check:'group_inventory_unconfirmed'},
+    {data:{groups:[current,current]},check:'group_inventory_ambiguous'},
+    {data:{groups:[{...current,uuid:testId}]},check:'group_inventory_usage_mismatch'},
+    {data:{groups:[{...current,locations:['other-region']}]},check:'group_inventory_usage_mismatch'},
+    {data:{groups:[current,another]},check:'group_plan_quota_exceeded'},
+    {data:{groups:[current]},usage:{...base,groups:2},check:'group_plan_quota_exceeded'},
+    {deny:true,check:'group_inventory_unconfirmed'}
+  ];
+  for(const row of cases){
+    const f=fixture({handle:({u})=>{
+      if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage:row.usage||base}});
+      if(u.pathname.endsWith('/groups'))return row.deny?httpError(403):ok(row.data);
+    }});
+    const result=await preflight(env,f.testConfig);
+    assert.equal(result.groupEvidence.check,row.check);
+    assert.equal(result.readyForIsolatedCheck,row.check==='group_verified');
+    assert.equal(result.groupEvidence.accountGroups,(row.usage||base).groups);
+    assert.equal(result.groupEvidence.accountLocations,(row.usage||base).locations);
+    if(row.counts)assert.deepEqual([result.groupEvidence.inventoryGroups,result.groupEvidence.inventoryLocations],row.counts);
+    assert(!result.eligible);assert.equal(f.claims(),0);noMutations(f);
+    if(row.check!=='group_verified'){
+      const failed=await lifecycle(env,f.testConfig).validate();
+      assert.equal(failed.status,'blocked');assert.equal(f.claims(),0);noMutations(f);
+    }
+  }
+});
+test('zero group counters do not permit undisclosed database memberships, dynamic quota changes, or a positive count mismatch',async()=>{
+  const current={name:'default',uuid:groupId,locations:['aws-us-east-1']};
+  const extra={...created,Name:'another-db',Hostname:'another-db-fixture-org.turso.io',group:'unlisted'};
+  const base={rows_read:1,rows_written:1,databases:2,storage_bytes:4096,bytes_synced:0,groups:0,locations:0};
+  const f=fixture({handle:({u,init})=>{
+    if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage:base}});
+    if(u.pathname.endsWith('/databases')&&init.method==='GET')return ok({databases:[db,extra]});
+    if(u.pathname.endsWith('/groups'))return ok({groups:[current]});
+  }});
+  const blocked=await lifecycle(env,f.testConfig).validate();
+  assert.equal(blocked.groupEvidence.check,'group_inventory_usage_mismatch');noMutations(f);
+  const catalog=freeCatalog();catalog.plans[0].quotas.groups=3;catalog.plans[0].quotas.locations=3;
+  const other=fixture({handle:({u})=>{
+    if(u.pathname.endsWith('/plans'))return ok(catalog);
+    if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage:{...base,databases:1,locations:2}}});
+    if(u.pathname.endsWith('/groups'))return ok({groups:[current]});
+  }});
+  assert.equal((await lifecycle(env,other.testConfig).validate()).groupEvidence.check,'group_inventory_usage_mismatch');noMutations(other);
+  const dynamic=fixture({handle:({u})=>u.pathname.endsWith('/usage')?ok({organization:{uuid:groupId,
+    usage:{...base,databases:1,rows_read:400000000}}}):null});
+  assert.equal((await lifecycle(env,dynamic.testConfig).validate()).reason,'quota_reserved');noMutations(dynamic);
+});
+
+test('corroborated zero static counters allow only the existing one-shot synthetic lifecycle and exact cleanup',async()=>{
+  const f=fixture({handle:({u,exists})=>{
+    if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage:{
+      rows_read:20,rows_written:3,databases:exists?2:1,storage_bytes:4096,bytes_synced:0,groups:0,locations:0}}});
+    if(u.pathname.endsWith('/groups'))return ok({groups:[{name:'default',uuid:groupId,locations:['aws-us-east-1']}]});
+  }});
+  const runner=lifecycle(env,f.testConfig),result=await runner.validate();
+  assert.equal(result.status,'verified');assert.equal(result.cleanup,'verified');assert(!result.eligible);
+  assert.equal(f.claims(),1);assert(!f.exists());assert.deepEqual(await runner.validate(),result);
+  assert.equal(f.calls.filter(([method,,path])=>method==='POST'&&path.endsWith('/databases')).length,1);
+  assert.equal(f.calls.filter(([method])=>method==='DELETE').length,1);
 });

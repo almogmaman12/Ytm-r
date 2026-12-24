@@ -146,6 +146,12 @@ let port;
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'play_next', value: 'nope' }));
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'queue_remove', value: 'dQw4w9WgXcQ' }));
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'queue_remove', value: '<script>' }));
+  // Wait for both actual, single valid deliveries rather than assuming 100 ms
+  // is enough for the relay's asynchronous dispatch on a loaded runner.
+  const next=await waitForMessage(pc,m=>m.cmd==='play_next','Up next command');
+  const remove=await waitForMessage(pc,m=>m.cmd==='queue_remove','Queue remove command');
+  assert.strictEqual(next.value,'dQw4w9WgXcQ');
+  assert.strictEqual(remove.value,'dQw4w9WgXcQ');
   await wait(100);
   assert.strictEqual(pc.msgs.filter((m) => m.cmd === 'play_next').length, 1, 'only valid play_next forwarded');
   assert.strictEqual(pc.msgs.filter((m) => m.cmd === 'queue_remove').length, 1, 'only valid queue_remove forwarded');

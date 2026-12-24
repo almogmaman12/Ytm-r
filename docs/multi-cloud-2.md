@@ -496,3 +496,32 @@ is conditional on account registration or upgrade after 2025-03-17 and
 AWS-backed placement. Its ordinary metadata does not prove the account
 registration/upgrade date. The existing queue candidate stays disabled and
 never claims durable acknowledgement based on plan or region alone.
+
+## Phase 12: distinguish billing-cycle usage from current inventory
+
+The provider's authenticated organization usage endpoint reports usage for the
+current billing cycle, not an independently confirmed current group inventory
+([Turso usage API](https://docs.turso.tech/api-reference/organizations/usage)).
+A zero group or location counter can coexist with an existing retrieved group.
+The preflight now requires an explicit complete group listing in that case
+([group inventory API](https://docs.turso.tech/api-reference/groups/list)).
+It checks names, UUIDs, unique locations, exact selected group membership,
+membership of every listed database and the plan's limits against both raw
+billing counters and observed infrastructure. A nonzero disagreement, incomplete
+inventory, unknown pagination/truncation envelope or exceeded limit still fails
+closed. Zero is never substituted for database, row, storage or sync usage;
+their previous reserves remain intact. The dashboard reports billing counters and
+independently verified inventory separately. The isolated database still requests
+no new group/location, is one-shot, size-limited, and subject to the same exact
+identity checks. This remains an isolated verification gate, not a promotion
+authorization.
+
+A separate temporary D1 database and Worker were created in the actual free
+Cloudflare account. The dedicated migration, marker, database binding and active
+Worker deployment were verified. The hosted dashboard HTTP preview did not
+deliver the signed capability request to the intended path; independent D1
+readback showed zero accepted requests. Therefore remote atomic rollback and
+commit readback are **not verified**. The temporary Worker and database were
+removed; existing D1 resources were not changed. The isolated local Worker
+integration tests are separate evidence and do not establish production writer
+qualification.

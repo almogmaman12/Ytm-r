@@ -42,7 +42,7 @@ async function authenticated(request,env,now){
   const digest=hex(await crypto.subtle.digest('SHA-256',bytes));
   const key=await crypto.subtle.importKey('raw',unhex(secret),{name:'HMAC',hash:'SHA-256'},false,['verify']);
   if(!await crypto.subtle.verify('HMAC',key,unhex(signature),encoder.encode(canonical(audience,stamp,nonce,digest))))return null;
-  const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  const body=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(bytes));
   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==2||
     body.version!==1||!allowed.has(body.op))return null;
   return {op:body.op,nonce};

@@ -202,23 +202,34 @@ async function inspect(c,request,now){
   if(!uuid(rawGroup?.uuid))return groupBlocked('group_uuid_invalid');
   if(!g)return groupBlocked('group_locations_invalid');
   if(g.locations.length!==1)return groupBlocked('selected_group_multi_location');
-  if(usage.groups<1||usage.locations<1)return groupBlocked('group_usage_count_invalid');
-  // Group/location quotas are static infrastructure counts; a single DB in
-  // an already existing group consumes neither an additional group nor an
-  // additional location. Existing counts may equal but never exceed plan
-  // limits. Dynamic database/storage/row budgets retain the 20% reserve.
+  // /usage reports the billing-cycle counters, not a current inventory:
+  // https://docs.turso.tech/api-reference/organizations/usage
+  // Zero in either static counter does not mean no allocated infrastructure.
+  // A database created inside an existing single-location group requests no
+  // extra group or location. Confirm the actual complete list whenever a
+  // counter is zero or multiple allocations are reported. Retain both
+  // sources separately, reject positive disagreement, and bound both by
+  // verified plan quotas. Dynamic database/storage/row reserves are unchanged.
   if(usage.groups>evidence.groupLimits.groups||usage.locations>evidence.groupLimits.locations)
     return groupBlocked('group_plan_quota_exceeded');
   if(usage.groups!==1||usage.locations!==1){
     const listed=await request('GET','/groups');
     report.groupEvidence.inventoryStatus=listed.status;
     const rows=listed.body?.groups;
-    if(listed.status!=='available'||!Array.isArray(rows)||rows.length>100)
+    // The documented endpoint is a complete, non-paginated inventory;
+    // an unknown envelope or continuation marker does not prove completeness.
+    if(listed.status!=='available'||!listed.body||Object.keys(listed.body).some(key=>key!=='groups')||
+      !Array.isArray(rows)||rows.length<1||rows.length>100)
       return groupBlocked('group_inventory_unconfirmed');
     const groups=rows.map(safeGroup);
     if(groups.some(x=>!x)||new Set(groups.map(x=>x.name)).size!==groups.length||
       new Set(groups.map(x=>x.uuid)).size!==groups.length)return groupBlocked('group_inventory_ambiguous');
-    if(groups.length!==usage.groups||groups.reduce((sum,row)=>sum+row.locations.length,0)!==usage.locations||
+    const currentGroups=groups.length,currentLocations=groups.reduce((sum,row)=>sum+row.locations.length,0);
+    report.groupEvidence.inventoryGroups=currentGroups;
+    report.groupEvidence.inventoryLocations=currentLocations;
+    if(currentGroups>evidence.groupLimits.groups||currentLocations>evidence.groupLimits.locations)
+      return groupBlocked('group_plan_quota_exceeded');
+    if((usage.groups!==0&&currentGroups!==usage.groups)||(usage.locations!==0&&currentLocations!==usage.locations)||
       !groups.some(row=>sameGroup(row,g))||dbs.some(row=>!groups.some(group=>group.name===row.group)))
       return groupBlocked('group_inventory_usage_mismatch');
   }else if(dbs.some(row=>row.group!==g.name))return groupBlocked('group_inventory_usage_mismatch');
