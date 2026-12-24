@@ -552,6 +552,13 @@ Object.assign(phoneHebrew,{
   'Billing catalog price':'לא אומת מחיר אפס',
   'Billing catalog quota':'מכסות החבילה לא אומתו',
   'Billing verified':'נתוני החיוב אומתו',
+  'Billing cycle evidence':'ראיות לתקופת חיוב',
+  'Explicit agreement':'תקופת החיוב תואמת',
+  'Not applicable':'לא רלוונטי לחבילה ללא חיוב',
+  'One unspecified':'תקופת חיוב אחת לא צוינה',
+  'Invalid billing cycle':'תקופת החיוב אינה תקינה',
+  'Conflicting billing cycles':'תקופות חיוב סותרות',
+
   'Matching catalog and subscription evidence does not reserve quota or authorize production writes.':'התאמה בין הקטלוג למנוי אינה שומרת מכסה ואינה מאשרת כתיבה בייצור.'
 });
 function phoneT(value){

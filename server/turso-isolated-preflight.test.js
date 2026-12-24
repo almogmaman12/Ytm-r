@@ -253,7 +253,7 @@ test('historical starter name alone is not billing proof: exact current zero-pri
   const f=starterFixture();
   const result=await preflight(env,f.testConfig);
   assert.equal(result.status,'metadata_verified');assert.equal(result.plan,'free');
-  assert.deepEqual(result.planEvidence,{catalogStatus:'available',subscriptionStatus:'available',verified:true,check:'billing_verified'});
+  assert.deepEqual(result.planEvidence,{catalogStatus:'available',subscriptionStatus:'available',verified:true,check:'billing_verified',timelineEvidence:'explicit_agreement'});
   assert.deepEqual(result.accessEvidence,{reads:'allowed',writes:'allowed',management:'direct'});
   assert(result.readyForIsolatedCheck&&!result.eligible);assert.equal(f.calls.length,7);noMutations(f);
   const zeroTimeline=starterFixture({catalog:freeCatalog('starter',{price:'0.00',prices:[{value:'0',timeline:'monthly'}]})});
@@ -269,7 +269,6 @@ test('historical starter name alone is not billing proof: exact current zero-pri
     {subscription:freeSubscription('developer')},
     {subscription:freeSubscription('starter',{overages:true})},
     {subscription:freeSubscription('starter',{timeline:'yearly'})},
-    {subscription:freeSubscription('starter',{timeline:undefined})},
     {organization:{blocked_reads:true}},
     {organization:{blocked_writes:undefined}},
     {organization:{platform:'marketplace'}},
@@ -314,5 +313,50 @@ test('live billing blockers distinguish endpoint, identity, permission, price an
     assert.equal(result.readyForIsolatedCheck,false);
     assert.equal(result.reason,'free_plan_catalog_or_subscription_unconfirmed');
     assert.equal(JSON.stringify(result).includes('developer'),false);
+  }
+});
+
+test('verified zero-price subscription permits absent/null/empty timeline without accepting conflicting cycles',async()=>{
+  for(const first of [undefined,null,'','monthly','yearly']){
+    for(const second of [undefined,null,'','monthly','yearly']){
+      const f=starterFixture({organization:{plan_timeline:first},subscription:freeSubscription('starter',{timeline:second})});
+      const result=await preflight(env,f.testConfig);
+      const absent=value=>value===undefined||value===null||value==='';
+      const expected=absent(first)&&absent(second)?'not_applicable':absent(first)||absent(second)?'one_unspecified':
+        first===second?'explicit_agreement':'conflict';
+      assert.equal(result.planEvidence.timelineEvidence,expected);
+      assert.equal(result.planEvidence.verified,expected!=='conflict');
+      assert.equal(result.plan,expected==='conflict'?'non_free_or_unknown':'free');
+      assert(!result.eligible);noMutations(f);
+    }
+  }
+});
+test('unknown timeline string/type and missing or paid billing evidence fail before create',async()=>{
+  for(const value of ['arbitrary-private-cycle','annual',' ',true,7,{},[]]){
+    for(const options of [
+      {organization:{plan_timeline:value},subscription:freeSubscription('starter',{timeline:undefined})},
+      {organization:{plan_timeline:undefined},subscription:freeSubscription('starter',{timeline:value})},
+      {organization:{plan_timeline:value},subscription:freeSubscription('starter',{timeline:value})}
+    ]){
+      const f=starterFixture(options);
+      const result=await lifecycle(env,f.testConfig).validate();
+      assert.equal(result.planEvidence.check,'billing_subscription_timeline');
+      assert.equal(result.planEvidence.timelineEvidence,'invalid');
+      assert.equal(result.status,'blocked');assert.equal(f.claims(),0);noMutations(f);
+      assert(!JSON.stringify(result).includes('arbitrary-private-cycle'));
+    }
+  }
+  for(const options of [
+    {catalog:freeCatalog('starter',{price:'9'})},
+    {catalog:freeCatalog('starter',{prices:[{value:'29',timeline:'monthly'}]})},
+    {catalog:freeCatalog('starter',{prices:undefined})},
+    {catalog:{plans:[]}},
+    {subscription:freeSubscription('developer',{timeline:null})},
+    {subscription:freeSubscription('starter',{timeline:null,overages:true})},
+    {organization:{plan_timeline:null,overages:true}}
+  ]){
+    const f=starterFixture({organization:{plan_timeline:null},subscription:freeSubscription('starter',{timeline:null}),...options});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.status,'blocked');assert(!result.eligible);assert.equal(f.claims(),0);noMutations(f);
   }
 });

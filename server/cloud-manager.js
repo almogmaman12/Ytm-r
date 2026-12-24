@@ -129,7 +129,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     lastPlanAttempt=now();
     planFlight=require('./turso-isolated-preflight').preflight(env,{now}).then(result=>{
       isolatedPreflight=result;
-      console.log('Turso isolated application metadata:',result.status,result.reason||'none',result.plan||'unknown',result.overages||'unknown',result.readyForIsolatedCheck===true,result.planEvidence?.catalogStatus||'not_requested',result.planEvidence?.subscriptionStatus||'not_requested',result.planEvidence?.check||'not_requested');
+      console.log('Turso isolated application metadata:',result.status,result.reason||'none',result.plan||'unknown',result.overages||'unknown',result.readyForIsolatedCheck===true,result.planEvidence?.catalogStatus||'not_requested',result.planEvidence?.subscriptionStatus||'not_requested',result.planEvidence?.check||'not_requested',result.planEvidence?.timelineEvidence||'not_requested');
     }).catch(()=>{isolatedPreflight={status:'blocked',reason:'metadata_unconfirmed',eligible:false};})
       .finally(()=>{planFlight=null;});
   }

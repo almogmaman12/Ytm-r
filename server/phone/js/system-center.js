@@ -1046,6 +1046,11 @@ function cloudDraw(root,status,data){
           const checks=['billing_endpoint_unconfirmed','billing_catalog_shape','billing_subscription_plan','billing_subscription_overages',
             'billing_subscription_timeline','billing_catalog_identity','billing_catalog_price','billing_catalog_quota','billing_verified'];
           if(evidence.check!==undefined)row(card,'Billing verification detail',label(checks.includes(evidence.check)?evidence.check:'unknown'));
+          if(evidence.timelineEvidence!==undefined){
+            const timeline={explicit_agreement:'Explicit agreement',not_applicable:'Not applicable',one_unspecified:'One unspecified',
+              invalid:'Invalid billing cycle',conflict:'Conflicting billing cycles'};
+            row(card,'Billing cycle evidence',phoneT(Object.hasOwn(timeline,evidence.timelineEvidence)?timeline[evidence.timelineEvidence]:'Unknown'));
+          }
           note(card,'Matching catalog and subscription evidence does not reserve quota or authorize production writes.');
         }
 

@@ -451,3 +451,15 @@ A synthetic transport regression verifies reply handling, expiry, send error,
 WebSocket close/error, and malformed messages independently of Chromium.
 The relay volume test now awaits the actual single response under a bounded
 deadline; it still requires the exact clamped value and never retries a command.
+
+Phase 9 production diagnostics identified the exact initial Turso refusal:
+both management endpoints responded, but the organization and current
+subscription billing-cycle fields did not corroborate under the earlier
+strict comparison. The official [organization API](https://docs.turso.tech/api-reference/organizations/list)
+describes its cycle as applying to a paid plan when present. The free-plan
+validator now treats an omitted, null or empty cycle as not applicable
+only if the recognized exact plan identity, complete zero-price catalog
+and explicitly disabled overages are independently corroborated first.
+Unknown cycles and two different explicit cycles still block creation.
+Every plan price, quota, current usage, identity and isolated lifecycle
+safeguard remains required. The phone shows only a sanitized cycle verdict.

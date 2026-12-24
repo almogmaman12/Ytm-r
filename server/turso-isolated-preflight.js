@@ -86,6 +86,16 @@ function client(c,fetchImpl){
 // Neither marketing names nor Stripe provisioning aliases prove billing.
 const freePlanIds=new Set(['free','starter']);
 const zeroPrice=value=>value===0||typeof value==='string'&&/^0(?:\.0+)?$/.test(value);
+// Turso defines plan_timeline as the paid plan billing cycle, if any:
+// https://docs.turso.tech/api-reference/organizations/list
+function freeTimeline(a,b){
+  const absent=value=>value===undefined||value===null||value==='';
+  const explicit=value=>value==='monthly'||value==='yearly';
+  if(!absent(a)&&!explicit(a)||!absent(b)&&!explicit(b))return 'invalid';
+  if(absent(a)&&absent(b))return 'not_applicable';
+  if(absent(a)||absent(b))return 'one_unspecified';
+  return a===b?'explicit_agreement':'conflict';
+}
 const quotaKeys=Object.freeze({databases:'databases',storage_bytes:'storage',rows_read:'rowsRead',rows_written:'rowsWritten',bytes_synced:'bytesSynced'});
 async function planEvidence(org,request){
   const [catalog,current]=await Promise.all([request('GET','/plans'),request('GET','/subscription')]);
@@ -100,13 +110,15 @@ async function planEvidence(org,request){
   if(!Array.isArray(plans)||plans.length>100)return incomplete('billing_catalog_shape');
   if(subscription?.plan!==org.plan_id)return incomplete('billing_subscription_plan');
   if(subscription.overages!==false)return incomplete('billing_subscription_overages');
-  if(typeof subscription.timeline!=='string'||typeof org.plan_timeline!=='string'||subscription.timeline!==org.plan_timeline)
-    return incomplete('billing_subscription_timeline');
   const matches=plans.filter(plan=>plan?.name===org.plan_id);
   if(matches.length!==1)return incomplete('billing_catalog_identity');
   const plan=matches[0];
   if(!zeroPrice(plan.price)||!Array.isArray(plan.prices)||plan.prices.length>24||
     !plan.prices.every(row=>zeroPrice(row?.value)))return incomplete('billing_catalog_price');
+  // A missing billing cycle is only acceptable after exact plan identity,
+  // zero prices and both overage flags have been independently confirmed.
+  const timeline=freeTimeline(org.plan_timeline,subscription.timeline);
+  if(timeline==='invalid'||timeline==='conflict')return {...incomplete('billing_subscription_timeline'),timelineEvidence:timeline};
   // Clamp published reference allowances to the provider's plan-specific
   // quotas; missing or contradictory quota dimensions cannot authorize a
   // test which could consume capacity not included in this subscription.
@@ -118,7 +130,7 @@ async function planEvidence(org,request){
   }
   if(!natural(plan.quotas?.groups)||plan.quotas.groups<1||
      !natural(plan.quotas?.locations)||plan.quotas.locations<1)return incomplete('billing_catalog_quota');
-  return {...result,verified:true,check:'billing_verified',limits};
+  return {...result,verified:true,check:'billing_verified',timelineEvidence:timeline,limits};
 }
 async function inspect(c,request,now){
   const report={status:'blocked',reason:'metadata_unconfirmed',plan:'unknown',overages:'unknown',
@@ -137,7 +149,7 @@ async function inspect(c,request,now){
   if(!freePlanIds.has(org.plan_id)||report.overages!=='disabled'||org.blocked_reads!==false||org.blocked_writes!==false||org.platform!=='')
     return blocked('free_plan_or_access_unconfirmed');
   const evidence=await planEvidence(org,request);
-  report.planEvidence={catalogStatus:evidence.planStatus,subscriptionStatus:evidence.subscriptionStatus,verified:evidence.verified,check:evidence.check};
+  report.planEvidence={catalogStatus:evidence.planStatus,subscriptionStatus:evidence.subscriptionStatus,verified:evidence.verified,check:evidence.check,...(evidence.timelineEvidence?{timelineEvidence:evidence.timelineEvidence}:{})};
   if(!evidence.verified)return blocked('free_plan_catalog_or_subscription_unconfirmed');
   report.plan='free';
   const [listResult,usageResult]=await Promise.all([request('GET','/databases'),request('GET','/usage')]);
