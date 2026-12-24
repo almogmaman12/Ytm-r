@@ -942,6 +942,31 @@ function cloudDraw(root,status,data){
     }else if(resilience.queue?.enabled===false){
       note(queue,'Emergency operations are currently unavailable.');
     }else note(queue,'Emergency queue status is unavailable.');
+    const validation=resilience.providerValidation?.Turso;
+    if(validation&&typeof validation==='object'){
+      const body=details(topology,'topology:turso-validation',phoneT('Turso transaction validation'),label(validation.status),validation.status==='verified');
+      note(body,'Synthetic provider validation is not permission to become the primary database.');
+      row(body,'Last verification',timestamp(validation.checkedAt));
+      if(validation.reason)row(body,'Phase',label(validation.reason));
+      if(Number.isSafeInteger(validation.batches))row(body,'Validation requests',integerCount(validation.batches));
+      for(const [key,title] of Object.entries({i64:'Exact integer storage',rollback:'Transaction rollback',cas:'Atomic compare and swap',freshReadback:'Fresh readback'})){
+        if(typeof validation.checks?.[key]==='boolean')row(body,title,phoneT(validation.checks[key]?'Verified':'Unverified'));
+      }
+      if(typeof validation.cleanup==='string')row(body,'Validation cleanup',label(validation.cleanup));
+    }
+    const redisValidation=resilience.providerValidation?.Redis;
+    if(redisValidation&&typeof redisValidation==='object'){
+      const body=details(topology,'topology:redis-validation',phoneT('Redis queue validation'),label(redisValidation.status),false);
+      note(body,'Redis capability does not establish durable emergency acknowledgement.');
+      row(body,'Last verification',timestamp(redisValidation.checkedAt));
+      if(redisValidation.metadata){
+        row(body,'Provider configuration',phoneT(redisValidation.metadata.metadataVerified===true?'Verified':'Unverified'));
+        row(body,'Queue quota verification',phoneT(redisValidation.metadata.quotaVerified===true?'Verified':'Unverified'));
+        if(redisValidation.metadata.reason)row(body,'Phase',label(redisValidation.metadata.reason));
+      }
+      if(Number.isSafeInteger(redisValidation.estimatedMaxBillableCommands))row(body,'Validation command budget',integerCount(redisValidation.estimatedMaxBillableCommands));
+      if(typeof redisValidation.cleanup==='string')row(body,'Validation cleanup',label(redisValidation.cleanup));
+    }
     const shadow=resilience.shadow;
     if(shadow&&typeof shadow==='object'){
       const body=details(topology,'topology:shadow',phoneT('Portable shadow copy'),label(shadow.phase),shadow.phase==='verified'&&!shadow.stale);

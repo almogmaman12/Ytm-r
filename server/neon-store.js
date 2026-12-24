@@ -43,10 +43,12 @@ const validDevice = d => !!d && /^[0-9a-f]{16}$/.test(d.id) &&
   /^[0-9a-f]{64}$/.test(d.hash) && typeof d.token === 'string' &&
   /^[A-Za-z0-9_-]{20,200}$/.test(d.token) && Number.isFinite(d.created) && Number.isFinite(d.lastSeen);
 const cleanDevices = rows => (Array.isArray(rows) ? rows : []).filter(validDevice);
-function createDeviceStore(query) {
+function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
   async function init(existing = []) {
-    await query('CREATE TABLE IF NOT EXISTS ytmr_devices_v1 (id text PRIMARY KEY, data jsonb NOT NULL)');
-    await query('CREATE TABLE IF NOT EXISTS ytmr_migrations_v1 (name text PRIMARY KEY)');
+    if(schemaInitializer){if(!operations)throw Error('Provider operations required');await schemaInitializer();}
+    else {await query('CREATE TABLE IF NOT EXISTS ytmr_devices_v1 (id text PRIMARY KEY, data jsonb NOT NULL)');
+    await query('CREATE TABLE IF NOT EXISTS ytmr_migrations_v1 (name text PRIMARY KEY)');}
+    if(operations){await operations.importDevices(existing);return operations.listDevices();}
     // Import the old file once, transactionally. A later restart cannot bring
     // back a revoked device from an old disk file.
     await query(`WITH migration AS (
@@ -60,29 +62,35 @@ function createDeviceStore(query) {
     return cleanDevices(rows.map(row => JSON.parse(row.data)));
   }
   async function lookup(id){
+    if(operations)return operations.lookupDevice(id);
     const [row]=await query('SELECT data::text AS data FROM ytmr_devices_v1 WHERE id=$1',[id]);
     const d=row&&JSON.parse(row.data);
     return validDevice(d)&&d.id===id?d:null;
   }
   async function insert(device) {
     if (!validDevice(device)) throw new Error('Invalid device');
+    if(operations)return operations.insertDevice(device);
     await query('INSERT INTO ytmr_devices_v1 (id,data) VALUES ($1,$2::jsonb)', [device.id, JSON.stringify(device)]);
   }
   async function remove(id) {
+    if(operations)return operations.revokeDevice(id);
     await query('DELETE FROM ytmr_devices_v1 WHERE id=$1', [id]);
   }
   async function rename(id, name, lastSeen) {
+    if(operations)return operations.renameDevice(id,name,lastSeen);
     // Update only existing rows. A delayed rename never resurrects a revoked key.
     await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('name',$2::text,'lastSeen',$3::bigint) WHERE id=$1",
       [id, name, String(lastSeen)]);
   }
   async function setAccess(id, field, enabled) {
     if (!['paused','calendar'].includes(field) || typeof enabled !== 'boolean') throw new Error('Invalid device permission');
+    if(operations)return operations.setDeviceAccess(id,field,enabled);
     await query('UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object($2::text,$3::boolean) WHERE id=$1',
       [id, field, String(enabled)]);
   }
   async function setProfile(id,profile){
     if(!['full','dj','viewer'].includes(profile))throw new Error('Invalid device profile');
+    if(operations)return operations.setDeviceProfile(id,profile);
     await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('profile',$2::text) WHERE id=$1",[id,profile]);
   }
   return { init, lookup, insert, remove, rename, setAccess,setProfile };

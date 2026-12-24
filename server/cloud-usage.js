@@ -244,6 +244,6 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       samples[id]={...item,history:item.history.slice(-48)};
     }
   }
-  return {refresh,describe,record,importHistory,exportHistory:()=>samples};
+  return {refresh,describe,record,importHistory,exportHistory:()=>samples,redisDatabaseId:()=>api.redisDatabaseId()};
 }
 module.exports={usage,project,addPoint};

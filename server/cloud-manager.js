@@ -42,19 +42,63 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   const crypt=secret?codec(secret):null;
   const usage=require('./cloud-usage').usage(env,stores,now);
   const shadowEnabled=env.CLOUD_PORTABLE_SHADOW_TURSO==='1';
-  let shadowTarget;
-  if(shadowEnabled&&stores.turso.configured&&databaseRouter){
+  let shadowTarget,capability,validationFlight,lastValidationAttempt=null;
+  let validationReport={status:'not_run',eligible:false};
+  const tursoBudget=(count=1)=>{
+    const info=stores.turso.info();
+    return !stores.turso.deferOptional&&stores.turso.providerPressure?.()==='normal'&&
+      info.pressure==='normal'&&info.limit-info.used>=count+Math.ceil(info.limit*.25);
+  };
+  // Real capability checks use only a unique synthetic table, never an
+  // application table or a database outage. Pre-reserve all eleven requests
+  // (including cleanup); an expected rollback must not open the normal
+  // data-plane circuit breaker or prevent cleanup.
+  if(env.CLOUD_VALIDATE_TURSO!=='0'&&stores.turso.configured&&databaseRouter){
     try{
       const atomic=require('./cloud-atomic').tursoHTTP(env);
-      shadowTarget={provider:'turso',run:batch=>stores.turso.run(()=>atomic(batch))};
-    }catch{/* Unavailable; never synthesize a verified connection. */}
+      capability=require('./cloud-provider-proof').createTursoProof({run:atomic,now,codec:crypt,scope:digest(env.TURSO_DATABASE_URL),budget:count=>{
+        if(!tursoBudget(count))return false;
+        for(let i=0;i<count;i++)stores.turso.observe();
+        return true;
+      }});
+      if(shadowEnabled)shadowTarget={provider:'turso',run:batch=>stores.turso.run(()=>atomic(batch))};
+    }catch{validationReport={status:'blocked',reason:'adapter_unavailable',eligible:false};}
+  }
+  function validateTurso(manual=false){
+    if(!capability||validationFlight||validationReport.cleanup==='unconfirmed'||validationReport.cleanup==='ownership_unconfirmed')return validationFlight;
+    if(lastValidationAttempt!==null&&now()-lastValidationAttempt<3600000)return;
+    if(!manual&&validationReport.checkedAt)return; // at most one real automatic run per start
+    lastValidationAttempt=now();
+    validationFlight=capability.check(manual).then(result=>{
+      validationReport=result;
+      if(result.checkedAt)console.log('Turso isolated capability validation:',result.status,result.cleanup,result.batches);
+    }).catch(()=>{validationReport={status:'blocked',reason:'validation_unconfirmed',eligible:false,checkedAt:now()};})
+      .finally(()=>{validationFlight=null;});
+    return validationFlight;
+  }
+  let redisValidation={status:'not_run',durable:false},redisValidationFlight,lastRedisValidation=null;
+  function validateRedis(manual=false){
+    const id=usage.redisDatabaseId()||env.UPSTASH_DATABASE_ID;
+    const info=stores.redis.info();
+    if(!query||!stores.redis.configured||!id||stores.redis.deferOptional||info.pressure!=='normal'||redisValidationFlight)return;
+    if(lastRedisValidation!==null&&now()-lastRedisValidation<3600000)return;
+    if(!manual&&lastRedisValidation!==null)return;
+    lastRedisValidation=now();
+    const {probeRedisQueue,MAX_BILLABLE_COMMANDS}=require('./cloud-outbox-redis-probe');
+    let reserved=false;
+    const budget={configured:true,info:stores.redis.info,run:async fn=>{
+      if(!reserved){for(let i=0;i<MAX_BILLABLE_COMMANDS;i++)stores.redis.observe();reserved=true;}
+      return fn();
+    }};
+    redisValidationFlight=probeRedisQueue({explicit:true,env,databaseId:id,budget}).then(result=>{
+      redisValidation={...result,checkedAt:now()};
+      console.log('Redis isolated capability validation:',result.status,result.cleanup||'not_requested');
+    }).catch(()=>{redisValidation={status:'blocked',durable:false,checkedAt:now()};})
+      .finally(()=>{redisValidationFlight=null;});
+    return redisValidationFlight;
   }
   const shadow=require('./cloud-shadow-runtime').createShadowRuntime({enabled:shadowEnabled,target:shadowTarget,router:databaseRouter,now,
-    budget:()=>{
-      const info=stores.turso.info();
-      return !stores.turso.deferOptional&&stores.turso.providerPressure?.()==='normal'&&
-        info.pressure==='normal'&&info.limit-info.used>Math.ceil(info.limit*.25);
-    },log:(...args)=>console.log(...args)});
+    budget:()=>validationReport.status==='verified'&&tursoBudget(),log:(...args)=>console.log(...args)});
   const monitor=require('./cloud-monitor').monitor({env,crypt,stores,now,notify,usage});
   const replicas=['redis','kv','d1','turso'].map(k=>stores[k]).filter(s=>s.configured);
   const records=new Map(),locks=new Map();
@@ -281,7 +325,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   async function report(action){
     if(action==='sync')void Promise.resolve(databaseRouter?.tick(true)).then(()=>shadow.sync()).catch(()=>{});
     if(action==='shadow_initialize'&&!databaseRouter?.uncertain())void shadow.initialize();
-    if(action==='verify')void verify();
+    if(action==='verify'){void verify();void validateTurso(true);void validateRedis(true);}
     if(action==='backup')void backup(true);
     if(action==='verify')void usage.refresh().catch(()=>{});
     return sample();
@@ -300,12 +344,15 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       if(name==='d1'&&routing)info.role='Writer election · Layout replica';
       return usage.describe(name,info);
     });
+    // Provider pressure is refreshed by describe() first. No requests are
+    // sent when the observed budget is unknown or reserved.
+    if(query){void validateTurso();void validateRedis();}
     const shadowReport=shadow.status();
     const liveCheckpoint=routing?.replication;
     if(shadowReport.checkpoint)shadowReport.stale=!liveCheckpoint?.ready||String(liveCheckpoint.epoch)!==shadowReport.checkpoint.epoch||String(liveCheckpoint.cursor)!==shadowReport.checkpoint.cursor;
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
     monitor.inspect(providers,routing,shadowReport);
-    return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing),shadow:shadowReport},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
+    return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing),shadow:shadowReport,providerValidation:{Turso:{...validationReport,...(validationFlight?{status:'running'}:{})},Redis:{...redisValidation,...(redisValidationFlight?{status:'running'}:{})}}},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
   return {layout,report,start,backup,prepare:()=>primary.init()};
 }

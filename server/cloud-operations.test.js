@@ -76,6 +76,7 @@ async function postgres(t){
   await require('./device-activity').createActivity(query).init();
   await require('./system-center').createSystem(query,{now:()=>50}).init();
   await require('./system-ops').createOps(query).init();
+  await require('./listening-stats').createListeningStore(query).init();
   const run=atomic.postgres(fn=>db.transaction(tx=>fn(async(sql,params)=>(await tx.query(sql,params)).rows)));
   return run;
 }
@@ -125,7 +126,25 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
     assert.equal(canonicalJson((await api.loadPreferences()).find(row=>row.scope===room).data),canonicalJson('{"readAt": 1}'));
     await api.startRelay('portable-relay',latest);
     assert.equal((await api.readRelaySession('portable-relay'))[0].observed_ms,latest);
+    assert.equal((await api.readRelaySessions(cutoff))[0].observed_ms,latest);
+    const day='2026-12-24';
+    const exact='9007199254740993';
+    await run([
+      op("INSERT INTO ytmr_usage_v1(boot,day,calls,errors,ms) VALUES ('named-read-test','2026-12-24',9007199254740993,0,1)"),
+      op("INSERT INTO ytmr_ops_metrics_v1(boot,day,name,calls,errors,ms) VALUES ('named-read-test','2026-12-24','read',9007199254740993,0,1)")
+    ]);
+    assert.equal((await api.readUsageTotals(day,'different-boot'))[0].calls,exact);
+    assert.equal((await api.readOpsBreakdown(day,'different-boot'))[0].calls,exact);
+    assert.deepEqual(await api.readUsageTotals(day,'named-read-test'),[]);
+    assert.deepEqual(await api.readOpsBreakdown(day,'named-read-test'),[]);
+    const measured=await api.measureTableStorage(['ytmr_devices_v1']);
+    assert.equal(measured.supported,['Neon','Supabase'].includes(provider));
+    if(!measured.supported)assert.deepEqual(measured.tables,[]);
+    else assert.equal(measured.tables[0].bytes,null,'missing table is not fabricated as zero');
+    await assert.rejects(api.measureTableStorage(['arbitrary.secret']),/Invalid storage table/);
 
+    await api.setListeningSettings(room,'{"enabled":true}');
+    assert.equal(canonicalJson((await api.listListeningSettings()).find(row=>row.room===room).data),'{"enabled":true}');
     await api.appendActivity([
       {id:'new',room_key:room,at_ms:latest,data:'{"deviceId": "phone-a"}'},
       {id:'old',room_key:room,at_ms:cutoff,data:'{"deviceId": "phone-b"}'},

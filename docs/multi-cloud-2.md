@@ -143,3 +143,37 @@ checks. Do not weaken a failing integration test or claim a real-provider
 outage, four-primary operation, or client update has been verified from these
 isolated fixtures. No live production outages or quota exhaustion are used
 for test cases.
+
+## Validation and live named-operation integration (second stage)
+
+- Real provider capability testing is separate from application authority.
+  Turso runs a bounded synthetic check only with verified quota reserve:
+  exact wide integers, transaction rollback, one winning concurrent CAS,
+  fresh readback and marker-checked cleanup. A durable encrypted proof marker
+  prevents an uncertain prior probe from being repeated after a relay restart.
+  The proof is scoped to the configured provider and verifier version. A
+  successful probe is necessary for optional Turso shadow initialization;
+  it is not sufficient for production writer promotion. By default the
+  shadow copy gate remains disabled.
+- Upstash management metadata must match the configured database, confirm
+  Free/no auto-upgrade/no eviction/single-region settings and measured command
+  and storage reserves before an expiring synthetic key is tested. A probe
+  verifies bounded Lua commands, not global persistence guarantees; it does
+  not enable durable queue acknowledgement. The existing Linux phone/relay CI runs the actual scripts inside a
+  disposable loopback-only Redis 7 container with fictional data.
+- The isolated D1 binding capability Worker is in `server/d1-worker/`.
+  It accepts only an authenticated HMAC-signed named test operation with
+  persisted nonce replay protection, bounded rate and an explicitly isolated
+  synthetic database. The existing D1 ownership witness is never a binding
+  of this Worker. Existing free-account quota and Workers deployment
+  permissions must be verified before any real deployment. The Worker is
+  not automatically deployed by this release.
+- The actual paired-device and AI document-share services now use named
+  operations on the existing fenced PostgreSQL data plane, including a
+  server-only atomic batch transport and a second public document-access CAS.
+  If the link is rotated, revoked, or the configuration/snapshot changes
+  during a request, prepared content is not released using stale authorization.
+  Isolated HTTP document-link and paired-device integration tests use both
+  real PostgreSQL semantics and both explicit SQLite dialects. Existing
+  PostgreSQL-only service paths still need migration and authority validation
+  before a fourth-provider writer can serve the full application.

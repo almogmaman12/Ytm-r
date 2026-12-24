@@ -73,6 +73,9 @@ for (const provider of ['postgres','d1','turso']) {
       const ops=createAppOps(provider,run);
       await ops.importDevices([device]);
       assert.deepEqual(await ops.listDevices(),[device]);
+      assert.deepEqual(await ops.lookupDevice(device.id),device);
+      assert.equal(await ops.lookupDevice("f".repeat(16)),null);
+      await assert.rejects(ops.lookupDevice("invalid"),/device ID/);
       assert.equal(await ops.setDeviceAccess(device.id,'paused',true),true);
       assert.equal(await ops.setDeviceProfile(device.id,'viewer'),true);
       assert.equal(await ops.renameDevice(device.id,'Renamed',6),true);
@@ -81,6 +84,7 @@ for (const provider of ['postgres','d1','turso']) {
       await ops.revokeDevice(device.id);
       await ops.importDevices([device]);
       assert.deepEqual(await ops.listDevices(),[]);
+      assert.equal(await ops.lookupDevice(device.id),null);
       assert.equal(await ops.renameDevice(device.id,'Delay',7),false);
       assert.equal(await ops.setDeviceAccess(device.id,'paused',false),false);
 
@@ -150,3 +154,61 @@ test('SQLite device import rolls back if the migration marker cannot be recorded
     await ops.importDevices([device]);
     assert.deepEqual(await ops.listDevices(),[device]);
   });
+
+for(const provider of ['postgres','d1','turso']){
+  test(provider+' complete share lifecycle preserves cap, CAS, link rotation and irrevocable grant tombstones',
+    {skip:provider!=='postgres'&&!DatabaseSync&&'node:sqlite requires Node 22+'},async t=>{
+    const run=await openProvider(provider,t),ops=createAppOps(provider,run);
+    const makeId=i=>i.toString(16).padStart(32,'0');
+    const makeHash=i=>i.toString(16).padStart(64,'0');
+    const makeCfg=(id,configVersion=version,patch={})=>JSON.stringify({source:id,mode:'document',employee:'',
+      aliases:{},allowUnsaved:false,weeklyPrefix:'',retainRevisions:4,allowOffline:true,configVersion,...patch});
+    const created=await Promise.all(Array.from({length:11},(_,i)=>{
+      const id=makeId(i+10);
+      return ops.createShare(room,id,makeHash(i+100),makeCfg(id));
+    }));
+    assert.equal(created.filter(r=>r.status==='created').length,10);
+    assert.equal(created.filter(r=>r.status==='unavailable').length,1);
+    const all=await ops.listShares(room);
+    assert.equal(all.length,10);
+    assert.equal(new Set(all.map(row=>row.slot)).size,10);
+    assert.deepEqual(await ops.listShares(other),[]);
+    const original=all[0],id=original.id,hash=original.secret_hash;
+    assert.equal((await ops.createShare(room,id,makeHash(800),makeCfg(id))).status,'grant-used');
+    assert.equal(await ops.readShare(other,id),null);
+    assert.equal(await ops.readShareForSync(room,id,'f'.repeat(32)),null);
+    assert.equal((await ops.readShareForSync(room,id,version)).id,id);
+    assert.equal((await ops.readShareByHash(hash)).id,id);
+    assert.equal(await ops.heartbeatShare(room,id,version,'9'),null,'requires first full sync');
+    for(const expected of [1,2,3,4,4])assert.equal(await ops.failShareSync(room,id,version),expected);
+    assert.equal(await ops.failShareSync(other,id,version),null);
+    const old=await ops.readShareSnapshot(room,id);
+    assert.equal(await ops.saveShareSnapshotIfCurrent(room,id,{configVersion:version,expectedConfig:old.config,
+      expectedHistory:old.history,history:'[{"revision":1,"value":9007199254740993}]',synced:'10'}),true);
+    assert.match((await ops.heartbeatShare(room,id,version,'11')).history,/9007199254740993/);
+    const loaded=await ops.readShare(room,id),nextVersion='f'.repeat(32);
+    const change={config:makeCfg(id,nextVersion,{allowOffline:false}),history:loaded.history,synced:loaded.synced,
+      expectedConfig:loaded.config,expectedHistory:loaded.history};
+    await assert.rejects(ops.reconfigureShare(room,id,{...change,config:makeCfg(id,nextVersion,{allowUnsaved:true})}),/immutable/);
+    assert.equal(await ops.reconfigureShare(other,id,change),null);
+    assert.equal((await ops.reconfigureShare(room,id,change)).synced,'11');
+    assert.equal(await ops.reconfigureShare(room,id,change),null,'old config CAS cannot overwrite');
+    assert.equal(await ops.heartbeatShare(room,id,version,'12'),null,'old sync cannot refresh');
+    assert.equal(await ops.failShareSync(room,id,version),null);
+    const access={at:'12',bytes:'20',savedBytes:'0',view:'other'};
+    assert.equal(await ops.confirmShareAccess(id,hash,access,loaded),false,'stale response must not be served');
+    const allowed=await ops.readShareByHash(hash);
+    assert.equal(await ops.confirmShareAccess(id,hash,access,allowed),true);
+    const rotated=makeHash(999);
+    assert.equal(await ops.rotateShare(other,id,rotated,hash),null);
+    assert.equal((await ops.rotateShare(room,id,rotated,hash)).secret_hash,rotated);
+    assert.equal(await ops.rotateShare(room,id,makeHash(1000),hash),null);
+    assert.equal(await ops.readShareByHash(hash),null);
+    assert.equal(await ops.confirmShareAccess(id,hash,access,allowed),false);
+    assert.equal(await ops.revokeShare(room,id),true);
+    assert.equal(await ops.readShareByHash(rotated),null);
+    assert.equal((await ops.createShare(room,id,makeHash(1001),makeCfg(id))).status,'grant-used');
+    const fresh=makeId(99);
+    assert.equal((await ops.createShare(room,fresh,makeHash(1002),makeCfg(fresh))).status,'created','revocation frees slot only');
+  });
+}

@@ -1,6 +1,6 @@
 'use strict';
 
-const { encodeValue } = require('./cloud-portable');
+const { encodeValue, canonicalJson } = require('./cloud-portable');
 const { cleanDevices, validDevice } = require('./neon-store');
 const { cleanLayout } = require('./phone-layout');
 
@@ -69,6 +69,13 @@ function createAppOps(provider,runAtomic) {
     const rows=await query('SELECT CAST(data AS TEXT) AS data FROM ytmr_devices_v1',[]);
     return cleanDevices(rows.map(row=>JSON.parse(row.data)));
   }
+  async function lookupDevice(id) {
+    const [row]=await query('SELECT CAST(data AS TEXT) AS data FROM ytmr_devices_v1 WHERE id='+param(1),[deviceId(id)]);
+    if(!row)return null;
+    const device=JSON.parse(row.data);
+    if(!validDevice(device)||device.id!==id)throw Error('Invalid stored device');
+    return device;
+  }
   async function insertDevice(device) {
     if (!validDevice(device)) throw Error('Invalid device');
     await query(`INSERT INTO ytmr_devices_v1(id,data) VALUES (${param(1)},${param(2,'jsonb')})`,
@@ -120,6 +127,92 @@ function createAppOps(provider,runAtomic) {
     return row?{updated:natural64(row.updated)}:null;
   }
 
+  // Owner room/grant authorization is performed by the service before calling
+  // this adapter. IDs and link hashes are not authority by themselves.
+  const shareTable='ytmr_ai_shares_v1';
+  const versionSql=pg?"config->>'configVersion'":"json_extract(config,'$.configVersion')";
+  const shareColumns=['id','room','secret_hash','slot','config','history','synced','requests','bytes',
+    'full_requests','change_requests','last_access','failures','streak','saved_bytes'];
+  const shareProjection=shareColumns.map(field=>['id','room','secret_hash','slot','streak'].includes(field)?
+    field:'CAST('+field+' AS TEXT) AS '+field).join(',');
+  const casPredicate=(cfg,history)=>'CAST(config AS TEXT)='+param(cfg)+' AND CAST(history AS TEXT)='+param(history);
+  function configInput(input,id){
+    const raw=json(input),data=JSON.parse(raw);
+    if(!data||typeof data!=='object'||Array.isArray(data)||data.source!==id||
+      !['document','schedule'].includes(data.mode)||
+      !Number.isInteger(data.retainRevisions)||data.retainRevisions<1||data.retainRevisions>8)throw Error('Invalid share config');
+    configVersion(data.configVersion);
+    return {raw,data};
+  }
+  function historyInput(input){
+    const raw=json(input);
+    if(!Array.isArray(JSON.parse(raw)))throw Error('Invalid snapshot history');
+    return raw;
+  }
+  async function listShares(room){
+    return query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND slot IS NOT NULL ORDER BY id LIMIT 10',[scope(room)]);
+  }
+  async function readShare(room,id){
+    const [r]=await query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL',[scope(room),shareId(id)]);
+    return r||null;
+  }
+  async function readShareForSync(room,id,version){
+    const [r]=await query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3),[scope(room),shareId(id),configVersion(version)]);
+    return r||null;
+  }
+  async function readShareByHash(hash){
+    const [r]=await query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE secret_hash='+param(1)+' AND slot IS NOT NULL',[secretHash(hash)]);
+    return r||null;
+  }
+  async function createShare(room,id,hash,config){
+    const inputs=[shareId(id),scope(room),secretHash(hash),configInput(config,id).raw];
+    // Unique id, hash and (room,slot) prevent parallel calls assigning one
+    // slot twice. Tombstoned ids remain consumed permanently.
+    for(let slot=0;slot<10;slot++){
+      const [row]=await query('INSERT INTO '+shareTable+'(id,room,secret_hash,config,slot) VALUES ('+
+        [param(1),param(2),param(3),param(4,'jsonb'),param(5,'smallint')].join(',')+
+        ') ON CONFLICT DO NOTHING RETURNING '+shareProjection,[...inputs,slot]);
+      if(row)return {status:'created',share:row};
+      const [used]=await query('SELECT id FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2),[inputs[1],inputs[0]]);
+      if(used)return {status:'grant-used'};
+    }
+    return {status:'unavailable'};
+  }
+  async function reconfigureShare(room,id,{config,history,synced,expectedConfig,expectedHistory}){
+    const before=configInput(expectedConfig,id),after=configInput(config,id);
+    // Only the document service can authorize source/employee/role/unsaved
+    // settings. A normal reconfiguration may never alter these grant fields.
+    for(const key of ['source','mode','employee','aliases','allowUnsaved','weeklyPrefix']){
+      if(canonicalJson(JSON.stringify([before.data[key]??null]))!==canonicalJson(JSON.stringify([after.data[key]??null])))throw Error('Share grant fields are immutable');
+    }
+    if(before.data.configVersion===after.data.configVersion)throw Error('Expected fresh share configuration version');
+    const retained=historyInput(history);
+    if(JSON.parse(retained).length>after.data.retainRevisions)throw Error('Too many retained revisions');
+    const [row]=await query('UPDATE '+shareTable+' SET config='+param(3,'jsonb')+',history='+param(4,'jsonb')+',synced='+param(5,'bigint')+
+      ' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND '+casPredicate(6,7)+' RETURNING '+shareProjection,
+      [scope(room),shareId(id),after.raw,retained,synced===null?null:natural64(synced),before.raw,historyInput(expectedHistory)]);
+    return row||null;
+  }
+  async function rotateShare(room,id,newHash,expectedHash){
+    const [row]=await query('UPDATE '+shareTable+' SET secret_hash='+param(3)+' WHERE room='+param(1)+' AND id='+param(2)+
+      ' AND secret_hash='+param(4)+' AND slot IS NOT NULL RETURNING '+shareProjection,
+      [scope(room),shareId(id),secretHash(newHash),secretHash(expectedHash)]);
+    return row||null;
+  }
+  async function heartbeatShare(room,id,version,synced){
+    const arrayCount=pg?'jsonb_array_length(history)':'json_array_length(history)';
+    const [row]=await query('UPDATE '+shareTable+' SET synced='+param(4,'bigint')+',streak=0 WHERE room='+param(1)+' AND id='+param(2)+
+      ' AND slot IS NOT NULL AND '+versionSql+'='+param(3)+' AND '+arrayCount+'>0 RETURNING CAST(history AS TEXT) AS history',
+      [scope(room),shareId(id),configVersion(version),natural64(synced)]);
+    return row||null;
+  }
+  async function failShareSync(room,id,version){
+    const capped=pg?'LEAST':'MIN';
+    const [row]=await query('UPDATE '+shareTable+' SET failures=failures+1,streak='+capped+'(streak+1,4) WHERE room='+param(1)+
+      ' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3)+' RETURNING streak',
+      [scope(room),shareId(id),configVersion(version)]);
+    return row?.streak??null;
+  }
   async function readShareSnapshot(room,id) {
     const [row]=await query(`SELECT CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history,
       CAST(synced AS TEXT) AS synced
@@ -146,21 +239,28 @@ function createAppOps(provider,runAtomic) {
       WHERE room=${param(1)} AND id=${param(2)} RETURNING id`,[scope(room),shareId(id)]);
     return !!row;
   }
-  async function recordShareAccess(id,linkHash,access) {
+  async function confirmShareAccess(id,linkHash,access,expected){
+    if(!expected)throw Error('Missing authorized share snapshot');
+    return recordShareAccess(id,linkHash,access,expected);
+  }
+  async function recordShareAccess(id,linkHash,access,expected=null) {
     if (!['full','changes','other'].includes(access.view)) throw Error('Invalid share view');
+    const match=expected?' AND '+casPredicate(8,9):'';
+    const compare=expected?[json(expected.config),historyInput(expected.history)]:[];
     const [row]=await query(`UPDATE ytmr_ai_shares_v1 SET requests=requests+1,bytes=bytes+${param(3,'bigint')},
       last_access=${param(4,'bigint')},full_requests=full_requests+${param(5,'bigint')},
       change_requests=change_requests+${param(6,'bigint')},saved_bytes=saved_bytes+${param(7,'bigint')}
-      WHERE id=${param(1)} AND secret_hash=${param(2)} AND slot IS NOT NULL
+      WHERE id=${param(1)} AND secret_hash=${param(2)} AND slot IS NOT NULL${match}
       RETURNING id`,[shareId(id),secretHash(linkHash),natural64(access.bytes),natural64(access.at),
-      access.view==='full'?'1':'0',access.view==='changes'?'1':'0',natural64(access.savedBytes)]);
+      access.view==='full'?'1':'0',access.view==='changes'?'1':'0',natural64(access.savedBytes),...compare]);
     return !!row;
   }
 
   return Object.freeze({
-    importDevices,listDevices,insertDevice,revokeDevice,setDeviceAccess,setDeviceProfile,renameDevice,
+    importDevices,listDevices,lookupDevice,insertDevice,revokeDevice,setDeviceAccess,setDeviceProfile,renameDevice,
     readLayoutLease,saveLayoutIfCurrent,
-    readShareSnapshot,saveShareSnapshotIfCurrent,revokeShare,recordShareAccess
+    listShares,readShare,readShareForSync,readShareByHash,createShare,reconfigureShare,rotateShare,heartbeatShare,failShareSync,
+    readShareSnapshot,saveShareSnapshotIfCurrent,revokeShare,recordShareAccess,confirmShareAccess
   });
 }
 

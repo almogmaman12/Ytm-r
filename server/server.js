@@ -238,11 +238,19 @@ const ops=createOps(rawQuery,{onAlert:(scope,event)=>{if(!accessCode())return;fo
 const system=createSystem(rawQuery);
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
 const serviceHealth=createServiceHealth(cloudQuery);
-const cloudDevices=cloudQuery?createDeviceStore(cloudQuery):null;
+// Migrate live application callsites incrementally onto the named operation
+// interface. The currently verified runtime remains PostgreSQL only.
+const applicationOperations=databaseRouter?require('./cloud-app-ops').createAppOps('postgres',async batch=>{
+  if(batch.length===1)return [await cloudQuery(batch[0].sql,batch[0].params)];
+  const at=Date.now();let ok=false;
+  try{const result=await databaseRouter.batch(batch);ok=true;return result;}
+  finally{ops.measure(batch[0].sql,Date.now()-at,ok);}
+}):null;
+const cloudDevices=cloudQuery?createDeviceStore(cloudQuery,applicationOperations):null;
 const cloudCalendar=cloudQuery?createCalendarCloud(cloudQuery):null;
 const activity=createActivity(cloudQuery);
 const {createAiShares,weeklyPrefixOf}=require('./ai-shares');
-const aiShares=createAiShares(cloudQuery,{isOnline:key=>{
+const aiShares=createAiShares(cloudQuery,{operations:applicationOperations,isOnline:key=>{
   for(const [token,room] of rooms)if(roomKey(token)===key)return room.native?.readyState===1&&room.nativeState?.filesEnabled===true;
   return false;
 }});

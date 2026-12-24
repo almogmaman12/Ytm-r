@@ -35,6 +35,20 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   const r=make();await r.init();
   await r.query('CREATE TABLE ytmr_docs_v1(id text PRIMARY KEY, config jsonb NOT NULL, clock bigint, secret_hash text UNIQUE)');
   await r.query("INSERT INTO ytmr_docs_v1 VALUES ('a',$1,9223372036854775807,'hash')",['{"title":"saved"}']);
+  // Actual named-operation transport uses a single guarded transaction.
+  // A failed second statement cannot leave the first mutation committed.
+  const firstBatch=await r.batch([
+    {sql:"INSERT INTO ytmr_docs_v1 VALUES ('batch','{}',1,NULL)",params:[]},
+    {sql:"UPDATE ytmr_docs_v1 SET clock=2 WHERE id='batch' RETURNING clock::text AS clock",params:[]}
+  ]);
+  assert.equal(firstBatch[1][0].clock,'2');
+  await assert.rejects(r.batch([
+    {sql:"UPDATE ytmr_docs_v1 SET clock=3 WHERE id='batch'",params:[]},
+    {sql:"INSERT INTO ytmr_docs_v1 VALUES ('batch','{}',4,NULL)",params:[]}
+  ]));
+  assert.equal((await r.query("SELECT clock::text AS clock FROM ytmr_docs_v1 WHERE id='batch'"))[0].clock,'2');
+  await r.query("DELETE FROM ytmr_docs_v1 WHERE id='batch'");
+
   for(const [file,fn] of [['neon-store','createDeviceStore'],['calendar-neon','createCalendarCloud'],
     ['device-activity','createActivity'],['listening-stats','createListeningStore'],['ai-shares','createAiShares'],
     ['companion-backup','createCompanionBackup'],['system-center','createSystem'],['system-ops','createOps']]){

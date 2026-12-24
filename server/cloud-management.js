@@ -95,6 +95,6 @@ function management(env,now,json,emit){
     if(valid(stats.storage_bytes))emit('turso','storage',stats.storage_bytes/1e6,scope);
     return scope==='account'?'available':'partial';
   }
-  return {neon,endpoint,redis,turso};
+  return {neon,endpoint,redis,turso,redisDatabaseId:()=>redisId};
 }
 module.exports={management};

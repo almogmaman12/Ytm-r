@@ -77,4 +77,4 @@ function tursoHTTP(env,fetchImpl=globalThis.fetch){
     }catch{throw Error('Turso outcome unknown');}
   });
 }
-module.exports={postgres,d1,turso,tursoHTTP};
+module.exports={checked,postgres,d1,turso,tursoHTTP};

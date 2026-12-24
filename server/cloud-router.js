@@ -155,13 +155,14 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     pendingSince=now();healthySince=0;reason='';databaseStatus='verified';
     log('Cloud ownership changed:',name,state.epoch,why);
   }
-  async function execute(sql,params){
-    const read=readOnly(sql);
+  async function execute(sql,params,batch=null){
+    const statements=batch||[{sql,params}];
+    const read=statements.every(item=>readOnly(item.sql));
     let sent=false;
     for(let attempt=0;attempt<2;attempt++){
       const current=state;
       // Only identical sealed generations may serve reads outside the owner.
-      const balance=!reason&&read&&/\bFROM\s+ytmr_[a-z0-9_]+_v[0-9]+\b/i.test(sql)&&!/(pg_|to_regclass|current_schema)/i.test(sql)&&current.ready&&!attempt&&health[NEXT[current.source]]==='connected'&&
+      const balance=statements.length===1&&!reason&&read&&/\bFROM\s+ytmr_[a-z0-9_]+_v[0-9]+\b/i.test(sql)&&!/(pg_|to_regclass|current_schema)/i.test(sql)&&current.ready&&!attempt&&health[NEXT[current.source]]==='connected'&&
         canRouteTo(NEXT[current.source])&&(pressure(current.source)!=='normal'||(current.source==='Neon'&&now()-lastWork>=240000)||++reads%3===0);
       const name=balance?NEXT[current.source]:current.source;
       // Sparse, sealed reads can stay on the standby without extending the
@@ -197,9 +198,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
           }
           if(!read)await q("SELECT set_config('ytmr.writer_epoch',$1,true)",[String(state.epoch)]);
           sent=true;
-          const result=await c.query({text:sql,values:params,types:rawTypes});
+          const results=[];
+          for(const item of statements){
+            const result=await c.query({text:item.sql,values:item.params,types:rawTypes});
+            results.push(result.rows);
+          }
           health[name]='connected';
-          return result.rows;
+          return batch?results:results[0];
         });
         databaseStatus='verified';
         return rows;
@@ -379,7 +384,10 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     setTimeout(()=>void tick(true),12000).unref();
     setInterval(()=>void tick(),30000).unref();
   }
-  return {init,start,status,tick,standbySnapshot,portableSnapshot,confirmSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p))};
+  return {init,start,status,tick,standbySnapshot,portableSnapshot,confirmSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
+    // Private server-side operation batches share one confirmed writer fence
+    // and one PostgreSQL transaction. No client input may supply SQL.
+    batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>execute(batch[0].sql,batch[0].params,batch));}};
 }
 function createRouter(env,stores){
   if(!env.DATABASE_URL||!env.SUPABASE_REPLICA_DATABASE_URL)return null;

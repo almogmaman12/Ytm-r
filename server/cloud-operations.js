@@ -2,7 +2,7 @@
 // Server-only, gated adapter API. No client-supplied identifiers or SQL.
 // All authentication, room ownership and writer fencing remain required
 // above these operations. A portable transport cannot elect a primary.
-const {statements,encodeValue}=require('./cloud-portable');
+const {statements,encodeValue,schemas}=require('./cloud-portable');
 const {createAppOps}=require('./cloud-app-ops');
 const {createBatchOps}=require('./cloud-batch-ops');
 const dialects=Object.freeze({Neon:'postgres',Supabase:'postgres','Cloudflare D1':'d1',Turso:'turso'});
@@ -45,6 +45,19 @@ function operations(name,runAtomic){
     savePreferences:value=>last(prefs.upsert(value)),
     loadPreferences:()=>last(stmt('SELECT scope,'+text('data')+' AS data FROM ytmr_ops_prefs_v1')),
     readRelaySession:id=>last(sessions.read({id})),
+    readRelaySessions:cutoff=>last(stmt('SELECT id,CAST(started_ms AS TEXT) AS started_ms,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms FROM ytmr_relay_sessions_v1 WHERE observed_ms>'+p(1,'bigint')+' ORDER BY started_ms DESC,id LIMIT 50',timestamp(cutoff))),
+    readUsageTotals:(since,boot)=>last(stmt('SELECT day,CAST(sum(calls) AS TEXT) AS calls,CAST(sum(errors) AS TEXT) AS errors,CAST(sum(ms) AS TEXT) AS ms FROM ytmr_usage_v1 WHERE day>='+p(1)+' AND boot<>'+p(2)+' GROUP BY day ORDER BY day',encodeValue('date',since),encodeValue('text',boot))),
+    readOpsBreakdown:(day,boot)=>last(stmt('SELECT name,CAST(sum(calls) AS TEXT) AS calls,CAST(sum(errors) AS TEXT) AS errors,CAST(sum(ms) AS TEXT) AS ms FROM ytmr_ops_metrics_v1 WHERE day='+p(1)+' AND boot<>'+p(2)+' GROUP BY name ORDER BY name',encodeValue('date',day),encodeValue('text',boot))),
+    listListeningSettings:()=>last(stmt('SELECT room,CAST(data AS TEXT) AS data FROM ytmr_listening_settings_v1 ORDER BY room')),
+    async measureTableStorage(names){
+      if(!Array.isArray(names)||names.length>Object.keys(schemas).length||names.some(n=>!Object.hasOwn(schemas,n)))throw Error('Invalid storage table');
+      if(!pg)return {supported:false,tables:[]};
+      if(!names.length)return {supported:true,tables:[]};
+      // The existing service uses physical PostgreSQL relation bytes; do not
+      // infer individual SQLite table bytes from whole-database quotas.
+      const result=await last(stmt('SELECT name,CAST(pg_total_relation_size(to_regclass(name)) AS TEXT) AS bytes FROM (VALUES '+names.map((_,i)=>'('+p(i+1)+')').join(',')+') AS t(name)',...names));
+      return {supported:true,tables:result};
+    },
     pruneActivity:cut=>last(stmt('DELETE FROM ytmr_device_activity_v1 WHERE at_ms<='+p(1,'bigint'),timestamp(cut))),
     readActivity:(scope,cut,id='')=>last(stmt(`SELECT ${text('data')} AS data FROM ytmr_device_activity_v1
       WHERE room_key=${p(1)} AND at_ms>${p(2,'bigint')} AND (${p(3)}='' OR ${pg?"data->>'deviceId'":"json_extract(data,'$.deviceId')"}=${p(3)})
