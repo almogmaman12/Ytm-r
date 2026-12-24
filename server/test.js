@@ -24,6 +24,16 @@ function open(role, token) {
   });
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Event-loop scheduling varies on a busy CI runner. Wait for the single
+// observed message, never retransmit or accept a missing/incorrect payload.
+async function waitForMessage(ws,predicate,description,deadlineMs=2500) {
+  const end=Date.now()+deadlineMs;
+  do {
+    const found=ws.msgs.find(predicate); if(found)return found;
+    await wait(20);
+  } while(Date.now()<end);
+  assert.fail(description+' did not arrive before deadline');
+}
 let port;
 
 (async () => {
@@ -73,8 +83,8 @@ let port;
 
   // Volume clamped
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'volume', value: 500 }));
-  await wait(100);
-  assert.strictEqual(pc.msgs.find((m) => m.cmd === 'volume').value, 100, 'volume clamped');
+  const volume=await waitForMessage(pc,m=>m.cmd==='volume','Volume command');
+  assert.strictEqual(volume.value,100,'volume clamped');
 
   // Non-whitelisted command dropped
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'eval', value: 'alert(1)' }));

@@ -253,7 +253,7 @@ test('historical starter name alone is not billing proof: exact current zero-pri
   const f=starterFixture();
   const result=await preflight(env,f.testConfig);
   assert.equal(result.status,'metadata_verified');assert.equal(result.plan,'free');
-  assert.deepEqual(result.planEvidence,{catalogStatus:'available',subscriptionStatus:'available',verified:true});
+  assert.deepEqual(result.planEvidence,{catalogStatus:'available',subscriptionStatus:'available',verified:true,check:'billing_verified'});
   assert.deepEqual(result.accessEvidence,{reads:'allowed',writes:'allowed',management:'direct'});
   assert(result.readyForIsolatedCheck&&!result.eligible);assert.equal(f.calls.length,7);noMutations(f);
   const zeroTimeline=starterFixture({catalog:freeCatalog('starter',{price:'0.00',prices:[{value:'0',timeline:'monthly'}]})});
@@ -292,4 +292,27 @@ test('provider lower plan-specific quota protects reserve rather than trusting p
   const result=await lifecycle(env,f.testConfig).validate();
   assert.equal(result.reason,'quota_reserved');
   assert.equal(f.claims(),0);noMutations(f);
+});
+
+test('live billing blockers distinguish endpoint, identity, permission, price and quota using safe enums only',async()=>{
+  const cases=[
+    [{catalog:httpError(403)},'billing_endpoint_unconfirmed'],
+    [{catalog:{plans:null}},'billing_catalog_shape'],
+    [{subscription:freeSubscription('developer')},'billing_subscription_plan'],
+    [{subscription:freeSubscription('starter',{overages:true})},'billing_subscription_overages'],
+    [{subscription:freeSubscription('starter',{timeline:'yearly'})},'billing_subscription_timeline'],
+    [{catalog:{plans:[]}},'billing_catalog_identity'],
+    [{catalog:freeCatalog('starter',{price:'29'})},'billing_catalog_price'],
+    [{catalog:freeCatalog('starter',{quotas:{}})},'billing_catalog_quota']
+  ];
+  for(const [fixture,check] of cases){
+    const f=starterFixture(fixture);
+    const result=await preflight(env,f.testConfig);
+    noMutations(f);
+    assert.equal(result.planEvidence.check,check);
+    assert.equal(result.planEvidence.verified,false);
+    assert.equal(result.readyForIsolatedCheck,false);
+    assert.equal(result.reason,'free_plan_catalog_or_subscription_unconfirmed');
+    assert.equal(JSON.stringify(result).includes('developer'),false);
+  }
 });

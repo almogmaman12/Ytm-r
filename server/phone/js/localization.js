@@ -542,6 +542,16 @@ Object.assign(phoneHebrew,{
   'Plan catalog metadata':'מטא-נתוני קטלוג חבילות',
   'Current subscription metadata':'מטא-נתוני המנוי הנוכחי',
   'Free subscription evidence':'ראיות למנוי חינמי',
+  'Billing verification detail':'פרטי אימות חיוב',
+  'Billing endpoint unconfirmed':'שירות נתוני החיוב לא אומת',
+  'Billing catalog shape':'מבנה קטלוג החבילות לא אומת',
+  'Billing subscription plan':'חבילת המנוי לא תואמת',
+  'Billing subscription overages':'חריגות בתשלום לא אומתו כמושבתות',
+  'Billing subscription timeline':'תקופת החיוב לא תואמת',
+  'Billing catalog identity':'זיהוי החבילה בקטלוג לא אומת',
+  'Billing catalog price':'לא אומת מחיר אפס',
+  'Billing catalog quota':'מכסות החבילה לא אומתו',
+  'Billing verified':'נתוני החיוב אומתו',
   'Matching catalog and subscription evidence does not reserve quota or authorize production writes.':'התאמה בין הקטלוג למנוי אינה שומרת מכסה ואינה מאשרת כתיבה בייצור.'
 });
 function phoneT(value){

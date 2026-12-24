@@ -11,19 +11,107 @@ const chrome=[process.env.CHROME_BIN,'/usr/bin/google-chrome','/usr/bin/google-c
 assert(chrome,'Chromium/Chrome is required for phone layout checks');
 const html=require('./phone-shell').readPhoneShell().replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<link\b[^>]*>/gi,'');
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-phone-'));
-let chromeErrors='';
+let chromeErrors='',chromeStartError=null,activeStep='Chromium startup';
+const CDP_TIMEOUT=30000,CDP_AWAIT_PROMISE_TIMEOUT=240000;
+const hasExited=()=>child.exitCode!==null||child.signalCode!==null;
+async function waitForExit(ms){
+  if(hasExited()||!child.pid)return true;
+  return new Promise(resolve=>{
+    const finish=value=>{clearTimeout(timer);child.removeListener('exit',onExit);resolve(value);};
+    const onExit=()=>finish(true),timer=setTimeout(()=>finish(false),ms);
+    child.once('exit',onExit);
+    if(hasExited())finish(true);
+  });
+}
+async function shutdown(connection){
+  activeStep='Chromium shutdown';
+  if(connection){
+    try{await connection.send('Browser.close',{},1200);}catch{/* Chrome normally closes the socket during shutdown. */}
+    connection.socket.terminate();
+  }
+  if(child.pid&&!hasExited()){
+    child.kill('SIGTERM');
+    if(!await waitForExit(3000)){child.kill('SIGKILL');if(!await waitForExit(3000)){
+      // This is only our fixture child, never an existing browser process.
+      child.stderr?.destroy();child.unref();
+      throw Error('Owned Chromium fixture process did not exit after SIGKILL');
+    }}
+  }
+}
+async function listenFixture(server){
+  return new Promise((resolve,reject)=>{
+    const finish=error=>{clearTimeout(timer);server.removeListener('error',finish);server.removeListener('listening',ready);error?reject(error):resolve();};
+    const ready=()=>finish(),timer=setTimeout(()=>{server.close();finish(Error(activeStep+': fixture HTTP listen timed out'));},10000);
+    server.once('error',finish);server.once('listening',ready);server.listen(0,'127.0.0.1');
+  });
+}
+async function closeFixture(server){
+  if(!server.listening)return;
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{server.closeAllConnections();reject(Error(activeStep+': fixture HTTP close timed out'));},5000);
+    server.close(error=>{clearTimeout(timer);error?reject(error):resolve();});
+    // The fixture only serves synthetic content and has finished its assertions.
+    server.closeAllConnections();
+  });
+}
 const child=spawn(chrome,['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
 child.stderr.on('data',chunk=>{chromeErrors=(chromeErrors+String(chunk)).slice(-6000);});
+child.on('error',error=>{chromeStartError=error;});
 async function connect(){
   let port;
-  for(let i=0;i<300;i++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];break;}catch{await delay(100);}}
-  assert(port,'Chrome did not start: '+chromeErrors);
-  const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
-  const socket=new WebSocket(targets.find(t=>t.type==='page').webSocketDebuggerUrl);
-  await new Promise((resolve,reject)=>{socket.once('open',resolve);socket.once('error',reject);});
+  for(let i=0;i<300;i++){
+    if(chromeStartError||hasExited())break;
+    try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];if(/^\d+$/.test(port))break;}catch{}
+    await delay(100);
+  }
+  assert(/^\d+$/.test(port||''),'Chrome did not start: '+(chromeStartError?.message||chromeErrors||'DevToolsActivePort was not published within 30s'));
+  activeStep='Chromium DevTools discovery';
+  let targets;
+  try{
+    const response=await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(10000)});
+    assert(response.ok,'DevTools discovery returned '+response.status);
+    targets=await response.json();
+  }catch(error){throw Error(activeStep+': '+error.message,{cause:error});}
+  const target=targets.find(t=>t.type==='page');
+  assert(target?.webSocketDebuggerUrl,'No Chromium page target found');
+  activeStep='Chromium DevTools WebSocket connect';
+  const socket=new WebSocket(target.webSocketDebuggerUrl,{handshakeTimeout:10000});
   let id=0;const pending=new Map();
-  socket.on('message',raw=>{const m=JSON.parse(raw);if(!pending.has(m.id))return;const {resolve,reject}=pending.get(m.id);pending.delete(m.id);m.error?reject(Error(m.error.message)):resolve(m.result);});
-  const send=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject});socket.send(JSON.stringify({id:n,method,params}));});
+  const failPending=reason=>{
+    for(const [n,entry] of pending){pending.delete(n);clearTimeout(entry.timer);entry.reject(Error(entry.step+' · '+entry.method+': '+reason));}
+  };
+  socket.on('error',error=>failPending('DevTools WebSocket error: '+error.message));
+  socket.on('close',code=>failPending('DevTools WebSocket closed ('+code+')'));
+  try{
+    await new Promise((resolve,reject)=>{
+      const finish=error=>{
+        clearTimeout(timer);socket.removeListener('open',opened);socket.removeListener('error',finish);socket.removeListener('close',closed);
+        error?reject(error):resolve();
+      };
+      const opened=()=>finish(),closed=()=>finish(Error(activeStep+': socket closed before opening'));
+      const timer=setTimeout(()=>finish(Error(activeStep+': opening timed out')),12000);
+      socket.once('open',opened);socket.once('error',finish);socket.once('close',closed);
+    });
+  }catch(error){socket.terminate();throw Error(activeStep+': '+error.message,{cause:error});}
+  socket.on('message',raw=>{
+    let m;
+    try{m=JSON.parse(raw);}catch{failPending('Invalid DevTools message');socket.terminate();return;}
+    if(!pending.has(m.id))return;
+    const {resolve,reject,timer,method,step}=pending.get(m.id);pending.delete(m.id);clearTimeout(timer);
+    m.error?reject(Error(step+' · '+method+': '+m.error.message)):resolve(m.result);
+  });
+  const send=(method,params={},timeout=params.awaitPromise===true?CDP_AWAIT_PROMISE_TIMEOUT:CDP_TIMEOUT)=>new Promise((resolve,reject)=>{
+    const step=activeStep,n=++id;
+    if(socket.readyState!==WebSocket.OPEN){reject(Error(step+' · '+method+': DevTools WebSocket not open'));return;}
+    const finishError=message=>{
+      const entry=pending.get(n);if(!entry)return;
+      pending.delete(n);clearTimeout(entry.timer);reject(Error(step+' · '+method+': '+message));
+    };
+    const timer=setTimeout(()=>finishError('timed out after '+timeout+'ms'),timeout);
+    pending.set(n,{resolve,reject,timer,method,step});
+    try{socket.send(JSON.stringify({id:n,method,params}),error=>{if(error)finishError(error.message);});}
+    catch(error){finishError(error.message);}
+  });
   return {send,socket};
 }
 const rawPhone=require('./phone-shell').readPhoneShell();
@@ -205,8 +293,10 @@ async function inspectHebrew(send){
   let connection;
   try{
     connection=await connect();const {send}=connection;
+    activeStep='DevTools page and runtime enable';
     await send('Page.enable');await send('Runtime.enable');
     for(const [width,height] of [[320,640],[360,740],[390,844],[430,932]]){
+      activeStep='Mobile layout '+width+' × '+height;
       await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
       const tree=await send('Page.getFrameTree');
       await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
@@ -214,7 +304,7 @@ async function inspectHebrew(send){
       assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));
       const result=reply.result.value;assert.deepEqual(result.issues,[],JSON.stringify(result));
       console.log('PASS: phone shell and dialog layout at '+width+' × '+height);
-      await drawActualInsights(send);
+      activeStep='Listening insights '+width+' × '+height;await drawActualInsights(send);
       if(width===390&&process.env.PHONE_SCREENSHOTS){
         const dir=path.resolve(process.env.PHONE_SCREENSHOTS);fs.mkdirSync(dir,{recursive:true});
         const prepare=()=>{
@@ -250,6 +340,7 @@ async function inspectHebrew(send){
         };
         await send('Runtime.evaluate',{expression:'('+prepare.toString()+')()'});
         for(const name of ['dashboard','playing','search','search-landing','library','queue','pc','settings','calendarDlg','miniExpanded','listeningDlg']){
+          activeStep='Capture phone screenshot '+name;
           const expression='(()=>{const n='+JSON.stringify(name)+';document.querySelectorAll("dialog[open]").forEach(d=>d.close());const main=["settings","calendarDlg","listeningDlg"].includes(n)?"playing":n==="miniExpanded"||n==="search-landing"?"search":n;if(n==="search-landing"){document.getElementById("results").textContent="";document.getElementById("searchEmpty").hidden=false;}document.body.dataset.view=main;document.querySelectorAll(".view").forEach(v=>v.hidden=v.id!=="v-"+main);document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.view===main)));document.getElementById("mini").hidden=["playing","pc"].includes(main);if(["settings","calendarDlg","miniExpanded","listeningDlg"].includes(n))document.getElementById(n).showModal();window.scrollTo(0,0)})()';
           await send('Runtime.evaluate',{expression});
           await delay(200);
@@ -258,16 +349,19 @@ async function inspectHebrew(send){
         }
       }
     }
-    await inspectDocumentReader(send);
-    await inspectMiniMotion(send);
-    await inspectCommandFeedback(send);
-    await inspectSetupGuide(send);
-    await inspectHebrew(send);
-    await inspectAiDocuments(send);
-    await inspectAiLinkVault(send);
-    await inspectPasswordVaultUi(send);
-    await inspectSliderGestures(send);
-  }finally{if(connection){try{await Promise.race([connection.send('Browser.close'),delay(1200)]);}catch{}connection.socket.close();}child.kill();await Promise.race([new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('exit',resolve);}),delay(3000)]);try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
+    activeStep='inspectDocumentReader';await inspectDocumentReader(send);
+    activeStep='inspectMiniMotion';await inspectMiniMotion(send);
+    activeStep='inspectCommandFeedback';await inspectCommandFeedback(send);
+    activeStep='inspectSetupGuide';await inspectSetupGuide(send);
+    activeStep='inspectHebrew';await inspectHebrew(send);
+    activeStep='inspectAiDocuments';await inspectAiDocuments(send);
+    activeStep='inspectAiLinkVault';await inspectAiLinkVault(send);
+    activeStep='inspectPasswordVaultUi';await inspectPasswordVaultUi(send);
+    activeStep='inspectSliderGestures';await inspectSliderGestures(send);
+  }finally{
+    try{await shutdown(connection);}
+    finally{try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch(e){if(!['ENOTEMPTY','EBUSY','EPERM'].includes(e.code))throw e;console.warn('Chromium profile cleanup deferred to runner temporary-directory cleanup:',e.code);}}
+  }
 })().catch(e=>{console.error(e);process.exitCode=1;});
 
 
@@ -383,7 +477,7 @@ async function inspectAiLinkVault(send){
   const http=require('node:http');
   const code=fs.readFileSync(path.join(__dirname,'phone/js/ai-link-wallet.js'),'utf8');
   const endpoint=http.createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>Link vault fixture</title>');});
-  await new Promise(r=>endpoint.listen(0,'127.0.0.1',r));
+  await listenFixture(endpoint);
   const url='http://127.0.0.1:'+endpoint.address().port;
   try{
     async function page(){
@@ -413,14 +507,14 @@ async function inspectAiLinkVault(send){
       return [current,foreign,rotated,await aiLinkRecall('fixture-owner',row)];
     `),[fixture.url,null,null,null]);
     console.log('PASS: encrypted phone link vault survives reload, isolates owners, respects rotation and removes revoked URLs');
-  }finally{await new Promise(r=>endpoint.close(r));}
+  }finally{await closeFixture(endpoint);}
 }
 
 async function inspectPasswordVaultUi(send){
   const http=require('node:http');
   const source=fs.readFileSync(path.join(__dirname,'phone/js/password-vault.js'),'utf8');
   const endpoint=http.createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(html);});
-  await new Promise(r=>endpoint.listen(0,'127.0.0.1',r));
+  await listenFixture(endpoint);
   const url='http://localhost:'+endpoint.address().port;
   let authenticatorId;
   try{
@@ -514,5 +608,5 @@ async function inspectPasswordVaultUi(send){
     assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));
     for(const [name,value] of Object.entries(r.result.value))assert.equal(value,true,name);
     console.log('PASS: Chromium virtual WebAuthn (real signed ES256 assertions): pair, local keys, recovery opt-in/out, encrypted reveal, timeout, wrong-origin and guest rejection, Hebrew UI');
-  }finally{if(authenticatorId)await send('WebAuthn.removeVirtualAuthenticator',{authenticatorId}).catch(()=>{});await send('WebAuthn.disable').catch(()=>{});await new Promise(r=>endpoint.close(r));}
+  }finally{if(authenticatorId)await send('WebAuthn.removeVirtualAuthenticator',{authenticatorId}).catch(()=>{});await send('WebAuthn.disable').catch(()=>{});await closeFixture(endpoint);}
 }

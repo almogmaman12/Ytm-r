@@ -91,31 +91,34 @@ async function planEvidence(org,request){
   const [catalog,current]=await Promise.all([request('GET','/plans'),request('GET','/subscription')]);
   const planStatus=catalog.status,subscriptionStatus=current.status;
   const result={planStatus,subscriptionStatus,verified:false};
-  if(planStatus!=='available'||subscriptionStatus!=='available')return result;
+  const incomplete=check=>({...result,check});
+  if(planStatus!=='available'||subscriptionStatus!=='available')return incomplete('billing_endpoint_unconfirmed');
   const plans=catalog.body?.plans,subscription=current.body?.subscription;
   // The catalog may include legacy price and billing-cycle prices. A paid
   // price, missing price-schedule field or inconsistent active subscription is
   // ambiguous, even when a known historical free name has price zero.
-  if(!Array.isArray(plans)||plans.length>100||subscription?.plan!==org.plan_id||
-     subscription.overages!==false||typeof subscription.timeline!=='string'||
-     typeof org.plan_timeline!=='string'||subscription.timeline!==org.plan_timeline)return result;
+  if(!Array.isArray(plans)||plans.length>100)return incomplete('billing_catalog_shape');
+  if(subscription?.plan!==org.plan_id)return incomplete('billing_subscription_plan');
+  if(subscription.overages!==false)return incomplete('billing_subscription_overages');
+  if(typeof subscription.timeline!=='string'||typeof org.plan_timeline!=='string'||subscription.timeline!==org.plan_timeline)
+    return incomplete('billing_subscription_timeline');
   const matches=plans.filter(plan=>plan?.name===org.plan_id);
-  if(matches.length!==1)return result;
+  if(matches.length!==1)return incomplete('billing_catalog_identity');
   const plan=matches[0];
   if(!zeroPrice(plan.price)||!Array.isArray(plan.prices)||plan.prices.length>24||
-    !plan.prices.every(row=>zeroPrice(row?.value)))return result;
+    !plan.prices.every(row=>zeroPrice(row?.value)))return incomplete('billing_catalog_price');
   // Clamp published reference allowances to the provider's plan-specific
   // quotas; missing or contradictory quota dimensions cannot authorize a
   // test which could consume capacity not included in this subscription.
   const limits={};
   for(const [key,providerKey] of Object.entries(quotaKeys)){
     const value=plan.quotas?.[providerKey];
-    if(!natural(value)||value<1)return result;
+    if(!natural(value)||value<1)return incomplete('billing_catalog_quota');
     limits[key]=Math.min(references[key],value);
   }
   if(!natural(plan.quotas?.groups)||plan.quotas.groups<1||
-     !natural(plan.quotas?.locations)||plan.quotas.locations<1)return result;
-  return {...result,verified:true,limits};
+     !natural(plan.quotas?.locations)||plan.quotas.locations<1)return incomplete('billing_catalog_quota');
+  return {...result,verified:true,check:'billing_verified',limits};
 }
 async function inspect(c,request,now){
   const report={status:'blocked',reason:'metadata_unconfirmed',plan:'unknown',overages:'unknown',
@@ -134,7 +137,7 @@ async function inspect(c,request,now){
   if(!freePlanIds.has(org.plan_id)||report.overages!=='disabled'||org.blocked_reads!==false||org.blocked_writes!==false||org.platform!=='')
     return blocked('free_plan_or_access_unconfirmed');
   const evidence=await planEvidence(org,request);
-  report.planEvidence={catalogStatus:evidence.planStatus,subscriptionStatus:evidence.subscriptionStatus,verified:evidence.verified};
+  report.planEvidence={catalogStatus:evidence.planStatus,subscriptionStatus:evidence.subscriptionStatus,verified:evidence.verified,check:evidence.check};
   if(!evidence.verified)return blocked('free_plan_catalog_or_subscription_unconfirmed');
   report.plan='free';
   const [listResult,usageResult]=await Promise.all([request('GET','/databases'),request('GET','/usage')]);

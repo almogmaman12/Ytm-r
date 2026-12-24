@@ -1043,6 +1043,9 @@ function cloudDraw(root,status,data){
           row(card,'Plan catalog metadata',statusLabel(evidence.catalogStatus));
           row(card,'Current subscription metadata',statusLabel(evidence.subscriptionStatus));
           row(card,'Free subscription evidence',phoneT(evidence.verified===true?'Verified':evidence.verified===false?'Unverified':'Unknown'));
+          const checks=['billing_endpoint_unconfirmed','billing_catalog_shape','billing_subscription_plan','billing_subscription_overages',
+            'billing_subscription_timeline','billing_catalog_identity','billing_catalog_price','billing_catalog_quota','billing_verified'];
+          if(evidence.check!==undefined)row(card,'Billing verification detail',label(checks.includes(evidence.check)?evidence.check:'unknown'));
           note(card,'Matching catalog and subscription evidence does not reserve quota or authorize production writes.');
         }
 

@@ -430,3 +430,24 @@ paid metadata cannot authorize creating a test database. The stricter of
 published and provider-specific quotas is retained. See the official
 [Turso plans API](https://docs.turso.tech/api-reference/organizations/plans)
 and [subscription API](https://docs.turso.tech/api-reference/organizations/subscription).
+
+Phase 8 was also verified in production: a relay restart read back the same
+1,175,696 encrypted bytes using four requests without rewriting the archive.
+The application shadow again verified 18 historical tables (48 source
+pages, 103 target requests, 16 inserted and two removed rows). The new
+billing preflight still blocked isolated database creation when the provider
+catalog/subscription could not corroborate the free plan. This is not a
+claim that the organization is paid; it means billing evidence is insufficient.
+
+The billing diagnostics report only enumerated endpoint and validation
+statuses, never raw account, plan, payment, pricing, token or resource IDs.
+The gate remains closed on ambiguous identity, pricing, timeline, overages,
+or quotas. No additional database is created simply to discover whether it
+would incur costs.
+
+The existing visual suite retains all assertions, with bounded Chromium
+DevTools startup, request and cleanup deadlines and descriptive step labels.
+A synthetic transport regression verifies reply handling, expiry, send error,
+WebSocket close/error, and malformed messages independently of Chromium.
+The relay volume test now awaits the actual single response under a bounded
+deadline; it still requires the exact clamped value and never retries a command.
