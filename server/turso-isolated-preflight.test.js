@@ -494,3 +494,27 @@ test('corroborated zero static counters allow only the existing one-shot synthet
   assert.equal(f.calls.filter(([method,,path])=>method==='POST'&&path.endsWith('/databases')).length,1);
   assert.equal(f.calls.filter(([method])=>method==='DELETE').length,1);
 });
+
+test('inventory mismatch diagnostics separate every exact comparison without exposing provider identifiers',async()=>{
+  const current={name:'default',uuid:groupId,locations:['aws-us-east-1']};
+  const base={rows_read:1,rows_written:1,databases:1,storage_bytes:4096,bytes_synced:0,groups:0,locations:0};
+  const catalog=freeCatalog();catalog.plans[0].quotas.groups=3;catalog.plans[0].quotas.locations=3;
+  for(const [groups,usage,failed] of [
+    [[current],{...base,groups:2},['groupCount']],
+    [[current],{...base,locations:2},['locationCount']],
+    [[{...current,name:'private-other'}],base,['selectedName','selectedUuid','selectedLocations','databaseMembership']],
+    [[{...current,uuid:testId}],base,['selectedUuid']],
+    [[{...current,locations:['private-region']}],base,['selectedLocations']]
+  ]){
+    const f=fixture({handle:({u})=>{
+      if(u.pathname.endsWith('/plans'))return ok(catalog);
+      if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage}});
+      if(u.pathname.endsWith('/groups'))return ok({groups});
+    }});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.groupEvidence.check,'group_inventory_usage_mismatch');
+    assert.deepEqual(Object.keys(result.groupEvidence.inventoryAgreement).filter(key=>result.groupEvidence.inventoryAgreement[key]===false),failed);
+    assert.equal(f.claims(),0);noMutations(f);
+    for(const privateValue of ['private-other','private-region','aws-us-east-1',groupId,testId])assert(!JSON.stringify(result).includes(privateValue));
+  }
+});

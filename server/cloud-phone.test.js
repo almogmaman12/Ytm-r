@@ -184,9 +184,9 @@ assert.match(results.textContent, /Turso transaction validation Verified.*Failov
 assert.match(results.textContent,/Database identity metadata Available.*Existing group metadata Available.*Group inventory metadata Denied.*Billing cycle group count 2.*Billing cycle location count 2.*Selected group locations 1.*Group verification detail Group inventory unconfirmed/);
 const observedGroup=structuredClone(report);
 Object.assign(observedGroup.resilience.providerValidation.Turso.isolatedPreflight.groupEvidence,
-  {inventoryStatus:'available',accountGroups:0,accountLocations:0,inventoryGroups:1,inventoryLocations:1,check:'group_verified'});
+  {inventoryStatus:'available',accountGroups:0,accountLocations:0,inventoryGroups:1,inventoryLocations:1,check:'group_verified',inventoryAgreement:{groupCount:true,locationCount:true,selectedName:true,selectedUuid:true,selectedLocations:true,databaseMembership:true}});
 refresh.onclick();receive(observedGroup);
-assert.match(results.textContent,/Group inventory metadata Available.*Billing cycle group count 0.*Billing cycle location count 0.*Verified inventory groups 1.*Verified inventory locations 1.*Group verification detail Group verified/);
+assert.match(results.textContent,/Group inventory metadata Available.*Billing cycle group count 0.*Billing cycle location count 0.*Verified inventory groups 1.*Verified inventory locations 1.*Billing group count compatibility Verified.*Selected group identity agreement Verified.*Database group membership agreement Verified.*Group verification detail Group verified/);
 refresh.onclick();receive(report);
 
 assert.match(results.textContent,/Isolated application preflight.*Free plan catalog or subscription unconfirmed.*Organization read access Allowed.*Organization write access Blocked.*Organization management Direct.*not verified runtime access.*Plan catalog metadata Available.*Current subscription metadata Denied.*Free subscription evidence Unverified.*Billing verification detail Billing endpoint unconfirmed.*Billing cycle evidence Conflicting billing cycles.*does not reserve quota or authorize production writes/);

@@ -1069,6 +1069,11 @@ function cloudDraw(root,status,data){
           row(card,'Billing cycle location count',integerCount(evidence.accountLocations));
           if(evidence.inventoryGroups!==undefined)row(card,'Verified inventory groups',integerCount(evidence.inventoryGroups));
           if(evidence.inventoryLocations!==undefined)row(card,'Verified inventory locations',integerCount(evidence.inventoryLocations));
+          if(evidence.inventoryAgreement&&typeof evidence.inventoryAgreement==='object'){
+            for(const [key,title] of [['groupCount','Billing group count compatibility'],['locationCount','Billing location count compatibility'],
+              ['selectedName','Selected group name agreement'],['selectedUuid','Selected group identity agreement'],['selectedLocations','Selected group region agreement'],['databaseMembership','Database group membership agreement']])
+              row(card,title,tri(evidence.inventoryAgreement[key]));
+          }
           row(card,'Selected group locations',integerCount(evidence.selectedLocations));
           const allowed=['unconfirmed','group_endpoint_unconfirmed','database_metadata_invalid','database_identity_mismatch',
             'group_name_mismatch','group_uuid_invalid','group_locations_invalid','selected_group_multi_location',

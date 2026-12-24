@@ -122,4 +122,4 @@ function createWitnessMigration({witness,withSealedPair,now=Date.now,nonce=()=>r
   // Deliberately no authority/writer/election/activation/rollback methods.
   return Object.freeze({preview:()=>serial(preview),migrate:i=>serial(()=>migrate(i)),boot:()=>serial(boot),eligible:false});
 }
-module.exports={createWitnessMigration};
+module.exports={createWitnessMigration,parseMigrationWitness:v2};

@@ -525,3 +525,34 @@ commit readback are **not verified**. The temporary Worker and database were
 removed; existing D1 resources were not changed. The isolated local Worker
 integration tests are separate evidence and do not establish production writer
 qualification.
+
+## Phase 13: scheduled synthetic D1 test and retirement qualification
+
+The current Turso preflight reached the authenticated group-list endpoint but
+still found a disagreement. The additional diagnostic fields distinguish
+billing group/location count, selected group name/UUID/regions and database
+membership agreement. Raw provider group names, UUIDs, regions, credentials
+and payloads are not included. The original fail-closed eligibility rule is
+unchanged; no database is created on a mismatch.
+
+The D1 fixture has a dedicated scheduled-only wrapper. Its public HTTP handler
+always rejects requests; it uses a fresh ephemeral key internally to exercise
+the reviewed HMAC handler against the actual bound synthetic database at an
+explicit UTC minute. The independent durable marker claims once, seals the
+exact reviewed schema, rejects unexpected objects and persists only a
+fixed-result enum. A separate dashboard variant uses the exact LF-elided
+schema definitions observed when entering SQL through the dashboard; a local
+fixture checks the bundle equals the reviewed source. The dedicated fixture
+schema is outside the ordinary migration directory so it cannot be accidentally
+applied to a normal D1 capability or application database. See
+[the fixture instructions](../server/d1-worker/README.md).
+No scheduled invocation or production D1 write has been verified by local tests.
+
+The read-only authority retirement continuation is documented in
+[multi-cloud-retirement-continuation.md](multi-cloud-retirement-continuation.md).
+It verifies both monotonic retirement floors before an exact final witness
+receipt and independently checks the guard catalog in fixtures. Partial
+retirement with arbitrary external witness restoration and an already-running
+legacy process remains demonstrably unsafe for activation. Newer data is never
+overwritten. The experiment does not elect any writer, start a live migration,
+or claim protection against privileged concurrent catalog changes.

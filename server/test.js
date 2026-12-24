@@ -72,13 +72,13 @@ let port;
   assert(phone.msgs.some(m=>m.type==='command_receipt'&&m.request==='expired1'&&m.status==='expired'),'expired command not sent');
   assert.equal(pc.msgs.filter(m=>m.cmd==='next').length,2);
   phone.send(JSON.stringify({type:'cmd',cmd:'connection_check',value:{request:'check1'}}));
-  await wait(80);
-  const probe=pc.msgs.find(m=>m.type==='connection_probe');
-  assert(probe,'live tab probe sent');
+  const probe=await waitForMessage(pc,m=>m.type==='connection_probe','Live tab probe');
+  assert(probe.id,'live tab probe carries an id');
   pc.send(JSON.stringify({type:'connection_probe_result',id:probe.id,pageReady:true,player:true,site:'ytm'}));
-  await wait(80);
-  assert(phone.msgs.some(m=>m.type==='connection_check'&&m.request==='check1'&&m.stage==='snapshot'&&m.pc),'relay snapshot returned');
-  assert(phone.msgs.some(m=>m.type==='connection_check'&&m.request==='check1'&&m.tab==='ready'),'live tab confirmed');
+  const relaySnapshot=await waitForMessage(phone,m=>m.type==='connection_check'&&m.request==='check1'&&m.stage==='snapshot','Relay snapshot');
+  assert(relaySnapshot.pc,'relay snapshot returned online PC');
+  const liveTab=await waitForMessage(phone,m=>m.type==='connection_check'&&m.request==='check1'&&m.tab==='ready','Live tab confirmation');
+  assert.equal(liveTab.tab,'ready','live tab confirmed');
   await wait(1100);
 
   // Volume clamped

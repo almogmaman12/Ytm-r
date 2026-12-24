@@ -229,8 +229,16 @@ async function inspect(c,request,now){
     report.groupEvidence.inventoryLocations=currentLocations;
     if(currentGroups>evidence.groupLimits.groups||currentLocations>evidence.groupLimits.locations)
       return groupBlocked('group_plan_quota_exceeded');
-    if((usage.groups!==0&&currentGroups!==usage.groups)||(usage.locations!==0&&currentLocations!==usage.locations)||
-      !groups.some(row=>sameGroup(row,g))||dbs.some(row=>!groups.some(group=>group.name===row.group)))
+    const selected=groups.filter(row=>row.name===g.name);
+    report.groupEvidence.inventoryAgreement={
+      groupCount:usage.groups===0||currentGroups===usage.groups,
+      locationCount:usage.locations===0||currentLocations===usage.locations,
+      selectedName:selected.length===1,
+      selectedUuid:selected.length===1&&selected[0].uuid===g.uuid,
+      selectedLocations:selected.length===1&&JSON.stringify(selected[0].locations)===JSON.stringify(g.locations),
+      databaseMembership:dbs.every(row=>groups.some(group=>group.name===row.group))
+    };
+    if(Object.values(report.groupEvidence.inventoryAgreement).some(value=>value!==true))
       return groupBlocked('group_inventory_usage_mismatch');
   }else if(dbs.some(row=>row.group!==g.name))return groupBlocked('group_inventory_usage_mismatch');
   report.groupEvidence.check='group_verified';

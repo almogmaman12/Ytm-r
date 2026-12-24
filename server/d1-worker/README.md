@@ -98,3 +98,32 @@ Official references (verified 2026-12-24):
 [D1 read replication and primary sessions](https://developers.cloudflare.com/d1/best-practices/read-replication/),
 [D1 pricing and allowance handling](https://developers.cloudflare.com/d1/platform/pricing/),
 [Workers limits](https://developers.cloudflare.com/workers/platform/limits/).
+
+### Optional scheduled-only isolated capability fixture
+
+This is a disposable test, **not** a second production service or a writer.
+Use only an individually verified empty synthetic D1 database, no application
+tables or witness, within verified free-plan quotas. Do not apply these
+alternative schemas through the ordinary migration directory.
+
+- `scheduled-fixture/schema.sql` corresponds to `scheduled.mjs`.
+- `scheduled-fixture/dashboard-schema.sql` and `scheduled-dashboard.mjs`
+  correspond to the dashboard's exact LF-elided SQL input.
+- Verify all five expected user schema definitions before any trigger is set.
+- Bind only the exact synthetic database as `CAPABILITY_DB` and configure the
+  same authorized UTC epoch millisecond minute as the durable marker and
+  `CAPABILITY_TARGET_MINUTE`. A scheduled invocation outside that minute does
+  nothing. Do not use a recurring test schedule.
+- No public route, custom domain, workers.dev or preview URL; no external
+  secret or provider/room credential is needed. The worker's external HTTP
+  handler always returns 404.
+- Read the fixed marker state using the provider console, along with the
+  request and probe row counts. Only `verified`, exactly one synthetic request
+  and zero probe rows prove the test. `pending`, `running`, or `blocked` are
+  not successful outcomes; no retry from an ambiguous claim.
+- Remove the trigger, disposable Worker and exact synthetic D1 database after
+  observation. Never infer production election, application compatibility or
+  queue durability from this fixture alone.
+
+The generated dashboard bundle is compared byte-for-byte with the separately
+reviewed Worker + harness in the test suite.

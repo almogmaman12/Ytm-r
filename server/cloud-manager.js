@@ -129,7 +129,15 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     lastPlanAttempt=now();
     planFlight=require('./turso-isolated-preflight').preflight(env,{now}).then(result=>{
       isolatedPreflight=result;
-      console.log('Turso isolated application metadata:',result.status,result.reason||'none',result.plan||'unknown',result.overages||'unknown',result.readyForIsolatedCheck===true,result.planEvidence?.catalogStatus||'not_requested',result.planEvidence?.subscriptionStatus||'not_requested',result.planEvidence?.check||'not_requested',result.planEvidence?.timelineEvidence||'not_requested',result.groupEvidence?.databaseStatus||'not_requested',result.groupEvidence?.groupStatus||'not_requested',result.groupEvidence?.inventoryStatus||'not_requested',result.groupEvidence?.check||'not_requested');
+      console.log('Turso isolated application metadata:',result.status,result.reason||'none',result.plan||'unknown',result.overages||'unknown',result.readyForIsolatedCheck===true,result.planEvidence?.catalogStatus||'not_requested',result.planEvidence?.subscriptionStatus||'not_requested',result.planEvidence?.check||'not_requested',result.planEvidence?.timelineEvidence||'not_requested',result.groupEvidence?.databaseStatus||'not_requested',result.groupEvidence?.groupStatus||'not_requested',result.groupEvidence?.inventoryStatus||'not_requested',result.groupEvidence?.check||'not_requested',
+        Number.isSafeInteger(result.groupEvidence?.accountGroups)?result.groupEvidence.accountGroups:'unknown',
+        Number.isSafeInteger(result.groupEvidence?.accountLocations)?result.groupEvidence.accountLocations:'unknown',
+        Number.isSafeInteger(result.groupEvidence?.inventoryGroups)?result.groupEvidence.inventoryGroups:'unknown',
+        Number.isSafeInteger(result.groupEvidence?.inventoryLocations)?result.groupEvidence.inventoryLocations:'unknown',
+        ...['groupCount','locationCount','selectedName','selectedUuid','selectedLocations','databaseMembership'].map(key=>
+          result.groupEvidence?.inventoryAgreement?.[key]===true?
+            ((key==='groupCount'&&result.groupEvidence.accountGroups===0)||(key==='locationCount'&&result.groupEvidence.accountLocations===0)?'compatible_zero':'match'):
+            result.groupEvidence?.inventoryAgreement?.[key]===false?'mismatch':'unknown'));
     }).catch(()=>{isolatedPreflight={status:'blocked',reason:'metadata_unconfirmed',eligible:false};})
       .finally(()=>{planFlight=null;});
   }
