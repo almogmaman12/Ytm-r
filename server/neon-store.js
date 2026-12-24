@@ -59,6 +59,11 @@ function createDeviceStore(query) {
     const rows = await query('SELECT data::text AS data FROM ytmr_devices_v1');
     return cleanDevices(rows.map(row => JSON.parse(row.data)));
   }
+  async function lookup(id){
+    const [row]=await query('SELECT data::text AS data FROM ytmr_devices_v1 WHERE id=$1',[id]);
+    const d=row&&JSON.parse(row.data);
+    return validDevice(d)&&d.id===id?d:null;
+  }
   async function insert(device) {
     if (!validDevice(device)) throw new Error('Invalid device');
     await query('INSERT INTO ytmr_devices_v1 (id,data) VALUES ($1,$2::jsonb)', [device.id, JSON.stringify(device)]);
@@ -80,6 +85,6 @@ function createDeviceStore(query) {
     if(!['full','dj','viewer'].includes(profile))throw new Error('Invalid device profile');
     await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('profile',$2::text) WHERE id=$1",[id,profile]);
   }
-  return { init, insert, remove, rename, setAccess,setProfile };
+  return { init, lookup, insert, remove, rename, setAccess,setProfile };
 }
 module.exports = { neonQuery, createDeviceStore, validDevice, cleanDevices };

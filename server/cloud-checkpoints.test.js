@@ -1,0 +1,205 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {test}=require('node:test');
+const {inventory,mirror,inspect,provision}=require('./cloud-checkpoints');
+const {migration,schemaVersion,statements}=require('./cloud-portable');
+
+let DatabaseSync;
+try{({DatabaseSync}=require('node:sqlite'));}catch(e){if(e.code!=='ERR_UNKNOWN_BUILTIN_MODULE')throw e;}
+const eventTable='ytmr_device_activity_v1';
+const metricsTable='ytmr_ops_metrics_v1';
+const large='9223372036854775807';
+const largeJson='{"n":90071992547409931234567890}';
+const key=n=>({id:'event-'+String(n).padStart(3,'0')});
+const event=(n,patch={})=>({...key(n),room_key:'room',at_ms:large,data:largeJson,...patch});
+
+function backend(t,provider,{marker=true}={}){
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const run=async batch=>{
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      const rows=batch.map(({sql,params})=>db.prepare(sql).all(...params));
+      db.exec('COMMIT');
+      return rows;
+    }catch(e){db.exec('ROLLBACK');throw e;}
+  };
+  const adapter={provider,run};
+  adapter.put=(name,row)=>adapter.run([statements(provider,name).upsert(row)]);
+  adapter.remove=(name,id)=>adapter.run([statements(provider,name).remove(id)]);
+  adapter.get=async(name,id)=>(await adapter.run([statements(provider,name).read(id)]))[0][0];
+  adapter.query=async(sql,params=[])=>(await adapter.run([{sql,params}]))[0];
+  for(const {sql} of migration())db.exec(sql);
+  if(marker){
+    for(const {sql} of provision())db.exec(sql);
+  }
+  return adapter;
+}
+
+async function seal(source,epoch='1',cursor='1000'){
+  return {ready:true,epoch,cursor,digest:(await inventory(source)).digest,schema:schemaVersion};
+}
+
+const guardBatch=batch=>batch[0].sql.startsWith('INSERT INTO ytmr_shadow_checkpoint');
+const confirm=async()=>true;
+
+test('shadow checkpoints resume a partial generation and retain exact rows and deletions', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'turso'),target=backend(t,'d1');
+  const sourceEvents=Array.from({length:150},(_,i)=>event(i));
+  const obsoleteEvents=Array.from({length:34},(_,i)=>event(i+150));
+  await source.run(sourceEvents.map(statements('turso',eventTable).upsert));
+  await target.run([...obsoleteEvents,event(0)].map(statements('d1',eventTable).upsert));
+  const metric={boot:'boot',day:'2026-04-24',name:'exact',calls:large,errors:'0',ms:'9007199254740993'};
+  await source.put(metricsTable,metric);
+  const proof=await seal(source,'19','9007199254740993');
+  let lost=true;
+  const unstable={...target,run:async batch=>{
+    const result=await target.run(batch);
+    if(lost&&guardBatch(batch)){
+      lost=false;
+      throw Error('Synthetic committed batch lost acknowledgement');
+    }
+    return result;
+  }};
+  await assert.rejects(mirror({source,target:unstable,proof,confirm}),/batch lost acknowledgement/);
+  assert.equal((await inspect(target)).manifest.phase,'copying');
+  assert.equal((await inventory(target)).count,3,'only the first 32 deletes committed');
+  const result=await mirror({source,target,proof,confirm});
+  assert.equal(result.tables,18);
+  assert.equal(result.removed,2);
+  assert.equal(result.inserted,150,'the untouched row was reused');
+  assert.equal(result.eligible,false);
+  assert.equal((await inventory(target)).digest,proof.digest);
+  assert.equal((await inspect(target)).manifest.phase,'verified');
+  assert.equal(await target.get(eventTable,key(151)),undefined);
+  assert.equal((await target.get(eventTable,key(149))).data,largeJson);
+  assert.equal((await target.get(eventTable,key(149))).at_ms,large);
+  const {boot,day,name}=metric;
+  assert.deepEqual({...await target.get(metricsTable,{boot,day,name})},metric);
+  const again=await mirror({source,target,proof,confirm});
+  assert.equal(again.batches,0,'an unchanged verified copy performs no writes');
+});
+
+test('a competing copy wins one token and rolls back the loser batch', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'d1'),target=backend(t,'turso');
+  await source.put(eventTable,event(1));
+  const proof=await seal(source);
+  let notify,unblock;
+  const reached=new Promise(resolve=>{notify=resolve;});
+  const resume=new Promise(resolve=>{unblock=resolve;});
+  const delayed={...target,run:async batch=>{
+    if(guardBatch(batch)){notify();await resume;}
+    return target.run(batch);
+  }};
+  const first=mirror({source,target:delayed,proof,confirm});
+  const rejected=assert.rejects(first,/NOT NULL/);
+  await reached;
+  try{
+    const won=await mirror({source,target,proof,confirm});
+    assert.equal(won.eligible,false);
+    const checkpoint=await inspect(target);
+    unblock();
+    await rejected;
+    assert.deepEqual(await inspect(target),checkpoint);
+    assert.equal((await inventory(target)).count,1);
+    assert.equal((await inventory(target)).digest,proof.digest);
+  }finally{unblock();}
+});
+
+test('an existing checkpoint repairs corruption and rejects stale and conflicting seals', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'d1'),target=backend(t,'turso');
+  await source.put(eventTable,event(1));
+  const proof=await seal(source,'3','50');
+  await mirror({source,target,proof,confirm});
+  await target.put(eventTable,event(1,{data:'{"corrupted":true}'}));
+  assert.notEqual((await inventory(target)).digest,proof.digest);
+  const repaired=await mirror({source,target,proof,confirm});
+  assert.equal(repaired.removed,1);
+  assert.equal(repaired.inserted,1);
+  assert.equal((await inventory(target)).digest,proof.digest);
+  for(const stale of [{...proof,epoch:'2'},{...proof,epoch:'4',cursor:'49'},
+    {...proof,digest:'b'.repeat(64)},{...proof,cursor:'51'}]){
+    await assert.rejects(mirror({source,target,proof:stale,confirm}),/Stale or conflicting seal/);
+  }
+  await target.query("UPDATE ytmr_shadow_checkpoint SET manifest='{}'");
+  await assert.rejects(mirror({source,target,proof,confirm}),/Invalid shadow checkpoint/);
+  await target.query('DELETE FROM ytmr_shadow_checkpoint');
+  await assert.rejects(mirror({source,target,proof,confirm}),/Missing shadow checkpoint/);
+});
+
+test('budget and seal checks interrupt copying without publishing completion', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'turso'),target=backend(t,'d1');
+  await source.run(Array.from({length:70},(_,i)=>statements('turso',eventTable).upsert(event(i))));
+  const proof=await seal(source);
+  let permits=10;
+  await assert.rejects(mirror({source,target,proof,confirm,budget:()=>permits-->0}),/Replica budget reserved/);
+  assert.equal((await inspect(target)).token,'new');
+  let unchanged=true;
+  await assert.rejects(mirror({source,target,proof,confirm:async()=>unchanged,progress:()=>{unchanged=false;}}),/Seal changed/);
+  assert.equal((await inspect(target)).manifest.phase,'copying');
+  assert.equal((await inventory(target)).count,32);
+  const wrong={...proof,epoch:'2',digest:'f'.repeat(64)};
+  await assert.rejects(mirror({source,target,proof:wrong,confirm}),/Source mismatch/);
+  assert.equal((await inventory(target)).count,32);
+  await source.remove(eventTable,key(0));
+  const updated=await seal(source,'2','1001');
+  await mirror({source,target,proof:updated,confirm});
+  assert.equal((await inspect(target)).manifest.phase,'verified');
+  assert.equal((await inventory(target)).count,69);
+  assert.equal(await target.get(eventTable,key(0)),undefined);
+  assert.equal((await inventory(target)).digest,updated.digest);
+});
+
+test('equivalent JSON spelling has equal digest and schema drift blocks the copy', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'turso'),target=backend(t,'d1');
+  await source.put(eventTable,event(1,{data:'{"b":2.000,"a":9007199254740993}'}));
+  await target.put(eventTable,event(1));
+  // Actual SQLite rows may have been written through domain SQL rather than
+  // the portable upsert, so deliberately introduce an alternate encoding.
+  await target.query('UPDATE ytmr_device_activity_v1 SET data=?',['{ "a": 9007199254740993, "b": 2e0 }']);
+  const proof=await seal(source);
+  assert.equal((await inventory(target)).digest,proof.digest);
+  const done=await mirror({source,target,proof,confirm});
+  assert.equal(done.inserted,0);
+  await target.query('CREATE TABLE ytmr_future_v2 (id TEXT)');
+  await assert.rejects(mirror({source,target,proof,confirm}),/Unknown application table/);
+  await target.query('DROP TABLE ytmr_future_v2');
+  await target.query('ALTER TABLE ytmr_device_activity_v1 ADD COLUMN unsupported TEXT');
+  await assert.rejects(mirror({source,target,proof,confirm}),/Invalid portable schema/);
+});
+
+test('invalid markers, malformed proofs and oversized rows leave the prior copy untouched', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'d1'),target=backend(t,'turso');
+  await source.put(eventTable,event(1));const original=await seal(source);
+  for(const proof of [{...original,ready:1},{...original,epoch:'0'},{...original,digest:'no'}]){
+    await assert.rejects(mirror({source,target,proof,confirm}),/Unverified source/);
+  }
+  await target.query("UPDATE ytmr_shadow_checkpoint SET manifest='{\"untrusted\":1}'");
+  await assert.rejects(inspect(target),/Invalid shadow checkpoint/);
+  await target.query("UPDATE ytmr_shadow_checkpoint SET manifest='{}'");
+  await mirror({source,target,proof:original,confirm});
+  const checkpoint=await inspect(target);
+  await source.put(eventTable,event(1,{data:JSON.stringify('a'.repeat(520000))}));
+  const next=await seal(source,'2','1001');
+  await assert.rejects(mirror({source,target,proof:next,confirm}),/Row exceeds shadow limit/);
+  assert.deepEqual(await inspect(target),checkpoint);
+  assert.equal((await inventory(target)).digest,original.digest);
+});
+
+test('sealed captured inventory works without live source reads and rejects altered rows', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'d1'),target=backend(t,'turso');
+  await source.put(eventTable,event(1));
+  const snapshot=await inventory(source),proof=await seal(source);
+  const original=snapshot.rows.get(eventTable).values().next().value;
+  const forged=structuredClone(snapshot);
+  forged.rows.get(eventTable).values().next().value.value.data='{"forged":true}';
+  await assert.rejects(mirror({sourceInventory:forged,target,proof,confirm}),/Invalid captured inventory/);
+  assert.equal((await inspect(target)).token,'new');
+  // Calling code may mutate its own snapshot when waiting on the target.
+  // The copy uses the independently validated clone, not the mutable reference.
+  const result=await mirror({sourceInventory:snapshot,target,proof,confirm:async()=>{
+    original.value.data='{"tamperedAfterCapture":true}';return true;
+  }});
+  assert.equal(result.eligible,false);
+  assert.equal((await inventory(target)).digest,proof.digest);
+});

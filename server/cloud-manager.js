@@ -1,7 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
 const {promisify}=require('node:util');
-const {recover}=require('./cloud-recovery');
+const {recover,readTurso}=require('./cloud-recovery');
 const gzip=promisify(require('node:zlib').gzip);
 const {storage}=require('./cloud-storage');
 const {cleanLayout}=require('./phone-layout');
@@ -41,11 +41,26 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   const secret=env.CLOUD_BACKUP_KEY||env.DATABASE_URL;
   const crypt=secret?codec(secret):null;
   const usage=require('./cloud-usage').usage(env,stores,now);
+  const shadowEnabled=env.CLOUD_PORTABLE_SHADOW_TURSO==='1';
+  let shadowTarget;
+  if(shadowEnabled&&stores.turso.configured&&databaseRouter){
+    try{
+      const atomic=require('./cloud-atomic').tursoHTTP(env);
+      shadowTarget={provider:'turso',run:batch=>stores.turso.run(()=>atomic(batch))};
+    }catch{/* Unavailable; never synthesize a verified connection. */}
+  }
+  const shadow=require('./cloud-shadow-runtime').createShadowRuntime({enabled:shadowEnabled,target:shadowTarget,router:databaseRouter,now,
+    budget:()=>{
+      const info=stores.turso.info();
+      return !stores.turso.deferOptional&&stores.turso.providerPressure?.()==='normal'&&
+        info.pressure==='normal'&&info.limit-info.used>Math.ceil(info.limit*.25);
+    },log:(...args)=>console.log(...args)});
   const monitor=require('./cloud-monitor').monitor({env,crypt,stores,now,notify,usage});
   const replicas=['redis','kv','d1','turso'].map(k=>stores[k]).filter(s=>s.configured);
   const records=new Map(),locks=new Map();
   let hits=0,misses=0,recoveries=0,backupAt=0,backupFlight;
   let backupTarget='',lastAttempt=-Infinity;
+  const backupCopies={Supabase:{status:'unknown'},Turso:{status:'unknown'}};
   let backupStatus=query&&crypt&&(stores.supabase.configured||stores.turso.configured)?'scheduled':'not_configured';
 
   // Serialize primary operations per room. Forget the proof BEFORE a write,
@@ -137,7 +152,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     const bank=old?.startsWith('a:')?'b':'a';
     const chunks=[];
     for(let i=0;i<value.length;i+=393216)chunks.push(value.slice(i,i+393216));
-    if(!chunks||chunks.length>36)throw Error('Archive limit');
+    if(!chunks.length||chunks.length>36)throw Error('Archive limit');
     // Write the inactive bank first. A failed upload leaves the previous
     // manifest intact. The authenticated archive binds all parts to the slot.
     for(const [i,chunk] of chunks.entries()){
@@ -148,6 +163,9 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     const manifest=[bank,chunks.length,digest(value)].join(':');
     await store.access(manifestKey,manifest);
     if(await store.access(manifestKey)!==manifest)throw Error('Manifest mismatch');
+    // Verify the published manifest AND every referenced chunk after publication.
+    // A competing uploader or storage fault cannot be reported as a good copy.
+    if(await readTurso(store,path)!==value)throw Error('Archive mismatch');
   }
   function backup(manual=false){
     if(backupStatus==='not_configured'||backupFlight||now()-lastAttempt<1800000)return backupFlight;
@@ -162,7 +180,8 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     backupStatus='running';
     let stage='snapshot';
     backupFlight=(async()=>{
-      const path='snapshot-'+Math.floor(now()/86400000)%7+'.gz.enc';
+      const attemptedAt=now(),slot=String(Math.floor(attemptedAt/86400000)%7);
+      const path='snapshot-'+slot+'.gz.enc';
       const standby=await databaseRouter?.standbySnapshot?.(snapshot).catch(()=>null);
       const bytes=standby||await snapshot(query);
       stage='encryption';
@@ -171,17 +190,36 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       stage='restore';
       await recover(crypt,path,value);
       stage='supabase_upload';
-      try{
-        if(!usable(stores.supabase))throw Error();
-        await stores.supabase.save(path,value);
-        backupTarget='Supabase';
-      }catch{
-        stage='turso_upload';
-        if(!usable(stores.turso))throw Error('Backup unavailable');
-        await saveChunks(path,value);
-        backupTarget='Turso';
+      const copy=async(name,write)=>{
+        try{
+          await write();
+          backupCopies[name]={status:'verified',at:attemptedAt,slot,lastVerifiedAt:attemptedAt,lastVerifiedSlot:slot};
+          monitor.backupCopy(name,'verified');
+          return true;
+        }catch{
+          backupCopies[name]={...backupCopies[name],status:'failed',at:attemptedAt,slot};
+          monitor.backupCopy(name,'failed');
+          return false;
+        }
+      };
+      const primaryOK=usable(stores.supabase)&&await copy('Supabase',()=>stores.supabase.save(path,value));
+      // Only use extra backup capacity when verified provider telemetry and
+      // the local request budget both leave reserve. This is never a writer
+      // election or a proof that a backup can become primary.
+      const chunks=Math.ceil(value.length/393216),tursoInfo=stores.turso.info();
+      const reserve=Math.ceil((tursoInfo.limit||0)*.25);
+      const extraCapacity=stores.turso.providerPressure?.()==='normal'&&tursoInfo.pressure==='normal'&&
+        Number.isFinite(tursoInfo.limit)&&Number.isFinite(tursoInfo.used)&&
+        tursoInfo.limit-tursoInfo.used>=3*chunks+5+reserve;
+      stage='turso_upload';
+      let secondaryOK=false;
+      if(usable(stores.turso)&&(!primaryOK||extraCapacity)){
+        secondaryOK=await copy('Turso',()=>saveChunks(path,value));
       }
-      // Both destinations verify equality with the validated ciphertext.
+      if(!primaryOK&&!secondaryOK)throw Error('Backup unavailable');
+      backupTarget=primaryOK?'Supabase':'Turso';
+      // A secondary failure does not erase a successful verified primary copy.
+      // Its separate status remains visible, including older verified copies.
       backupAt=now();backupStatus='verified';
     })().catch(e=>{backupStatus='failed';console.warn('Encrypted cloud snapshot stage:',stage,['Snapshot size','Missing schema','Archive mismatch','Manifest mismatch','Archive limit','Neon database request failed'].includes(e.message)?e.message:'unavailable');}).finally(()=>{monitor.backup(backupStatus,backupStatus==='verified'?backupTarget:'');console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);backupFlight=null;});
     return backupFlight;
@@ -221,6 +259,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       await stores.supabase.meter(()=>require('./cloud-recovery').verifySlot('supabase',slot,env));
       if(backupStatus!=='scheduled')return;
       backupAt=latest.at;backupTarget=latest.target;backupStatus='verified';
+      backupCopies.Supabase={status:'verified',at:latest.at,slot,lastVerifiedAt:latest.at,lastVerifiedSlot:slot};
       console.log('Encrypted cloud snapshot: verified Supabase readback');
     }).catch(()=>{/* A missing or invalid archive leaves the scheduled backup due. */}).finally(()=>{
       void usage.refresh().then(()=>sample()).then(({providers})=>{
@@ -235,11 +274,13 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     });
     setInterval(tick,60000).unref();
     setInterval(backup,3600000).unref();
+    setInterval(()=>void shadow.tick(),3600000).unref();
     setTimeout(backup,30000).unref();
     setTimeout(()=>void verify(),15000).unref();
   }
   async function report(action){
-    if(action==='sync')void databaseRouter?.tick(true);
+    if(action==='sync')void Promise.resolve(databaseRouter?.tick(true)).then(()=>shadow.sync()).catch(()=>{});
+    if(action==='shadow_initialize'&&!databaseRouter?.uncertain())void shadow.initialize();
     if(action==='verify')void verify();
     if(action==='backup')void backup(true);
     if(action==='verify')void usage.refresh().catch(()=>{});
@@ -259,9 +300,12 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       if(name==='d1'&&routing)info.role='Writer election · Layout replica';
       return usage.describe(name,info);
     });
+    const shadowReport=shadow.status();
+    const liveCheckpoint=routing?.replication;
+    if(shadowReport.checkpoint)shadowReport.stale=!liveCheckpoint?.ready||String(liveCheckpoint.epoch)!==shadowReport.checkpoint.epoch||String(liveCheckpoint.cursor)!==shadowReport.checkpoint.cursor;
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
-    monitor.inspect(providers,routing);
-    return {...monitor.view(),sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
+    monitor.inspect(providers,routing,shadowReport);
+    return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing),shadow:shadowReport},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
   return {layout,report,start,backup,prepare:()=>primary.init()};
 }

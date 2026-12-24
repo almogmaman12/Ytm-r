@@ -25,6 +25,12 @@ class Element {
 
   setAttribute(name, value) { this.attrs[name] = value; }
 
+  get firstElementChild() { return this.children[0]; }
+
+  focus() { this.focused = true; }
+
+  scrollIntoView() { this.scrolled = true; }
+
   get textContent() {
     return this.content + this.children.map(child => child.textContent).join(' ');
   }
@@ -35,6 +41,7 @@ class Element {
   }
 
   append(...children) {
+    for (const child of children) child.parentElement = this;
     this.children.push(...children);
   }
 }
@@ -107,12 +114,25 @@ const report = {
     ]}
   ],
   replication: {
-    state: 'ready', ready: true, source: 'Supabase', target: 'Neon', epoch: 2, cursor: '9007199254740993',
+    state: 'ready', ready: true, source: 'Supabase', target: 'Neon', epoch: '9007199254740997', cursor: '9007199254740993',
     tables: ['ytmr_devices_v1', 'ytmr_phone_layout_v1'], verifiedAt: now, lagMs: 1
+  },
+  resilience: {
+    witness: 'verified', mode: 'normal', fences: { verified: 18, total: 18 },
+    queue: { enabled: false, pending: 0 },
+    adapters: [
+      { name: 'Supabase', role: 'primary', eligible: true, reason: 'verified' },
+      { name: 'Neon', role: 'standby', eligible: true, reason: 'verified' },
+      { name: 'Cloudflare D1', role: 'witness', eligible: false, reason: 'shared_failure_domain' },
+      { name: 'Turso', role: 'archive', eligible: false, reason: 'adapter_disabled' }
+    ]
   },
   hits: 3, misses: 2, readRecoveries: 1, pending: 0, backupAt: now, backupStatus: 'verified',
   history: [{ at: now, kind: 'failover', from: 'Neon', to: 'Supabase', reason: 'quota_pressure' }],
   backups: [{at:now,status:'verified',target:'Supabase'}],
+  backupCopies:{Supabase:{status:'verified',at:now,lastVerifiedAt:now},
+    Turso:{status:'unknown',at:now}},
+
   recoveries: [{at:now,kind:'sync_recovered',provider:'Supabase'}],
   notifications: {quota:false,provider:true,sync:true,routing:true,backup:true}
 };
@@ -128,8 +148,15 @@ receive(report);
 assert.equal(results.textContent, '', 'A response cannot repopulate Cloud Manager after owner access is cleared');
 ownerCode = 'owner-code';
 receive(report);
-assert.match(results.textContent, /Primary database Supabase.*Failover ready.*Replication lag 1 ms.*Tables in scope 2/);
-assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 2.*Replication cursor 9007199254740993/);
+assert.match(results.textContent, /Primary database Supabase.*Failover ready.*Replication lag 1 ms.*Tables in scope 2.*Pending layout copies 0/);
+assert.match(results.textContent, /Cloud topology.*Resilience mode Normal.*Ownership witness Verified.*Verified write fences 18 \/ 18/);
+assert.match(results.textContent, /Supabase Primary.*Writer ownership Verified.*Neon Standby.*Failover eligibility Eligible/);
+assert.match(results.textContent, /Cloudflare D1 Witness.*Shares a failure domain with the witness.*Turso Archive.*Adapter disabled/);
+assert.match(results.textContent, /Emergency queue Disabled.*Emergency operations are currently unavailable/);
+assert.match(results.textContent,/Supabase Verified.*Sample time.*Last verification.*Turso Unknown.*No verified backup has been reported.*A previous verification does not certify current availability/);
+
+assert.doesNotMatch(results.textContent, /Queued operations/);
+assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 9007199254740997.*Replication cursor 9007199254740993.*Pending database operations —/);
 assert.match(results.textContent, /Latency 32 ms.*Requests today \(UTC\) 91 \/ 100.*Projected requests today 145.*Budget pressure Critical/);
 assert.match(results.textContent, /Failover Neon → Supabase · Quota pressure/);
 assert.match(results.textContent, /Partial.*Compute state Idle.*Last observed idle.*Provider quota pressure Normal.*Last successful usage refresh.*Next usage check/);
@@ -146,10 +173,18 @@ function descendants(node) {
 const button=text=>descendants(results).find(child=>child.tag==='button'&&child.textContent===text);
 assert(descendants(results).some(child=>child.tag==='meter'&&child.value===91&&child.max===100));
 assert(descendants(results).some(child=>child.className==='cloud-chart-bars'&&child.children.length===2));
-const neonCard=descendants(results).find(child=>child.tag==='details'&&child.textContent.startsWith('Neon'));
+const findCard=text=>descendants(results).find(child=>child.tag==='details'&&child.textContent.startsWith(text));
+const neonCard=findCard('Neon Connected Role');
 assert.equal(neonCard.open,false);
-neonCard.open=true;
-neonCard.ontoggle();
+const neonTopology=findCard('Neon Standby Failover eligibility');
+neonTopology.open=true;
+neonTopology.ontoggle();
+const requestCount=sent.length;
+descendants(neonTopology).find(child=>child.tag==='button'&&child.textContent==='Provider details').onclick();
+assert.equal(neonCard.open,true);
+assert.equal(neonCard.firstElementChild.focused,true);
+assert.equal(neonCard.scrolled,true);
+assert.equal(sent.length,requestCount,'Topology links open diagnostics locally');
 
 const quota=descendants(results).find(child=>child.tag==='label'&&child.textContent.startsWith('Quota warnings')).children[1];
 assert.equal(quota.checked,false);
@@ -159,7 +194,8 @@ assert.equal(sent.at(-1).value.action,'preferences');
 assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1).value.preferences)),{quota:true});
 receive({...report,notifications:{...report.notifications,quota:true}});
 assert.equal(descendants(results).find(child=>child.tag==='input').checked,true);
-assert.equal(descendants(results).find(child=>child.tag==='details'&&child.textContent.startsWith('Neon')).open,true);
+assert.equal(findCard('Neon Connected Role').open,true);
+assert.equal(findCard('Neon Standby Failover eligibility').open,true);
 
 for (const [text, action] of [['Sync now', 'sync'], ['Verify replicas', 'verify'], ['Run backup', 'backup']]) {
   const oldRequest = sent.at(-1).value.request;
@@ -185,6 +221,48 @@ assert.equal(button('Run backup').disabled, true);
 assert.equal(button('Verify replicas'), undefined);
 assert.match(results.textContent, /No routing events recorded\./);
 refresh.onclick();
+receive({
+  ...report,
+  resilience: {...report.resilience,witness:'uncertain',mode:'blocked',fences:undefined},
+  replication: {...report.replication,pendingOps:3,epoch:Number.MAX_SAFE_INTEGER+1},
+  pending:undefined,
+  history: []
+});
+assert.match(results.textContent, /Failover not ready.*Resilience mode Blocked.*Ownership witness Ownership uncertain.*Coverage unavailable/);
+assert.match(results.textContent, /Writer ownership Unverified.*Failover eligibility Ineligible/);
+assert.match(results.textContent, /Pending layout copies —.*Replication epoch —.*Pending database operations 3/);
+assert.doesNotMatch(results.textContent, /Failover ready|Failover eligibility Eligible/);
+assert.match(results.textContent, /Some functions may be unavailable/);
+assert(descendants(results).some(child=>child.className?.includes('cloud-topology-warning')));
+refresh.onclick();
+receive({
+  ...report,
+  resilience:{
+    ...report.resilience,mode:'emergency',queue:{enabled:true,pending:2,capacity:10},
+    recovery:{state:'syncing',provider:'Neon',phase:'catch_up',completed:2,total:5,updatedAt:now}
+  }
+});
+assert.match(results.textContent,/Emergency queue Enabled.*Durably queued —.*Pending confirmation 2.*Requires conflict resolution —.*Replayed operations —.*Queue capacity 10/);
+assert.match(results.textContent,/Recovery progress Syncing.*Provider Neon.*Phase Catch up.*Recovery progress 2 \/ 5/);
+assert.doesNotMatch(results.textContent,/Failover readiness Ready|Failover eligibility Eligible/);
+assert(descendants(results).some(child=>child.tag==='meter'&&child.value===2&&child.max===5));
+assert(!descendants(results).some(child=>child.tag==='meter'&&child.max===10),'Pending confirmation must not be shown as durable queue occupancy');
+refresh.onclick();
+receive({
+  ...report,
+  resilience:{
+    ...report.resilience,
+    adapters:[...report.resilience.adapters,{name:'Test standby',role:'standby',eligible:false,reason:'quarantined'}],
+    queue:{enabled:true,durable:0,pending:2,conflicts:0,replayed:3,capacity:10}
+  }
+});
+assert.match(results.textContent,/Test standby Standby.*Failover eligibility Ineligible.*No verified checkpoint is available for this adapter.*Quarantined/);
+assert.match(results.textContent,/Durably queued 0.*Pending confirmation 2.*Requires conflict resolution 0.*Replayed operations 3/);
+refresh.onclick();
+receive({...report,resilience:undefined,history:[]});
+assert.match(results.textContent,/Detailed topology is unavailable on this relay version/);
+
+refresh.onclick();
 context.opsReceive({ type: 'ops_cloud', request: sent.at(-1).value.request, error: 'Cloud unavailable' });
 assert.equal(element('systemStatus').textContent, 'Cloud unavailable');
 assert.equal(refresh.disabled, false);
@@ -201,8 +279,14 @@ vm.runInContext(localization+
   'cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
 assert.equal(hebrewRoot.children[0].dir,'rtl');
 assert.match(hebrewRoot.textContent,/מוכן למעבר בעת תקלה.*מכסת בקשות בממסר.*היסטוריית גיבויים.*העדפות התראות/);
+assert.match(hebrewRoot.textContent,/מפת תשתית הענן.*מצב שרידות תקין.*עד בלעדיות הכתיבה אומת.*כשירות למעבר בעת תקלה כשיר.*תור חירום מושבת/);
 assert.match(hebrewRoot.textContent,/מצב המחשוב במצב המתנה.*עדכון שימוש מוצלח אחרון.*בדיקת השימוש הבאה/);
 assert.match(hebrewRoot.textContent,/קצב הבקשות הוגבל.*שיעור השימוש ממכסת הייחוס 10%.*יתרה עד למכסת הייחוס 90,000 בקשות.*איפוס מכסה/);
 assert.match(hebrewRoot.textContent,/מכסת הספק 500,000 פקודות.*יתרה זמינה 450,000 פקודות.*מועד האיפוס אינו זמין/);
 assert(hebrewStatus.textContent.includes(new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeStyle:'short'}).format(now)));
-console.log('PASS: Cloud Manager access, replication, quota metrics, charts, histories, settings and Hebrew locale');
+assert.match(hebrewRoot.textContent,/Turso לא ידוע.*טרם דווח גיבוי מאומת עבור ספק זה/);
+hebrewRoot.textContent='';
+vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,resilience:{...report.resilience,mode:'emergency',queue:{enabled:true,pending:2},recovery:{state:'syncing',provider:'Supabase',phase:'catch_up'}}});",hebrew);
+assert.match(hebrewRoot.textContent,/מצב שרידות מצב חירום.*נשמרו בתור עמיד —.*ממתינים לאישור 2.*דורשים פתרון התנגשויות —.*התקדמות ההתאוששות/);
+
+console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');

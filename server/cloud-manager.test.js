@@ -160,3 +160,46 @@ test('malformed backup payload is rejected before overwriting a slot',async()=>{
   assert.equal((await m.report()).backupStatus,'failed');
   assert.equal(writes,0);
 });
+
+test('verified spare capacity writes independent backup copies, unknown capacity keeps one',async()=>{
+  let time=100000000,pressure='unknown',primaryWrites=0,queryCount=0;
+  const map=new Map(),now=()=>time;
+  const stores=storage({SUPABASE_BACKUP_DATABASE_URL:'configured',TURSO_DATABASE_URL:'libsql://test.turso.io',TURSO_AUTH_TOKEN:'fixture'},null,now);
+  stores.turso.providerPressure=()=>pressure;
+  stores.turso.access=async(k,v)=>v===undefined?map.get(k):map.set(k,v);
+  stores.supabase.save=async()=>{primaryWrites++;};
+  const m=createManager({env:{DATABASE_URL:'fixture'},stores,now,
+    query:async sql=>{queryCount++;return sql.includes('pg_tables')?[{tablename:'ytmr_test_v1'}]:[{payload:'{"ytmr_test_v1":[{"id":"one"}]}'}];},
+    probes:{probe:async()=>({providers:{}})},serviceHealth:{probe:async()=>({neon:{status:'connected'}})}});
+  stores.turso.providerPressure=()=>pressure;
+  await m.backup();let report=await m.report();
+  assert.equal(primaryWrites,1);
+  assert.equal(map.size,0,'unknown quota must not spend on redundant copy');
+  assert.equal(report.backupCopies.Supabase.status,'verified');
+  assert.equal(report.backupCopies.Turso.status,'unknown');
+  time+=86400000;pressure='normal';
+  await m.backup();report=await m.report();
+  assert.equal(primaryWrites,2);assert.equal(queryCount,4);
+  assert.equal(report.backupCopies.Supabase.status,'verified');
+  assert.equal(report.backupCopies.Turso.status,'verified');
+  assert.equal(report.backupCopies.Turso.at,time);
+  const path='snapshot-'+(Math.floor(time/86400000)%7)+'.gz.enc';
+  const {readTurso,recover}=require('./cloud-recovery');
+  assert.deepEqual(JSON.parse((await recover(codec('fixture'),path,await readTurso(stores.turso,path))).toString()),{ytmr_test_v1:[{id:'one'}]});
+});
+
+test('secondary backup readback failure preserves verified primary status',async()=>{
+  const at=100000000,now=()=>at;
+  const stores=storage({SUPABASE_BACKUP_DATABASE_URL:'configured',TURSO_DATABASE_URL:'libsql://test.turso.io',TURSO_AUTH_TOKEN:'fixture'},null,now);
+  stores.turso.providerPressure=()=> 'normal';
+  stores.turso.access=async()=>{throw Error('secondary unavailable');};
+  stores.supabase.save=async()=>{};
+  const m=createManager({env:{DATABASE_URL:'fixture'},stores,now,
+    query:async sql=>sql.includes('pg_tables')?[{tablename:'ytmr_test_v1'}]:[{payload:'{"ytmr_test_v1":[]}'}],
+    probes:{probe:async()=>({providers:{}})},serviceHealth:{probe:async()=>({neon:{status:'connected'}})}});
+  stores.turso.providerPressure=()=> 'normal';
+  await m.backup();const report=await m.report();
+  assert.equal(report.backupStatus,'verified');
+  assert.equal(report.backupCopies.Supabase.status,'verified');
+  assert.equal(report.backupCopies.Turso.status,'failed');
+});

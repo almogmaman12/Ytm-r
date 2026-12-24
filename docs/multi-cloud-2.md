@@ -1,0 +1,145 @@
+# Multi-Cloud 2.0 — staged resilience
+
+This release preserves the existing PostgreSQL data plane and adds audited
+preparation for portable shadow databases. **A connected provider, a backup,
+an adapter unit test, or a shadow checkpoint is not a writer election.** D1 and
+Turso must not be presented as production primary databases until the entire
+application has passed live adapter, migration, checkpoint, and fencing tests
+using isolated data and credentials.
+
+## Current architecture
+
+```text
+Owner phone / existing Companion and extension
+                    |
+                 Render relay
+                    |
+            D1 CAS ownership witness
+                    |
+             Neon <----> Supabase
+          sealed/fenced PostgreSQL pair
+                    |
+        sealed read-only portable export
+                    |
+           Turso shadow (gated, read-only)
+                    |
+         D1 binding adapter (isolated tests only)
+
+Upstash Redis + Cloudflare KV + D1/Turso layout cache
+Supabase encrypted rotating backups + Turso verified fallback/copy
+```
+
+The active PostgreSQL owner is selected by the existing D1 witness; writes are
+guarded by the exact witness epoch and the database's native transaction fence.
+The checkpoint consists of all supported application tables plus typed indexes,
+keys, constraints, revisions and cryptographic digest. There are currently 18
+application tables. New portable tables require an explicit versioned manifest
+and adapter coverage. Unsupported schema or data does not silently disappear.
+
+## Ownership and failover
+
+- A missing ownership record is not a new installation. Runtime initialization
+  cannot recreate epoch 1; a genuinely existing sealed epoch 1 is valid.
+- Cold startup compares both PostgreSQL database guards and the witness.
+  If either guard cannot be observed, the relay stays in a protected startup
+  state rather than risk accepting a restored, stale ownership record. A
+  previously verified running relay can still fail over using the exact sealed
+  checkpoint. A restored witness must not be trusted as a backup.
+- No independent Redis/KV fallback lock. D1 is still the single ownership
+  authority and failure domain. D1 outage can block writes even if PG is healthy.
+- Existing owner sessions may retain a bounded live playback control path in
+  degraded mode. New sessions, guest commands and protected data operations
+  fail closed when database authorization is unavailable. Unconfirmed writes
+  are not replayed. Fresh guest permission checks are bounded by the existing
+  request limit and one concurrent lookup per socket.
+- Cold-start protection can reduce availability if Neon is exhausted, because
+  a safe start may require waiting for both guards. Deploy only when both
+  current PostgreSQL endpoints are reachable and a recent verified checkpoint
+  exists. Never force production failover as a test.
+
+## Portable shadows (not eligible writers)
+
+Explicit named operations cover the migrated schemas and a broad set of app
+operations. Integer values are exact decimal strings across HTTP; JSON
+canonicalization preserves numeric lexemes and sorts object keys without JS
+number rounding. SQLite constraints and indexes are checked, and captured
+portable inventories are validated before any remote batch. Shadow copy
+publishes a separate checkpoint token after bounded, verified batches, checks
+the original PG seal before each commit, preserves deletions, quarantines
+partial copies, and resumes by re-diffing existing data. No writer permission
+is produced.
+
+The Turso shadow runtime is disabled by default. The server-side activation
+gate `CLOUD_PORTABLE_SHADOW_TURSO=1` is only appropriate after independent,
+isolated verification of the existing Turso account's real transactional
+batch transport and storage/usage eligibility. The owner can explicitly
+initialize an empty shadow from Cloud Manager, or request normal sync.
+Initialization refuses mixed/unknown schemas, missing marker records and
+unexpected triggers; it preserves the existing layout/archive tables. It
+only copies data from a verified sealed PostgreSQL snapshot. Source capture
+releases the PG transaction before remote writes. A six-hour cadence,
+30-minute manual minimum, per-run batch cap and verified remaining budget
+protect free allowances. A changed seal aborts the copy; the partial generation
+is not eligible for promotion. This is incremental by row-digest difference
+but inventories still scan the tables. It is not a CDC log.
+
+D1 REST remains the ownership/control-plane API, not an interactive SQL
+transaction transport. A real D1 Worker binding with atomic batches and
+primary-session reads is necessary for the separate application adapter.
+No such deployment is asserted by this feature. Both PG databases
+unavailable means protected emergency mode, not automatic Turso/D1 promotion.
+No full relay redundancy is claimed: Render remains required for live remote
+connections and the existing permanent document URLs.
+
+## Emergency outbox
+
+The owner-only layout operation implementation uses an encrypted UUID-bound
+intent with exact revision, expiry, fresh owner authorization and a fenced
+transactional receipt. Uncertain sends are quarantined and can only be checked
+against an authoritative receipt, not automatically replayed. An expired or
+unresolved operation is not silently discarded. Redis atomic single-key CAS
+transport is implemented but **durability is not asserted**: the existing
+Upstash free deployment's persistence, no-eviction configuration, and actual
+Lua contract require independent verification; it is not a consensus witness.
+The local SQLite queue adapter requires a proven persistent volume, which the
+existing free Render filesystem does not supply. The live queue remains
+disabled instead of falsely acknowledging a durable write. Security-sensitive
+or non-idempotent actions are never queued.
+
+## Backup, quota, and phone control
+
+An encrypted archive is authenticated and decompressed before publication.
+A verified Supabase backup can be duplicated into Turso only if fresh provider
+metrics and local reserve show sufficient space/calls. Turso's published
+multipart manifest and all referenced chunks are read back after publication.
+Secondary failure is separately visible; it does not erase successful
+primary backup proof. Existing seven-slot retention is unchanged. A backup
+never mints an ownership epoch. The multi-part fallback is not a distributed
+ownership mechanism; overlapping external writers are outside that archive
+protocol's guarantee.
+
+Provider usage and published free limits are separated from partial relay
+counters and estimates. Unknown/stale capacity does not authorize new
+portable replication, or release a previously observed quota hold. D1's
+500 MB per database and 5 GB account limits are separate. No new billing
+credentials or paid services are introduced. Actual future consumption impact
+must be measured after deployment; synthetic tests do not establish it.
+
+Cloud Manager shows primary/witness, exact checkpoint cursors/counters,
+eligible vs gated providers, verified backup copies, unknown/pending versus
+confirmed queue data, shadow progress, and degraded operation. Existing
+owner/guest boundaries are retained. Alerts are rate-limited and severity
+grouped. Hebrew/English UI is preserved.
+
+## Independent verification
+
+Use `npm ci` then `npm test` under `server`, including real PGlite and
+in-memory SQLite fixtures, 64 synthetic provider availability combinations
+(where SQLite writer election is explicitly forbidden), lost acknowledgements,
+stale witness restoration, malformed JSON/I64, portable checkpoint races,
+recovered snapshots, outbox authority, and full existing relay/application
+tests. GitHub Actions includes Chromium phone layout tests and compatibility
+checks. Do not weaken a failing integration test or claim a real-provider
+outage, four-primary operation, or client update has been verified from these
+isolated fixtures. No live production outages or quota exhaustion are used
+for test cases.

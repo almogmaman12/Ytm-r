@@ -23,7 +23,7 @@ function poolFor(name,env){
   pool.on('error',()=>{});
   return pool;
 }
-function endpoint(name,pool,observe,store){
+function endpoint(name,pool,observe,store,{existing=false}={}){
   let nextSize=0;
   const schema=name==='Neon'?'public':'ytmr_live';
   async function transaction(fn){
@@ -57,6 +57,7 @@ function endpoint(name,pool,observe,store){
   }
   async function init(){
     return transaction(async q=>{
+      if(existing){await guard(q);return;}
       await q("CREATE TABLE IF NOT EXISTS ytmr_writer_guard (id int PRIMARY KEY,epoch bigint NOT NULL,phase text NOT NULL,revision bigint NOT NULL,digest text NOT NULL)");
       await q("INSERT INTO ytmr_writer_guard VALUES (1,$1,$2,0,'') ON CONFLICT DO NOTHING",
         name==='Neon'?[1,'active']:[0,'standby']);

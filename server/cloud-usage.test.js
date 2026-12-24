@@ -46,9 +46,10 @@ test('quota projection uses observed trend and defers optional work near a provi
   let now=at;
   const stores={d1:store()};
   const u=usage({},stores,()=>now);
-  u.record('d1','rows_written',90000,'provider');
+  u.record('d1','rows_written',90000,'provider',now,{scope:'account'});
   u.describe('d1',info);assert.equal(stores.d1.deferOptional,true);
-  now+=7*HOUR;u.describe('d1',info);assert.equal(stores.d1.deferOptional,false);
+  now+=7*HOUR;u.describe('d1',info);assert.equal(stores.d1.deferOptional,true,'stale daily pressure must not release emergency reserve');
+  now+=5*HOUR;u.describe('d1',info);assert.equal(stores.d1.deferOptional,false,'a new UTC allowance period can clear prior daily pressure');
 });
 
 test('alerts deduplicate failures and recoveries while preserving preference categories',async()=>{
@@ -193,4 +194,44 @@ test('rate limits honor Retry-After and missing credentials never initiate manag
   const absent=usage({}, {neon:store(),redis:store(),turso:store()},()=>at,async()=>{missingCalls++;throw Error();});
   await absent.refresh();assert.equal(missingCalls,0);
   assert.equal(absent.describe('redis',info).diagnostic,'management_key_missing');
+});
+
+
+test('non-Neon quota signals reject missing or stale account scope and preserve emergency reserve',()=>{
+  const at=Date.parse('2026-03-02T12:00:00Z');let clock=at;
+  const d1={...store(),bytes:490000000,sizeAt:at};
+  const supabase={...store(),bytes:410000000,sizeAt:at};
+  const turso=store();
+  const u=usage({}, {d1,supabase,turso},()=>clock);
+  assert.equal(d1.providerPressure(),'critical','per database limit is independently meaningful');
+  assert.equal(supabase.providerPressure(),'watch');
+  const report=u.describe('d1',info);
+  assert.equal(get(report,'storage').limitScope,'database');
+  assert.equal(get(report,'account_storage').limitScope,'account');
+  assert.equal(get(report,'account_storage').used,null);
+  assert.equal(get(report,'account_storage').limit,5000);
+  u.record('turso','rows_written',9900000,'provider',clock,{scope:'database'});
+  assert.equal(turso.providerPressure(),'unknown','database-only samples do not establish account quota');
+  u.record('turso','rows_written',9900000,'provider',clock,{scope:'account'});
+  assert.equal(turso.providerPressure(),'critical');
+  assert.equal(turso.providerPressure(clock),'unknown','same timestamp cannot release quota hold');
+  clock+=3*HOUR;
+  assert.equal(turso.providerPressure(),'unknown','expired telemetry cannot authorize routing');
+  u.describe('turso',info);
+  assert.equal(turso.deferOptional,true,'known high monthly use remains conservative while stale');
+});
+
+test('local restart-partial daily counters never replace authoritative metrics',()=>{
+  let clock=Date.parse('2026-03-02T12:00:00Z');
+  let count=80000;
+  const d1={...store(),counts:()=>({rows_written:count})};
+  const u=usage({}, {d1},()=>clock);
+  const local=get(u.describe('d1',info),'rows_written');
+  assert.equal(local.scope,'relay');assert.equal(local.partialScope,true);
+  assert.equal(d1.providerPressure(),'unknown');
+  assert.equal(d1.deferOptional,true,'local lower bound can reserve capacity');
+  u.record('d1','rows_written',97000,'provider',clock,{scope:'account'});
+  count=0;clock+=HOUR;
+  assert.equal(get(u.describe('d1',info),'rows_written').used,97000);
+  assert.equal(d1.providerPressure(),'critical');
 });

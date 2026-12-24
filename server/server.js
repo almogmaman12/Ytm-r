@@ -232,6 +232,7 @@ const devices = new Map();        // id -> { id, name, hash, token, created, las
 const stores=require('./cloud-storage').storage(process.env,globalThis.fetch,Date.now);
 const cloudProbes=createCloudProbes(process.env,globalThis.fetch,stores);
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores);
+let databaseReady=!databaseRouter;
 const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
 const ops=createOps(rawQuery,{onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
 const system=createSystem(rawQuery);
@@ -444,6 +445,10 @@ function filePublicKey(value){
   }catch{return false;}
 }
 function send(ws, obj) {
+  if(ws?.dev&&databaseRouter?.uncertain()){
+    ws.close(1013,'authorization unavailable');
+    return false;
+  }
   if (ws && ws.readyState === 1) {
     try { ws.send(JSON.stringify(obj)); return true; } catch { /* socket is going away */ }
   }
@@ -474,7 +479,7 @@ function handleHttp(req, res) {
 
   const pathname = String(req.url || '/').split('?')[0];
   if(pathname==='/downloads/basic-extension.zip'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/zip','Content-Disposition':'attachment; filename="YTM-Remote-Basic.zip"','Cache-Control':'no-cache','Content-Length':BASIC_ZIP.length});return res.end(req.method==='HEAD'?undefined:BASIC_ZIP);}
-  if (pathname === '/healthz') return plain(res, 200, 'ok');
+  if (pathname === '/healthz') return databaseReady?plain(res,200,'ok'):plain(res,503,'starting',{'Retry-After':'30'});
   if(pathname==='/release-notes.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify({companion:RELEASE_NOTES.companion,extension:RELEASE_NOTES.extension,phone:{version:APP_VERSION,...RELEASE_NOTES.phone}}));}
   if(pathname==='/app-version.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify(APP_RELEASE));}
   if (pathname === '/ota/manifest.json') return serveOtaManifest(req, res);
@@ -501,6 +506,9 @@ function handleHttp(req, res) {
 
 const server = http.createServer((req, res) => {
   try {
+    if((!databaseReady||databaseRouter?.uncertain())&&(req.url.startsWith('/ai/v1/')||req.url==='/companion-backup/v1')){
+      return plain(res,503,'Temporarily unavailable',{'Cache-Control':'no-store','Retry-After':'30'});
+    }
     if(req.url.startsWith('/ai/v1/')){if(!calendarSecure()){plain(res,404,'Not found');return;}void aiShares.handle(req,res);return;}
     if(req.url==='/companion-backup/v1'){void companionBackup.handle(req,res);return;}
     handleHttp(req, res);
@@ -520,6 +528,7 @@ server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => {});
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { return rejectUpgrade(socket, 400, 'Bad Request'); }
+  if(!databaseReady||databaseRouter?.uncertain())return rejectUpgrade(socket,503,'Service Unavailable');
   if (url.pathname !== '/ws') return rejectUpgrade(socket, 404, 'Not Found');
 
   const token = url.searchParams.get('token') || '';
@@ -558,6 +567,7 @@ wss.on('connection', async (ws, info) => {
   let { token } = info;
   const { role, ip, device } = info;
   ws.on('error', () => {});
+  if(databaseRouter?.uncertain())return ws.close(1013,'authorization unavailable');
   if (info.pair) {
     // Claim a pairing code: hand out a device key, then close. The phone reconnects with the key.
     const entry = pairCodes.get(info.pair);
@@ -587,6 +597,16 @@ wss.on('connection', async (ws, info) => {
   if (info.devKey) {
     viaDevice = deviceFromKey(info.devKey);
     if (!viaDevice) { const f = noteBadCode(ip);ops.emit(null,'device_key_failed'); log('------', `unknown or removed device key from ${device}, ${ip}  (${f.n} of ${MAX_BAD_CODES})`); return ws.close(4005, 'removed'); }
+    if(databaseRouter){
+      try{
+        const current=await cloudDevices.lookup(viaDevice.id);
+        if(ws.readyState!==1)return;
+        if(!current||current.hash!==viaDevice.hash||current.token!==viaDevice.token||devices.get(viaDevice.id)!==viaDevice)
+          return ws.close(4005,'removed');
+        if(current.paused!==viaDevice.paused||current.calendar!==viaDevice.calendar||profileOf(current)!==profileOf(viaDevice))
+          return ws.close(1013,'permissions changed');
+      }catch{return ws.close(1013,'authorization unavailable');}
+    }
     if(viaDevice.paused===true){log(roomId(viaDevice.token),'paused paired device attempted to reconnect');pauseSocket(ws);return;}
     token = viaDevice.token;
     viaDevice.lastSeen = Date.now();
@@ -619,12 +639,13 @@ wss.on('connection', async (ws, info) => {
   let authed = false;
   let lastDiag=0,lastActivityRead=0,lastSystemRead=0,lastOpsRead=0;
   const actionLogged=new Map();
-  let lastPhoneLayout=0,phoneLayoutBusy=false,lastListeningRequest=0,listeningBusy=false;
+  let lastPhoneLayout=0,phoneLayoutBusy=false,lastListeningRequest=0,listeningBusy=false,guestAuthInFlight=false;
   const calendarOwner = () => role === 'phone' && !viaDevice && calendarSecure();
   const calendarReader = () => role === 'phone' && mayReadCalendar(viaDevice);
   let authTimer = null;
   let nonce = '';
   const join = () => {
+    if(databaseRouter?.uncertain())return ws.close(1013,'authorization unavailable');
     authed = true;
     clearTimeout(authTimer);
     ws.joined = true;
@@ -695,6 +716,17 @@ wss.on('connection', async (ws, info) => {
 
     if(viaDevice&&!deviceActive(viaDevice)){if(devices.has(viaDevice.id))return pauseSocket(ws,room);return ws.close(4005,'removed');}
     if(ws.pauseNotified)return;
+    if(databaseRouter?.uncertain()&&!require('./cloud-resilience').emergencyAllowed(role,msg,{
+      joined:ws.joined,paired:!!viaDevice,secure:calendarSecure(),pcOnline:room.pc?.readyState===1
+    })){
+      if(viaDevice)return ws.close(1013,'authorization unavailable');
+      if(role==='phone'&&msg.type==='cmd'&&!overLimit(MAX_CMDS_PER_SEC)){
+        if(typeof msg.receipt==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(msg.receipt))
+          send(ws,{type:'command_receipt',request:msg.receipt,status:'not_sent'});
+        send(ws,{type:'status',message:'Cloud authorization unavailable. Live playback only.'});
+      }
+      return;
+    }
     if(msg.type==='password_vault_request'||msg.type==='password_vault_result'){
       if(calendarSecure())passwordVaultRouter.handle(room,ws,role,calendarOwner(),msg,raw.length,overLimit(8));
       return;
@@ -941,6 +973,24 @@ wss.on('connection', async (ws, info) => {
       const receiptReply=status=>{if(receipt)send(ws,{type:'command_receipt',request:receipt,status});};
       if(receipt&&(!Number.isFinite(msg.expiresAt)||msg.expiresAt<Date.now()||msg.expiresAt>Date.now()+20000))return receiptReply('expired');
       if (overLimit(MAX_CMDS_PER_SEC)) return receiptReply('not_sent');
+      // A paired device is a guest, not a durable owner credential. Every
+      // accepted guest command rechecks current server-side authority before
+      // it can reach the PC. Bound DB work by the existing message limit and
+      // a single outstanding lookup per guest socket.
+      if(viaDevice&&databaseRouter){
+        if(guestAuthInFlight)return receiptReply('not_sent');
+        guestAuthInFlight=true;
+        try{
+          const auth=await require('./cloud-resilience').verifyGuestAuthority(viaDevice,{
+            lookup:id=>cloudDevices.lookup(id),active:deviceActive,profile:profileOf,uncertain:()=>databaseRouter.uncertain()
+          });
+          if(ws.readyState!==1||auth==='unavailable')return ws.close(1013,'authorization unavailable');
+          if(auth==='removed')return ws.close(4005,'removed');
+          if(auth!=='verified')return ws.close(1013,'permissions changed');
+        }catch{return ws.close(1013,'authorization unavailable');}
+        finally{guestAuthInFlight=false;}
+        if(receipt&&msg.expiresAt<Date.now())return receiptReply('expired');
+      }
       if(!receipt&&msg.expiresAt!==undefined&&['native_action','chrome_tabs'].includes(msg.cmd)&&(!Number.isFinite(msg.expiresAt)||msg.expiresAt<Date.now()||msg.expiresAt>Date.now()+20000)){const request=msg.value?.request;if(typeof request==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(request))return send(ws,{type:msg.cmd==='native_action'?'native_status':msg.cmd,request,error:'Command expired before delivery. Try again.'});return;}
       if(msg.cmd==='connection_check'){
         const request=String(msg.value?.request||'');
@@ -1092,6 +1142,8 @@ wss.on('connection', async (ws, info) => {
           if(msg.cmd==='ops_cloud'){
             const {action,preferences}=msg.value||{};
             const cloud=require('./cloud-monitor');
+            if(action==='shadow_initialize'&&(msg.value?.confirmation!==true||databaseRouter?.uncertain()))
+              return send(ws,{type:msg.cmd,request,error:'Initialization requires owner confirmation and verified database access.'});
             if(action==='preferences'){
               if(!preferences||typeof preferences!=='object'||Array.isArray(preferences)||!Object.keys(preferences).length||
                 !Object.entries(preferences).every(([k,v])=>cloud.categories.includes(k)&&typeof v==='boolean'))
@@ -1385,7 +1437,7 @@ wss.on('connection', async (ws, info) => {
         shuffle: typeof s.shuffle === 'boolean' ? s.shuffle : null,
         sleep: Number.isFinite(s.sleep) ? Math.max(-1, Math.min(43200, Math.round(s.sleep))) : null,   // seconds left, -1 = end of song
       };
-      if(calendarSecure())listening.observe(roomKey(token),room.lastState);
+      if(calendarSecure()&&!databaseRouter?.uncertain())listening.observe(roomKey(token),room.lastState);
       room.phones.forEach((p) => send(p, { type: 'state', state: room.lastState }));
     } else if (msg.type === 'status' && typeof msg.message === 'string') {
       const out = { type: 'status', message: msg.message.slice(0, 300) };
@@ -1472,6 +1524,7 @@ wss.on('connection', async (ws, info) => {
 
 // Remind only from fresh DOM snapshots, once per event/device, 10 minutes before it starts.
 const calendarTimer = setInterval(() => {
+  if(!databaseReady||databaseRouter?.uncertain())return;
   calendarCache.sweep();
   if (!calendarSecure()) return;
   const now = Date.now();
@@ -1496,7 +1549,7 @@ wss.on('close', () => clearInterval(calendarTimer));
 let shuttingDown=false;
 let lastOpsFlush=Date.now();const pushedAt=new Map();const alertStart=Date.now();
 function dispatchSystemAlerts(){
-  if(!accessCode())return;
+  if(databaseRouter?.uncertain()||!accessCode())return;
   const now=Date.now();
   for(const [url,sub] of calendarSubscriptions){
     if(!ops.pushEnabled(sub.roomKey))continue;
@@ -1507,9 +1560,9 @@ function dispatchSystemAlerts(){
   }
   for(const url of pushedAt.keys())if(!calendarSubscriptions.has(url))pushedAt.delete(url);
 }
-const systemTimer=setInterval(()=>{if(shuttingDown)return;system.observe([...rooms.values()].some(r=>r.pc||r.agent||r.phones.size));ops.tick();dispatchSystemAlerts();if(Date.now()-lastOpsFlush>=1800000){lastOpsFlush=Date.now();void system.flush();void ops.flush();}},60000);systemTimer.unref();wss.on('close',()=>clearInterval(systemTimer));
-const listeningTimer=setInterval(()=>{void listening.flush();void listening.prune();},60000);listeningTimer.unref();wss.on('close',()=>clearInterval(listeningTimer));
-const activityTimer=setInterval(()=>{void activity.flush();},15000);activityTimer.unref();wss.on('close',()=>clearInterval(activityTimer));
+const systemTimer=setInterval(()=>{if(shuttingDown||!databaseReady)return;system.observe([...rooms.values()].some(r=>r.pc||r.agent||r.phones.size));ops.tick();dispatchSystemAlerts();if(!databaseRouter?.uncertain()&&Date.now()-lastOpsFlush>=1800000){lastOpsFlush=Date.now();void system.flush();void ops.flush();}},60000);systemTimer.unref();wss.on('close',()=>clearInterval(systemTimer));
+const listeningTimer=setInterval(()=>{if(!databaseReady||databaseRouter?.uncertain())return;void listening.flush();void listening.prune();},60000);listeningTimer.unref();wss.on('close',()=>clearInterval(listeningTimer));
+const activityTimer=setInterval(()=>{if(!databaseReady||databaseRouter?.uncertain())return;void activity.flush();},15000);activityTimer.unref();wss.on('close',()=>clearInterval(activityTimer));
 
 // Heartbeat: drop dead connections, keep proxies from idling us out.
 const heartbeat = setInterval(() => {
@@ -1569,13 +1622,26 @@ if (require.main === module) {
     console.log('System Center 2.0 ready ('+ops.mode+').');
     console.log('System Center ready ('+(cloudQuery?'Neon':'memory')+').');
     console.log('Device activity history ready ('+activity.mode+').');
-    server.listen(PORT,()=>console.log(`YTM remote relay listening on :${PORT}`));
+    databaseReady=true;
+    if(!server.listening)server.listen(PORT,()=>console.log('YTM remote relay listening on :'+PORT));
     databaseRouter?.start();
     cloudManager.start();
     // Optional provider probe must never block startup or expose credentials.
     void cloudProbes.probe().then(result=>console.log('Optional cloud connectivity:',JSON.stringify(result.providers))).catch(()=>console.warn('Optional cloud connectivity unavailable'));
   }
-  start().catch(e=>{console.error('Database startup code:',/^[A-Z0-9_]{4,30}$/.test(e.code||'')?e.code:'unavailable');console.error('Neon initialization failed. Verify DATABASE_URL and the database connection. The relay will not start with stale credentials.');process.exit(1);});
+  async function startWhenReady(attempt=0){
+    try{await start();}
+    catch(e){
+      if(shuttingDown)return;
+      if(!databaseRouter){console.error('Persistent database initialization failed');process.exit(1);}
+      databaseReady=false;
+      console.warn('Cloud startup waiting for verified authority');
+      // Only static shell requests are served while authorization is unknown.
+      if(!server.listening)server.listen(PORT);
+      setTimeout(()=>void startWhenReady(attempt+1),Math.min(300000,5000*2**Math.min(attempt,6)));
+    }
+  }
+  void startWhenReady();
 }
 
 module.exports = { server, wss };

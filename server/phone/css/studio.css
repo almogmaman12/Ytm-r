@@ -284,6 +284,20 @@
   }
   .cloud-facts .cloud-data-row strong{text-align:start;font-size:14px}
   .cloud-note{margin:0}
+  .cloud-topology-status{
+    display:grid;gap:7px;padding:10px 12px;border:1px solid var(--studio-rule);
+    border-radius:13px;background:var(--phone-panel)
+  }
+  .cloud-topology-warning{border-color:color-mix(in srgb,#dcae51 65%,var(--studio-rule));background:color-mix(in srgb,#dcae51 7%,var(--phone-panel))}
+  .cloud-topology-nodes{
+    display:grid;gap:7px;margin-inline-start:5px;padding-inline-start:12px;
+    border-inline-start:1px solid var(--studio-rule)
+  }
+  .cloud-topology-nodes>.cloud-card{position:relative}
+  .cloud-topology-nodes>.cloud-card::before{
+    content:'';position:absolute;inset-inline-start:-13px;inset-block-start:22px;
+    inline-size:12px;border-block-start:1px solid var(--studio-rule)
+  }
   .cloud-card{border:1px solid var(--studio-rule);border-radius:13px;background:var(--phone-panel);min-inline-size:0}
   .cloud-card-summary{cursor:pointer;min-block-size:44px;padding:6px 12px;box-sizing:border-box;list-style:none}
   .cloud-card-summary::-webkit-details-marker{display:none}

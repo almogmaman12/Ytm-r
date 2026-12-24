@@ -1,0 +1,60 @@
+'use strict';
+// Server-only, gated adapter API. No client-supplied identifiers or SQL.
+// All authentication, room ownership and writer fencing remain required
+// above these operations. A portable transport cannot elect a primary.
+const {statements,encodeValue}=require('./cloud-portable');
+const {createAppOps}=require('./cloud-app-ops');
+const {createBatchOps}=require('./cloud-batch-ops');
+const dialects=Object.freeze({Neon:'postgres',Supabase:'postgres','Cloudflare D1':'d1',Turso:'turso'});
+function operations(name,runAtomic){
+  if(!Object.hasOwn(dialects,name)||typeof runAtomic!=='function')throw Error('Invalid adapter');
+  const provider=dialects[name],pg=provider==='postgres';
+  const p=(i,t='text')=>pg?'$'+i+'::'+t:t==='bigint'?'CAST(?'+i+' AS INTEGER)':'?'+i;
+  const text=x=>pg?x+'::text':x;
+  const stmt=(sql,...params)=>({sql,params});
+  const last=async(...ops)=>(await runAtomic(ops)).at(-1);
+  const row=table=>statements(provider,table);
+  const config=row('ytmr_private_config_v1'),calendar=row('ytmr_calendar_v1'),backup=row('ytmr_companion_backup_v1');
+  const prefs=row('ytmr_ops_prefs_v1'),sessions=row('ytmr_relay_sessions_v1');
+  const timestamp=v=>encodeValue('int64',v);
+  const json=v=>encodeValue('json',v);
+  return Object.freeze({
+    ...createAppOps(provider,runAtomic),...createBatchOps(provider,runAtomic),
+    loadCalendar:cut=>last(stmt('DELETE FROM ytmr_calendar_v1 WHERE at_ms<='+p(1,'bigint'),timestamp(cut)),
+      stmt('SELECT room_key,'+text('data')+' AS data FROM ytmr_calendar_v1 ORDER BY at_ms DESC,room_key LIMIT 100')),
+    saveCalendar(value){
+      const op=calendar.upsert(value);
+      op.sql+=' WHERE ytmr_calendar_v1.at_ms<=excluded.at_ms';
+      return last(op);
+    },
+    deleteCalendar:room_key=>last(calendar.remove({room_key})),
+    loadNotificationKey:candidate=>last(stmt("INSERT INTO ytmr_private_config_v1(name,data) VALUES ('vapid-v1',"+p(1,'jsonb')+") ON CONFLICT DO NOTHING",json(candidate)),
+      config.read({name:'vapid-v1'})),
+    loadSubscriptions:key=>last(stmt('DELETE FROM ytmr_push_v1 WHERE key_id<>'+p(1),key),
+      stmt('SELECT endpoint,room_key,'+text('sent')+' AS sent,'+text('push_keys')+' AS push_keys FROM ytmr_push_v1 WHERE key_id='+p(1),key)),
+    subscribe:(endpoint,scope,key,keys)=>last(stmt(`INSERT INTO ytmr_push_v1(endpoint,room_key,key_id,push_keys)
+      VALUES (${p(1)},${p(2)},${p(3)},${p(4,'jsonb')}) ON CONFLICT(endpoint) DO UPDATE SET
+      room_key=excluded.room_key,key_id=excluded.key_id,push_keys=excluded.push_keys,
+      sent=CASE WHEN ytmr_push_v1.room_key=excluded.room_key AND ytmr_push_v1.key_id=excluded.key_id
+      THEN ytmr_push_v1.sent ELSE '{}' END`,endpoint,scope,key,keys===null?null:json(keys))),
+    unsubscribe:(endpoint,scope,key)=>last(stmt(`DELETE FROM ytmr_push_v1 WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key)),
+    recordNotifications:(endpoint,scope,key,sent)=>last(stmt(`UPDATE ytmr_push_v1 SET sent=${p(4,'jsonb')} WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key,json(sent))),
+    getCompanionBackup:room=>last(backup.read({room})),
+    putCompanionBackup:value=>last(backup.upsert(value)),
+    deleteCompanionBackup:room=>last(backup.remove({room})),
+    savePreferences:value=>last(prefs.upsert(value)),
+    loadPreferences:()=>last(stmt('SELECT scope,'+text('data')+' AS data FROM ytmr_ops_prefs_v1')),
+    readRelaySession:id=>last(sessions.read({id})),
+    pruneActivity:cut=>last(stmt('DELETE FROM ytmr_device_activity_v1 WHERE at_ms<='+p(1,'bigint'),timestamp(cut))),
+    readActivity:(scope,cut,id='')=>last(stmt(`SELECT ${text('data')} AS data FROM ytmr_device_activity_v1
+      WHERE room_key=${p(1)} AND at_ms>${p(2,'bigint')} AND (${p(3)}='' OR ${pg?"data->>'deviceId'":"json_extract(data,'$.deviceId')"}=${p(3)})
+      ORDER BY at_ms DESC,id DESC LIMIT 200`,scope,timestamp(cut),id)),
+    readEvents:(scope,cut)=>last(stmt(`SELECT id,kind,CAST(at_ms AS TEXT) AS at_ms FROM ytmr_ops_events_v1
+      WHERE scope IN (${p(1)},'*') AND at_ms>${p(2,'bigint')} ORDER BY at_ms DESC,id DESC LIMIT 400`,scope,timestamp(cut))),
+    readLatency:(scope,cut)=>last(stmt(`SELECT id,role,CAST(at_ms AS TEXT) AS at_ms,ms FROM ytmr_ops_latency_v1
+      WHERE scope=${p(1)} AND at_ms>${p(2,'bigint')} ORDER BY at_ms DESC,id DESC LIMIT 900`,scope,timestamp(cut))),
+    readConnections:(scope,cut)=>last(stmt(`SELECT id,kind,CAST(at_ms AS TEXT) AS at_ms FROM ytmr_connections_v1
+      WHERE scope IN (${p(1)},'*') AND at_ms>${p(2,'bigint')} ORDER BY at_ms DESC,id DESC LIMIT 200`,scope,timestamp(cut)))
+  });
+}
+module.exports={operations,dialects};

@@ -10,7 +10,7 @@ function createD1(env=process.env,fetchImpl=globalThis.fetch,onUsage){
    const response=await fetchImpl(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({sql,params})});
    if(!response.ok)throw Object.assign(Error(),{status:response.status});
    const data=await response.json(), result=data.result?.[0];
-   if(!data.success||!result?.success||!Array.isArray(result.results))throw Error();
+   if(!data.success||!Array.isArray(data.result)||data.result.length!==1||!result?.success||!Array.isArray(result.results))throw Error();
    if(result.meta)onUsage?.(result.meta);
    if(requirePrimary&&result.meta?.served_by_primary!==true)return null;
    return result.results;

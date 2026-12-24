@@ -1,0 +1,36 @@
+'use strict';
+// The only authority is the D1 CAS witness. This report never grants access.
+function resilience(routing){
+  const r=routing?.replication,witness=routing?.witness||'pending';
+  const database=routing?.database||'pending';
+  const sealed=!!r?.ready&&witness==='verified'&&database==='verified';
+  const mode=witness!=='verified'||database!=='verified'?'blocked':r?.state==='blocked'?'degraded':'normal';
+  const adapters=['Neon','Supabase'].map(name=>({
+    name,role:name===routing?.primary?'primary':'standby',
+    eligible:sealed&&routing?.health?.[name]==='connected',reason:sealed&&routing?.health?.[name]==='connected'?'verified':'verification_required'
+  }));
+  adapters.push({name:'Cloudflare D1',role:'witness',eligible:false,reason:'shared_failure_domain'},
+    {name:'Turso',role:'archive',eligible:false,reason:'adapter_disabled'});
+  return {mode,witness,database,adapters,queue:{enabled:false,pending:0},
+    ...(sealed?{fences:{verified:r.tables,total:r.tables}}:{})};
+}
+const playback=new Set(['play','pause','toggle','next','previous','volume','seek','skip']);
+function emergencyAllowed(role,msg,{joined,paired,secure,pcOnline}){
+  if(!joined||paired||!secure)return false;
+  if(role==='pc')return ['state','command_receipt','connection_probe_result'].includes(msg.type);
+  if(role!=='phone'||msg.type!=='cmd')return false;
+  if(msg.cmd==='ops_cloud')return !msg.value?.action||msg.value.action==='sync';
+  return !!pcOnline&&playback.has(msg.cmd);
+}
+// No cached guest permission can authorize a command in degraded mode.
+async function verifyGuestAuthority(guest,{lookup,active,profile,uncertain}){
+  if(!guest||uncertain())return 'unavailable';
+  try{
+    const current=await lookup(guest.id);
+    if(uncertain())return 'unavailable';
+    if(!current||current.hash!==guest.hash||current.token!==guest.token||!active(guest))return 'removed';
+    if(current.paused!==guest.paused||current.calendar!==guest.calendar||profile(current)!==profile(guest))return 'changed';
+    return 'verified';
+  }catch{return 'unavailable';}
+}
+module.exports={resilience,emergencyAllowed,verifyGuestAuthority};

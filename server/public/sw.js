@@ -12,18 +12,19 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.mode !== 'navigate') return;
   const url = new URL(req.url);
+  if(url.origin!==self.location.origin)return;
   if (url.pathname !== '/' && url.pathname !== '/index.html') return;
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const net = fetch(req, {cache:'no-store'}).then(async (res) => { if (res.ok) { try { await cache.put('/', res.clone()); } catch {} } return res; }).catch(() => null);
+    const net = fetch(req, {cache:'no-store'}).then(async (res) => { if (res.ok&&!res.redirected&&res.headers.get('content-type')?.includes('text/html')) { try { await cache.put('/', res.clone()); } catch {} } return res; }).catch(() => null);
     // A user-requested update must not time out into the old cached shell.
     if(url.searchParams.has('app_update'))return (await net)||(await cache.match('/'))||Response.error();
     const timeout = new Promise((r) => setTimeout(() => r(null), 3500));
     const first = await Promise.race([net, timeout]);
-    if (first) return first;
+    if (first&&first.status<500) return first;
     const cached = await cache.match('/');
     if (cached) return cached;
-    return (await net) || Response.error();
+    return first || (await net) || Response.error();
   })());
 });
 

@@ -6,13 +6,20 @@
 const HOUR=3600000,DAY=24*HOUR;
 const references={
   neon:{transfer:[5000,'MB','month'],compute:[100,'CUh','month'],storage:[1000,'MB','storage']},
-  supabase:{storage:[500,'MB','storage']},
-  d1:{rows_read:[5000000,'rows','day'],rows_written:[100000,'rows','day'],storage:[500,'MB','storage']},
+  supabase:{storage:[500,'MB','storage'],egress:[5000,'MB','month'],cached_egress:[5000,'MB','month']},
+  d1:{rows_read:[5000000,'rows','day'],rows_written:[100000,'rows','day'],storage:[500,'MB','storage'],account_storage:[5000,'MB','storage']},
   kv:{lists:[1000,'requests','day'],deletes:[1000,'requests','day'],peak_storage:[1000,'MB','storage'],reads:[100000,'requests','day'],writes:[1000,'requests','day']},
-  redis:{daily_commands:[null,'commands','day'],commands:[500000,'commands','month'],storage:[250,'MB','storage']},
+  redis:{daily_commands:[null,'commands','day'],commands:[500000,'commands','month'],storage:[250,'MB','storage'],bandwidth:[10000,'MB','month']},
   turso:{rows_read:[500000000,'rows','month'],rows_written:[10000000,'rows','month'],storage:[5000,'MB','storage']}
 };
 const valid=n=>Number.isFinite(n)&&n>=0;
+// Published allowances have distinct scopes; a lower-bound metric can warn,
+// but never establishes safe remaining account-wide capacity.
+const metricScope=(name,key)=>name==='neon'?'project':name==='d1'?(key==='storage'?'database':'account'):
+  name==='supabase'?(key==='storage'?'database':'account'):name==='kv'?'account':name==='turso'?'account':'database';
+function currentSample(item,at,period){
+  return item&&valid(item.at)&&item.at<=at&&(period==='storage'||(item.resetAt?at<item.resetAt:item.at>=bounds(at,period)[0]));
+}
 function bounds(at,period){
   if(period==='day'){const start=Math.floor(at/DAY)*DAY;return [start,start+DAY];}
   const d=new Date(at),y=d.getUTCFullYear(),m=d.getUTCMonth();
@@ -65,6 +72,27 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       transfer?.source==='provider'&&transfer.at>=item.at&&transfer.at>after?transfer.used/references.neon.transfer[0]:0);
     return ratio>=.95?'critical':ratio>=.8?'watch':'normal';
   };
+  // For non-Neon providers, current correctly scoped provider metrics and
+  // measured per-database storage can establish pressure. Unknown or partial
+  // usage never implies normal capacity, and stale samples cannot release
+  // an ownership quota hold.
+  for(const name of Object.keys(references).filter(n=>n!=='neon'))if(stores[name])stores[name].providerPressure=(after=0)=>{
+    const at=now(),known=[];
+    for(const [key,[limit,,period]] of Object.entries(references[name])){
+      if(!limit)continue;
+      let m=samples[name+'.'+key];
+      const measuredBytes=stores[name].bytes;
+      if(key==='storage'&&valid(measuredBytes)&&stores[name].sizeAt>(m?.at??0))m={at:stores[name].sizeAt,used:measuredBytes/1e6,source:'measured',scope:'database'};
+      if(!currentSample(m,at,period)||m.at<=after||at-m.at>=2*HOUR||m.scope!==metricScope(name,key)||
+        (m.source!=='provider'&&!(m.source==='measured'&&key==='storage'&&m.scope==='database')))continue;
+      const capacity=m.limit||limit;
+      if(valid(capacity)&&capacity>0)known.push({key,ratio:m.used/capacity,provider:m.source==='provider'});
+    }
+    if(known.some(m=>m.ratio>=.95))return 'critical';
+    if(known.some(m=>m.ratio>=.8))return 'watch';
+    const required=Object.entries(references[name]).filter(([,value])=>value[0]>0).map(([key])=>key);
+    return diagnostics[name]==='available'&&success[name]>after&&required.every(key=>known.some(m=>m.key===key&&m.provider))?'normal':'unknown';
+  };
   let flight;
   function record(name,key,value,source='measured',at=now(),extra={}){
     if(!valid(value)||!references[name]?.[key])return;
@@ -75,24 +103,24 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   }
   function describe(name,info){
     const at=now(),history=local[name]??=[];
-    if(valid(stores[name]?.bytes)&&stores[name].sizeAt>(samples[name+'.storage']?.at??0))record(name,'storage',stores[name].bytes/1e6,'measured',stores[name].sizeAt);
+    if(valid(stores[name]?.bytes)&&stores[name].sizeAt>(samples[name+'.storage']?.at??0))record(name,'storage',stores[name].bytes/1e6,'measured',stores[name].sizeAt,{scope:'database'});
     addPoint(history,at,info.used);
     const metrics=Object.entries(references[name]||{}).map(([key,[limit,unit,period]])=>{
       let item=samples[name+'.'+key];
-      if(item&&period!=='storage'&&(item.resetAt?at>=item.resetAt:item.at<bounds(at,period)[0]))item=null;
+      if(!currentSample(item,at,period))item=null;
       const measured=stores[name]?.counts?.()?.[key];
-      if(valid(measured)&&(!item||item.source!=='provider'||item.at<bounds(at,'day')[0])){
-        record(name,key,measured);item=samples[name+'.'+key];
+      if(valid(measured)&&period==='day'&&(!item||item.source!=='provider')){
+        record(name,key,measured,'measured',at,{scope:'relay'});item=samples[name+'.'+key];
       }
       if(name==='neon'&&key==='compute'&&!item&&valid(stores.neon?.computeHours?.())){
         record(name,key,stores.neon.computeHours(),'estimate');item=samples[name+'.'+key];
       }else if(item?.source==='estimate'){
         record(name,key,stores.neon.computeHours(),'estimate');item=samples[name+'.'+key];
       }
-      const m={key,limit,unit,period,source:'reference',used:null,history:[],...item};
+      const m={key,limit,unit,period,limitScope:metricScope(name,key),source:'reference',used:null,history:[],...item};
       // A group-scoped database cannot establish the remaining account quota.
-      if(name==='neon'&&key==='compute'&&m.source==='provider')m.unit='CPU hours';
-      if(name==='turso'&&m.scope!=='account'||key==='peak_storage'){
+      // Neon compute_time_seconds is compute-size-weighted, not elapsed wall or CPU core time.
+      if((m.scope&&m.scope!==m.limitScope)||key==='peak_storage'){
         m.partialScope=true;
         return m;
       }
@@ -103,11 +131,15 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       }
       return m;
     });
-    const fresh=metrics.filter(m=>!m.partialScope&&m.limit>0&&m.source==='provider'&&at-m.at<=2*HOUR);
-    const peak=Math.max(...fresh.map(m=>Math.max(m.used,m.forecast||0)/m.limit));
-    const providerPressure=name==='neon'?stores.neon?.providerPressure?.()||'unknown':!fresh.length?'unknown':peak>=.95?'critical':peak>=.8?'watch':'normal';
-    if(stores[name])stores[name].deferOptional=metrics.some(m=>!m.partialScope&&m.limit>0&&(m.source==='provider'||(m.source==='measured'&&m.period==='day'))&&at-m.at<=6*HOUR&&
-      (m.used>=.9*m.limit||m.forecast>=m.limit));
+    const providerPressure=stores[name]?.providerPressure?.()||'unknown';
+    // D1 election requests bypass optional budgets. Preserve at least the
+    // final fifth of both row budgets and the internal operation allowance.
+    const reserve=name==='d1' ? .8 : .9;
+    if(stores[name])stores[name].deferOptional=(name==='d1'&&info.limit>0&&info.used>=reserve*info.limit)||metrics.some(m=>m.limit>0&&m.used!==null&&
+      (m.source==='provider'||m.source==='measured')&&
+      // Partial/relay observations are lower bounds. A crossing is useful
+      // for conservation, but cannot be presented as an actual quota total.
+      (m.used>=reserve*m.limit||(!m.partialScope&&at-m.at<=6*HOUR&&m.forecast>=m.limit)));
     const diagnostic=metrics.some(m=>m.at&&at-m.at>6*HOUR)?'stale':diagnostics[name]||'measured_only';
     const {exhaustAt}=project(info.used,info.limit,history,at,'day');
     const lastSuccessAt=success[name]||Math.max(0,...metrics.filter(m=>m.source==='provider'||m.key==='storage'&&m.source==='measured').map(m=>m.at));
@@ -139,7 +171,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     const bytes=result?.kvStorageAdaptiveGroups?.[0]?.max?.byteCount;
     if(valid(bytes))emit('kv','peak_storage',bytes/1e6,'database');
     if(!r.errors?.length&&Array.isArray(rows)&&!rows.length)return valid(bytes)?'partial':'no_samples';
-    if(r.errors?.length||!Array.isArray(rows)){
+    if(r.errors?.length||!Array.isArray(rows)||rows.length>=100){
       const denied=Array.isArray(r.errors)&&r.errors.some(e=>/permission|not authori[sz]ed|forbidden|access denied|does not have access|authentication/i.test(e?.message));
       throw Object.assign(Error('Usage unavailable'),{denied});
     }
@@ -194,10 +226,10 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       });
       due[name]=now()+(high?HOUR/4:HOUR);
     }catch(e){diagnostics[name]=backoff(name,e);}
-    if(store.size&&!(samples[name+'.storage']?.at>=started)){
+    if(store.size&&!store.deferOptional&&!(samples[name+'.storage']?.at>=started)){
       try{
         const bytes=await store.size();
-        if(valid(bytes))record(name,'storage',bytes/1e6);
+        if(valid(bytes))record(name,'storage',bytes/1e6,'measured',now(),{scope:'database'});
       }catch{/* Optional SQL/INFO visibility is independent of the management API. */}
     }
   }

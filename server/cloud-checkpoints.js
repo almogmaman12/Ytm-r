@@ -1,0 +1,204 @@
+'use strict';
+// Gated shadow replication only. No authority token or routing method is
+// exposed. Source and target must be independently fenced by their caller.
+const {createHash,randomUUID}=require('node:crypto');
+const {schemas,canonicalRow,statements,schemaVersion,migration}=require('./cloud-portable');
+const names=Object.keys(schemas).sort();
+const hash=value=>createHash('sha256').update(value).digest('hex');
+const marker='ytmr_shadow_checkpoint';
+const key=(name,row)=>Object.fromEntries(schemas[name].keys.map(k=>[k,row[k]]));
+const sql=(sql,...params)=>({sql,params});
+const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const tokenId=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const exactFields=(obj,list)=>obj!==null&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).length===list.length&&list.every(key=>Object.hasOwn(obj,key));
+const epoch=x=>typeof x==='string'&&/^(0|[1-9]\d{0,18})$/.test(x)&&BigInt(x)<=9223372036854775807n;
+function provision(){
+  // Explicit provisioning for an empty, isolated shadow only. Missing state
+  // during synchronization must never be treated as an empty database.
+  return [
+    sql('CREATE TABLE '+marker+' (id INTEGER PRIMARY KEY CHECK(id=1),token TEXT NOT NULL,manifest TEXT NOT NULL)'),
+    sql("INSERT INTO "+marker+" VALUES (1,'new','{}')")
+  ];
+}
+// Verify the shadow DDL, not merely that known SELECTs happen to work.
+// Unknown application tables fail closed until a portable schema version is
+// explicitly added. The few infrastructure tables are never copied.
+const infrastructure=new Set(['ytmr_writer_v1','ytmr_monitor_v1','ytmr_layout_replica_v1','ytmr_outbox_v1']);
+const primaryTypes={text:'text',int16:'smallint',int32:'integer',int64:'bigint',json:'jsonb',uuid:'uuid',date:'date',timestamp:'timestamp with time zone',bytea:'bytea'};
+async function verifySchema(adapter,budget) {
+  if(!budget())throw Error('Replica budget reserved');
+  if(adapter.provider==='postgres'){
+    const [columns]=await adapter.run([sql(`SELECT table_name,column_name,data_type,is_nullable
+      FROM information_schema.columns WHERE table_schema=current_schema() AND table_name ~ '^ytmr_[a-z0-9_]+_v[0-9]+$'`)]);
+    if(!Array.isArray(columns)||columns.length>1000)throw Error('Invalid portable schema');
+    for(const name of names){
+      const fields=columns.filter(col=>col.table_name===name),expected=schemas[name].columns;
+      if(fields.length!==Object.keys(expected).length||fields.some(col=>{
+        const type=expected[col.column_name];
+        return !type||primaryTypes[type.replace(/\?$/,'')]!==col.data_type||
+          (type.endsWith('?')?'YES':'NO')!==col.is_nullable;
+      }))throw Error('Invalid portable schema');
+    }
+    if(columns.some(col=>!names.includes(col.table_name)&&!infrastructure.has(col.table_name)))throw Error('Unknown application table');
+  }else if(['d1','turso'].includes(adapter.provider)){
+    const [rows]=await adapter.run([sql("SELECT name,tbl_name,type,sql FROM sqlite_schema WHERE name LIKE 'ytmr_%' AND type IN ('table','index')")]);
+    if(!Array.isArray(rows)||rows.length>1000)throw Error('Invalid portable schema');
+    for(const {sql:ddl} of migration()){
+      const name=/^CREATE (?:TABLE|INDEX) IF NOT EXISTS "([^"]+)"/.exec(ddl)?.[1];
+      const matches=rows.filter(row=>row.name===name);
+      if(matches.length!==1||matches[0].sql!==ddl.replace(' IF NOT EXISTS',''))throw Error('Invalid portable schema');
+    }
+    if(rows.some(row=>row.type==='table'&&/^ytmr_[a-z0-9_]+_v[0-9]+$/.test(row.name)&&!names.includes(row.name)&&!infrastructure.has(row.name)))throw Error('Unknown application table');
+  }else throw Error('Unknown portable provider');
+}
+function compareKeys(name,a,b){
+  for(const k of schemas[name].keys){
+    const delta=Buffer.compare(Buffer.from(String(a[k])),Buffer.from(String(b[k])));
+    if(delta)return delta;
+  }
+  return 0;
+}
+async function inventory(adapter,budget=()=>true){
+  await verifySchema(adapter,budget);
+  const rows=new Map(),digests={};
+  let bytes=0,count=0;
+  for(const name of names){
+    const table=statements(adapter.provider,name),data=new Map();
+    let after=null;
+    do{
+      if(!budget())throw Error('Replica budget reserved');
+      const [page]=await adapter.run([table.page(after,128)]);
+      if(!Array.isArray(page)||page.length>128)throw Error('Invalid page');
+      for(const item of page){
+        const value=canonicalRow(name,item),encoded=JSON.stringify(value);
+        bytes+=Buffer.byteLength(encoded);
+        if(bytes>32*1024*1024||++count>100000)throw Error('Shadow capacity exceeded');
+        const next=key(name,value);
+        if(after&&compareKeys(name,after,next)>=0)throw Error('Unordered portable page');
+        after=next;
+        const id=JSON.stringify(after);
+        if(data.has(id))throw Error('Repeated primary key');
+        data.set(id,{value,digest:hash(encoded)});
+      }
+      if(page.length<128)break;
+    }while(true);
+    digests[name]=hash(JSON.stringify([...data].map(([id,r])=>[id,r.digest]).sort(([a],[b])=>a<b?-1:a>b?1:0)));
+    rows.set(name,data);
+  }
+  return {rows,digests,digest:hash(JSON.stringify([schemaVersion,digests])),count};
+}
+// Re-validate a captured in-process inventory before any await or remote
+// writes. The caller must capture it inside a source-owned sealed transaction;
+// this structure and digest validation is not an ownership check.
+function validateCaptured(captured){
+  if(!exactFields(captured,['rows','digests','digest','count'])||!(captured.rows instanceof Map)||
+    captured.rows.size!==names.length||!exactFields(captured.digests,names)||!digest(captured.digest)||
+    !Number.isSafeInteger(captured.count)||captured.count<0||captured.count>100000)throw Error('Invalid captured inventory');
+  const rows=new Map(),digests={};let count=0,bytes=0;
+  for(const name of names){
+    const incoming=captured.rows.get(name),data=new Map();
+    if(!(incoming instanceof Map))throw Error('Invalid captured inventory');
+    for(const [id,item] of incoming){
+      if(!exactFields(item,['value','digest'])||!digest(item.digest))throw Error('Invalid captured inventory');
+      const value=canonicalRow(name,item.value),encoded=JSON.stringify(value),h=hash(encoded);
+      bytes+=Buffer.byteLength(encoded);
+      if(bytes>32*1024*1024||++count>100000)throw Error('Shadow capacity exceeded');
+      if(id!==JSON.stringify(key(name,value))||h!==item.digest)throw Error('Invalid captured inventory');
+      data.set(id,{value,digest:h});
+    }
+    digests[name]=hash(JSON.stringify([...data].map(([id,r])=>[id,r.digest]).sort(([a],[b])=>a<b?-1:a>b?1:0)));
+    if(digests[name]!==captured.digests[name])throw Error('Invalid captured inventory');
+    rows.set(name,data);
+  }
+  const body=hash(JSON.stringify([schemaVersion,digests]));
+  if(body!==captured.digest||count!==captured.count)throw Error('Invalid captured inventory');
+  return {rows,digests,digest:body,count};
+}
+async function inspect(target){
+  const [[r]]=await target.run([sql('SELECT token,manifest FROM '+marker+' WHERE id=1')]);
+  if(!r)throw Error('Missing shadow checkpoint');
+  if(typeof r.manifest!=='string'||Buffer.byteLength(r.manifest)>1024)throw Error('Invalid shadow checkpoint');
+  let manifest;
+  try{manifest=JSON.parse(r.manifest);}catch{throw Error('Invalid shadow checkpoint');}
+  if(r.token==='new'){
+    if(!exactFields(manifest,[]))throw Error('Invalid shadow checkpoint');
+  }else if(!tokenId(r.token)||!exactFields(manifest,['epoch','cursor','schema','digest','phase'])||
+    !epoch(manifest.epoch)||manifest.epoch==='0'||!epoch(manifest.cursor)||manifest.schema!==schemaVersion||
+    !digest(manifest.digest)||!['copying','verified'].includes(manifest.phase))throw Error('Invalid shadow checkpoint');
+  return {token:r.token,manifest};
+}
+async function mirror({source,sourceInventory,target,proof,confirm,budget=()=>true,progress=()=>{}}){
+  if(!target||(!source&&!sourceInventory)||source===target||proof?.ready!==true||!epoch(proof.epoch)||proof.epoch==='0'||!epoch(proof.cursor)||!digest(proof.digest)||
+    proof.schema!==schemaVersion||typeof confirm!=='function'||!budget())throw Error('Unverified source');
+  // Snapshot caller-owned fields once; awaited callbacks cannot mutate the proof.
+  proof=Object.freeze({ready:true,epoch:proof.epoch,cursor:proof.cursor,digest:proof.digest,schema:proof.schema});
+  const captured=sourceInventory===undefined?null:validateCaptured(sourceInventory);
+  const check=async()=>{if(await confirm(proof)!==true)throw Error('Seal changed');};
+  await check();
+  let {token,manifest}=await inspect(target);
+  if(token!=='new'&&(BigInt(manifest.epoch)>BigInt(proof.epoch)||BigInt(manifest.cursor)>BigInt(proof.cursor)||
+    (manifest.epoch===proof.epoch&&(manifest.cursor!==proof.cursor||manifest.digest!==proof.digest))))throw Error('Stale or conflicting seal');
+  const from=captured||await inventory(source,budget);
+  if(from.digest!==proof.digest)throw Error('Source mismatch');
+  await check();
+  const to=await inventory(target,budget);
+  const stats={removed:0,inserted:0,batches:0,tables:names.length};
+  const plan={epoch:proof.epoch,cursor:proof.cursor,digest:proof.digest,schema:schemaVersion};
+  const pg=target.provider==='postgres';
+  const param=n=>pg?'$'+n:'?'+n;
+  // The NOT NULL guard makes a stale token or absent marker abort the whole
+  // SQL batch (including D1 binding batches). Never rely on affected-row counts
+  // to roll back a batch that was already committed.
+  async function commit(batch,phase){
+    if(!budget())throw Error('Replica budget reserved');
+    await check();
+    const next=randomUUID(),body=JSON.stringify({...plan,phase});
+    const guard=sql(`INSERT INTO ${marker}(id,token,manifest) VALUES (1,
+      CASE WHEN EXISTS(SELECT 1 FROM ${marker} WHERE id=1 AND token=${param(1)}) THEN ${param(2)} ELSE NULL END,${param(3)})
+      ON CONFLICT(id) DO UPDATE SET token=CASE WHEN ${marker}.token=${param(1)} THEN excluded.token ELSE NULL END,
+      manifest=excluded.manifest`,token,next,body);
+    await target.run([guard,...batch]);
+    token=next;stats.batches++;
+    progress({...stats,phase});
+  }
+  let batch=[],size=0;
+  async function push(op){
+    const bytes=Buffer.byteLength(JSON.stringify(op));
+    if(bytes>512000)throw Error('Row exceeds shadow limit');
+    if(size+bytes>512000||batch.length>=32){await commit(batch,'copying');batch=[];size=0;}
+    batch.push(op);size+=bytes;
+  }
+  // Preflight every row/operation size before changing an otherwise verified
+  // target. A too-large row must not first delete the previous copy.
+  for(const name of names){
+    if(from.digests[name]===to.digests[name])continue;
+    const table=statements(target.provider,name);
+    for(const [id,old] of to.rows.get(name))if(from.rows.get(name).get(id)?.digest!==old.digest&&Buffer.byteLength(JSON.stringify(table.remove(key(name,old.value))))>512000)throw Error('Row exceeds shadow limit');
+    for(const [id,item] of from.rows.get(name))if(to.rows.get(name).get(id)?.digest!==item.digest&&Buffer.byteLength(JSON.stringify(table.upsert(item.value)))>512000)throw Error('Row exceeds shadow limit');
+  }
+  // Delete every divergent old key before inserting any updated row.
+  // A crash resumes by re-diffing the quarantined partial generation.
+  for(const name of names){
+    if(from.digests[name]===to.digests[name])continue;
+    for(const [id,old] of to.rows.get(name)){
+      if(from.rows.get(name).get(id)?.digest===old.digest)continue;
+      await push(statements(target.provider,name).remove(key(name,old.value)));stats.removed++;
+    }
+  }
+  for(const name of names){
+    if(from.digests[name]===to.digests[name])continue;
+    for(const [id,item] of from.rows.get(name)){
+      if(to.rows.get(name).get(id)?.digest===item.digest)continue;
+      await push(statements(target.provider,name).upsert(item.value));stats.inserted++;
+    }
+  }
+  if(batch.length)await commit(batch,'copying');
+  const final=batch.length||stats.batches?await inventory(target,budget):to;
+  if(final.digest!==proof.digest)throw Error('Target mismatch');
+  await check();
+  if(!stats.batches&&manifest.phase==='verified'&&manifest.epoch===plan.epoch){
+    if((await inspect(target)).token!==token)throw Error('Checkpoint changed');
+  }else await commit([],'verified');
+  return {...stats,...plan,eligible:false};
+}
+module.exports={inventory,mirror,inspect,provision};

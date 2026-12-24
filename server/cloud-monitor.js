@@ -6,7 +6,10 @@ const events={
   provider_down:['provider','Cloud provider unavailable'],provider_up:['provider','Cloud provider recovered'],
   sync_failed:['sync','Cloud synchronization failed'],sync_recovered:['sync','Cloud synchronization recovered'],
   failover:['routing','Cloud failover'],failback:['routing','Cloud failback'],
-  backup_failed:['backup','Encrypted backup failed'],backup_verified:['backup','Encrypted backup recovered']
+  backup_failed:['backup','Encrypted backup failed'],backup_verified:['backup','Encrypted backup recovered'],
+  authority_failed:['routing','Cloud writes blocked to protect ownership'],authority_recovered:['routing','Cloud write authority recovered'],
+  shadow_failed:['sync','Portable shadow verification failed'],shadow_recovered:['sync','Portable shadow recovered'],
+  backup_copy_failed:['backup','Secondary backup copy failed'],backup_copy_recovered:['backup','Secondary backup copy recovered']
 };
 function preferences(patch={}){
   return Object.fromEntries(categories.map(k=>[k,patch?.[k]!==false]));
@@ -53,7 +56,7 @@ function monitor({env,crypt,stores,now,notify,usage}){
     if(value)event(bad,name);
     else if(prev)event(good,name);
   }
-  function inspect(providers,routing){
+  function inspect(providers,routing,shadow){
     for(const p of providers){
       if(p.status==='not_configured')continue;
       const down=!['connected','verified','budget_exhausted','pending'].includes(p.status);
@@ -66,6 +69,13 @@ function monitor({env,crypt,stores,now,notify,usage}){
       if(states[k]!==level){states[k]=level;changed=true;}
     }
     const r=routing?.replication;
+    if(routing?.witness&&routing?.database){
+      const blocked=routing.witness!=='verified'||routing.database!=='verified';
+      change('authority',blocked,'authority_failed','authority_recovered',routing.primary||'');
+    }
+    if(shadow?.enabled&&['blocked','verified'].includes(shadow.phase)&&shadow.reason!=='quota_reserved'){
+      change('shadow:'+shadow.provider,shadow.phase==='blocked','shadow_failed','shadow_recovered',shadow.provider==='turso'?'Turso':'Cloudflare D1');
+    }
     if(r&&r.state!=='syncing')change('sync',r.state==='blocked'||(r.lagMs||0)>180000,'sync_failed','sync_recovered',r.source);
     for(const item of [...(routing?.history||[])].reverse()){
       if(item.at<=previousRoute)continue;
@@ -82,6 +92,11 @@ function monitor({env,crypt,stores,now,notify,usage}){
     change('backup',status==='failed','backup_failed','backup_verified',target);
     void persist();
   }
-  return {init,inspect,backup,event,view:()=>({backups,recoveryHistory:history})};
+  function backupCopy(name,status){
+    if(!['Supabase','Turso'].includes(name)||!['verified','failed'].includes(status))return;
+    change('backup-copy:'+name,status==='failed','backup_copy_failed','backup_copy_recovered',name);
+    void persist();
+  }
+  return {init,inspect,backup,backupCopy,event,view:()=>({backups,recoveryHistory:history})};
 }
 module.exports={monitor,preferences,events,categories};

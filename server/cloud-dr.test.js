@@ -46,6 +46,17 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   const stale=make();await stale.init();
   await r.tick(true);assert.equal(state.ready,true);
   assert.equal(await r.standbySnapshot(async()=>42),42);
+  const beforeSnapshot=neonConnections;
+  const snapshot=await r.portableSnapshot(async(q,proof)=>{
+    assert.equal(proof.source,'Neon');
+    assert.equal(proof.epoch,String(state.epoch));
+    return (await q("SELECT clock::text AS value FROM ytmr_docs_v1"))[0].value;
+  });
+  assert.equal(snapshot.data,'9223372036854775807');
+  assert.equal(neonConnections,beforeSnapshot,'optional snapshot uses Supabase and leaves Neon asleep');
+  assert.equal(await r.confirmSeal(snapshot.proof),true);
+  assert.equal(await r.confirmSeal({...snapshot.proof,digest:'0'.repeat(64)}),false);
+  await assert.rejects(r.portableSnapshot(q=>q('UPDATE ytmr_writer_guard SET epoch=99')),/Read-only snapshot export/);
   const read="SELECT clock::text AS clock,secret_hash FROM ytmr_docs_v1 WHERE id='a'";
   assert.equal((await r.query(read))[0].clock,'9223372036854775807');
   const idleConnections=neonConnections;
@@ -67,6 +78,7 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal(state.ready,true);
   assert.equal(state.history[0].kind,'repair');
   assert.equal((await engines.Supabase.query("SELECT clock::text AS value FROM ytmr_live.ytmr_docs_v1")).rows[0].value,'9223372036854775807');
+  const oldSeal=structuredClone(state);
   offline.add('Neon');
   witnessDown=true;
   await assert.rejects(r.query(read));
@@ -78,6 +90,24 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal((await r.query("SELECT secret_hash FROM ytmr_ai_shares_v1 WHERE id='doc'"))[0].secret_hash,'link-hash');
   assert.equal((await r.query("SELECT id FROM ytmr_devices_v1"))[0].id,'device');
   await r.query("UPDATE ytmr_docs_v1 SET clock=10 WHERE id='a'");
+  assert.equal(await r.confirmSeal(snapshot.proof),false);
+  assert.equal(await r.portableSnapshot(async()=>null),null);
+  // Reproduce the dangerous exact restore: the old Neon guard is intact,
+  // the newly active Supabase has newer writes and is unreachable, and D1
+  // is restored to the last old verified seal. Cold startup must not reopen.
+  const activeSeal=state;
+  state=oldSeal;offline.clear();offline.add('Supabase');
+  const restored=make();
+  await assert.rejects(restored.init(),/offline/);
+  assert(restored.uncertain());
+  assert.deepEqual(state,oldSeal);
+  state=activeSeal;offline.clear();
+  witnessDown=true;
+  await assert.rejects(r.query("UPDATE ytmr_docs_v1 SET clock=91 WHERE id='a'"));
+  await assert.rejects(r.query(read));
+  assert.equal(r.status().witness,'uncertain');
+  witnessDown=false;
+  assert.equal((await r.query(read))[0].clock,'10');
   offline.add('Supabase');
   await assert.rejects(r.query(read));
   offline.delete('Neon');
@@ -132,6 +162,15 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal(state.neonQuotaHoldAt,at);
   assert.equal((await r.query("SELECT clock::text AS value FROM ytmr_docs_v1 WHERE id='once'"))[0].value,'3');
 
+  const validState=state;
+  state={...state,epoch:state.epoch-1,source:'Neon',ready:true};
+  await assert.rejects(make().init(),/Conflicting database fence/);
+  // A restored witness cannot authorize the old frozen owner if the newer
+  // owner is unreachable. A single guard would hide divergent committed data.
+  offline.add('Supabase');
+  await assert.rejects(make().init(),/offline/);
+  offline.clear();
+  state=validState;
   const restarted=make();await restarted.init();
   sample=null;
   at+=30000;await restarted.tick(true);
@@ -149,4 +188,60 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal(state.source,'Neon');
   assert.equal(state.neonQuotaHoldAt,undefined);
   assert.equal((await restarted.query("SELECT clock::text AS value FROM ytmr_docs_v1 WHERE id='once'"))[0].value,'3');
+  // Use the real PG routing path and bounded cache operations for every
+  // provider subset. Primary-only query avoids hiding a failed writer.
+  const {createManager}=require('./cloud-manager');
+  let combinations=0;
+  at+=60000;await restarted.tick(true);
+  assert(state.ready);
+  const layout={landing:'dashboard',density:'normal',actions:[],
+    cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),
+    nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
+  for(let mask=0;mask<64;mask++){
+    offline.clear();witnessDown=false;
+    const running=make();await running.init();
+    if(mask&1)offline.add('Neon');
+    if(mask&2)offline.add('Supabase');
+    witnessDown=!!(mask&4);
+    const replicas={};
+    for(const [key,bit] of [['d1',4],['redis',8],['kv',16],['turso',32]]){
+      const target=replicas[key]=budget(key,'synthetic',500,true,now);
+      target.access=async(_,value)=>{
+        if(mask&bit)throw Error('provider offline');
+        if(value)target.value=value;
+        return target.value;
+      };
+    }
+    const mgr=createManager({stores:{...stores,...replicas},env:{DATABASE_URL:'synthetic-only'},now,
+      primary:{load:async()=>({layout,updated:42})},probes:{probe:async()=>({providers:{}})},
+      serviceHealth:{probe:async()=>({neon:{status:'connected'}})}});
+    await mgr.layout.load('fixture');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal((await mgr.report()).pending,[4,8,16,32].filter(bit=>mask&bit).length);
+    const instance=make();
+    const before=structuredClone(state);
+    if(witnessDown||offline.size){
+      await assert.rejects(instance.init());
+      assert.deepEqual(state,before);
+      assert(instance.uncertain());
+    }else await instance.init();
+    // A previously verified relay can fail over using its in-memory
+    // high-water mark, but cold starts require both guards.
+    const primaryOnly="SELECT clock::text AS v FROM \"ytmr_docs_v1\" WHERE id='once'";
+    if(witnessDown||offline.size===2){
+      await assert.rejects(running.query(primaryOnly));
+      assert(running.uncertain());
+      assert.equal(running.status().replication.ready,false);
+      assert.deepEqual(state,before);
+    }else{
+      assert.equal((await running.query(primaryOnly))[0].v,'3');
+      assert(!offline.has(state.source));
+      assert.equal(running.uncertain(),false);
+    }
+    offline.clear();witnessDown=false;
+    if(!state.ready){at+=60000;await running.tick(true);}
+    assert(state.ready);
+    combinations++;
+  }
+  assert.equal(combinations,64);
 });

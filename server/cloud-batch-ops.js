@@ -1,0 +1,221 @@
+'use strict';
+
+const {schemas,canonicalRow,encodeValue,statements}=require('./cloud-portable');
+const sessions='ytmr_listening_sessions_v1';
+const settings='ytmr_listening_settings_v1';
+const metrics='ytmr_ops_metrics_v1';
+const usage='ytmr_usage_v1';
+const operations='ytmr_ops_events_v1';
+const connections='ytmr_connections_v1';
+const latency='ytmr_ops_latency_v1';
+const relay='ytmr_relay_sessions_v1';
+
+function count(value) {
+  return encodeValue('int64',Number.isSafeInteger(value)?String(value):value);
+}
+function date(value) {
+  return encodeValue('date',value);
+}
+function stripRoom(row) {
+  const {room,...rest}=row;
+  return rest;
+}
+function listeningRow(row) {
+  return canonicalRow(sessions,{...row,started:count(row.started),ended:count(row.ended),listened:count(row.listened)});
+}
+function chunks(rows) {
+  const groups=[];
+  let current=[],bytes=2;
+  for(const row of rows){
+    const encoded=JSON.stringify(row);
+    const size=Buffer.byteLength(encoded)+1;
+    if(size>256*1024-2) throw Error('Portable batch row is too large');
+    if(bytes+size>256*1024||current.length===1000){
+      groups.push('['+current.join(',')+']');
+      current=[];bytes=2;
+    }
+    current.push(encoded);bytes+=size;
+  }
+  if(current.length) groups.push('['+current.join(',')+']');
+  return groups;
+}
+
+function createBatchOps(provider,runAtomic) {
+  if(!['postgres','d1','turso'].includes(provider)) throw Error('Unknown portable provider');
+  if(typeof runAtomic!=='function') throw Error('Atomic batch execution is required');
+  const pg=provider==='postgres';
+  const mark=n=>(pg?'$':'?')+n;
+  const number=n=>pg?mark(n)+'::bigint':'CAST('+mark(n)+' AS INTEGER)';
+  const day=n=>pg?mark(n)+'::date':mark(n);
+  const uuid=n=>pg?mark(n)+'::uuid':mark(n);
+  const binary=value=>pg?value+' COLLATE "C"':value;
+  const maxValue=pg?'GREATEST':'max';
+  const statement=(sql,params)=>({sql,params});
+  async function execute(batch){
+    if(batch.length===0) return [];
+    const result=await runAtomic(batch);
+    if(!Array.isArray(result)||result.length!==batch.length||!result.every(Array.isArray)){
+      throw Error('Incomplete atomic batch result');
+    }
+    return result;
+  }
+  // Each call describes a named operation over allowlisted tables and
+  // bindings. SQLite batches use one JSON binding per insert, leaving room
+  // for D1's bound-parameter limit. Values are validated before any SQL runs.
+  function insert(table,rows,conflict) {
+    const columns=Object.keys(schemas[table].columns);
+    if(!Array.isArray(rows)||rows.length>10000) throw Error('Invalid portable batch size');
+    const values=rows.map(row=>canonicalRow(table,row));
+    const expressions=columns.map(column=>{
+      const type=schemas[table].columns[column].replace(/\?$/,'');
+      if(pg) return type==='json'?column+'::jsonb':column;
+      const value="json_extract(value,'$."+column+"')";
+      return type==='int64'?'CAST('+value+' AS INTEGER)':value;
+    });
+    // WHERE true disambiguates the SQLite INSERT SELECT ON CONFLICT syntax.
+    const types={text:'text',int16:'smallint',int32:'integer',int64:'bigint',uuid:'uuid',date:'date',json:'text',timestamp:'timestamptz'};
+    const wire=columns.map(column=>column+' '+types[schemas[table].columns[column].replace(/\?$/,'')]).join(',');
+    const source=pg?'jsonb_to_recordset($1::jsonb) AS wire('+wire+')':'json_each(?1) WHERE true';
+    return chunks(values).map(payload=>statement(
+      'INSERT INTO '+table+' ('+columns.join(',')+') SELECT '+expressions.join(',')+
+      ' FROM '+source+' ON CONFLICT '+conflict,[payload]
+    ));
+  }
+
+  async function startRelay(boot,started){
+    await execute(insert(relay,[{id:boot,started_ms:count(started),observed_ms:count(started),ended_ms:null}],
+      '(id) DO NOTHING'));
+  }
+  async function flushSystem({boot,events=[],totals=[],checkpoint}){
+    const eventRows=events.map(({id,scope,kind,at})=>({id,scope,kind,at_ms:count(at)}));
+    const totalRows=totals.map(({day:at,calls,errors,ms})=>({boot,day:date(at),calls:count(calls),errors:count(errors),ms:count(ms)}));
+    const batch=[
+      ...insert(connections,eventRows,'(id) DO NOTHING'),
+      ...insert(usage,totalRows,'(boot,day) DO UPDATE SET calls=excluded.calls, errors=excluded.errors, ms=excluded.ms')
+    ];
+    if(checkpoint) batch.push(statement(
+      'UPDATE '+relay+' SET observed_ms='+maxValue+'(observed_ms,'+number(2)+'),ended_ms='+number(3)+' WHERE id='+mark(1),
+      [encodeValue('text',boot),count(checkpoint.observed),checkpoint.ended===null?null:count(checkpoint.ended)]
+    ));
+    await execute(batch);
+  }
+  async function pruneSystem(cutoff,beforeDay){
+    const until=count(cutoff);
+    await execute([
+      statement('DELETE FROM '+connections+' WHERE at_ms<='+number(1),[until]),
+      statement('DELETE FROM '+relay+' WHERE observed_ms<='+number(1),[until]),
+      statement('DELETE FROM '+usage+' WHERE day<'+mark(1),[date(beforeDay)])
+    ]);
+  }
+  async function flushOps({boot,events=[],points=[],totals=[]}){
+    const eventRows=events.map(({id,scope,kind,at})=>({id,scope,kind,at_ms:count(at)}));
+    const sampleRows=points.map(({id,scope,role,ms,at})=>({id,scope,role,ms,at_ms:count(at)}));
+    const totalRows=totals.map(({day:at,name,calls,errors,ms})=>({boot,day:date(at),name,calls:count(calls),errors:count(errors),ms:count(ms)}));
+    await execute([
+      ...insert(operations,eventRows,'(id) DO NOTHING'),
+      ...insert(latency,sampleRows,'(id) DO NOTHING'),
+      ...insert(metrics,totalRows,'(boot,day,name) DO UPDATE SET calls=excluded.calls, errors=excluded.errors, ms=excluded.ms')
+    ]);
+  }
+  async function pruneOps(cutoff,beforeDay){
+    const until=count(cutoff);
+    await execute([
+      statement('DELETE FROM '+operations+' WHERE at_ms<='+number(1),[until]),
+      statement('DELETE FROM '+latency+' WHERE at_ms<='+number(1),[until]),
+      statement('DELETE FROM '+metrics+' WHERE day<'+mark(1),[date(beforeDay)])
+    ]);
+  }
+  async function appendActivity(rows){
+    return execute(insert('ytmr_device_activity_v1',rows,'(id) DO NOTHING'));
+  }
+  async function getOpsPreferences(scope){
+    const [rows]=await execute([statements(provider,'ytmr_ops_prefs_v1').read({scope})]);
+    return rows[0]?.data??null;
+  }
+  async function setOpsPreferences(scope,data){
+    await execute([statements(provider,'ytmr_ops_prefs_v1').upsert({scope,data})]);
+  }
+
+  async function upsertListening(rows){
+    const latest=['ended','listened','plays','short'].map(field=>
+      field+'='+maxValue+'('+sessions+'.'+field+',excluded.'+field+')');
+    const metadata=['art','video_id'].map(field=>field+"=coalesce(nullif(excluded."+field+",''),"+sessions+'.'+field+')');
+    await execute(insert(sessions,rows.map(listeningRow),
+      '(room,id,day) DO UPDATE SET '+[...latest,...metadata].join(',')
+    ));
+  }
+  async function getListeningSettings(room){
+    const [rows]=await execute([statements(provider,settings).read({room})]);
+    return rows[0]?.data??null;
+  }
+  async function setListeningSettings(room,data){
+    await execute([statements(provider,settings).upsert({room,data})]);
+  }
+  async function clearListening(room){
+    // The service serializes this operation with observed playback and checks
+    // owner consent before invoking the adapter.
+    await execute([statement('DELETE FROM '+sessions+' WHERE room='+mark(1),[encodeValue('text',room)])]);
+  }
+  async function pruneListening(){
+    const retention=pg?"CAST(p.data->>'retentionDays' AS INTEGER)":"json_extract(p.data,'$.retentionDays')";
+    const threshold=pg?'CURRENT_DATE-('+retention+'-1)':"date('now','-'||("+retention+"-1)||' days')";
+    await execute([statement('DELETE FROM '+sessions+' AS s WHERE EXISTS (SELECT 1 FROM '+settings+
+      ' p WHERE p.room=s.room AND '+retention+' IN (30,90,365) AND s.day<'+threshold+')',[])]);
+  }
+
+  function range(room,from,to){
+    if(date(from)>date(to)) throw Error('Invalid listening range');
+    return {
+      params:[encodeValue('text',room),from,to],
+      where:'room='+mark(1)+' AND day BETWEEN '+day(2)+' AND '+day(3)
+    };
+  }
+  async function exportListening(room,from,to,cursor=null){
+    const {where,params}=range(room,from,to);
+    const projection=Object.keys(schemas[sessions].columns).filter(field=>field!=='room').map(field=>
+      ['started','ended','listened','day','id'].includes(field)?'CAST('+field+' AS TEXT) AS '+field:field
+    );
+    if(cursor) params.push(date(cursor.day),encodeValue('uuid',cursor.id));
+    const boundary=cursor?' AND (day,id)>('+day(4)+','+uuid(5)+')':'';
+    const [data]=await execute([statement(
+      'SELECT '+projection.join(',')+' FROM '+sessions+' WHERE '+where+boundary+' ORDER BY day,id LIMIT 201',params
+    )]);
+    const rows=data.slice(0,200).map(row=>stripRoom(canonicalRow(sessions,{room,...row})));
+    const last=rows.at(-1);
+    return {rows,next:data.length>200?{day:last.day,id:last.id}:null};
+  }
+
+  async function listeningStats(room,from,to){
+    const {where,params}=range(room,from,to);
+    const track="CASE WHEN video_id<>'' THEN site||':'||video_id ELSE track END";
+    const maximum=name=>'max('+binary(name)+') AS '+name;
+    const trackFields=['title','artist','site','video_id','art'].map(maximum).join(',');
+    const scope='WITH r AS (SELECT * FROM '+sessions+' WHERE '+where+') ';
+    const numericTotals='CAST(sum(listened) AS TEXT) AS ms,CAST(sum(plays) AS TEXT) AS plays';
+    const batch=[
+      'SELECT CAST(coalesce(sum(listened),0) AS TEXT) AS ms,CAST(coalesce(sum(plays),0) AS TEXT) AS plays,'+
+        'CAST(coalesce(sum(short),0) AS TEXT) AS short,CAST(count(DISTINCT '+track+') AS TEXT) AS tracks,'+
+        "CAST(count(DISTINCT nullif(artist,'')) AS TEXT) AS artists,CAST(count(DISTINCT day) AS TEXT) AS days FROM r",
+      ', grouped AS (SELECT '+track+' AS track,'+trackFields+',sum(listened) AS total,sum(plays) AS play_count FROM r GROUP BY 1) '+
+        'SELECT track,title,artist,site,video_id,art,CAST(total AS TEXT) AS ms,CAST(play_count AS TEXT) AS plays FROM grouped ORDER BY total DESC,'+binary('track')+' LIMIT 10',
+      ", refs AS (SELECT artist,listened,plays,first_value(nullif(art,'')) OVER (PARTITION BY artist ORDER BY CASE WHEN art='' THEN 1 ELSE 0 END,listened DESC,id,day) AS preferred_art,"+
+        "first_value(nullif(video_id,'')) OVER (PARTITION BY artist ORDER BY CASE WHEN video_id='' THEN 1 ELSE 0 END,listened DESC,id,day) AS preferred_video FROM r),"+
+        ' grouped AS (SELECT artist,max(preferred_art) AS art,max(preferred_video) AS video_id,sum(listened) AS total,sum(plays) AS play_count FROM refs GROUP BY artist) '+
+        'SELECT artist,art,video_id,CAST(total AS TEXT) AS ms,CAST(play_count AS TEXT) AS plays FROM grouped ORDER BY total DESC,'+binary('artist')+' LIMIT 10',
+      ', days AS (SELECT day,'+numericTotals+' FROM r GROUP BY day ORDER BY day DESC LIMIT 366) '+
+        'SELECT CAST(day AS TEXT) AS day,ms,plays FROM days ORDER BY day',
+      ', grouped AS (SELECT id,min(started) AS first_at,max(ended) AS last_at,'+trackFields+
+        ',max(duration) AS duration,'+numericTotals+',CAST(sum(short) AS TEXT) AS short FROM r GROUP BY id) '+
+        'SELECT CAST(id AS TEXT) AS id,CAST(first_at AS TEXT) AS started,CAST(last_at AS TEXT) AS ended,title,artist,site,video_id,art,duration,ms,plays,short '+
+        'FROM grouped ORDER BY last_at DESC,id LIMIT 100'
+    ].map(sql=>statement(scope+sql,params));
+    const [[totals],topTracks,topArtists,daily,history]=await execute(batch);
+    const plain=rows=>rows.map(row=>({...row}));
+    return {...totals,topTracks:plain(topTracks),topArtists:plain(topArtists),daily:plain(daily),history:plain(history)};
+  }
+
+  return {startRelay,flushSystem,pruneSystem,flushOps,pruneOps,appendActivity,getOpsPreferences,setOpsPreferences,
+    upsertListening,getListeningSettings,setListeningSettings,clearListening,pruneListening,exportListening,listeningStats};
+}
+
+module.exports={createBatchOps};

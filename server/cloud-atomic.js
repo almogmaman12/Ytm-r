@@ -1,0 +1,80 @@
+'use strict';
+// Private transport boundary. Only server-side named operations construct
+// statements. No transport credentials or SQL are accepted from clients.
+function checked(batch){
+  if(!Array.isArray(batch)||batch.length<1||batch.length>100)throw Error('Invalid batch size');
+  for(const op of batch){
+    if(!op||typeof op.sql!=='string'||!Array.isArray(op.params)||op.params.length>100||
+      !op.params.every(v=>v===null||typeof v==='string'||Number.isSafeInteger(v)))throw Error('Invalid batch');
+  }
+  if(Buffer.byteLength(JSON.stringify(batch))>1800000)throw Error('Batch too large');
+  return batch;
+}
+function postgres(transaction){
+  return batch=>transaction(async q=>{
+    const rows=[];
+    for(const {sql,params} of checked(batch))rows.push(await q(sql,params));
+    return rows;
+  });
+}
+function d1(binding){
+  // Only a real D1 binding offers the transactional batch guarantee here.
+  // A REST query client or KV namespace cannot substitute for a binding.
+  if(typeof binding?.withSession!=='function')throw Error('D1 binding required');
+  return async batch=>{
+    const session=binding.withSession('first-primary');
+    const response=await session.batch(checked(batch).map(({sql,params})=>{
+      const stmt=session.prepare(sql);
+      return params.length?stmt.bind(...params):stmt;
+    }));
+    if(!Array.isArray(response)||response.length!==batch.length||
+      response.some(item=>item?.success!==true||!Array.isArray(item.results)))throw Error('D1 outcome unknown');
+    return response.map(r=>r.results);
+  };
+}
+const arg=v=>v===null?{type:'null'}:{type:typeof v==='string'?'text':'integer',value:String(v)};
+function decode(value){
+  if(value.type==='null')return null;
+  if(value.type==='text'&&typeof value.value==='string')return value.value;
+  if(value.type==='integer'&&/^-?\d+$/.test(value.value)&&Number.isSafeInteger(Number(value.value)))return Number(value.value);
+  if(value.type==='float'&&Number.isFinite(value.value))return value.value;
+  throw Error('Unsupported result; project wide integers as text');
+}
+function turso(sendBatch){
+  // Hrana batch. No step runs after a failed prerequisite, including
+  // COMMIT. Server-side close is a final safeguard against a stranded tx.
+  if(typeof sendBatch!=='function')throw Error('Turso batch transport required');
+  return async batch=>{
+    const steps=[{stmt:{sql:'BEGIN IMMEDIATE'}}];
+    const ok=step=>({type:'ok',step});
+    for(const {sql,params} of checked(batch)){
+      steps.push({condition:ok(steps.length-1),stmt:{sql,args:params.map(arg),want_rows:true}});
+    }
+    steps.push({condition:ok(steps.length-1),stmt:{sql:'COMMIT'}});
+    steps.push({condition:{type:'not',cond:ok(steps.length-1)},stmt:{sql:'ROLLBACK'}});
+    const {step_results:results,step_errors:errors}=await sendBatch({steps});
+    if(!Array.isArray(results)||!Array.isArray(errors)||results.length!==steps.length||
+      errors.length!==steps.length||errors.some(Boolean)||results.at(-1)!==null||
+      !results.slice(0,-1).every(Boolean))throw Error('Turso batch not confirmed');
+    return results.slice(1,-2).map(r=>r.rows.map(row=>{
+      if(row.length!==r.cols.length)throw Error('Invalid Turso result');
+      return Object.fromEntries(row.map((v,i)=>[r.cols[i].name,decode(v)]));
+    }));
+  };
+}
+function tursoHTTP(env,fetchImpl=globalThis.fetch){
+  const origin=require('./cloud-probes').endpoint(env.TURSO_DATABASE_URL,'.turso.io',true);
+  if(!env.TURSO_AUTH_TOKEN)throw Error('Missing database authorization');
+  return turso(async batch=>{
+    try{
+      const response=await fetchImpl(origin+'/v2/pipeline',{method:'POST',redirect:'error',
+        signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+env.TURSO_AUTH_TOKEN,'Content-Type':'application/json'},
+        body:JSON.stringify({requests:[{type:'batch',batch},{type:'close'}]})});
+      if(!response.ok)throw Error();
+      const {results}=await response.json();
+      if(results?.length!==2||results[0].type!=='ok'||results[0].response.type!=='batch'||results[1].type!=='ok')throw Error();
+      return results[0].response.result;
+    }catch{throw Error('Turso outcome unknown');}
+  });
+}
+module.exports={postgres,d1,turso,tursoHTTP};

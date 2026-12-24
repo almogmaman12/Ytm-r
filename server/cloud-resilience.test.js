@@ -1,0 +1,57 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {resilience,emergencyAllowed}=require('./cloud-resilience');
+const {createD1}=require('./cloudflare-d1');
+const {usage}=require('./cloud-usage');
+test('all 64 availability combinations keep SQLite stores out of writer elections',()=>{
+  for(let mask=0;mask<64;mask++){
+    const [neon,supabase,witness]=[1,2,4].map(bit=>!!(mask&bit));
+    const sealed=neon&&supabase&&witness;
+    const report=resilience({primary:'Neon',replication:{ready:sealed,tables:18},witness:witness?'verified':'uncertain',database:neon||supabase?'verified':'uncertain',health:{Neon:neon?'connected':'unavailable',Supabase:supabase?'connected':'unavailable'}});
+    assert.equal(report.adapters.filter(a=>a.eligible).length,sealed?2:0);
+    assert.equal(report.adapters.some(a=>!['Neon','Supabase'].includes(a.name)&&a.eligible),false);
+    if(!witness||!neon&&!supabase)assert.equal(report.mode,'blocked');
+    assert.equal(report.queue.enabled,false);
+  }
+});
+test('provider health and database authorization uncertainty prevent false eligibility',()=>{
+  const report=resilience({primary:'Neon',witness:'verified',database:'verified',replication:{ready:true,tables:18},health:{Neon:'connected',Supabase:'unavailable'}});
+  assert.deepEqual(report.adapters.filter(a=>a.eligible).map(a=>a.name),['Neon']);
+  const blocked=resilience({primary:'Neon',witness:'verified',database:'uncertain',replication:{ready:true,tables:18},health:{Neon:'unavailable',Supabase:'unavailable'}});
+  assert.equal(blocked.mode,'blocked');assert.equal(blocked.adapters.some(a=>a.eligible),false);
+});
+test('emergency operation allowlist excludes paired, new, insecure and privileged requests',()=>{
+  const ctx={joined:true,secure:true,paired:false,pcOnline:true};
+  const allowed=(cmd,patch={},value)=>emergencyAllowed('phone',{type:'cmd',cmd,value},{...ctx,...patch});
+  assert(allowed('play'));assert(allowed('ops_cloud',{}, {action:'sync'}));
+  for(const patch of [{joined:false},{secure:false},{paired:true},{pcOnline:false}])assert(!allowed('play',patch));
+  for(const cmd of ['phone_layout','pair','ai_share','pc_files','calendar','native_action','password_vault_request','ops_push'])assert(!allowed(cmd));
+  assert(!allowed('ops_cloud',{}, {action:'preferences'}));
+  assert(!allowed('ops_cloud',{}, {action:'backup'}));
+});
+test('D1 REST rejects partial or unexpected multi-results; internal reserve protects witness',async()=>{
+  const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_D1_DATABASE_ID:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',CLOUDFLARE_API_TOKEN:'synthetic'};
+  const d1=createD1(env,async()=>({ok:true,json:async()=>({success:true,result:[{success:true,results:[]},{success:false}]})}));
+  await assert.rejects(d1('SELECT 1'));
+  const stores={d1:{}};
+  const u=usage({},stores);
+  u.describe('d1',{used:80,limit:100});
+  assert.equal(stores.d1.deferOptional,true);
+});
+
+test('guest command requires live matching authority, including fresh permissions',async()=>{
+  const {verifyGuestAuthority}=require('./cloud-resilience');
+  const guest={id:'fixture',hash:'a',token:'room',paused:false,calendar:false,profile:'viewer'};
+  let down=false,current={...guest},valid=true,calls=0;
+  const boundary={lookup:async()=>{calls++;if(down)throw Error('offline');return current;},
+    active:()=>valid,profile:g=>g.profile,uncertain:()=>down};
+  assert.equal(await verifyGuestAuthority(guest,boundary),'verified');
+  current={...guest,calendar:true};assert.equal(await verifyGuestAuthority(guest,boundary),'changed');
+  current=null;assert.equal(await verifyGuestAuthority(guest,boundary),'removed');
+  current={...guest};valid=false;assert.equal(await verifyGuestAuthority(guest,boundary),'removed');
+  down=true;const before=calls;assert.equal(await verifyGuestAuthority(guest,boundary),'unavailable');
+  assert.equal(calls,before,'never query guest auth during known authority outage');
+  down=false;valid=true;boundary.lookup=async()=>{down=true;return current;};
+  assert.equal(await verifyGuestAuthority(guest,boundary),'unavailable','failure during lookup also blocks');
+});
