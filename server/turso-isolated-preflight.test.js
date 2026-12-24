@@ -360,3 +360,65 @@ test('unknown timeline string/type and missing or paid billing evidence fail bef
     assert.equal(result.status,'blocked');assert(!result.eligible);assert.equal(f.claims(),0);noMutations(f);
   }
 });
+
+test('existing group diagnostics distinguish endpoint, database identity, group identity and location count without leaking values',async()=>{
+  for(const [path,body,check] of [
+    ['/databases/'+original,httpError(403),'group_endpoint_unconfirmed'],
+    ['/databases/'+original,ok({database:null}),'database_metadata_invalid'],
+    ['/databases/'+original,ok({database:{...db,DbId:testId}}),'database_identity_mismatch'],
+    ['/groups/default',httpError(404),'group_endpoint_unconfirmed'],
+    ['/groups/default',ok({group:{name:'wrong-private-group',uuid:groupId,locations:['private-region']}}),'group_name_mismatch'],
+    ['/groups/default',ok({group:{name:'default',uuid:'wrong-private-uuid',locations:['private-region']}}),'group_uuid_invalid'],
+    ['/groups/default',ok({group:{name:'default',uuid:groupId,locations:[]}}),'group_locations_invalid'],
+    ['/groups/default',ok({group:{name:'default',uuid:groupId,locations:['private-region','other-region']}}),'selected_group_multi_location']
+  ]){
+    const f=fixture({handle:({u})=>u.pathname.endsWith('/organizations/'+org+path)?body:null});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.reason,'existing_group_unconfirmed');
+    assert.equal(result.groupEvidence.check,check);assert(!result.eligible&&!result.readyForIsolatedCheck);
+    assert.equal(f.claims(),0);noMutations(f);
+    for(const value of [org,platform,groupId,original,'wrong-private-group','wrong-private-uuid','private-region','other-region'])
+      assert(!JSON.stringify(result).includes(value));
+  }
+});
+
+test('multiple existing groups/locations are accepted only when static plan bounds, complete inventory, and exact selected single-location group agree',async()=>{
+  const groups=[{name:'default',uuid:groupId,locations:['aws-us-east-1']},
+    {name:'another-group',uuid:'55555555-5555-5555-5555-555555555555',locations:['other-region']}];
+  const usage={rows_read:1,rows_written:1,databases:1,storage_bytes:1,bytes_synced:0,groups:2,locations:2};
+  const catalog=freeCatalog();
+  catalog.plans[0].quotas.groups=2;catalog.plans[0].quotas.locations=2;
+  for(const [groupRows,counts,plan,check] of [
+    [groups,usage,catalog,'group_verified'],
+    [[groups[0]],usage,catalog,'group_inventory_usage_mismatch'],
+    [[{...groups[0],uuid:testId},groups[1]],usage,catalog,'group_inventory_usage_mismatch'],
+    [[groups[0],{...groups[1],uuid:groupId}],usage,catalog,'group_inventory_ambiguous'],
+    [groups,{...usage,locations:3},catalog,'group_plan_quota_exceeded'],
+    [groups,{...usage,groups:0,locations:0},catalog,'group_usage_count_invalid'],
+    [groups,usage,freeCatalog(),'group_plan_quota_exceeded']
+  ]){
+    const f=fixture({handle:({u})=>{
+      if(u.pathname.endsWith('/plans'))return ok(plan);
+      if(u.pathname.endsWith('/usage'))return ok({organization:{uuid:groupId,usage:counts}});
+      if(u.pathname.endsWith('/groups'))return ok({groups:groupRows});
+    }});
+    const result=await preflight(env,f.testConfig);
+    assert.equal(result.groupEvidence.check,check);
+    assert.equal(result.readyForIsolatedCheck,check==='group_verified');assert(!result.eligible);noMutations(f);
+  }
+});
+test('group UUID/locations are reread before create and before token/cleanup; changed group never receives data or cleanup writes',async()=>{
+  for(const changeAt of [2,3]){
+    let reads=0;
+    const f=fixture({handle:({u})=>{
+      if(u.pathname.endsWith('/groups/default')&&++reads>=changeAt)
+        return ok({group:{name:'default',uuid:testId,locations:['aws-us-east-1']}});
+    }});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.reason,'group_identity_changed');assert(!result.eligible);
+    assert.equal(result.cleanup,changeAt===2?'not_requested':'unconfirmed');
+    assert.equal(f.calls.filter(([method,,path])=>method==='POST'&&path.endsWith('/databases')).length,changeAt===2?0:1);
+    assert.equal(f.calls.filter(([method,,path])=>method==='POST'&&path.includes('/auth/tokens')).length,0);
+    assert.equal(f.calls.filter(([method])=>method==='DELETE').length,0);
+  }
+});

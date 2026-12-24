@@ -1058,6 +1058,22 @@ function cloudDraw(root,status,data){
         const tri=value=>phoneT(value===true?'Verified':value===false?'Unverified':'Unknown');
         row(card,'Account scope',tri(pre.accountScopeVerified));
         row(card,'Existing live group verified',tri(pre.liveGroupVerified));
+        if(pre.groupEvidence&&typeof pre.groupEvidence==='object'){
+          const evidence=pre.groupEvidence;
+          const known=['available','denied','not_found','rate_limited','conflict','unknown'];
+          const checked=value=>label(known.includes(value)?value:'unknown');
+          row(card,'Database identity metadata',checked(evidence.databaseStatus));
+          row(card,'Existing group metadata',checked(evidence.groupStatus));
+          if(evidence.inventoryStatus!==undefined)row(card,'Group inventory metadata',checked(evidence.inventoryStatus));
+          row(card,'Account group count',integerCount(evidence.accountGroups));
+          row(card,'Account location count',integerCount(evidence.accountLocations));
+          row(card,'Selected group locations',integerCount(evidence.selectedLocations));
+          const allowed=['unconfirmed','group_endpoint_unconfirmed','database_metadata_invalid','database_identity_mismatch',
+            'group_name_mismatch','group_uuid_invalid','group_locations_invalid','selected_group_multi_location',
+            'group_usage_count_invalid','group_plan_quota_exceeded','group_inventory_unconfirmed',
+            'group_inventory_ambiguous','group_inventory_usage_mismatch','group_verified'];
+          if(evidence.check!==undefined)row(card,'Group verification detail',label(allowed.includes(evidence.check)?evidence.check:'unknown'));
+        }
         row(card,'Isolated test prerequisites',tri(pre.readyForIsolatedCheck));
         if(pre.usage&&typeof pre.usage==='object'){
           for(const [keys,title] of [[['databases','databases'],'Database count'],[['rowsRead','rows_read'],'Rows read'],[['rowsWritten','rows_written'],'Rows written'],[['storageBytes','storage_bytes'],'Storage bytes'],[['bytesSynced','bytes_synced'],'Bytes synchronized']]){

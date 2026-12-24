@@ -127,7 +127,7 @@ const report = {
     providerValidation:{
       Turso:{status:'verified',eligible:false,checkedAt:now,batches:10,checks:{i64:true,rollback:true,cas:true,freshReadback:true},cleanup:'verified',
         isolatedPreflight:{status:'blocked',reason:'free_plan_catalog_or_subscription_unconfirmed',plan:'unknown',visibleDatabases:2,overages:'disabled',
-          accessEvidence:{reads:'allowed',writes:'blocked',management:'direct'},planEvidence:{catalogStatus:'available',subscriptionStatus:'denied',verified:false,check:'billing_endpoint_unconfirmed',timelineEvidence:'conflict'},
+          accessEvidence:{reads:'allowed',writes:'blocked',management:'direct'},planEvidence:{catalogStatus:'available',subscriptionStatus:'denied',verified:false,check:'billing_endpoint_unconfirmed',timelineEvidence:'conflict'},groupEvidence:{databaseStatus:'available',groupStatus:'available',inventoryStatus:'denied',accountGroups:2,accountLocations:2,selectedLocations:1,check:'group_inventory_unconfirmed'},
           accountScopeVerified:false,liveGroupVerified:true,
           readyForIsolatedCheck:false,usage:{databases:2,rows_read:100,rows_written:null,storage_bytes:1024,bytes_synced:10},eligible:false,checkedAt:now},
         isolatedApplication:{status:'verified',checkedAt:now,batches:8,tables:18,cleanup:'verified',checks:{schema:true,roundTrip:true,rollback:true,paired:true,calendar:true,layout:true,aiShare:true,backup:true,listening:true,cleanup:true},eligible:false}},
@@ -181,6 +181,7 @@ assert.match(results.textContent,/Supabase Verified.*Sample time.*Last verificat
 
 assert.doesNotMatch(results.textContent, /Queued operations/);
 assert.match(results.textContent, /Turso transaction validation Verified.*Failover eligibility Ineligible.*Exact integer storage Verified.*Transaction rollback Verified.*Atomic compare and swap Verified.*Fresh readback Verified.*Validation cleanup Verified/);
+assert.match(results.textContent,/Database identity metadata Available.*Existing group metadata Available.*Group inventory metadata Denied.*Account group count 2.*Account location count 2.*Selected group locations 1.*Group verification detail Group inventory unconfirmed/);
 assert.match(results.textContent,/Isolated application preflight.*Free plan catalog or subscription unconfirmed.*Organization read access Allowed.*Organization write access Blocked.*Organization management Direct.*not verified runtime access.*Plan catalog metadata Available.*Current subscription metadata Denied.*Free subscription evidence Unverified.*Billing verification detail Billing endpoint unconfirmed.*Billing cycle evidence Conflicting billing cycles.*does not reserve quota or authorize production writes/);
 assert.match(results.textContent,/Isolated application preflight.*Billing plan evidence Unknown.*Overages policy Disabled.*Visible databases 2.*Account scope Unverified.*Existing live group verified Verified.*Isolated test prerequisites Unverified.*Rows read 100.*Rows written —.*Storage bytes 1,024.*Bytes synchronized 10.*not reserved capacity/);
 assert.match(results.textContent,/Isolated synthetic application test.*Status Verified.*Validation requests 8.*Tables in scope 18.*Validation cleanup Verified.*Schema creation Verified.*Table round-trip Verified.*Document sharing data Verified.*Synthetic record cleanup Verified.*Failover eligibility Ineligible.*not evidence that production writes or promotion are safe/);
@@ -477,6 +478,7 @@ assert.match(hebrewRoot.textContent,/בדיקת יכולות מקדימה של C
 assert.match(hebrewRoot.textContent,/מטא-נתוני חיוב גישה נדחתה.*ראיות למנוי Workers אין.*הרשאת פריסה בפועל לא אומת.*עד הבעלות בייצור אינו מבודד.*בידוד מרחב מסד הנתונים לא אומת/);
 assert.match(hebrewRoot.textContent,/אימות תור Redis.*פינוי רשומות אינו מושבת.*הספק עשוי לפנות רשומות מהתור/);
 assert.match(hebrewRoot.textContent,/ניהול הענן אינו מדווח על אחסון לפי טבלה/);
+assert.match(hebrewRoot.textContent,/מטא-נתוני זיהוי מסד הנתונים זמין.*מטא-נתוני הקבוצה הקיימת זמין.*מטא-נתוני רשימת הקבוצות גישה נדחתה.*פרטי אימות הקבוצה לא ניתן לאמת את רשימת הקבוצות/);
 assert.match(hebrewRoot.textContent,/קטלוג החבילות או המנוי החינמי לא אומתו.*הגדרת קריאה בארגון מותר.*הגדרת כתיבה בארגון חסום.*אופן ניהול הארגון ישיר.*מטא-נתוני קטלוג חבילות זמין.*מטא-נתוני המנוי הנוכחי גישה נדחתה.*ראיות למנוי חינמי לא אומת.*פרטי אימות חיוב שירות נתוני החיוב לא אומת.*ראיות לתקופת חיוב תקופות חיוב סותרות/);
 assert.match(hebrewRoot.textContent,/בדיקה מקדימה ליישום מבודד.*ראיות למסלול החיוב לא ידוע.*מדיניות חריגה בתשלום מושבת.*אימות קבוצת מסדי הנתונים הפעילה אומת.*בדיקת יישום מבודדת עם נתונים סינתטיים.*כשירות למעבר בעת תקלה אינו כשיר/);
 assert.match(hebrewRoot.textContent,/אימות עסקאות Turso.*אחסון מספרים שלמים מדויק.*ביטול עסקה.*אימות תור Redis.*עותק צל נייד.*אתחול אוטומטי.*התקדמות סנכרון עותק הצל.*אצוות שהושלמו 2/);

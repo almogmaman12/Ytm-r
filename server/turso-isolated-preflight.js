@@ -130,8 +130,20 @@ async function planEvidence(org,request){
   }
   if(!natural(plan.quotas?.groups)||plan.quotas.groups<1||
      !natural(plan.quotas?.locations)||plan.quotas.locations<1)return incomplete('billing_catalog_quota');
-  return {...result,verified:true,check:'billing_verified',timelineEvidence:timeline,limits};
+  return {...result,verified:true,check:'billing_verified',timelineEvidence:timeline,limits,groupLimits:{groups:plan.quotas.groups,locations:plan.quotas.locations}};
 }
+// Existing infrastructure metadata only. Creation never provisions another
+// group or location. The selected group remains single-location because
+// replicated synthetic DB storage/write costs are not yet measured.
+// https://docs.turso.tech/api-reference/groups/retrieve
+// https://docs.turso.tech/api-reference/groups/list
+function safeGroup(row){
+  if(!row||!slug(row.name)||!uuid(row.uuid)||!Array.isArray(row.locations)||
+    row.locations.length===0||row.locations.length>100||row.locations.some(x=>!slug(x))||
+    new Set(row.locations).size!==row.locations.length)return null;
+  return {name:row.name,uuid:row.uuid,locations:[...row.locations].sort()};
+}
+const sameGroup=(a,b)=>!!a&&!!b&&a.name===b.name&&a.uuid===b.uuid&&JSON.stringify(a.locations)===JSON.stringify(b.locations);
 async function inspect(c,request,now){
   const report={status:'blocked',reason:'metadata_unconfirmed',plan:'unknown',overages:'unknown',
     visibleDatabases:null,usage:null,accountScopeVerified:false,liveGroupVerified:false,readyForIsolatedCheck:false,
@@ -177,17 +189,47 @@ async function inspect(c,request,now){
   // Verify actual current live metadata and existing group before creating
   // anything; no automatic group creation or region selection.
   const [exact,group]=await Promise.all([request('GET','/databases/'+db.Name),request('GET','/groups/'+db.group)]);
-  const existing=safeDb(exact.body?.database),g=group.body?.group;
-  if(exact.status!=='available'||fingerprint(existing)!==fingerprint(db)||group.status!=='available'||
-    g?.name!==db.group||!uuid(g.uuid)||!Array.isArray(g.locations)||g.locations.length!==1||
-    usage.groups!==1||usage.locations!==1)return blocked('existing_group_unconfirmed');
+  const existing=safeDb(exact.body?.database),g=safeGroup(group.body?.group);
+  report.groupEvidence={databaseStatus:exact.status,groupStatus:group.status,
+    accountGroups:usage.groups,accountLocations:usage.locations,
+    selectedLocations:g?.locations.length??null,check:'unconfirmed'};
+  const groupBlocked=check=>{report.groupEvidence.check=check;return blocked('existing_group_unconfirmed');};
+  if(exact.status!=='available'||group.status!=='available')return groupBlocked('group_endpoint_unconfirmed');
+  if(!existing)return groupBlocked('database_metadata_invalid');
+  if(fingerprint(existing)!==fingerprint(db))return groupBlocked('database_identity_mismatch');
+  const rawGroup=group.body?.group;
+  if(rawGroup?.name!==db.group)return groupBlocked('group_name_mismatch');
+  if(!uuid(rawGroup?.uuid))return groupBlocked('group_uuid_invalid');
+  if(!g)return groupBlocked('group_locations_invalid');
+  if(g.locations.length!==1)return groupBlocked('selected_group_multi_location');
+  if(usage.groups<1||usage.locations<1)return groupBlocked('group_usage_count_invalid');
+  // Group/location quotas are static infrastructure counts; a single DB in
+  // an already existing group consumes neither an additional group nor an
+  // additional location. Existing counts may equal but never exceed plan
+  // limits. Dynamic database/storage/row budgets retain the 20% reserve.
+  if(usage.groups>evidence.groupLimits.groups||usage.locations>evidence.groupLimits.locations)
+    return groupBlocked('group_plan_quota_exceeded');
+  if(usage.groups!==1||usage.locations!==1){
+    const listed=await request('GET','/groups');
+    report.groupEvidence.inventoryStatus=listed.status;
+    const rows=listed.body?.groups;
+    if(listed.status!=='available'||!Array.isArray(rows)||rows.length>100)
+      return groupBlocked('group_inventory_unconfirmed');
+    const groups=rows.map(safeGroup);
+    if(groups.some(x=>!x)||new Set(groups.map(x=>x.name)).size!==groups.length||
+      new Set(groups.map(x=>x.uuid)).size!==groups.length)return groupBlocked('group_inventory_ambiguous');
+    if(groups.length!==usage.groups||groups.reduce((sum,row)=>sum+row.locations.length,0)!==usage.locations||
+      !groups.some(row=>sameGroup(row,g))||dbs.some(row=>!groups.some(group=>group.name===row.group)))
+      return groupBlocked('group_inventory_usage_mismatch');
+  }else if(dbs.some(row=>row.group!==g.name))return groupBlocked('group_inventory_usage_mismatch');
+  report.groupEvidence.check='group_verified';
   report.liveGroupVerified=true;report.status='metadata_verified';
   // Do not infer a new database hostname from an unfamiliar provider
   // namespace. Read-only metadata stays useful, but creation remains gated.
   const conventionalHost=db.Name+'-'+c.org.toLowerCase()+'.turso.io';
   report.readyForIsolatedCheck=db.Hostname===conventionalHost;
   report.reason=report.readyForIsolatedCheck?'':'candidate_namespace_unconfirmed';
-  return {report,dbs,live:db,group:g.uuid};
+  return {report,dbs,live:db,group:g};
 }
 async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now}={}){
   const c=config(env);
@@ -249,6 +291,10 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
       let expected=null,cleanup='unconfirmed',reason='creation_unconfirmed',batches=0,open=false,batchOutcomeUnknown=false;
       const pending=new Set();
       try{
+        const groupBefore=await request('GET','/groups/'+snapshot.live.group);
+        if(groupBefore.status!=='available'||!sameGroup(safeGroup(groupBefore.body?.group),snapshot.group)){
+          reason='group_identity_changed';cleanup='not_requested';return;
+        }
         // Precisely one create request. No seed, branch, new group or paid
         // configuration. An ambiguous response is never retried/adopted.
         const created=await request('POST','/databases',{name,group:snapshot.live.group,size_limit:String(MAX_SIZE)});
@@ -262,6 +308,10 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
         expected={Name:name,DbId:body.DbId,Hostname:expectedHost,group:snapshot.live.group};
         const current=await request('GET',path);
         if(current.status!=='available'||!matchesNew(current.body?.database,expected)){reason='created_identity_unconfirmed';return;}
+        const groupAfter=await request('GET','/groups/'+snapshot.live.group);
+        if(groupAfter.status!=='available'||!sameGroup(safeGroup(groupAfter.body?.group),snapshot.group)){
+          reason='group_identity_changed';return;
+        }
         // Verify the server accepted the size bound and did not enable
         // ATTACH (a database token must never reach unrelated databases).
         const cfg=await request('GET',path+'/configuration');
@@ -303,7 +353,9 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
         if(expected){
           try{
             const fresh=await request('GET',path);
-            if(fresh.status==='available'&&matchesNew(fresh.body?.database,expected)){
+            const cleanupGroup=await request('GET','/groups/'+snapshot.live.group);
+            if(fresh.status==='available'&&matchesNew(fresh.body?.database,expected)&&cleanupGroup.status==='available'&&
+              sameGroup(safeGroup(cleanupGroup.body?.group),snapshot.group)){
               const removed=await request('DELETE',path);
               if(removed.status==='available'&&removed.body?.database===name&&
                 (await request('GET',path)).status==='not_found'){

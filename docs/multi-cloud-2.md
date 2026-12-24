@@ -463,3 +463,36 @@ and explicitly disabled overages are independently corroborated first.
 Unknown cycles and two different explicit cycles still block creation.
 Every plan price, quota, current usage, identity and isolated lifecycle
 safeguard remains required. The phone shows only a sanitized cycle verdict.
+
+Phase 10 verified the deployed Turso account's zero-cost plan and explicitly
+disabled overages. The provider returned one unspecified billing cycle, which
+is permitted under the previously documented zero-price safeguards. Isolated
+database creation remained blocked at exact existing group verification.
+
+The expanded group preflight now distinguishes metadata availability,
+database identity, group identity, location count, quota and inventory
+agreement. It can acknowledge multiple **already allocated** groups only if
+the provider's complete group inventory agrees with usage and static verified
+plan limits; the selected test group must still have one location. Creating a
+database does not request a new group or location. The existing group identity
+is independently reread before create, before granting temporary access and
+before exact-identity cleanup. Mismatches fail closed; no broad cleanup or new
+paid service is attempted. Dynamic quotas retain their previous reserve.
+
+The tested authority migration experiment is described in
+[multi-cloud-witness-migration.md](multi-cloud-witness-migration.md).
+It has no live writer or migration activation path. Separately verified native
+PG and canonical portable seals, exact single-row CAS, lost acknowledgement
+and conservative cold startup tests preserve the existing authority.
+A further test-only retirement experiment advances the PG guard epoch and
+binds a non-writable phase to the v2 migration ID. It demonstrates an old
+cold router refusing a D1-only restore of the prior v1 body after a partial
+and a complete retirement. No production schema changes are made; complete
+multi-store rollback and stale live v1/partial retirement recovery remain
+unqualified. No SQLite writer is elected from these fixtures.
+
+[Turso's published durability policy](https://docs.turso.tech/cloud/durability)
+is conditional on account registration or upgrade after 2025-03-17 and
+AWS-backed placement. Its ordinary metadata does not prove the account
+registration/upgrade date. The existing queue candidate stays disabled and
+never claims durable acknowledgement based on plan or region alone.
