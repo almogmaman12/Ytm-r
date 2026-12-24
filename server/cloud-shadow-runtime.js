@@ -129,10 +129,17 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,reser
     })();
     return flight;
   }
-  function delay(){return reason==='source_not_sealed'?FIVE_MINUTES:['seal_changed','source_advanced'].includes(reason)?ONE_HOUR:SIX_HOURS;}
-  function tick(){if(!enabled||flight||lastAttempt!==null&&now()-lastAttempt<delay())return;return run();}
+  function delay(){return reason==='source_not_sealed'?FIVE_MINUTES:['seal_changed','source_advanced','quota_reserved'].includes(reason)?ONE_HOUR:SIX_HOURS;}
+  function tick({quietSeal=false}={}){
+    // A newly stable source has a better chance of delivering a current
+    // non-electable checkpoint. Only shorten the historical-copy retry to
+    // the existing 30-minute manual floor; reserve checks still run.
+    const dueAfter=quietSeal&&phase==='verified'&&reason==='source_advanced'?THIRTY_MINUTES:delay();
+    if(!enabled||flight||lastAttempt!==null&&now()-lastAttempt<dueAfter)return;
+    return run();
+  }
   return {tick,sync:()=>run(),initialize:()=>run(true),status:()=>({provider:target?.provider||'Turso',enabled:!!enabled,eligible:false,
-    phase,reason,sourceAdvanced,lastAttempt,lastVerified,nextCheck:lastAttempt===null?null:lastAttempt+delay(),
+    phase,reason,busy:!!flight,sourceAdvanced,lastAttempt,lastVerified,nextCheck:lastAttempt===null?null:lastAttempt+delay(),
     ...(checkpoint?{checkpoint:{...checkpoint}}:{}),progress:{...progress},attemptMetrics:{...attemptMetrics}})};
 }
 module.exports={schemaState,provisionEmpty,createShadowRuntime};

@@ -491,6 +491,44 @@ Object.assign(phoneHebrew,{
   'Cloud report unavailable':'דוח הענן אינו זמין',
   'The full report is unavailable. Refresh Cloud Manager to verify the current database and synchronization before taking another action.':'הדוח המלא אינו זמין. יש לרענן את ניהול הענן כדי לוודא את מסד הנתונים הנוכחי ואת הסנכרון לפני פעולה נוספת.'
 });
+
+Object.assign(phoneHebrew,{
+  'Backup copy format':'פורמט עותק הגיבוי',
+  'Last verified archive readback':'קריאה חוזרת מאומתת אחרונה בארכיון',
+  'Copied Supabase commit version (UTC)':'גרסת השמירה ב-Supabase שהועתקה (UTC)',
+  'Source backup monitor time':'מועד המעקב אחר גיבוי המקור',
+  'The Supabase commit version identifies the copied archive. The monitor time is not the source database capture time.':'גרסת השמירה ב-Supabase מזהה את הארכיון שהועתק. מועד המעקב אינו מועד לכידת מסד נתוני המקור.',
+  'A verified secondary archive confirms copy and readback integrity, not current backup freshness or writer eligibility.':'ארכיון משני מאומת מוכיח את תקינות ההעתקה והקריאה החוזרת, אך אינו מוכיח שהגיבוי עדכני או שהספק כשיר לכתיבה.',
+  'The version shown is from the previous verified copy, not proof of the latest attempt.':'הגרסה המוצגת שייכת לעותק הקודם שאומת, ואינה הוכחה לתקינות הניסיון האחרון.',
+  'Candidate namespace unconfirmed':'מרחב מסד הנתונים המועמד לא אומת'
+});
+
+Object.assign(phoneHebrew,{
+  'Read-only shadow':'עותק צל לקריאה בלבד',
+  'Verified historical checkpoint':'נקודת סנכרון היסטורית מאומתת',
+  'Writer not qualified':'הכותב לא הוכשר',
+  'Emergency queue durability is not verified; operations are not acknowledged as durably queued.':'עמידות תור החירום לא אומתה; פעולות אינן מקבלות אישור שנשמרו בתור עמיד.'
+});
+
+Object.assign(phoneHebrew,{
+  'Latest archive attempt reason':'סיבת ניסיון הארכיון האחרון',
+  'Older source':'ארכיון המקור ישן יותר',
+  'Source conflict':'התנגשות בארכיון המקור',
+  'Source changed':'ארכיון המקור השתנה',
+  'Integrity unconfirmed':'התקינות לא אומתה',
+  'Fence unconfirmed':'מחסום הכתיבה לא אומת',
+  'Missing source':'חסר מקור מאומת',
+  'Provider unavailable':'הספק אינו זמין',
+  'Part unconfirmed':'חלק הארכיון לא אומת',
+  'Publication unconfirmed':'פרסום הארכיון לא אומת',
+  'Archive parts':'חלקי ארכיון',
+  'Archive copy requests':'בקשות העתקת ארכיון',
+  'Encoded archive ciphertext bytes':'בתי ארכיון מוצפן מקודד',
+  'Deduplicated copy':'עותק ללא כפילות',
+  'Archive copy counters describe this verified copy, not billed provider usage.':'מוני העתקת הארכיון מתארים את העותק שאומת, ולא את השימוש המחויב אצל הספק.',
+  'The archive copy counters also refer to the previous verified attempt, not the failed attempt.':'גם מוני העתקת הארכיון מתייחסים לניסיון הקודם שאומת, ולא לניסיון שנכשל.'
+});
+Object.assign(phoneHebrew,{'Cloud authorization unavailable. Live playback and connection status only.':'הרשאת הענן אינה זמינה. רק ניגון חי ומצב חיבור זמינים.'});
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;
   if(Object.hasOwn(phoneHebrew,value))return phoneHebrew[value];

@@ -27,12 +27,36 @@ async function recover(crypt,path,value){
   if(!Object.keys(tables).length||!Object.entries(tables).every(([k,v])=>/^ytmr_[a-z0-9_]+_v[0-9]+$/.test(k)&&Array.isArray(v)))throw Error('Invalid archive');
   return bytes;
 }
+// Read only the existing private encrypted archive row, not the application
+// tables. The UTC microsecond timestamp is the committed backup version.
+async function readSupabaseArchive(path,env=process.env,{withDatabase=require('./supabase-postgres').withSupabase}={}){
+  if(!/^snapshot-[0-6]\.gz\.enc$/.test(path))throw Error('Invalid slot');
+  const url=env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL;
+  const row=await withDatabase(url,async c=>
+    (await c.query(`SELECT payload,to_char(saved_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS saved_at
+      FROM ytmr_private.snapshots_v1 WHERE slot=$1 AND octet_length(payload) BETWEEN 1 AND 14155776`,[path])).rows[0]);
+  if(!row||typeof row.payload!=='string'||typeof row.saved_at!=='string')throw Error('Missing verified backup source');
+  return {payload:row.payload,savedAt:row.saved_at};
+}
+async function confirmSupabaseArchive({path,savedAt,digest:expected,bytes},env=process.env,{withDatabase=require('./supabase-postgres').withSupabase}={}){
+  if(!/^snapshot-[0-6]\.gz\.enc$/.test(path)||typeof savedAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(savedAt)||
+    !/^[a-f0-9]{64}$/.test(expected||'')||!Number.isSafeInteger(bytes)||bytes<=0||bytes>14155776)return false;
+  const url=env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL;
+  const row=await withDatabase(url,async c=>
+    (await c.query(`SELECT to_char(saved_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS saved_at,
+      encode(sha256(convert_to(payload,'UTF8')),'hex') AS digest,octet_length(payload) AS bytes
+      FROM ytmr_private.snapshots_v1 WHERE slot=$1 AND octet_length(payload) BETWEEN 1 AND 14155776`,[path])).rows[0]);
+  return row?.saved_at===savedAt&&row.digest===expected&&Number(row.bytes)===bytes;
+}
 async function verifySlot(provider,slot,env=process.env){
   if(!/^[0-6]$/.test(slot))throw Error('Invalid slot');
   const path='snapshot-'+slot+'.gz.enc';
   const crypt=require('./cloud-manager').codec(env.CLOUD_BACKUP_KEY||env.DATABASE_URL);
   let value;
-  if(provider==='turso'){
+  if(provider==='turso-v2'){
+    const runAtomic=require('./cloud-atomic').tursoHTTP(env,globalThis.fetch,{maxResponseBytes:8*1024*1024});
+    value=(await require('./cloud-archive-copy').readVerifiedArchive({runAtomic,crypt,path,validateArchive:recover})).value;
+  }else if(provider==='turso'){
     const {turso}=require('./cloud-storage').storage(env,globalThis.fetch,Date.now);
     value=await readTurso(turso,path);
   }else if(provider==='supabase'){
@@ -46,4 +70,4 @@ if(require.main===module){
   verifySlot(process.argv[2],process.argv[3]).then(()=>console.log('Archive recovery verified. No database writes.'))
     .catch(()=>{console.error('Archive recovery failed. No database writes.');process.exitCode=1;});
 }
-module.exports={recover,readTurso,verifySlot};
+module.exports={recover,readTurso,verifySlot,readSupabaseArchive,confirmSupabaseArchive};

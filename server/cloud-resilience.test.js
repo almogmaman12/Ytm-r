@@ -55,3 +55,24 @@ test('guest command requires live matching authority, including fresh permission
   down=false;valid=true;boundary.lookup=async()=>{down=true;return current;};
   assert.equal(await verifyGuestAuthority(guest,boundary),'unavailable','failure during lookup also blocks');
 });
+
+test('a real verified historical or matching Turso shadow is reported but never writer eligible',()=>{
+  const r=require('./cloud-resilience').resilience;
+  const routing={primary:'Supabase',witness:'verified',database:'verified',health:{Neon:'connected',Supabase:'connected'},replication:{ready:true,tables:18}};
+  for(const stale of [true,false]){
+    const result=r(routing,{enabled:true,phase:'verified',stale,sourceAdvanced:stale});
+    const turso=result.adapters.find(x=>x.name==='Turso');
+    assert.equal(turso.role,'shadow');assert.equal(turso.eligible,false);assert.equal(turso.reason,stale?'historical_checkpoint':'writer_not_qualified');
+    assert.equal(result.queue.enabled,false);assert.equal(result.queue.reason,'durability_unverified');
+  }
+});
+
+test('degraded owner can refresh live connection/playback status but cannot inspect private tabs or settings',()=>{
+  const {emergencyAllowed}=require('./cloud-resilience');
+  const owner={joined:true,paired:false,secure:true,pcOnline:true};
+  for(const cmd of ['connection_check','get_state'])assert.equal(emergencyAllowed('phone',{type:'cmd',cmd},owner),true);
+  assert.equal(emergencyAllowed('phone',{type:'cmd',cmd:'connection_check'},{...owner,pcOnline:false}),true);
+  for(const cmd of ['chrome_tabs','native_action','native_status','phone_layout','ai_share','password_vault_request'])assert.equal(emergencyAllowed('phone',{type:'cmd',cmd},owner),false);
+  assert.equal(emergencyAllowed('phone',{type:'cmd',cmd:'connection_check'},{...owner,paired:true}),false);
+  assert.equal(emergencyAllowed('phone',{type:'cmd',cmd:'connection_check'},{...owner,secure:false}),false);
+});

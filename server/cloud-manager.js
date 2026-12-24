@@ -45,6 +45,8 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   const shadowBootstrap=shadowEnabled&&env.CLOUD_PORTABLE_SHADOW_BOOTSTRAP==='1';
   let shadowTarget,capability,validationFlight,lastValidationAttempt=null;
   const appProbeEnabled=env.CLOUD_TURSO_SYNTHETIC_TEST==='1';
+  const archiveV2Enabled=env.CLOUD_TURSO_ARCHIVE_V2==='1';
+  let archiveCopier,secondaryArchiveFlight,lastSecondaryArchive=null;
   let appProof,appFlight,lastAppAttempt=null,planFlight,lastPlanAttempt=null;
   let isolatedPreflight={status:'not_run',eligible:false},isolatedApplication={status:appProbeEnabled?'not_run':'disabled',eligible:false};
   let validationReport={status:'not_run',eligible:false};
@@ -68,6 +70,17 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       }});
       if(shadowEnabled){const shadowAtomic=require('./cloud-atomic').tursoHTTP(env,globalThis.fetch,{maxResponseBytes:8*1024*1024});
         shadowTarget={provider:'turso',run:batch=>stores.turso.run(()=>shadowAtomic(batch))};}
+      if(archiveV2Enabled&&crypt&&(env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL)){
+        const recovery=require('./cloud-recovery');
+        const archiveAtomic=require('./cloud-atomic').tursoHTTP(env,globalThis.fetch,{maxResponseBytes:2*1024*1024});
+        archiveCopier=require('./cloud-archive-copy').createArchiveCopy({
+          runAtomic:batch=>stores.turso.run(()=>archiveAtomic(batch)),crypt,
+          readSource:path=>stores.supabase.meter(()=>recovery.readSupabaseArchive(path,env)),
+          confirmSource:proof=>stores.supabase.meter(()=>recovery.confirmSupabaseArchive(proof,env)),
+          validateArchive:recovery.recover,budget:()=>tursoBudget(1,true),
+          reserve:count=>tursoBudget(count,true)
+        });
+      }
       if(crypt)appProof=require('./cloud-turso-app-proof').createAppProof({
         run:batch=>stores.turso.run(()=>atomic(batch)),scope:digest(env.TURSO_DATABASE_URL),codec:crypt,now,
         budget:count=>tursoBudget(count,true),makeLifecycle:claimAttempt=>{
@@ -121,12 +134,12 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       }).catch(()=>{}).finally(()=>{appFlight=null;});
       return;
     }
-    if(!appProof||appFlight||!isolatedPreflight.readyForIsolatedCheck||
+    if(!appProof||appFlight||secondaryArchiveFlight||backupFlight||!isolatedPreflight.readyForIsolatedCheck||
       validationReport.status!=='verified'||(isolatedApplication.status==='verified'||isolatedApplication.status==='blocked'&&isolatedApplication.attempted!==false))return;
     const copy=shadow.status();
     // Keep the initial shadow copy ahead of an expensive synthetic exercise.
     // Don't start a remote test while the next scheduled copy is due.
-    if(shadowEnabled&&(copy.phase!=='verified'||!copy.nextCheck||now()>=copy.nextCheck))return;
+    if(shadowEnabled&&(copy.busy||copy.phase!=='verified'||!copy.nextCheck||now()>=copy.nextCheck))return;
     if(lastAppAttempt!==null&&now()-lastAppAttempt<3600000||!tursoBudget(32,true))return;
     lastAppAttempt=now();
     appFlight=appProof.check().then(result=>{
@@ -168,7 +181,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       return {...result,workerAnalytics:analytics.status};
     })().then(result=>{
       d1Validation=result;
-      console.log('D1 isolated metadata preflight:',result.status,result.token?.status,result.d1?.status,result.workers?.status,result.capacityStatus||'unconfirmed',result.plan||'unknown',result.billing?.status||'unavailable',result.deploymentPolicy?.status||'unconfirmed',result.dailyStatus||'unconfirmed',result.namespace?.status||'not_configured',result.workerAnalytics||'unavailable');
+      console.log('D1 isolated metadata preflight:',result.status,result.token?.status,result.d1?.status,result.workers?.status,result.capacityStatus||'unconfirmed',result.plan||'unknown',result.billing?.status||'unavailable',result.deploymentPolicy?.status||'unconfirmed',result.dailyStatus||'unconfirmed',result.namespace?.status||'not_configured',result.workerAnalytics||'unavailable',result.billing?.credentialSource||'unknown',result.billing?.analyticsStatus||'not_requested');
     }).catch(()=>{d1Validation={status:'blocked',eligible:false,checkedAt:now()};})
       .finally(()=>{d1ValidationFlight=null;});
   }
@@ -178,12 +191,21 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   const shadow=require('./cloud-shadow-runtime').createShadowRuntime({enabled:shadowEnabled,target:shadowTarget,router:databaseRouter,now,
     budget:()=>validationReport.status==='verified'&&shadowWitnessBudget()&&tursoBudget(1,true),
     reserveBudget:count=>validationReport.status==='verified'&&shadowWitnessBudget()&&tursoBudget(count,true),sourceReady:()=>databaseRouter?.status()?.replication?.ready===true,log:(...args)=>console.log(...args)});
+  let quietSealKey='',quietSealSince=null;
+  function sourceQuiet(){
+    const live=databaseRouter?.status()?.replication;
+    if(!live?.ready){quietSealKey='';quietSealSince=null;return false;}
+    const key=String(live.epoch)+':'+String(live.cursor);
+    if(key!==quietSealKey||quietSealSince===null){quietSealKey=key;quietSealSince=now();return false;}
+    return now()-quietSealSince>=120000;
+  }
   async function maintainShadow(){
+    if(secondaryArchiveFlight||appFlight||backupFlight)return;
     // The explicit deployment bootstrap gate expresses the owner's existing
     // authorization to make a copy. It never provisions a mixed schema and
     // never grants election rights. Live provider validation and quota reserve
     // remain mandatory for every attempt.
-    await shadow.tick();
+    await shadow.tick({quietSeal:sourceQuiet()});
     if(shadowBootstrap&&shadow.status().phase==='unprovisioned')await shadow.initialize();
   }
   const monitor=require('./cloud-monitor').monitor({env,crypt,stores,now,notify,usage});
@@ -298,8 +320,48 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     // A competing uploader or storage fault cannot be reported as a good copy.
     if(await readTurso(store,path)!==value)throw Error('Archive mismatch');
   }
+  // Copy the already verified encrypted Supabase archive, not another
+  // live application snapshot. The v2 path is independent of the legacy
+  // alternating banks and never overwrites a newer authenticated generation.
+  async function archiveCopy(path,slot){
+    if(!archiveCopier||!tursoBudget(4,true))throw Error('Archive copy budget reserved');
+    const result=await archiveCopier.copy(path);
+    if(result.status!=='verified'||result.eligible!==false)throw Error('Archive copy unconfirmed');
+    console.log('Verified secondary Turso archive:',result.parts,result.calls,result.deduplicated?'deduplicated':'copied','archive_bytes',result.bytes);
+    return {status:'verified',at:now(),slot,lastVerifiedAt:now(),lastVerifiedSlot:slot,format:'v2',sourceSavedAt:result.savedAt,
+      parts:result.parts,requests:result.calls,archiveBytes:result.bytes,deduplicated:result.deduplicated===true};
+  }
+  function ensureSecondaryArchive(){
+    if(!archiveCopier||backupFlight||secondaryArchiveFlight||backupCopies.Supabase.status!=='verified')return;
+    // Prioritize the data replica and the one-shot isolated app test. Only
+    // copy an existing encrypted archive after the shadow is verified.
+    const copy=shadow.status();
+    if(shadowEnabled&&(copy.busy||copy.phase!=='verified'||!copy.nextCheck||now()>=copy.nextCheck))return;
+    if(appFlight)return;
+    const slot=backupCopies.Supabase.slot;
+    if(!/^[0-6]$/.test(slot||'')||backupCopies.Turso.status==='verified'&&backupCopies.Turso.format==='v2'&&
+      backupCopies.Turso.slot===slot&&backupCopies.Turso.sourceAt===backupCopies.Supabase.at&&
+      now()-(backupCopies.Turso.lastVerifiedAt||0)<21600000)return;
+    if(lastSecondaryArchive!==null&&now()-lastSecondaryArchive<3600000||!tursoBudget(4,true))return;
+    lastSecondaryArchive=now();
+    const sourceAt=backupCopies.Supabase.at,path='snapshot-'+slot+'.gz.enc';
+    secondaryArchiveFlight=archiveCopy(path,slot).then(result=>{
+      backupCopies.Turso={...result,sourceAt};
+      monitor.backupCopy('Turso','verified');
+    }).catch(error=>{
+      const reasons={'Archive copy budget reserved':'quota_reserved','Older source archive':'older_source',
+        'Conflicting source archive':'source_conflict','Source archive changed':'source_changed','Archive digest mismatch':'integrity_unconfirmed',
+        'Archive fence unconfirmed':'fence_unconfirmed','Missing verified backup source':'missing_source','Provider unavailable':'provider_unavailable',
+        'Archive part unconfirmed':'part_unconfirmed','Archive publication unconfirmed':'publication_unconfirmed'};
+      const failure=reasons[error?.message]||'verification_required';
+      backupCopies.Turso={...backupCopies.Turso,status:'failed',at:now(),slot,reason:failure};
+      monitor.backupCopy('Turso','failed');console.log('Secondary Turso archive: not verified',failure);
+    })
+      .finally(()=>{secondaryArchiveFlight=null;});
+    return secondaryArchiveFlight;
+  }
   function backup(manual=false){
-    if(backupStatus==='not_configured'||backupFlight||now()-lastAttempt<1800000)return backupFlight;
+    if(backupStatus==='not_configured'||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy||now()-lastAttempt<1800000)return backupFlight;
     if(!manual&&backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
     const usable=s=>s.configured&&!['budget_exhausted','cooldown'].includes(s.info().status);
     lastAttempt=now();
@@ -345,7 +407,11 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       stage='turso_upload';
       let secondaryOK=false;
       if(usable(stores.turso)&&(!primaryOK||extraCapacity)){
-        secondaryOK=await copy('Turso',()=>saveChunks(path,value));
+        // A verified primary archive schedules v2 via ensureSecondaryArchive
+        // after the shadow and isolated probe are idle. Avoid competing
+        // reserve consumption during an ordinary backup. Preserve the
+        // existing legacy fallback when the primary archive is unavailable.
+        if(!(primaryOK&&archiveCopier))secondaryOK=await copy('Turso',()=>saveChunks(path,value));
       }
       if(!primaryOK&&!secondaryOK)throw Error('Backup unavailable');
       backupTarget=primaryOK?'Supabase':'Turso';
@@ -433,13 +499,13 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     });
     // Provider pressure is refreshed by describe() first. No requests are
     // sent when the observed budget is unknown or reserved.
-    if(query){void validateTurso();void validateRedis();void validateTursoPlan();void validateTursoApplication();if(validationReport.status==='verified')void maintainShadow();void validateD1(providers.find(p=>p.name==='Cloudflare D1')?.metrics||[]);}
+    if(query){void validateTurso();void validateRedis();void validateTursoPlan();if(validationReport.status==='verified')void maintainShadow();void validateTursoApplication();void ensureSecondaryArchive();void validateD1(providers.find(p=>p.name==='Cloudflare D1')?.metrics||[]);}
     const shadowReport={...shadow.status(),automaticBootstrap:shadowBootstrap};
     const liveCheckpoint=routing?.replication;
     if(shadowReport.checkpoint)shadowReport.stale=shadowReport.sourceAdvanced||!liveCheckpoint?.ready||String(liveCheckpoint.epoch)!==shadowReport.checkpoint.epoch||String(liveCheckpoint.cursor)!==shadowReport.checkpoint.cursor;
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
     monitor.inspect(providers,routing,shadowReport);
-    return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing),shadow:shadowReport,providerValidation:{D1:{...d1Validation,...(d1ValidationFlight?{status:'running'}:{})},Turso:{...validationReport,...(validationFlight?{status:'running'}:{}),isolatedPreflight:{...isolatedPreflight,...(planFlight?{status:'running'}:{})},isolatedApplication:{...isolatedApplication,...(appFlight?{status:'running'}:{})}},Redis:{...redisValidation,...(redisValidationFlight?{status:'running'}:{})}}},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
+    return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing,shadowReport),shadow:shadowReport,providerValidation:{D1:{...d1Validation,...(d1ValidationFlight?{status:'running'}:{})},Turso:{...validationReport,...(validationFlight?{status:'running'}:{}),isolatedPreflight:{...isolatedPreflight,...(planFlight?{status:'running'}:{})},isolatedApplication:{...isolatedApplication,...(appFlight?{status:'running'}:{})}},Redis:{...redisValidation,...(redisValidationFlight?{status:'running'}:{})}}},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
   return {layout,report,start,backup,prepare:()=>primary.init()};
 }

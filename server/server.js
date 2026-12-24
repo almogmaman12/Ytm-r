@@ -731,7 +731,7 @@ wss.on('connection', async (ws, info) => {
       if(role==='phone'&&msg.type==='cmd'&&!overLimit(MAX_CMDS_PER_SEC)){
         if(typeof msg.receipt==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(msg.receipt))
           send(ws,{type:'command_receipt',request:msg.receipt,status:'not_sent'});
-        send(ws,{type:'status',message:'Cloud authorization unavailable. Live playback only.'});
+        send(ws,{type:'status',message:'Cloud authorization unavailable. Live playback and connection status only.'});
       }
       return;
     }

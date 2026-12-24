@@ -359,3 +359,45 @@ analytics credential only after an explicit billing permission denial;
 it remains a read-only account-scoped check. Turso preflight reports exact
 sanitized configuration failures. Neither provider is enabled as a writer
 or as an unproven emergency queue.
+
+## Phase 7: actual Turso readback and independent archive recovery
+
+Phase 6's production run verified the first portable Turso generation at
+12:18:29 UTC on 2026-12-24: 18 tables, 16,293 inserted rows, 48 source
+inventory pages and 84 target requests. The authoritative source advanced
+while the immutable capture was copied, so the result is verified historical,
+not an electable standby. These operation counters are measured; they are
+not the provider's billed rows or a claim of quota savings. The live
+PostgreSQL writer and verified PG checkpoints remain authoritative.
+
+If a historical shadow is followed by a source seal remaining unchanged over
+two minutes, the bounded schedule may perform a catch-up after the existing
+30-minute floor rather than waiting a full hour. The same provider and
+witness reserve, identity, integrity and data-plane checks apply. It never
+wakes idle Neon merely to capture an optional shadow. A matching verified
+Turso generation still lacks production writer qualification.
+
+The optional authenticated secondary archive protocol is described in
+[multi-cloud-archive-copy.md](multi-cloud-archive-copy.md). It copies an
+existing committed encrypted Supabase archive into distinct immutable Turso
+generations, not a second live data capture. It never promotes a database
+using a backup. Existing rotating legacy archives and primary backups
+remain available; a secondary failure cannot erase the verified primary.
+Saved-at proof is committed backup chronology, not the application epoch.
+
+The transactional PostgreSQL change-journal fixture in
+cloud-pg-journal.js is intentionally restricted to randomized synthetic
+schemas. Tests cover 18 named tables, inserts/deletes and old/new composite
+keys, exact bigint revisions, rollback, bounded ring retention and missing
+journal gaps. It can propose changed keys only, not authorize a writer or
+replace a complete integrity digest. Production write amplification,
+replica-journal ownership migration and full verification need further
+qualification before activating a live journal. Current shadow copying
+remains bounded full-inventory verification with incremental row mutations.
+
+During database authorization uncertainty the already authenticated, secure
+owner connection may also refresh live playback state and bounded connection
+diagnostics. Guests, private browser tabs, Windows actions/settings, document
+access, password operations, permission changes and other database-backed
+writes remain blocked. This preserves useful status without pretending that
+an outage authorizes protected data or an unverified queue.

@@ -917,14 +917,17 @@ function cloudDraw(root,status,data){
     if(resilience.mode!=='normal')note(safety,'Some functions may be unavailable until safe ownership and database access are restored.');
     topology.append(safety);
 
-    const roles={primary:'Primary',standby:'Standby',witness:'Witness',archive:'Archive'};
+    const roles={primary:'Primary',standby:'Standby',witness:'Witness',shadow:'Read-only shadow',archive:'Archive'};
     const reasons={
       verified:'Verified',
       verification_required:'Verification required',
       shared_failure_domain:'Shares a failure domain with the witness',
       adapter_disabled:'Adapter disabled',
       quarantined:'Quarantined', stale:'Stale', syncing:'Syncing',
-      quota_pressure:'Quota pressure'
+      quota_pressure:'Quota pressure',
+      historical_checkpoint:'Verified historical checkpoint',
+      writer_not_qualified:'Writer not qualified'
+
     };
     const adapters=(Array.isArray(resilience.adapters)?resilience.adapters:[])
       .filter(adapter=>adapter&&typeof adapter.name==='string'&&Object.hasOwn(roles,adapter.role));
@@ -939,7 +942,7 @@ function cloudDraw(root,status,data){
         const key='topology:'+role+':'+adapter.name;
         if(seen.has(key))continue;
         seen.add(key);
-        const eligible=resilience.witness==='verified'&&resilience.mode==='normal'&&adapter.eligible===true;
+        const eligible=['primary','standby'].includes(role)&&resilience.witness==='verified'&&resilience.mode==='normal'&&adapter.eligible===true;
         const body=details(nodes,key,adapter.name,phoneT(roleLabel),role==='primary'&&eligible);
         body.parentElement.firstElementChild.setAttribute('aria-label',[adapter.name,phoneT(roleLabel),
           phoneT(role==='primary'?(eligible?'Verified':'Unverified'):(eligible?'Eligible':'Ineligible'))].join(' · '));
@@ -960,6 +963,11 @@ function cloudDraw(root,status,data){
           }else note(body,'No verified checkpoint is available for this adapter.');
         }
         if(role==='archive'||role==='witness')note(body,'Not eligible to become the primary database.');
+        if(role==='shadow'){
+          row(body,'Failover eligibility',phoneT('Ineligible'));
+          note(body,'A verified shadow is a data copy, not an authorized writer.');
+        }
+
         if(Object.hasOwn(reasons,adapter.reason))note(body,reasons[adapter.reason]);
         if(providers.some(provider=>provider.name===adapter.name)){
           const actions=sysEl('div','ops-actions cloud-actions');
@@ -996,6 +1004,9 @@ function cloudDraw(root,status,data){
     }else if(resilience.queue?.enabled===false){
       note(queue,'Emergency operations are currently unavailable.');
     }else note(queue,'Emergency queue status is unavailable.');
+    if(resilience.queue?.reason==='durability_unverified')
+      note(queue,'Emergency queue durability is not verified; operations are not acknowledged as durably queued.');
+
     const validation=resilience.providerValidation?.Turso;
     if(validation&&typeof validation==='object'){
       const body=details(topology,'topology:turso-validation',phoneT('Turso transaction validation'),label(validation.status),validation.status==='verified');
@@ -1386,9 +1397,35 @@ function cloudDraw(root,status,data){
       if(!copy)continue;
       const body=details(backupSection,'backupCopy:'+target,target,label(copy.status),copy.status==='verified');
       if(hasDate(copy.at))row(body,'Sample time',timestamp(copy.at));
-      if(hasDate(copy.lastVerifiedAt))row(body,'Last verification',timestamp(copy.lastVerifiedAt));
+      if(hasDate(copy.lastVerifiedAt))row(body,target==='Turso'&&copy.format==='v2'?'Last verified archive readback':'Last verification',timestamp(copy.lastVerifiedAt));
       else note(body,'No verified backup has been reported for this provider.');
       if(copy.status!=='verified')note(body,'A previous verification does not certify current availability.');
+      if(target==='Turso'&&copy.status==='failed'){
+        const reasons=['quota_reserved','older_source','source_conflict','source_changed','integrity_unconfirmed','fence_unconfirmed','missing_source','provider_unavailable','part_unconfirmed','publication_unconfirmed','verification_required'];
+        row(body,'Latest archive attempt reason',reasons.includes(copy.reason)?label(copy.reason):phoneT('Unknown'));
+      }
+
+      if(target==='Turso'&&copy.format==='v2'){
+        row(body,'Backup copy format','V2');
+        const bounded=(value,max)=>Number.isSafeInteger(value)&&value>=0&&value<=max?integerCount(value):phoneT('Unknown');
+        row(body,'Archive parts',bounded(copy.parts,36));
+        row(body,'Archive copy requests',bounded(copy.requests,160));
+        row(body,'Encoded archive ciphertext bytes',bounded(copy.archiveBytes,393216*36));
+        row(body,'Deduplicated copy',phoneT(copy.deduplicated===true?'Yes':copy.deduplicated===false?'No':'Unknown'));
+        note(body,'Archive copy counters describe this verified copy, not billed provider usage.');
+
+        if(typeof copy.sourceSavedAt==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(copy.sourceSavedAt)&&Number.isFinite(Date.parse(copy.sourceSavedAt)))
+          row(body,'Copied Supabase commit version (UTC)',copy.sourceSavedAt);
+        else row(body,'Copied Supabase commit version (UTC)',phoneT('Unknown'));
+        if(hasDate(copy.sourceAt))row(body,'Source backup monitor time',timestamp(copy.sourceAt));
+        note(body,'The Supabase commit version identifies the copied archive. The monitor time is not the source database capture time.');
+        note(body,'A verified secondary archive confirms copy and readback integrity, not current backup freshness or writer eligibility.');
+        if(copy.status!=='verified'){
+          note(body,'The version shown is from the previous verified copy, not proof of the latest attempt.');
+          note(body,'The archive copy counters also refer to the previous verified attempt, not the failed attempt.');
+        }
+      }
+
     }
   }
 

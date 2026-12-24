@@ -18,13 +18,16 @@ const fingerprint=db=>db&&[db.Name,db.DbId,db.Hostname,db.group].join('|');
 // Read-only metadata may use the provider's path-safe existing organization
 // names and hostname spelling. Creation still requires the strict DNS
 // candidate hostname and exact new DB identity; no live SQL is sent here.
-const inventoryHost=x=>typeof x==='string'&&/^[a-z0-9_-]{1,63}\.turso\.io$/.test(x);
+const inventoryHost=x=>typeof x==='string'&&x.length<=253&&
+  x.endsWith('.turso.io')&&x.slice(0,-'.turso.io'.length).split('.').every(label=>/^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(label));
 function liveHostname(raw){
-  // Reject ambiguous URL normalization (userinfo, encoded segments,
-  // backslashes, explicit ports, controls, path traversal and queries).
-  // HTTPS normalizes DNS case, unlike a custom-scheme libsql URL.
-  if(typeof raw!=='string'||! /^(?:https|libsql):\/\/[A-Za-z0-9_-]{1,63}\.turso\.io\/?$/i.test(raw))return null;
-  try{const normalized=raw.replace(/^libsql:/i,'https:').replace(/^https:/i,'https:');
+  // Use the same endpoint canonicalizer as the live data-plane probe, but
+  // check the raw origin grammar first. The URL parser otherwise silently
+  // normalizes traversal, encoded host characters and control characters.
+  if(typeof raw!=='string'||raw.length>4096)return null;
+  const source=raw.replace(/^ +| +$/g,'');
+  if(!/^(?:https|libsql):\/\/[A-Za-z0-9_.-]+(?::443)?\/?$/i.test(source))return null;
+  try{const normalized=source.replace(/^libsql:/i,'https:').replace(/^https:/i,'https:');
     const hostname=new URL(endpoint(normalized,'.turso.io',true)).hostname;
     return inventoryHost(hostname)?hostname:null;
   }catch{return null;}
@@ -119,7 +122,12 @@ async function inspect(c,request,now){
   if(exact.status!=='available'||fingerprint(existing)!==fingerprint(db)||group.status!=='available'||
     g?.name!==db.group||!uuid(g.uuid)||!Array.isArray(g.locations)||g.locations.length!==1||
     usage.groups!==1||usage.locations!==1)return blocked('existing_group_unconfirmed');
-  report.liveGroupVerified=true;report.status='metadata_verified';report.reason='';report.readyForIsolatedCheck=true;
+  report.liveGroupVerified=true;report.status='metadata_verified';
+  // Do not infer a new database hostname from an unfamiliar provider
+  // namespace. Read-only metadata stays useful, but creation remains gated.
+  const conventionalHost=db.Name+'-'+c.org.toLowerCase()+'.turso.io';
+  report.readyForIsolatedCheck=db.Hostname===conventionalHost;
+  report.reason=report.readyForIsolatedCheck?'':'candidate_namespace_unconfirmed';
   return {report,dbs,live:db,group:g.uuid};
 }
 async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now}={}){
@@ -157,6 +165,15 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
       if(!snapshot.report.readyForIsolatedCheck){report=snapshot.report;return status();}
       const suffix=nonce();
       if(typeof suffix!=='string'||!/^[0-9a-f]{32}$/.test(suffix)){report={status:'blocked',reason:'invalid_nonce',eligible:false};return status();}
+      // Only the conventional, exact db-name/org DNS naming form is
+      // established by the existing provisioning fixture. A provider may
+      // return other valid existing hostname forms; read-only metadata may
+      // match those, but do not create an orphan by guessing the new host.
+      const conventionalHost=snapshot.live.Name+'-'+c.org.toLowerCase()+'.turso.io';
+      if(snapshot.live.Hostname!==conventionalHost){
+        report={...snapshot.report,status:'blocked',reason:'candidate_namespace_unconfirmed',readyForIsolatedCheck:false};
+        return status();
+      }
       const name='ytmr-test-'+suffix,expectedHost=name+'-'+c.org.toLowerCase()+'.turso.io';
       if(!host(expectedHost)||snapshot.dbs.some(db=>db.Name===name||db.Hostname===expectedHost)){
         report={status:'blocked',reason:'candidate_name_unconfirmed',eligible:false};return status();

@@ -128,3 +128,26 @@ test('15k-row fixture captures PG pages and copies Turso batches under independe
   assert.equal(target.db.prepare('SELECT count(*) AS n FROM ytmr_device_activity_v1').get().n,15000);
   t.diagnostic('Synthetic PG pages '+sourceRead+', target batches '+status.attemptMetrics.targetBatches);
 });
+
+test('a quiet verified source permits one earlier historical catch-up but retains the 30-minute floor and hard reserves',async t=>{
+  const source=sqlite(t,'turso'),target=sqlite(t,'turso');await source.adapter.run(migration());
+  await source.adapter.run([statements('turso','ytmr_devices_v1').upsert({id:'fixture',data:'{}'})]);
+  let now=1000000,capture=0,allow=true;
+  const router={portableSnapshot:async()=>({proof:{source:'Supabase',epoch:String(++capture+10),cursor:String(capture),digest:'a'.repeat(64)},data:await inventory(source.adapter)}),
+    confirmSeal:async()=>true,confirmShadowSeal:async()=>capture===1?'historical':'current'};
+  const runtime=createShadowRuntime({enabled:true,target:target.adapter,router,now:()=>now,budget:()=>allow});
+  await runtime.tick();await runtime.initialize();assert.equal(runtime.status().reason,'source_advanced');
+  now+=15*60000;await runtime.tick({quietSeal:true});assert.equal(capture,1);
+  now+=15*60000;allow=false;await runtime.tick({quietSeal:true});assert.equal(capture,1);
+  // Deferred quota attempts still cannot consume the previous reservation.
+  allow=true;now+=3600000;await runtime.tick({quietSeal:true});assert.equal(capture,2);assert.equal(runtime.status().eligible,false);
+});
+
+test('shadow busy flag covers the first schema read before the phase changes',async t=>{
+  const target=sqlite(t,'turso');let entered,release;
+  const reached=new Promise(r=>{entered=r;}),resume=new Promise(r=>{release=r;});
+  let first=true;
+  const slow={...target.adapter,run:async ops=>{if(first){first=false;entered();await resume;}return target.adapter.run(ops);}};
+  const runtime=createShadowRuntime({enabled:true,target:slow,router:{portableSnapshot:async()=>null,confirmSeal:async()=>false},budget:()=>true});
+  const work=runtime.tick();await reached;assert.equal(runtime.status().busy,true);release();await work;assert.equal(runtime.status().busy,false);
+});

@@ -1,6 +1,6 @@
 'use strict';
 // The only authority is the D1 CAS witness. This report never grants access.
-function resilience(routing){
+function resilience(routing,shadow=null){
   const r=routing?.replication,witness=routing?.witness||'pending';
   const database=routing?.database||'pending';
   const sealed=!!r?.ready&&witness==='verified'&&database==='verified';
@@ -10,15 +10,19 @@ function resilience(routing){
     eligible:sealed&&routing?.health?.[name]==='connected',reason:sealed&&routing?.health?.[name]==='connected'?'verified':'verification_required'
   }));
   adapters.push({name:'Cloudflare D1',role:'witness',eligible:false,reason:'shared_failure_domain'},
-    {name:'Turso',role:'archive',eligible:false,reason:'adapter_disabled'});
-  return {mode,witness,database,adapters,queue:{enabled:false,pending:0},
+    {name:'Turso',role:shadow?.enabled?'shadow':'archive',eligible:false,reason:!shadow?.enabled?'adapter_disabled':
+      shadow.phase==='verified'?(shadow.stale===true||shadow.sourceAdvanced===true?'historical_checkpoint':'writer_not_qualified'):'verification_required'});
+  return {mode,witness,database,adapters,queue:{enabled:false,pending:0,reason:'durability_unverified'},
     ...(sealed?{fences:{verified:r.tables,total:r.tables}}:{})};
 }
-const playback=new Set(['play','pause','toggle','next','previous','volume','seek','skip']);
+const playback=new Set(['get_state','play','pause','toggle','next','previous','volume','seek','skip']);
 function emergencyAllowed(role,msg,{joined,paired,secure,pcOnline}){
   if(!joined||paired||!secure)return false;
   if(role==='pc')return ['state','command_receipt','connection_probe_result'].includes(msg.type);
   if(role!=='phone'||msg.type!=='cmd')return false;
+  // Live connection diagnostics disclose only established device connectivity
+  // and sanitized version status. They do not authorize file/tab access.
+  if(msg.cmd==='connection_check')return true;
   if(msg.cmd==='ops_cloud')return !msg.value?.action||msg.value.action==='sync';
   return !!pcOnline&&playback.has(msg.cmd);
 }

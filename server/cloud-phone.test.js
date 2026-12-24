@@ -209,6 +209,32 @@ function descendants(node) {
   return node.children.flatMap(child => [child,...descendants(child)]);
 }
 const button=text=>descendants(results).find(child=>child.tag==='button'&&child.textContent===text);
+for(const [reason,expected] of [['historical_checkpoint','Verified historical checkpoint'],['writer_not_qualified','Writer not qualified'],['verification_required','Verification required']]){
+  refresh.onclick();
+  receive({...report,resilience:{...report.resilience,adapters:report.resilience.adapters.map(a=>a.name==='Turso'?{...a,role:'shadow',eligible:true,reason}:a),queue:{enabled:false,reason:'durability_unverified'}}});
+  const shadowCard=descendants(results).find(node=>node.tag==='details'&&node.textContent.startsWith('Turso Read-only shadow'));
+  assert(shadowCard);
+  assert.match(shadowCard.textContent,/Failover eligibility Ineligible.*not an authorized writer/);
+  assert(shadowCard.textContent.includes(expected));
+  assert.match(results.textContent,/Emergency queue Disabled.*durability is not verified/);
+}
+refresh.onclick();receive(report);
+
+const secondaryV2={status:'verified',at:now,lastVerifiedAt:now,format:'v2',sourceSavedAt:'2026-12-24T10:00:00.123456Z',sourceAt:now-10000,parts:13,requests:55,archiveBytes:1234567,deduplicated:false};
+refresh.onclick();
+receive({...report,backupCopies:{...report.backupCopies,Turso:secondaryV2}});
+assert.match(results.textContent,/Turso Verified.*Last verified archive readback.*Backup copy format V2.*Archive parts 13.*Archive copy requests 55.*Encoded archive ciphertext bytes 1,234,567.*Deduplicated copy No.*not billed provider usage/);
+assert.match(results.textContent,/Turso Verified.*Last verified archive readback.*Backup copy format V2.*Copied Supabase commit version \(UTC\) 2026-12-24T10:00:00.123456Z.*Source backup monitor time.*not the source database capture time.*not current backup freshness or writer eligibility/);
+refresh.onclick();receive({...report,backupCopies:{...report.backupCopies,Turso:{...secondaryV2,status:'failed',reason:'source_conflict'}}});
+assert.match(results.textContent,/Turso Failed.*A previous verification does not certify current availability.*The version shown is from the previous verified copy, not proof of the latest attempt/);
+assert.match(results.textContent,/Latest archive attempt reason Source conflict.*Archive copy requests 55.*archive copy counters also refer to the previous verified attempt/);
+refresh.onclick();receive({...report,backupCopies:{...report.backupCopies,Turso:{...secondaryV2,parts:37,requests:161,archiveBytes:-1,deduplicated:undefined}}});
+assert.match(results.textContent,/Archive parts Unknown.*Archive copy requests Unknown.*Encoded archive ciphertext bytes Unknown.*Deduplicated copy Unknown/);
+
+refresh.onclick();receive({...report,backupCopies:{...report.backupCopies,Turso:{...secondaryV2,sourceSavedAt:'invalid'}}});
+assert.match(results.textContent,/Copied Supabase commit version \(UTC\) Unknown/);
+refresh.onclick();receive(report);
+
 assert.equal(button('Promote Neon'),undefined,'No default manual promotion without explicit backend eligibility');
 const promotion={eligible:true,target:'Neon',source:'Supabase',epoch:'9007199254740997',cursor:'9007199254740993',reason:'verified'};
 const promotionReport={...report,manualPromotion:promotion};
@@ -426,6 +452,19 @@ vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
 
 
 assert.match(hebrewRoot.textContent,/Turso לא ידוע.*טרם דווח גיבוי מאומת עבור ספק זה/);
+hebrewRoot.textContent='';
+vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,resilience:{...report.resilience,adapters:report.resilience.adapters.map(a=>a.name==='Turso'?{...a,role:'shadow',eligible:false,reason:'historical_checkpoint'}:a),queue:{enabled:false,reason:'durability_unverified'}}});",hebrew);
+assert.match(hebrewRoot.textContent,/Turso עותק צל לקריאה בלבד.*כשירות למעבר בעת תקלה אינו כשיר.*נקודת סנכרון היסטורית מאומתת.*עמידות תור החירום לא אומתה/);
+hebrewRoot.textContent='';
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
+
+hebrewRoot.textContent='';
+vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,backupCopies:{...report.backupCopies,Turso:{status:'verified',at:report.checkedAt,lastVerifiedAt:report.checkedAt,format:'v2',sourceSavedAt:'2026-12-24T10:00:00.123456Z',sourceAt:report.checkedAt-10000,parts:13,requests:55,archiveBytes:1234567,deduplicated:true}}});",hebrew);
+assert.match(hebrewRoot.textContent,/חלקי ארכיון 13.*בקשות העתקת ארכיון 55.*בתי ארכיון מוצפן מקודד 1,234,567.*עותק ללא כפילות כן.*לא את השימוש המחויב אצל הספק/);
+assert.match(hebrewRoot.textContent,/Turso אומת.*פורמט עותק הגיבוי V2.*גרסת השמירה ב-Supabase שהועתקה \(UTC\) 2026-12-24T10:00:00.123456Z.*מועד המעקב אחר גיבוי המקור.*אינו מועד לכידת מסד נתוני המקור.*אינו מוכיח שהגיבוי עדכני/);
+hebrewRoot.textContent='';
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
+
 assert.match(hebrewRoot.textContent,/בדיקת יכולות מקדימה של Cloudflare D1.*מטא-נתונים נבדקו.*ראיות למסלול החיוב לא ידוע.*Workers גלויים לא ידוע.*שורות D1 שנכתבו לא ידוע/);
 assert.match(hebrewRoot.textContent,/מטא-נתוני חיוב גישה נדחתה.*ראיות למנוי Workers אין.*הרשאת פריסה בפועל לא אומת.*עד הבעלות בייצור אינו מבודד.*בידוד מרחב מסד הנתונים לא אומת/);
 assert.match(hebrewRoot.textContent,/אימות תור Redis.*פינוי רשומות אינו מושבת.*הספק עשוי לפנות רשומות מהתור/);

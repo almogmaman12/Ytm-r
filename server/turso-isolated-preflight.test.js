@@ -142,7 +142,7 @@ test('configuration errors are precise, redacted, and reject invalid paths/crede
     [{TURSO_API_TOKEN:'secret\nsecret'},'management_token_invalid'],
     [{TURSO_DATABASE_URL:''},'live_database_url_missing'],
     ...['https://foo.turso.io.evil.example','https://evil.example/a.turso.io','https://foo.turso.io@evil.example',
-      'https://foo.turso.io:443','https://foo.turso.io/path','https://foo.turso.io/a/..','https://foo.turso.io/?secret=x',
+      'https://foo.turso.io:0443','https://foo.turso.io/path','https://foo.turso.io/a/..','https://foo.turso.io/?secret=x',
       'https://foo.turso.io/#hash','https://foo.turso.io/%2e','https://foo.turso.io\\@evil.example',
       'https://foo.turso.io\n','http://foo.turso.io','libsql://foo%2eturso.io','https://foo.turso.io.',
       'https://foo.turso.io:8443','https://.turso.io','https://turso.io'].map(url=>[{TURSO_DATABASE_URL:url},'live_database_url_invalid'])
@@ -192,5 +192,41 @@ test('read-only preflight supports existing aliases, path-safe org casing/unders
         assert.equal(write.reason,'candidate_name_unconfirmed');
       }
     }
+  }
+});
+
+test('canonical default port and ASCII outer spaces normalize identically to deployed data-plane endpoint',async()=>{
+  const {endpoint}=require('./cloud-probes');
+  for(const address of ['https://'+liveHost+':443',' libsql://'+liveHost+':443/ ']){
+    const f=fixture();
+    assert.equal(endpoint(address.trim(),'.turso.io',true),'https://'+liveHost);
+    const result=await preflight({...env,TURSO_DATABASE_URL:address},f.testConfig);
+    assert.equal(result.status,'metadata_verified');assert(result.readyForIsolatedCheck);
+    noMutations(f);
+  }
+});
+test('multi-label provider host is matched read-only, never guessed for new resource or cleanup',async()=>{
+  const hostname='fixture-live-fixture-org.region-fixture.turso.io';
+  const current={...db,Hostname:hostname};
+  const f=fixture({handle:({u,init})=>{
+    if(u.pathname.endsWith('/databases')&&init.method==='GET')return ok({databases:[current]});
+    if(u.pathname.endsWith('/databases/'+original)&&init.method==='GET')return ok({database:current});
+  }});
+  const input={...env,TURSO_DATABASE_URL:' libsql://'+hostname+':443/ '};
+  const result=await preflight(input,f.testConfig);
+  assert.equal(result.status,'metadata_verified');
+  assert.equal(result.reason,'candidate_namespace_unconfirmed');
+  assert(result.liveGroupVerified&&!result.readyForIsolatedCheck&&!result.eligible);
+  const write=await lifecycle(input,f.testConfig).validate();
+  assert.equal(write.reason,'candidate_namespace_unconfirmed');assert.equal(f.claims(),0);noMutations(f);
+  assert(!JSON.stringify(write).includes(hostname));
+});
+test('lexical host normalization rejects ambiguous labels, controls, ports and cross-domain hosts before any fetch',async()=>{
+  for(const host of ['foo..turso.io','-bad.turso.io','bad-.turso.io','foo.turso.io.evil.example',
+    'foo.'+'a'.repeat(64)+'.turso.io',Array(5).fill('a'.repeat(60)).join('.')+'.turso.io',
+    'foo.turso.io:444','foo.turso.io:0443','foo.turso.io:443:443','foo\t.turso.io','foo.turso.io/..']){
+    let calls=0;
+    const result=await preflight({...env,TURSO_DATABASE_URL:'https://'+host},{fetchImpl:async()=>{calls++;throw Error();}});
+    assert.equal(result.reason,'live_database_url_invalid');assert.equal(calls,0);assert(!result.eligible);
   }
 });
