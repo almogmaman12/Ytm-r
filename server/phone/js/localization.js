@@ -413,6 +413,7 @@ Object.assign(phoneHebrew,{
   'Creation denied':'היצירה נדחתה',
   'Creation conflict':'התנגשות ביצירה',
   'Created identity unconfirmed':'זהות המשאב שנוצר לא אומתה',
+  'Created inventory unconfirmed':'רשימת מסדי הנתונים לאחר היצירה לא אומתה',
   'Test database configuration unconfirmed':'תצורת מסד הבדיקה לא אומתה',
   'Ephemeral token unconfirmed':'אסימון זמני לא אומת',
   'Synthetic test unconfirmed':'הבדיקה הסינתטית לא אומתה',
@@ -500,7 +501,8 @@ Object.assign(phoneHebrew,{
   'The Supabase commit version identifies the copied archive. The monitor time is not the source database capture time.':'גרסת השמירה ב-Supabase מזהה את הארכיון שהועתק. מועד המעקב אינו מועד לכידת מסד נתוני המקור.',
   'A verified secondary archive confirms copy and readback integrity, not current backup freshness or writer eligibility.':'ארכיון משני מאומת מוכיח את תקינות ההעתקה והקריאה החוזרת, אך אינו מוכיח שהגיבוי עדכני או שהספק כשיר לכתיבה.',
   'The version shown is from the previous verified copy, not proof of the latest attempt.':'הגרסה המוצגת שייכת לעותק הקודם שאומת, ואינה הוכחה לתקינות הניסיון האחרון.',
-  'Candidate namespace unconfirmed':'מרחב מסד הנתונים המועמד לא אומת'
+  'Candidate namespace unconfirmed':'מרחב מסד הנתונים המועמד לא אומת',
+  'Candidate host unconfirmed':'כתובת החיבור של מסד הבדיקה לא אומתה'
 });
 
 Object.assign(phoneHebrew,{

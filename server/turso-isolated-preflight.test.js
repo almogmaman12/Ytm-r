@@ -19,11 +19,12 @@ const freeCatalog=(id='free',patch={})=>({plans:[{name:id,price:'0',prices:[],
 const freeSubscription=(id='free',patch={})=>({subscription:{name:id,plan:id,timeline:'monthly',overages:false,...patch}});
 function fixture(options={}){
   let exists=false,claimed=0;const calls=[];
+  const candidate={...created,...(options.candidate||{})};
   const fetchImpl=async(address,init)=>{
     const u=new URL(address),path=u.pathname;
     calls.push([init.method,u.host,path+u.search]);
     assert.equal(init.redirect,'error');
-    if(u.host===newHost){
+    if(u.host===candidate.Hostname){
       assert.equal(init.headers.Authorization,'Bearer '+jwt);
       assert.equal(path,'/v2/pipeline');assert.equal(init.method,'POST');
       assert(exists);
@@ -41,7 +42,7 @@ function fixture(options={}){
     if(rel===''&&init.method==='GET')return ok({organization:{slug:org,plan_id:'free',plan_timeline:'monthly',platform:'',overages:false,blocked_reads:false,blocked_writes:false}});
     if(rel==='/plans')return ok(freeCatalog());
     if(rel==='/subscription')return ok(freeSubscription());
-    if(rel==='/databases'&&init.method==='GET')return ok({databases:exists?[db,created]:[db]});
+    if(rel==='/databases'&&init.method==='GET')return ok({databases:exists?[db,candidate]:[db]});
     if(rel==='/usage')return ok({organization:{uuid:'44444444-4444-4444-4444-444444444444',
       usage:{rows_read:20,rows_written:3,databases:exists?2:1,storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}});
     if(rel==='/groups/default')return ok({group:{name:'default',uuid:groupId,locations:['aws-us-east-1']}});
@@ -49,9 +50,9 @@ function fixture(options={}){
     if(rel==='/databases/'+original){assert.equal(init.method,'GET');return ok({database:db});}
     if(rel==='/databases'&&init.method==='POST'){
       assert.deepEqual(JSON.parse(init.body),{name,group:'default',size_limit:String(MAX_SIZE)});
-      assert(!exists);exists=true;return ok({database:created});
+      assert(!exists);exists=true;return ok({database:candidate});
     }
-    if(rel==='/databases/'+name&&init.method==='GET')return exists?ok({database:created}):httpError(404);
+    if(rel==='/databases/'+name&&init.method==='GET')return exists?ok({database:candidate}):httpError(404);
     if(rel==='/databases/'+name+'/configuration')return ok({size_limit:String(MAX_SIZE),allow_attach:false,block_reads:false,block_writes:false,delete_protection:false});
     if(rel==='/databases/'+name+'/auth/tokens'){
       assert.equal(init.method,'POST');assert.equal(u.search,'?expiration=5m&authorization=full-access');return ok({jwt});
@@ -197,9 +198,10 @@ test('read-only preflight supports existing aliases, path-safe org casing/unders
       for(const value of [organization,hostname,platform])assert(!JSON.stringify(result).includes(value));
       if(organization.includes('_')){
         const write=await lifecycle(input,{...options,allowCreate:true,runSynthetic:async()=>true,nonce:()=>suffix}).validate();
-        // Existing metadata can be verified without declaring an unsafe
-        // candidate DNS label valid or widening creation/cleanup checks.
-        assert.equal(write.reason,'candidate_name_unconfirmed');
+        // No guessed host is built even for an unusual existing slug.
+        // This read-only fixture does not corroborate a candidate-name 404,
+        // therefore no creation is authorized.
+        assert.equal(write.reason,'candidate_absence_unconfirmed');
       }
     }
   }
@@ -215,21 +217,23 @@ test('canonical default port and ASCII outer spaces normalize identically to dep
     noMutations(f);
   }
 });
-test('multi-label provider host is matched read-only, never guessed for new resource or cleanup',async()=>{
+test('nonconventional existing and provider-issued multi-label new hosts require exact successful create and readback, never construction',async()=>{
   const hostname='fixture-live-fixture-org.region-fixture.turso.io';
   const current={...db,Hostname:hostname};
-  const f=fixture({handle:({u,init})=>{
-    if(u.pathname.endsWith('/databases')&&init.method==='GET')return ok({databases:[current]});
+  const candidate={...created,Hostname:'provider-issued-db.region-fixture.turso.io'};
+  const f=fixture({candidate,handle:({u,init,exists})=>{
+    if(u.pathname.endsWith('/databases')&&init.method==='GET')return ok({databases:exists?[current,candidate]:[current]});
     if(u.pathname.endsWith('/databases/'+original)&&init.method==='GET')return ok({database:current});
   }});
   const input={...env,TURSO_DATABASE_URL:' libsql://'+hostname+':443/ '};
   const result=await preflight(input,f.testConfig);
-  assert.equal(result.status,'metadata_verified');
-  assert.equal(result.reason,'candidate_namespace_unconfirmed');
-  assert(result.liveGroupVerified&&!result.readyForIsolatedCheck&&!result.eligible);
+  assert.equal(result.status,'metadata_verified');assert.equal(result.reason,'');
+  assert(result.liveGroupVerified&&result.readyForIsolatedCheck&&!result.eligible);noMutations(f);
   const write=await lifecycle(input,f.testConfig).validate();
-  assert.equal(write.reason,'candidate_namespace_unconfirmed');assert.equal(f.claims(),0);noMutations(f);
-  assert(!JSON.stringify(write).includes(hostname));
+  assert.equal(write.status,'verified');assert.equal(write.cleanup,'verified');assert(!write.eligible);
+  assert.equal(f.claims(),1);assert(!f.exists());
+  assert(f.calls.some(([method,host])=>method==='POST'&&host===candidate.Hostname));
+  for(const value of [hostname,candidate.Hostname,testId,platform,jwt])assert(!JSON.stringify(write).includes(value));
 });
 test('lexical host normalization rejects ambiguous labels, controls, ports and cross-domain hosts before any fetch',async()=>{
   for(const host of ['foo..turso.io','-bad.turso.io','bad-.turso.io','foo.turso.io.evil.example',
@@ -568,5 +572,111 @@ test('every billing count combination requires complete inventory, with positive
     const result=await lifecycle(env,f.testConfig).validate();
     assert.equal(result.groupEvidence.check,row.reason);assert(!result.eligible&&!result.readyForIsolatedCheck);
     assert.equal(f.claims(),0);noMutations(f);
+  }
+});
+
+test('provider-issued new host must be strict new provider DNS name and cannot collide with preexisting identity',async()=>{
+  const badHosts=[
+    liveHost,'other.example','turso.io','evil.turso.io.example','x.turso.io:443','https://x.turso.io','a@x.turso.io',
+    'a%2Eb.turso.io','a..turso.io','-a.turso.io','a-.turso.io','x.turso.io/','X.turso.io',
+    'a'.repeat(64)+'.turso.io','a.'.repeat(125)+'turso.io'
+  ];
+  for(const candidate of [
+    ...badHosts.map(Hostname=>({...created,Hostname})),
+    {...created,DbId:liveId},
+    {...created,Name:original}
+  ]){
+    const f=fixture({candidate});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.status,'blocked');assert.equal(result.reason,'creation_unconfirmed');
+    assert.equal(f.claims(),1);assert(!result.eligible);
+    assert(!f.calls.some(([method,,path])=>method==='POST'&&path.includes('/auth/tokens')));
+    assert(!f.calls.some(([method])=>method==='DELETE'));
+    for(const raw of [candidate.Hostname,platform,liveId,testId])assert(!JSON.stringify(result).includes(raw));
+  }
+});
+test('fresh post-create inventory is required before token issuance and ambiguous inventory never authorizes data-plane writes',async()=>{
+  for(const mode of ['missing','duplicate','changedPrior','extra','denied']){
+    const f=fixture({handle:({u,init,exists})=>{
+      if(init.method==='GET'&&u.pathname.endsWith('/databases')&&exists){
+        if(mode==='denied')return httpError(403);
+        if(mode==='missing')return ok({databases:[db]});
+        if(mode==='duplicate')return ok({databases:[db,{...created,DbId:db.DbId}]});
+        if(mode==='changedPrior')return ok({databases:[{...db,Hostname:'changed-prior.turso.io'},created]});
+        if(mode==='extra')return ok({databases:[db,created,{...created,Name:'unexpected',DbId:'77777777-7777-7777-7777-777777777777',Hostname:'unexpected.turso.io'}]});
+      }
+    }});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.status,'blocked');assert.equal(result.reason,'created_inventory_unconfirmed');
+    // Cleanup is independently exact and does not depend on the stale
+    // listing. The untouched existing DB is verified again after deletion.
+    assert.equal(result.cleanup,'verified');assert(!f.exists());
+    assert(!f.calls.some(([method,,path])=>method==='POST'&&path.includes('/auth/tokens')));
+    assert(!f.calls.some(([,host])=>host===newHost));
+    assert.equal(f.calls.filter(([m,,p])=>m==='DELETE'&&p.endsWith('/databases/'+name)).length,1);
+  }
+});
+test('a successful creation response cannot authorize a different fresh hostname or redirect',async()=>{
+  for(const mode of ['host','id','group','redirect']){
+    const f=fixture({handle:({u,init,exists})=>{
+      if(u.pathname.endsWith('/databases/'+name)&&init.method==='GET'&&exists){
+        if(mode==='redirect')return new Response(null,{status:302,headers:{Location:'https://outside.example/'}});
+        if(mode==='host')return ok({database:{...created,Hostname:'different.turso.io'}});
+        if(mode==='id')return ok({database:{...created,DbId:liveId}});
+        return ok({database:{...created,group:'other'}});
+      }
+    }});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.status,'blocked');assert.equal(result.reason,'created_identity_unconfirmed');
+    assert(!f.calls.some(([m,,p])=>m==='POST'&&p.includes('/auth/tokens')));
+    assert(!f.calls.some(([m])=>m==='DELETE'));assert(f.exists());
+  }
+});
+
+test('path-safe but non-DNS provider metadata permits exact synthetic cleanup only, never a data-plane token',async()=>{
+  const candidate={...created,Hostname:'provider_issued-db.region-fixture.turso.io'};
+  const f=fixture({candidate});
+  const result=await lifecycle(env,f.testConfig).validate();
+  assert.equal(result.status,'blocked');assert.equal(result.reason,'candidate_host_unconfirmed');
+  assert.equal(result.cleanup,'verified');assert(!f.exists());assert(!result.eligible);
+  assert(!f.calls.some(([m,,p])=>m==='POST'&&p.includes('/auth/tokens')));
+  assert(!f.calls.some(([,h])=>h===candidate.Hostname));
+  assert.equal(f.calls.filter(([m,,p])=>m==='DELETE'&&p.endsWith('/databases/'+name)).length,1);
+  assert(!JSON.stringify(result).includes(candidate.Hostname));
+});
+
+test('cleanup confirmation requires the entire original inventory unchanged, not just the live database',async()=>{
+  const other={...db,Name:'fixture-secondary',DbId:'66666666-6666-6666-6666-666666666666',Hostname:'fixture-secondary.turso.io'};
+  let deleted=false;
+  const f=fixture({handle:({u,init,exists,setExists})=>{
+    const rel=u.pathname.slice(('/v1/organizations/'+org).length);
+    if(rel==='/usage')return ok({organization:{uuid:groupId,usage:{rows_read:20,rows_written:3,databases:exists?3:2,
+      storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}});
+    if(rel==='/databases'&&init.method==='GET')return ok({databases:deleted?[db]:exists?[db,other,created]:[db,other]});
+    if(rel==='/databases/'+name&&init.method==='DELETE'){assert(exists);setExists(false);deleted=true;return ok({database:name});}
+  }});
+  const result=await lifecycle(env,f.testConfig).validate();
+  assert.equal(result.status,'blocked');assert.equal(result.cleanup,'unconfirmed');assert(!result.eligible);
+  assert.equal(f.calls.filter(([m])=>m==='DELETE').length,1);
+  assert(!f.calls.some(([m,,p])=>m==='DELETE'&&!p.endsWith('/databases/'+name)));
+});
+
+test('explicitly partial database inventory envelopes fail closed at preflight, post-create and cleanup',async()=>{
+  for(const phase of ['pre','post','cleanup']){
+    let deleted=false;
+    const f=fixture({handle:({u,init,exists,setExists})=>{
+      const rel=u.pathname.slice(('/v1/organizations/'+org).length);
+      if(rel==='/databases'&&init.method==='GET'){
+        if(phase==='pre'&&!exists&&!deleted||phase==='post'&&exists||phase==='cleanup'&&deleted)
+          return ok({databases:exists?[db,created]:[db],pagination:{next:'fixture'}});
+      }
+      if(rel==='/databases/'+name&&init.method==='DELETE'){assert(exists);setExists(false);deleted=true;return ok({database:name});}
+    }});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.status,'blocked');assert(!result.eligible);
+    if(phase==='pre'){assert.equal(result.reason,'invalid_inventory_or_usage');assert.equal(f.claims(),0);noMutations(f);}
+    if(phase==='post'){assert.equal(result.reason,'created_inventory_unconfirmed');assert.equal(result.cleanup,'verified');
+      assert(!f.calls.some(([m,,p])=>m==='POST'&&p.includes('/auth/tokens')));}
+    if(phase==='cleanup'){assert.equal(result.cleanup,'unconfirmed');assert.equal(f.calls.filter(([m])=>m==='DELETE').length,1);}
   }
 });

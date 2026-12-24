@@ -579,3 +579,34 @@ topology, with disabled overages, one durable attempt, the existing small size
 cap, bounded verification and exact cleanup. Dynamic quota reserves remain
 unchanged. This does not reserve provider capacity or qualify a production
 writer.
+
+## Phase 15: provider-issued connection identity and isolated outbox transport
+
+Production metadata verified the free scope, disabled overages, actual group
+and quotas, but the existing database's provider hostname did not match the
+guessed naming convention. The documented [create API](https://docs.turso.tech/api-reference/databases/create)
+returns the new database identity and hostname, while the
+[retrieve API](https://docs.turso.tech/api-reference/databases/retrieve)
+returns the independently retrieved organization-owned identity. The
+one-shot lifecycle now makes no hostname assumption. It verifies an absent
+128-bit random candidate name, requests only the already validated group and
+bounded size, and uses only the acknowledged exact new identity. Fresh lookup
+and a complete independent inventory must corroborate the new name/ID/host
+and preserve every previously listed identity before token issuance. The
+data-plane hostname must be new and strictly within the provider DNS suffix;
+path-safe but non-DNS metadata can only support exact synthetic cleanup,
+never token issuance or data-plane access. An ambiguous create result is not
+adopted or retried. No account management credential reaches the data plane.
+Exact cleanup and the entire prior inventory are independently confirmed.
+None of this enables production writes.
+
+A separate synthetic named D1 outbox transport proof provides a bounded
+authenticated protocol for the existing encrypted outbox operations, with no
+generic SQL dispatch, exact fixture schema, durable nonce claims, and
+conservative uncertain-operation handling. The fixture is not wired into the
+production relay and both client and store explicitly report
+`durable:false`. A transport-authenticated caller is not owner authorization;
+the existing trusted relay authentication and authoritative operation receipts
+remain mandatory. See [the transport fixture](multi-cloud-d1-outbox-transport-fixture.md).
+A real D1 provider test and an independently authorized production binding,
+receipt wiring and valid quota/durability evidence are still required.

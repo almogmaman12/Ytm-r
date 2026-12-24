@@ -13,8 +13,13 @@ const slug=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x);
 const natural=x=>Number.isSafeInteger(x)&&x>=0;
 const secret=x=>typeof x==='string'&&x.length>0&&x.length<=8192&&!/[\r\n\0]/.test(x);
-const host=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.turso\.io$/.test(x);
+// A newly issued data-plane host must be a strict provider DNS name, not
+// an inferred naming convention, URL, or permissive existing metadata host.
+const host=x=>typeof x==='string'&&x.length<=253&&x.endsWith('.turso.io')&&
+  x.slice(0,-'.turso.io'.length).split('.').every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
 const fingerprint=db=>db&&[db.Name,db.DbId,db.Hostname,db.group].join('|');
+const databaseList=body=>body&&typeof body==='object'&&!Array.isArray(body)&&
+  Object.keys(body).length===1&&Object.hasOwn(body,'databases')&&Array.isArray(body.databases)?body.databases:null;
 // Read-only metadata may use the provider's path-safe existing organization
 // names and hostname spelling. Creation still requires the strict DNS
 // candidate hostname and exact new DB identity; no live SQL is sent here.
@@ -47,7 +52,7 @@ function safeDb(row){
 }
 function matchesNew(row,expected){
   const db=safeDb(row);
-  return !!db&&host(row.Hostname)&&fingerprint(db)===fingerprint(expected)&&db.parent===null&&db.deleteProtection;
+  return !!db&&fingerprint(db)===fingerprint(expected)&&db.parent===null&&db.deleteProtection;
 }
 function config(env){
   const org=env?.TURSO_ORG_SLUG||env?.TURSO_ORGANIZATION;
@@ -166,7 +171,7 @@ async function inspect(c,request,now){
   report.plan='free';
   const [listResult,usageResult]=await Promise.all([request('GET','/databases'),request('GET','/usage')]);
   if(listResult.status!=='available'||usageResult.status!=='available')return blocked('inventory_or_usage_unconfirmed');
-  const source=listResult.body?.databases,u=usageResult.body?.organization;
+  const source=databaseList(listResult.body),u=usageResult.body?.organization;
   const usage=u?.usage;
   if(!Array.isArray(source)||source.length>references.databases||!uuid(u?.uuid)||!usage||
     !Object.keys(references).every(key=>natural(usage[key]))||!natural(usage.groups)||!natural(usage.locations))
@@ -245,11 +250,12 @@ async function inspect(c,request,now){
   }
   report.groupEvidence.check='group_verified';
   report.liveGroupVerified=true;report.status='metadata_verified';
-  // Do not infer a new database hostname from an unfamiliar provider
-  // namespace. Read-only metadata stays useful, but creation remains gated.
-  const conventionalHost=db.Name+'-'+c.org.toLowerCase()+'.turso.io';
-  report.readyForIsolatedCheck=db.Hostname===conventionalHost;
-  report.reason=report.readyForIsolatedCheck?'':'candidate_namespace_unconfirmed';
+  // The authenticated create API returns the new host with the new identity.
+  // Do not guess a hostname for this organization. Read-only metadata cannot
+  // itself authorize data-plane access; the one-shot lifecycle must obtain
+  // a successful create acknowledgement plus exact independent readbacks.
+  report.readyForIsolatedCheck=true;
+  report.reason='';
   return {report,dbs,live:db,group:g};
 }
 async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now}={}){
@@ -287,17 +293,10 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
       if(!snapshot.report.readyForIsolatedCheck){report=snapshot.report;return status();}
       const suffix=nonce();
       if(typeof suffix!=='string'||!/^[0-9a-f]{32}$/.test(suffix)){report={status:'blocked',reason:'invalid_nonce',eligible:false};return status();}
-      // Only the conventional, exact db-name/org DNS naming form is
-      // established by the existing provisioning fixture. A provider may
-      // return other valid existing hostname forms; read-only metadata may
-      // match those, but do not create an orphan by guessing the new host.
-      const conventionalHost=snapshot.live.Name+'-'+c.org.toLowerCase()+'.turso.io';
-      if(snapshot.live.Hostname!==conventionalHost){
-        report={...snapshot.report,status:'blocked',reason:'candidate_namespace_unconfirmed',readyForIsolatedCheck:false};
-        return status();
-      }
-      const name='ytmr-test-'+suffix,expectedHost=name+'-'+c.org.toLowerCase()+'.turso.io';
-      if(!host(expectedHost)||snapshot.dbs.some(db=>db.Name===name||db.Hostname===expectedHost)){
+      // The random candidate name is absent in both the complete inventory
+      // and an independent exact-name request. Never precompute a new host.
+      const name='ytmr-test-'+suffix;
+      if(snapshot.dbs.some(db=>db.Name===name)){
         report={status:'blocked',reason:'candidate_name_unconfirmed',eligible:false};return status();
       }
       const path='/databases/'+name,absent=await request('GET',path);
@@ -324,15 +323,41 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
           return;
         }
         const body=created.body?.database;
-        if(body?.Name!==name||!uuid(body.DbId)||body.Hostname!==expectedHost||
+        // Trust only the provider-issued host in the successful create
+        // acknowledgement. It must be a new strict provider DNS hostname,
+        // exact random name, and unique ID unrelated to all prior databases.
+        // A timeout/conflict/unknown outcome is never adopted by a GET.
+        if(body?.Name!==name||!uuid(body.DbId)||!inventoryHost(body.Hostname)||
           snapshot.dbs.some(db=>db.DbId===body.DbId||db.Hostname===body.Hostname))return;
-        expected={Name:name,DbId:body.DbId,Hostname:expectedHost,group:snapshot.live.group};
+        expected={Name:name,DbId:body.DbId,Hostname:body.Hostname,group:snapshot.live.group};
         const current=await request('GET',path);
         if(current.status!=='available'||!matchesNew(current.body?.database,expected)){reason='created_identity_unconfirmed';return;}
         const groupAfter=await request('GET','/groups/'+snapshot.live.group);
         if(groupAfter.status!=='available'||!sameGroup(safeGroup(groupAfter.body?.group),snapshot.group)){
           reason='group_identity_changed';return;
         }
+        // An independent complete post-create inventory must contain exactly
+        // the new acknowledged database plus every prior identity unchanged.
+        // Unexpected additions, duplicate IDs/hosts/names or a stale listing
+        // cannot receive an access token. Cleanup still uses its own guarded
+        // exact lookup and never touches any previously listed identity.
+        const updated=await request('GET','/databases');
+        const rawUpdated=databaseList(updated.body);
+        const updatedDbs=Array.isArray(rawUpdated)&&rawUpdated.length===snapshot.dbs.length+1?
+          rawUpdated.map(safeDb):[];
+        if(updated.status!=='available'||updatedDbs.length!==snapshot.dbs.length+1||updatedDbs.some(x=>!x)||
+          new Set(updatedDbs.map(x=>x.Name)).size!==updatedDbs.length||
+          new Set(updatedDbs.map(x=>x.DbId)).size!==updatedDbs.length||
+          new Set(updatedDbs.map(x=>x.Hostname)).size!==updatedDbs.length||
+          !rawUpdated.some(row=>matchesNew(row,expected))||
+          !snapshot.dbs.every(prior=>updatedDbs.some(db=>fingerprint(db)===fingerprint(prior)))){
+          reason='created_inventory_unconfirmed';return;
+        }
+        // A provider-issued, path-safe metadata hostname can still be
+        // outside the stricter DNS grammar required for a new data-plane
+        // connection. Never request a token for it. Exact management cleanup
+        // remains possible using the successful create identity/readbacks.
+        if(!host(expected.Hostname)){reason='candidate_host_unconfirmed';return;}
         // Verify the server accepted the size bound and did not enable
         // ATTACH (a database token must never reach unrelated databases).
         const cfg=await request('GET',path+'/configuration');
@@ -381,10 +406,13 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
               if(removed.status==='available'&&removed.body?.database===name&&
                 (await request('GET',path)).status==='not_found'){
                 const remaining=await request('GET','/databases');
-                if(remaining.status==='available'&&Array.isArray(remaining.body?.databases)&&
-                  remaining.body.databases.length<=references.databases&&
-                  remaining.body.databases.every(row=>safeDb(row)&&row.DbId!==expected.DbId&&row.Name!==name&&row.Hostname!==expectedHost)&&
-                  remaining.body.databases.some(row=>fingerprint(safeDb(row))===fingerprint(snapshot.live)))
+                const inventoryAfter=databaseList(remaining.body);
+                const after=Array.isArray(inventoryAfter)&&inventoryAfter.length===snapshot.dbs.length?inventoryAfter.map(safeDb):[];
+                if(remaining.status==='available'&&after.length===snapshot.dbs.length&&
+                  after.every(row=>row&&row.DbId!==expected.DbId&&row.Name!==name&&row.Hostname!==expected.Hostname)&&
+                  new Set(after.map(row=>row.Name)).size===after.length&&new Set(after.map(row=>row.DbId)).size===after.length&&
+                  new Set(after.map(row=>row.Hostname)).size===after.length&&
+                  snapshot.dbs.every(prior=>after.some(row=>fingerprint(row)===fingerprint(prior))))
                   cleanup='verified';
               }
             }else if(fresh.status==='not_found')cleanup='absence_unconfirmed';
