@@ -1,0 +1,49 @@
+'use strict';
+// The caller owns the authoritative serial writer/read gate. Compile SQL for
+// the selected provider only after entering that gate. No client input may
+// select a SQL string or transport, and uncertain outcomes are never retried.
+const {operations}=require('./cloud-operations');
+const {checked}=require('./cloud-atomic');
+const providers=new Set(['Neon','Supabase','Cloudflare D1','Turso']);
+const methods=Object.freeze(Object.keys(operations('Neon',()=>{throw Error('Discovery only');})).sort());
+const allowed=new Set(methods);
+const dialect=provider=>['Neon','Supabase'].includes(provider)?'postgres':provider;
+// createShare uses unique constraints to try up to ten slots; each confirmed
+// empty result is followed by a readback before a different slot is tried.
+// Any error is propagated, never treated as an empty mutation result.
+const multiBatch=Object.freeze({createShare:20});
+function validateLease(value){
+  if(!value||!providers.has(value.provider)||typeof value.epoch!=='string'||
+    !/^[1-9][0-9]{0,18}$/.test(value.epoch)||BigInt(value.epoch)>9223372036854775807n)throw Error('Named database authority unavailable');
+  return Object.freeze({provider:value.provider,epoch:value.epoch});
+}
+function createNamedDispatch({serialize,select,dispatch}={}){
+  if(![serialize,select,dispatch].every(x=>typeof x==='function'))throw Error('Invalid named dispatcher');
+  async function invoke(name,args){
+    if(typeof name!=='string'||!allowed.has(name)||!Array.isArray(args))throw Error('Unknown named operation');
+    return serialize(async()=>{
+      const initial=validateLease(await select());
+      let count=0,previous=initial;
+      const adapter=operations(initial.provider,async batch=>{
+        if(++count>(multiBatch[name]||1))throw Error('Named operation requires an explicit multi-batch protocol');
+        // No lock release between the named invocation's batches. The existing
+        // PG router can advance an epoch or change PG owner while executing
+        // a confirmed batch. Revalidate its current authority, and never
+        // send statements compiled for a different SQL dialect.
+        const lease=validateLease(await select());
+        if(BigInt(lease.epoch)<BigInt(previous.epoch)||lease.epoch===previous.epoch&&lease.provider!==previous.provider)throw Error('Named authority regressed');
+        if(dialect(lease.provider)!==dialect(initial.provider))throw Error('Named provider changed between batches');
+        previous=lease;
+        const exact=checked(batch).map(({sql,params})=>({sql,params:[...params]}));
+        const result=await dispatch(lease,exact,name);
+        if(!Array.isArray(result)||result.length!==exact.length||!result.every(Array.isArray))throw Error('Named operation outcome unconfirmed');
+        return result;
+      });
+      return adapter[name](...args);
+    });
+  }
+  const api=Object.create(null);
+  for(const name of methods)api[name]=(...args)=>invoke(name,args);
+  return Object.freeze({invoke,api:Object.freeze(api)});
+}
+module.exports={createNamedDispatch,methods};

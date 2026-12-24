@@ -1,0 +1,232 @@
+'use strict';
+// Server-side opt-in test helper. No production routing or promotion authority.
+// All provider payloads and credentials are private; public summaries are fixed
+// enums and bounded aggregate counts only.
+const {randomBytes}=require('node:crypto');
+const ROOT='https://api.turso.tech/v1';
+const references=Object.freeze({databases:100,storage_bytes:5000000000,rows_read:500000000,rows_written:10000000,bytes_synced:3000000000});
+const MAX_BODY=1024*1024,MAX_BATCH_BYTES=256*1024,MAX_BATCHES=24,MAX_SIZE=1048576,TTL_SECONDS=300;
+const slug=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(x);
+const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x);
+const natural=x=>Number.isSafeInteger(x)&&x>=0;
+const secret=x=>typeof x==='string'&&x.length>0&&x.length<=8192&&!/[\r\n\0]/.test(x);
+const host=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.turso\.io$/.test(x);
+const fingerprint=db=>db&&[db.Name,db.DbId,db.Hostname,db.group].join('|');
+function liveHostname(raw){
+  try{const u=new URL(raw);return ['https:','libsql:'].includes(u.protocol)&&!u.username&&!u.password&&!u.port&&!u.search&&!u.hash&&(!u.pathname||u.pathname==='/')&&host(u.hostname)?u.hostname:null;}catch{return null;}
+}
+async function bounded(response){
+  const reader=response.body?.getReader?.();if(!reader)throw Error('Missing response');
+  const parts=[];let size=0;
+  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;
+    if(size>MAX_BODY){await reader.cancel();throw Error('Response limit');}parts.push(Buffer.from(value));}}
+  finally{reader.releaseLock();}
+  return JSON.parse(Buffer.concat(parts).toString('utf8'));
+}
+function safeDb(row){
+  if(!row||!slug(row.Name)||!uuid(row.DbId)||!host(row.Hostname)||!slug(row.group))return null;
+  return {Name:row.Name,DbId:row.DbId,Hostname:row.Hostname,group:row.group,
+    parent:row.parent??null,deleteProtection:row.delete_protection===false};
+}
+function matchesNew(row,expected){
+  const db=safeDb(row);
+  return !!db&&fingerprint(db)===fingerprint(expected)&&db.parent===null&&db.deleteProtection;
+}
+function config(env){
+  const org=env?.TURSO_ORG_SLUG||env?.TURSO_ORGANIZATION;
+  const platform=env?.TURSO_API_TOKEN||env?.TURSO_PLATFORM_TOKEN;
+  const live=liveHostname(env?.TURSO_DATABASE_URL);
+  return slug(org)&&secret(platform)&&live?{org,platform,live}:null;
+}
+function client(c,fetchImpl){
+  const base=ROOT+'/organizations/'+c.org;
+  return async(method,path,body)=>{
+    try{
+      const response=await fetchImpl(base+path,{method,redirect:'error',signal:AbortSignal.timeout(6000),
+        headers:{Authorization:'Bearer '+c.platform,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},
+        ...(body?{body:JSON.stringify(body)}:{})});
+      if(response.redirected)return {status:'unknown'};
+      if(response.status===404)return {status:'not_found'};
+      if([401,403].includes(response.status))return {status:'denied'};
+      if(response.status===409)return {status:'conflict'};
+      if(response.status===429)return {status:'rate_limited'};
+      if(!response.ok)return {status:'unknown'};
+      return {status:'available',body:await bounded(response)};
+    }catch{return {status:'unknown'};}
+  };
+}
+async function inspect(c,request,now){
+  const report={status:'blocked',reason:'metadata_unconfirmed',plan:'unknown',overages:'unknown',
+    visibleDatabases:null,usage:null,accountScopeVerified:false,liveGroupVerified:false,readyForIsolatedCheck:false,
+    eligible:false,checkedAt:now()};
+  const blocked=reason=>({report:{...report,reason}});
+  const orgResult=await request('GET','');
+  if(orgResult.status!=='available')return blocked('organization_'+orgResult.status);
+  const org=orgResult.body?.organization;
+  if(org?.slug!==c.org)return blocked('organization_mismatch');
+  report.plan=org.plan_id==='free'?'free':typeof org.plan_id==='string'?'non_free_or_unknown':'unknown';
+  report.overages=org.overages===false?'disabled':org.overages===true?'enabled':'unknown';
+  if(report.plan!=='free'||report.overages!=='disabled'||org.blocked_reads!==false||org.blocked_writes!==false||typeof org.platform==='string'&&org.platform!=='')
+    return blocked('free_plan_or_access_unconfirmed');
+  const [listResult,usageResult]=await Promise.all([request('GET','/databases'),request('GET','/usage')]);
+  if(listResult.status!=='available'||usageResult.status!=='available')return blocked('inventory_or_usage_unconfirmed');
+  const source=listResult.body?.databases,u=usageResult.body?.organization;
+  const usage=u?.usage;
+  if(!Array.isArray(source)||source.length>references.databases||!uuid(u?.uuid)||!usage||
+    !Object.keys(references).every(key=>natural(usage[key]))||!natural(usage.groups)||!natural(usage.locations))
+    return blocked('invalid_inventory_or_usage');
+  const dbs=source.map(safeDb);
+  if(dbs.some(x=>!x)||new Set(dbs.map(x=>x.Name)).size!==dbs.length||
+    new Set(dbs.map(x=>x.DbId)).size!==dbs.length||new Set(dbs.map(x=>x.Hostname)).size!==dbs.length)
+    return blocked('ambiguous_inventory');
+  report.visibleDatabases=dbs.length;
+  report.usage=Object.fromEntries(Object.keys(references).map(key=>[key,usage[key]]));
+  if(usage.databases!==dbs.length)return blocked('partial_inventory');
+  report.accountScopeVerified=true;
+  // Keep 20% of every published allowance reserved; do not treat this sample
+  // as a hard reservation or exact quota reset timestamp.
+  if(Object.entries(references).some(([key,limit])=>usage[key]+(key==='databases'?1:key==='storage_bytes'?MAX_SIZE:0)>=limit*.8))
+    return blocked('quota_reserved');
+  const live=dbs.filter(db=>db.Hostname===c.live);
+  if(live.length!==1)return blocked('live_database_unmatched');
+  const db=live[0];
+  // Verify actual current live metadata and existing group before creating
+  // anything; no automatic group creation or region selection.
+  const [exact,group]=await Promise.all([request('GET','/databases/'+db.Name),request('GET','/groups/'+db.group)]);
+  const existing=safeDb(exact.body?.database),g=group.body?.group;
+  if(exact.status!=='available'||fingerprint(existing)!==fingerprint(db)||group.status!=='available'||
+    g?.name!==db.group||!uuid(g.uuid)||!Array.isArray(g.locations)||g.locations.length!==1||
+    usage.groups!==1||usage.locations!==1)return blocked('existing_group_unconfirmed');
+  report.liveGroupVerified=true;report.status='metadata_verified';report.reason='';report.readyForIsolatedCheck=true;
+  return {report,dbs,live:db,group:g.uuid};
+}
+async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now}={}){
+  const c=config(env);
+  if(!c)return {status:'blocked',reason:'not_configured',eligible:false,readyForIsolatedCheck:false};
+  return (await inspect(c,client(c,fetchImpl),now)).report;
+}
+function validToken(token,at){
+  // The provider issues a database-scoped JWT at the specific database
+  // endpoint. Verify expiration syntax and short lifetime before use; the
+  // data plane validates the actual signature and authorization.
+  try{
+    if(!secret(token)||!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))return false;
+    const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8'));
+    const current=Math.floor(at/1000);
+    return natural(claims.exp)&&claims.exp>current&&claims.exp<=current+TTL_SECONDS+30;
+  }catch{return false;}
+}
+// Construct once per worker; claimAttempt MUST be durable and one-shot across
+// restarts. The invoking service must authorize the action and control
+// deployment/signing separately. No management token reaches the test module.
+function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>randomBytes(16).toString('hex'),
+  claimAttempt=async()=>false,allowCreate=false,runSynthetic}={}){
+  const c=config(env);let flight=null,spent=false,report={status:'not_run',eligible:false};
+  const status=()=>structuredClone(report);
+  async function validate(){
+    if(flight){await flight;return status();}
+    if(spent)return status();
+    flight=(async()=>{
+      if(!allowCreate||typeof runSynthetic!=='function'||!c){
+        report={status:'deferred',reason:'creation_not_authorized',eligible:false};return status();
+      }
+      const request=client(c,fetchImpl),snapshot=await inspect(c,request,now);
+      if(!snapshot.report.readyForIsolatedCheck){report=snapshot.report;return status();}
+      const suffix=nonce();
+      if(typeof suffix!=='string'||!/^[0-9a-f]{32}$/.test(suffix)){report={status:'blocked',reason:'invalid_nonce',eligible:false};return status();}
+      const name='ytmr-test-'+suffix,expectedHost=name+'-'+c.org+'.turso.io';
+      if(!host(expectedHost)||snapshot.dbs.some(db=>db.Name===name||db.Hostname===expectedHost)){
+        report={status:'blocked',reason:'candidate_name_unconfirmed',eligible:false};return status();
+      }
+      const path='/databases/'+name,absent=await request('GET',path);
+      if(absent.status!=='not_found'){report={status:'blocked',reason:'candidate_absence_unconfirmed',eligible:false};return status();}
+      let claimed=false;
+      try{claimed=await claimAttempt({operation:"turso-isolated-validation",attemptId:suffix})===true;}catch{}
+      if(!claimed){report={status:'deferred',reason:'durable_attempt_unavailable',eligible:false};return status();}
+      spent=true;
+      if(now()<snapshot.report.checkedAt||now()-snapshot.report.checkedAt>60000){
+        report={status:'blocked',reason:'metadata_stale',eligible:false};return status();
+      }
+      let expected=null,cleanup='unconfirmed',reason='creation_unconfirmed',batches=0,open=false,batchOutcomeUnknown=false;
+      const pending=new Set();
+      try{
+        // Precisely one create request. No seed, branch, new group or paid
+        // configuration. An ambiguous response is never retried/adopted.
+        const created=await request('POST','/databases',{name,group:snapshot.live.group,size_limit:String(MAX_SIZE)});
+        if(created.status!=='available'){
+          reason=created.status==='denied'?'creation_denied':created.status==='conflict'?'creation_conflict':'creation_unconfirmed';
+          return;
+        }
+        const body=created.body?.database;
+        if(body?.Name!==name||!uuid(body.DbId)||body.Hostname!==expectedHost||
+          snapshot.dbs.some(db=>db.DbId===body.DbId||db.Hostname===body.Hostname))return;
+        expected={Name:name,DbId:body.DbId,Hostname:expectedHost,group:snapshot.live.group};
+        const current=await request('GET',path);
+        if(current.status!=='available'||!matchesNew(current.body?.database,expected)){reason='created_identity_unconfirmed';return;}
+        // Verify the server accepted the size bound and did not enable
+        // ATTACH (a database token must never reach unrelated databases).
+        const cfg=await request('GET',path+'/configuration');
+        if(cfg.status!=='available'||String(cfg.body?.size_limit)!==String(MAX_SIZE)||cfg.body.allow_attach!==false||
+          cfg.body.block_reads!==false||cfg.body.block_writes!==false||cfg.body.delete_protection!==false){
+          reason='test_database_configuration_unconfirmed';return;
+        }
+        const token=await request('POST',path+'/auth/tokens?expiration=5m&authorization=full-access');
+        const jwt=token.body?.jwt;
+        if(token.status!=='available'||!validToken(jwt,now())){reason='ephemeral_token_unconfirmed';return;}
+        open=true;
+        const sendBatch=batch=>{
+          if(!open||++batches>MAX_BATCHES||!batch||!Array.isArray(batch.steps)||batch.steps.length<1||batch.steps.length>32)
+            return Promise.reject(Error('Synthetic batch limit'));
+          const payload=JSON.stringify({requests:[{type:'batch',batch},{type:'close'}]});
+          if(Buffer.byteLength(payload)>MAX_BATCH_BYTES)return Promise.reject(Error('Synthetic batch limit'));
+          const task=(async()=>{
+            try{
+              const result=await fetchImpl('https://'+expected.Hostname+'/v2/pipeline',{method:'POST',redirect:'error',
+                signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:payload});
+              if(!result.ok||result.redirected)throw Error();
+              const {results}=await bounded(result);
+              if(results?.length!==2||results[0].type!=='ok'||results[0].response.type!=='batch'||results[1].type!=='ok')throw Error();
+              return results[0].response.result;
+            }catch{batchOutcomeUnknown=true;throw Error('Synthetic batch outcome unknown');}
+          })();
+          pending.add(task);task.then(()=>pending.delete(task),()=>pending.delete(task));return task;
+        };
+        try{
+          // Trusted, reviewed fixed synthetic test code only. Return a boolean
+          // so neither exception text nor provider credentials enter reports.
+          reason=await runSynthetic({sendBatch})===true&&batches>0&&batches<=MAX_BATCHES?'':'synthetic_test_unconfirmed';
+        }catch{reason='synthetic_test_unconfirmed';}
+      }finally{
+        open=false;
+        // Every submitted batch settles before touching the synthetic DB.
+        await Promise.allSettled([...pending]);
+        if(batchOutcomeUnknown&&!reason)reason='synthetic_batch_unconfirmed';
+        if(expected){
+          try{
+            const fresh=await request('GET',path);
+            if(fresh.status==='available'&&matchesNew(fresh.body?.database,expected)){
+              const removed=await request('DELETE',path);
+              if(removed.status==='available'&&removed.body?.database===name&&
+                (await request('GET',path)).status==='not_found'){
+                const remaining=await request('GET','/databases');
+                if(remaining.status==='available'&&Array.isArray(remaining.body?.databases)&&
+                  remaining.body.databases.length<=references.databases&&
+                  remaining.body.databases.every(row=>safeDb(row)&&row.DbId!==expected.DbId&&row.Name!==name&&row.Hostname!==expectedHost)&&
+                  remaining.body.databases.some(row=>fingerprint(safeDb(row))===fingerprint(snapshot.live)))
+                  cleanup='verified';
+              }
+            }else if(fresh.status==='not_found')cleanup='absence_unconfirmed';
+          }catch{}
+        }
+        // Create denial/conflict is not proof that a database is absent or
+        // owned by this run. Never attempt cleanup based solely on name.
+        report={status:!reason&&cleanup==='verified'?'verified':'blocked',
+          reason:cleanup==='verified'?reason||undefined:reason||'cleanup_unconfirmed',cleanup,
+          batches,checkedAt:now(),eligible:false};
+      }
+    })();
+    try{await flight;return status();}finally{flight=null;}
+  }
+  return {validate,status};
+}
+module.exports={preflight,lifecycle,references,MAX_BATCHES,MAX_SIZE};

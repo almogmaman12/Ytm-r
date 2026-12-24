@@ -57,6 +57,13 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   await require('./phone-layout').createPhoneLayoutStore(r.query,{leases:true}).load('a'.repeat(64));
   await r.query("INSERT INTO ytmr_ai_shares_v1(id,room,secret_hash,config) VALUES ('doc','room','link-hash','{}')");
   await r.query("INSERT INTO ytmr_devices_v1(id,data) VALUES ('device','{}')");
+  const named=r.named();
+  const namedDevice={id:'a'.repeat(16),hash:'c'.repeat(64),token:'fictional-token-abcdefghijkl',name:'Portable fixture',created:1,lastSeen:2,paused:false,calendar:false,profile:'viewer'};
+  await named.insertDevice(namedDevice);
+  const tracked=r.named(async(batch,run)=>{const result=await run();await assert.rejects(run(),/already dispatched/);return result;});
+  assert.deepEqual(await tracked.lookupDevice(namedDevice.id),namedDevice);
+  await assert.rejects(r.named(async()=>[[]]).lookupDevice(namedDevice.id),/was not dispatched/);
+  assert.deepEqual(await named.lookupDevice(namedDevice.id),namedDevice);
   const stale=make();await stale.init();
   await r.tick(true);assert.equal(state.ready,true);
   assert.equal(await r.standbySnapshot(async()=>42),42);
@@ -103,6 +110,7 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal((await r.query(read))[0].secret_hash,'hash');
   if(state.source==='Neon')await r.query(read);
   assert.equal(state.source,'Supabase');
+  assert.deepEqual(await named.lookupDevice(namedDevice.id),namedDevice,'same named API continues after verified provider transition');
   assert.equal((await r.query("SELECT secret_hash FROM ytmr_ai_shares_v1 WHERE id='doc'"))[0].secret_hash,'link-hash');
   assert.equal((await r.query("SELECT id FROM ytmr_devices_v1"))[0].id,'device');
   await r.query("UPDATE ytmr_docs_v1 SET clock=10 WHERE id='a'");

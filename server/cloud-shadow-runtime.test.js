@@ -96,3 +96,12 @@ test('legacy writer or D1 ownership witness database can never be provisioned as
     assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='ytmr_shadow_checkpoint'").get().n,0);
   }
 });
+
+test('a finite shadow attempt reserves the maximum local budget before target or source work',async t=>{
+  const target=sqlite(t,'turso');let requests=0,amount=0,permit=false;
+  const counted={...target.adapter,run:async b=>{requests++;return target.adapter.run(b);}};
+  const runtime=createShadowRuntime({enabled:true,target:counted,router:{portableSnapshot:async()=>null,confirmSeal:async()=>false},
+    budget:()=>true,reserveBudget:n=>{amount=n;return permit;}});
+  await runtime.tick();assert.equal(amount,120);assert.equal(requests,0);assert.equal(runtime.status().reason,'quota_reserved');
+  permit=true;await runtime.tick();assert.equal(runtime.status().phase,'unprovisioned');assert(requests>0);
+});

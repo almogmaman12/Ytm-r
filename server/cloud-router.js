@@ -399,11 +399,27 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
       }catch{return false;}
     });
   }
+  // Choose a dialect inside the existing authority serialization boundary.
+  // The current live router only admits the two PostgreSQL providers. Even
+  // after a safe between-PG failover, the compiled SQL dialect is unchanged.
+  // No remote SQLite provider is selectable until a separate verified
+  // authority migration and its transaction/fence adapter are implemented.
+  function named(track=(_batch,run)=>run()){
+    return require('./cloud-named-dispatch').createNamedDispatch({
+      serialize:serial,select:()=>state?{provider:state.source,epoch:String(state.epoch)}:null,
+      dispatch:async(lease,batch)=>{
+        if(!['Neon','Supabase'].includes(lease.provider)||state?.source!==lease.provider||String(state.epoch)!==lease.epoch)throw Error('Named authority changed before dispatch');
+        let invoked=false;
+        const result=await track(batch,async()=>{if(invoked)throw Error('Named batch already dispatched');invoked=true;return execute(batch[0].sql,batch[0].params,batch);});
+        if(!invoked)throw Error('Named batch was not dispatched');return result;
+      }
+    }).api;
+  }
   function start(){
     setTimeout(()=>void tick(true),12000).unref();
     setInterval(()=>void tick(),30000).unref();
   }
-  return {init,start,status,tick,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
+  return {init,start,status,tick,named,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>execute(batch[0].sql,batch[0].params,batch));}};

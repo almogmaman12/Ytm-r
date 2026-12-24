@@ -1,0 +1,131 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {preflight,lifecycle,MAX_SIZE}=require('./turso-isolated-preflight');
+const org='fixture-org',platform='fixture-control-token',original='fixture-live';
+const liveHost=original+'-'+org+'.turso.io',liveId='11111111-1111-1111-1111-111111111111';
+const testId='22222222-2222-2222-2222-222222222222',groupId='33333333-3333-3333-3333-333333333333';
+const suffix='a'.repeat(32),name='ytmr-test-'+suffix,newHost=name+'-'+org+'.turso.io';
+const at=Date.UTC(2026,11,24,10);
+const env={TURSO_API_TOKEN:platform,TURSO_ORG_SLUG:org,TURSO_DATABASE_URL:'libsql://'+liveHost};
+const jwt='e30.'+Buffer.from(JSON.stringify({exp:Math.floor(at/1000)+300})).toString('base64url')+'.synthetic';
+const ok=body=>new Response(JSON.stringify(body),{status:200});
+const httpError=status=>new Response(JSON.stringify({error:platform}),{status});
+const db={Name:original,DbId:liveId,Hostname:liveHost,group:'default',delete_protection:false};
+const created={Name:name,DbId:testId,Hostname:newHost,group:'default',delete_protection:false};
+function fixture(options={}){
+  let exists=false,claimed=0;const calls=[];
+  const fetchImpl=async(address,init)=>{
+    const u=new URL(address),path=u.pathname;
+    calls.push([init.method,u.host,path+u.search]);
+    assert.equal(init.redirect,'error');
+    if(u.host===newHost){
+      assert.equal(init.headers.Authorization,'Bearer '+jwt);
+      assert.equal(path,'/v2/pipeline');assert.equal(init.method,'POST');
+      assert(exists);
+      return ok({results:[{type:'ok',response:{type:'batch',result:{rows:[]}}},{type:'ok',response:{type:'close'}}]});
+    }
+    assert.equal(u.origin,'https://api.turso.tech');
+    assert.equal(init.headers.Authorization,'Bearer '+platform);
+    assert(path.startsWith('/v1/organizations/'+org));
+    if(options.handle){
+      const result=await options.handle({u,init,exists,setExists:v=>{exists=v;}});
+      if(result)return result;
+    }
+    const base='/v1/organizations/'+org;
+    const rel=path.slice(base.length);
+    if(rel===''&&init.method==='GET')return ok({organization:{slug:org,plan_id:'free',overages:false,blocked_reads:false,blocked_writes:false}});
+    if(rel==='/databases'&&init.method==='GET')return ok({databases:exists?[db,created]:[db]});
+    if(rel==='/usage')return ok({organization:{uuid:'44444444-4444-4444-4444-444444444444',
+      usage:{rows_read:20,rows_written:3,databases:exists?2:1,storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}});
+    if(rel==='/groups/default')return ok({group:{name:'default',uuid:groupId,locations:['aws-us-east-1']}});
+    if(rel==='/databases/'+original){assert.equal(init.method,'GET');return ok({database:db});}
+    if(rel==='/databases'&&init.method==='POST'){
+      assert.deepEqual(JSON.parse(init.body),{name,group:'default',size_limit:String(MAX_SIZE)});
+      assert(!exists);exists=true;return ok({database:created});
+    }
+    if(rel==='/databases/'+name&&init.method==='GET')return exists?ok({database:created}):httpError(404);
+    if(rel==='/databases/'+name+'/configuration')return ok({size_limit:String(MAX_SIZE),allow_attach:false,block_reads:false,block_writes:false,delete_protection:false});
+    if(rel==='/databases/'+name+'/auth/tokens'){
+      assert.equal(init.method,'POST');assert.equal(u.search,'?expiration=5m&authorization=full-access');return ok({jwt});
+    }
+    if(rel==='/databases/'+name&&init.method==='DELETE'){
+      assert(exists);exists=false;return ok({database:name});
+    }
+    assert.fail('unexpected operation');
+  };
+  const claimAttempt=async()=>{claimed++;return claimed===1;};
+  const testConfig={fetchImpl,now:()=>at,nonce:()=>suffix,claimAttempt,allowCreate:true,runSynthetic:async({sendBatch})=>{
+    const result=await sendBatch({steps:[{stmt:{sql:'SELECT 1'}}]});
+    assert.deepEqual(result,{rows:[]});return true;
+  }};
+  return {calls,fetchImpl,testConfig,exists:()=>exists,claims:()=>claimed};
+}
+const noMutations=f=>assert(f.calls.every(([method])=>method==='GET'));
+test('read-only metadata preflight validates exact free plan, usage and original group without exposing identities',async()=>{
+  const f=fixture();
+  const result=await preflight(env,f.testConfig);
+  assert.equal(result.status,'metadata_verified');
+  assert.equal(result.plan,'free');assert.equal(result.overages,'disabled');
+  assert.equal(result.usage.rows_written,3);assert.equal(result.visibleDatabases,1);
+  assert(result.readyForIsolatedCheck&&!result.eligible);
+  noMutations(f);
+  for(const value of [org,platform,liveHost,liveId,groupId,original,jwt])assert(!JSON.stringify(result).includes(value));
+});
+test('free plan, overage, inventory and quota evidence fail closed before create',async()=>{
+  const rows=[
+    {path:'',body:{organization:{slug:org,plan_id:'developer',overages:false,blocked_reads:false,blocked_writes:false}}},
+    {path:'',body:{organization:{slug:org,plan_id:'free',overages:true,blocked_reads:false,blocked_writes:false}}},
+    {path:'',body:{organization:{slug:'unmatched',plan_id:'free',overages:false,blocked_reads:false,blocked_writes:false}}},
+    {path:'/usage',body:{organization:{uuid:groupId,usage:{rows_read:400000000,rows_written:0,databases:1,storage_bytes:1,bytes_synced:0,groups:1,locations:1}}}},
+    {path:'/usage',body:{organization:{uuid:groupId,usage:{rows_read:1,rows_written:0,databases:2,storage_bytes:1,bytes_synced:0,groups:1,locations:1}}}},
+    {path:'/usage',body:{organization:{uuid:groupId,usage:{rows_read:1,rows_written:0,databases:1,storage_bytes:1,groups:1,locations:1}}}}
+  ];
+  for(const row of rows){
+    const f=fixture({handle:({u})=>u.pathname.endsWith('/organizations/'+org+row.path)?ok(row.body):null});
+    const result=await lifecycle(env,f.testConfig).validate();
+    assert.equal(result.status,'blocked');assert(!result.eligible);assert.equal(f.claims(),0);noMutations(f);
+  }
+  const denied=fixture({handle:({u})=>u.pathname.endsWith('/usage')?httpError(403):null});
+  assert.equal((await lifecycle(env,denied.testConfig).validate()).status,'blocked');noMutations(denied);
+});
+test('explicitly authorized isolated creation verifies identity, short token, and exact cleanup once',async()=>{
+  const f=fixture(),runner=lifecycle(env,f.testConfig);
+  const results=await Promise.all([runner.validate(),runner.validate()]);
+  assert.deepEqual(results[0],results[1]);assert.equal(results[0].status,'verified');
+  assert.equal(results[0].cleanup,'verified');assert.equal(results[0].batches,1);assert(!results[0].eligible);
+  assert.equal(f.claims(),1);assert(!f.exists());
+  const calls=f.calls.length;assert.deepEqual(await runner.validate(),results[0]);assert.equal(f.calls.length,calls);
+  for(const value of [platform,jwt,org,testId,newHost])assert(!JSON.stringify(results).includes(value));
+});
+test('lost creation acknowledgment is not adopted by name, deleted, or retried',async()=>{
+  const f=fixture({handle:({u,init,setExists})=>{
+    if(u.pathname.endsWith('/databases')&&init.method==='POST'){setExists(true);throw Error(platform);}
+  }});
+  const runner=lifecycle(env,f.testConfig),result=await runner.validate();
+  assert.equal(result.reason,'creation_unconfirmed');assert.equal(result.cleanup,'unconfirmed');assert(f.exists());
+  assert.equal(f.calls.filter(([method])=>method==='POST').length,1);
+  assert.equal(f.calls.filter(([method])=>method==='DELETE').length,0);
+  await runner.validate();assert.equal(f.calls.filter(([method])=>method==='POST').length,1);
+});
+test('read-only default, denied durable claim, unexpected create identity and token failures fail closed',async()=>{
+  const f=fixture();
+  assert.equal((await lifecycle(env,{...f.testConfig,allowCreate:false}).validate()).status,'deferred');assert.equal(f.calls.length,0);
+  assert.equal((await lifecycle(env,{...f.testConfig,claimAttempt:async()=>false}).validate()).status,'deferred');noMutations(f);
+  const replaced=fixture({handle:({u,init})=>u.pathname.endsWith('/databases')&&init.method==='POST'?ok({database:{...created,DbId:liveId}}):null});
+  assert.equal((await lifecycle(env,replaced.testConfig).validate()).status,'blocked');
+  assert(!replaced.calls.some(([method])=>method==='DELETE'));
+  const tokenDenied=fixture({handle:({u})=>u.pathname.endsWith('/auth/tokens')?httpError(403):null});
+  const result=await lifecycle(env,tokenDenied.testConfig).validate();assert.equal(result.reason,'ephemeral_token_unconfirmed');
+  assert.equal(result.cleanup,'verified');assert(!tokenDenied.exists());
+});
+test('identity mismatch immediately before cleanup never deletes a changed database',async()=>{
+  let lookups=0;
+  const f=fixture({handle:({u,init,exists})=>{
+    if(exists&&init.method==='GET'&&u.pathname.endsWith('/databases/'+name)&&++lookups>=2)
+      return ok({database:{...created,DbId:liveId}});
+  }});
+  const result=await lifecycle(env,f.testConfig).validate();
+  assert.equal(result.status,'blocked');assert.equal(result.cleanup,'unconfirmed');assert(f.exists());
+  assert(!f.calls.some(([method])=>method==='DELETE'));
+});

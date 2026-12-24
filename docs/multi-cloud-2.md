@@ -267,3 +267,48 @@ unrelated rows and the previous marker remain unchanged after rejected
 recovery. Tests also reject direct application mutation of ownership or
 activation-receipt metadata. A provider that cannot execute the dependency
 guard fails closed; real D1 binding behavior remains unproven.
+
+## Phase 5: named dispatch within authority, finite quota reservation
+
+The active PostgreSQL relay now compiles named operations inside its serial
+authority boundary, selecting the provider dialect only from the verified
+router state. Existing PG-to-PG failover still uses the same dialect. The
+explicit share-slot protocol may use up to twenty acknowledged sub-batches;
+it recompiles no client SQL and does not retry ambiguous dispatches. No
+SQLite primary is enabled. This seam is necessary before introducing a new
+writer dialect but does not change existing authentication or permissions.
+
+A finite Turso shadow run reserves its maximum 120 local requests up front,
+retains the final quarter of the local allowance, and still checks fresh
+provider quota pressure and cooldown before every request. A forecast based
+on a one-time burst cannot invalidate the same reserved bounded job, but
+actual quota, request cap, schema or authority failures still stop copying.
+The run logs only aggregate page/batch counts and verified outcomes.
+
+A separate read-only Turso account preflight checks the provider's actual
+free plan, disabled overages, visible namespace inventory and current
+organization-wide usage, without logging IDs or secrets. An optional
+`CLOUD_TURSO_SYNTHETIC_TEST=1` gate can run a bounded actual integration
+probe only after the primary shadow is complete and quota is reserved.
+It requires a newly and uniquely named empty size-limited database in the
+existing single group, exact distinct resource identity, a short-lived
+database-scoped token and a persistent encrypted one-shot claim. There is
+no seed from real records, no new group or account. Its fixed synthetic
+suite verifies all 18 portable schemas/row lifecycles and representative
+named operations, and verifies cleanup. A lost or ambiguous acknowledgement
+cannot authorize repeated creation. Results are not production failover proof.
+See [isolated Turso lifecycle](multi-cloud-turso-isolation.md).
+
+The isolated smoke suite measured 24 Hrana batches, 217 conditional steps and
+57,194 request JSON bytes on the local SQLite/Hrana fixture; these are
+synthetic transport measurements, not production billed usage. A durable
+claim is spent before creation and prevents repeat after a process restart
+or uncertain create acknowledgement while the claim store remains intact.
+No system using a single restored authority can prove an administrative
+rollback of all its corresponding records. The creation gate should therefore
+be disabled after the test settles; authenticated proof readback remains
+available with the gate off. Turso currently documents cleanup by database
+name; the lifecycle uses a fresh exact immutable-ID/host/name readback and
+unique 128-bit synthetic name, and refuses any uncertain or mismatched
+cleanup. This cannot eliminate an external administrator's simultaneous
+same-name replacement race; it is not general production database deletion.

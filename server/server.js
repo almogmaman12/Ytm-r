@@ -234,17 +234,16 @@ const cloudProbes=createCloudProbes(process.env,globalThis.fetch,stores);
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores);
 let databaseReady=!databaseRouter;
 const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
-const rawNamedOps=databaseRouter?require('./cloud-operations').operations('Neon',databaseRouter.batch):null;
+const rawNamedOps=databaseRouter?databaseRouter.named():null;
 const ops=createOps(rawQuery,{operations:rawNamedOps,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
 const system=createSystem(rawQuery,{operations:rawNamedOps});
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
 const serviceHealth=createServiceHealth(cloudQuery);
 // Migrate live application callsites incrementally onto the named operation
 // interface. The currently verified runtime remains PostgreSQL only.
-const applicationOperations=databaseRouter?require('./cloud-operations').operations('Neon',async batch=>{
-  if(batch.length===1)return [await cloudQuery(batch[0].sql,batch[0].params)];
+const applicationOperations=databaseRouter?databaseRouter.named(async(batch,run)=>{
   const at=Date.now();let ok=false;
-  try{const result=await system.track(()=>databaseRouter.batch(batch));ok=true;return result;}
+  try{const result=await system.track(run);ok=true;return result;}
   finally{ops.measure(batch[0].sql,Date.now()-at,ok);}
 }):null;
 const cloudDevices=cloudQuery?createDeviceStore(cloudQuery,applicationOperations):null;

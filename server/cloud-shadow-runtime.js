@@ -50,7 +50,7 @@ async function provisionEmpty(target){
   if(await schemaState(target)!=='ready')throw Error('Shadow provisioning unverified');
 }
 
-function createShadowRuntime({enabled=false,target,router,budget=()=>false,sourceReady=()=>true,now=Date.now,log=()=>{},mirrorCaptured=opts=>mirror({...opts,sourceInventory:opts.from})}={}){
+function createShadowRuntime({enabled=false,target,router,budget=()=>false,reserveBudget=()=>true,sourceReady=()=>true,now=Date.now,log=()=>{},mirrorCaptured=opts=>mirror({...opts,sourceInventory:opts.from})}={}){
   let phase=enabled?'pending':'disabled',reason='',lastAttempt=null,lastVerified=null,flight=null,progress={},checkpoint,sourceAdvanced=false,attemptMetrics={targetBatches:0,sourcePages:0};
   function defer(cause){const changed=phase!=='deferred'||reason!==cause;phase='deferred';reason=cause;if(changed)log('Portable shadow deferred:',cause);}
   const ready=enabled&&['d1','turso'].includes(target?.provider)&&router&&typeof router.portableSnapshot==='function'&&typeof router.confirmSeal==='function'&&typeof mirrorCaptured==='function';
@@ -60,6 +60,11 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,sourc
     if(flight)return flight;
     if(!available()){if(ready)defer('quota_reserved');return;}
     if(!sourceReady()){defer('source_not_sealed');return;}
+    // A finite bounded job reserves its entire maximum local request budget
+    // up front (retaining the provider's separate verified quota reserve).
+    // Burst extrapolation must not interrupt the same reserved job mid-copy;
+    // the per-request hard budget and fresh provider pressure still apply.
+    if(!reserveBudget(MAX_BATCHES_PER_RUN)){defer('quota_reserved');return;}
     const at=now();if(lastAttempt!==null&&at-lastAttempt<Math.min(THIRTY_MINUTES,delay())&&!(provisionRequested&&phase==='unprovisioned'))return;
     lastAttempt=at;
     let calls=0; attemptMetrics={targetBatches:0,sourcePages:0};
@@ -109,7 +114,7 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,sourc
           'Shadow capacity exceeded':'capacity_exceeded','Row exceeds shadow limit':'row_limit','Unknown portable table':'schema_mismatch',
           'Portable schema mismatch':'schema_mismatch','Invalid portable schema':'schema_mismatch','Unsupported schema':'schema_mismatch'};
         reason=reasons[e.message]||'verification_required';
-        log('Portable shadow blocked:',reason);
+        log('Portable shadow blocked:',reason,'source_pages',attemptMetrics.sourcePages,'target_batches',attemptMetrics.targetBatches);
       }finally{flight=null;}
     })();
     return flight;

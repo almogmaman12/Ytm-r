@@ -979,6 +979,52 @@ function cloudDraw(root,status,data){
         if(typeof validation.checks?.[key]==='boolean')row(body,title,phoneT(validation.checks[key]?'Verified':'Unverified'));
       }
       if(typeof validation.cleanup==='string')row(body,'Validation cleanup',label(validation.cleanup));
+      const pre=validation.isolatedPreflight;
+      if(pre&&typeof pre==='object'){
+        const card=sysEl('div','cloud-usage');
+        card.append(sysEl('h5','',phoneT('Isolated application preflight')));
+        row(card,'Status',label(pre.status));
+        row(card,'Last verification',timestamp(pre.checkedAt));
+        if(typeof pre.reason==='string')row(card,'Reason',label(pre.reason));
+        row(card,'Billing plan evidence',label(['free','non_free_or_unknown','unknown'].includes(pre.plan)?pre.plan:'unknown'));
+        row(card,'Overages policy',label(['disabled','enabled','unknown'].includes(pre.overages)?pre.overages:'unknown'));
+        row(card,'Visible databases',integerCount(pre.visibleDatabases));
+        const tri=value=>phoneT(value===true?'Verified':value===false?'Unverified':'Unknown');
+        row(card,'Account scope',tri(pre.accountScopeVerified));
+        row(card,'Existing live group verified',tri(pre.liveGroupVerified));
+        row(card,'Isolated test prerequisites',tri(pre.readyForIsolatedCheck));
+        if(pre.usage&&typeof pre.usage==='object'){
+          for(const [keys,title] of [[['databases','databases'],'Database count'],[['rowsRead','rows_read'],'Rows read'],[['rowsWritten','rows_written'],'Rows written'],[['storageBytes','storage_bytes'],'Storage bytes'],[['bytesSynced','bytes_synced'],'Bytes synchronized']]){
+            const value=pre.usage[keys[0]]??pre.usage[keys[1]];
+            row(card,title,integerCount(value));
+          }
+          note(card,'Visible usage and billing evidence are not reserved capacity.');
+        }
+        note(card,'This preflight does not authorize production writer promotion.');
+        body.append(card);
+      }
+      const application=validation.isolatedApplication;
+      if(application&&typeof application==='object'){
+        const card=sysEl('div','cloud-usage');
+        card.append(sysEl('h5','',phoneT('Isolated synthetic application test')));
+        row(card,'Status',label(application.status));
+        row(card,'Last verification',timestamp(application.checkedAt));
+        if(typeof application.reason==='string')row(card,'Reason',label(application.reason));
+        if(Number.isSafeInteger(application.batches))row(card,'Validation requests',integerCount(application.batches));
+        if(Number.isSafeInteger(application.tables)||Array.isArray(application.tables))
+          row(card,'Tables in scope',integerCount(Array.isArray(application.tables)?application.tables.length:application.tables));
+        if(typeof application.cleanup==='string')row(card,'Validation cleanup',label(application.cleanup));
+        for(const [key,title] of Object.entries({schema:'Schema creation',roundTrip:'Table round-trip',rollback:'Transaction rollback',
+          paired:'Paired-device data',calendar:'Calendar data',layout:'Layout data',aiShare:'Document sharing data',backup:'Backup data',
+          listening:'Listening history data',cleanup:'Synthetic record cleanup'})){
+          if(typeof application.checks?.[key]==='boolean')row(card,title,phoneT(application.checks[key]?'Verified':'Unverified'));
+        }
+
+        row(card,'Failover eligibility',phoneT('Ineligible'));
+        note(card,'Synthetic application results are not evidence that production writes or promotion are safe.');
+        body.append(card);
+      }
+
     }
     const d1Validation=resilience.providerValidation?.D1??resilience.providerValidation?.['Cloudflare D1'];
     if(d1Validation&&typeof d1Validation==='object'){
@@ -1098,6 +1144,10 @@ function cloudDraw(root,status,data){
       }
       if(shadow.phase==='disabled')note(body,'Portable shadow synchronization is disabled by deployment configuration.');
       if(shadow.reason)row(body,'Phase',label(shadow.reason));
+      if(shadow.reason==='quota_reserved'&&shadow.attemptMetrics){
+        note(body,'The relay protects its finite synchronization request budget. This status alone does not mean the provider quota is exhausted.');
+      }
+
       if(shadow.sourceAdvanced===true||shadow.reason==='source_advanced')
         note(body,'This immutable historical checkpoint was verified, but the source has advanced. It is not a current standby or eligible writer.');
 
