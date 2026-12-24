@@ -139,6 +139,10 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
             ((key==='groupCount'&&result.groupEvidence.accountGroups===0)||(key==='locationCount'&&result.groupEvidence.accountLocations===0)?'compatible_zero':
               (key==='groupCount'&&result.groupEvidence.accountGroups>result.groupEvidence.inventoryGroups)||(key==='locationCount'&&result.groupEvidence.accountLocations>result.groupEvidence.inventoryLocations)?'billing_covers_inventory':'match'):
             result.groupEvidence?.inventoryAgreement?.[key]===false?'mismatch':'unknown'));
+      if(result.existingConfiguration){
+        const c=result.existingConfiguration;
+        console.log('Turso existing configuration metadata:',c.endpointStatus,c.sizeSyntax,c.sizeWithinTestLimit,c.allowAttach,c.blockReads,c.blockWrites,c.deleteProtection);
+      }
     }).catch(()=>{isolatedPreflight={status:'blocked',reason:'metadata_unconfirmed',eligible:false};})
       .finally(()=>{planFlight=null;});
   }
@@ -164,6 +168,10 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     appFlight=appProof.check().then(result=>{
       isolatedApplication=result;
       console.log('Turso isolated application validation:',result.status,result.reason||'none',result.cleanup||'not_requested',result.tables||0,result.batches||0);
+      if(result.candidateConfiguration){
+        const c=result.candidateConfiguration;
+        console.log('Turso isolated candidate configuration:',c.endpointStatus,c.sizeSyntax,c.sizeWithinTestLimit,c.allowAttach,c.blockReads,c.blockWrites,c.deleteProtection);
+      }
     }).catch(()=>{isolatedApplication={status:'blocked',reason:'proof_unconfirmed',eligible:false};})
       .finally(()=>{appFlight=null;});
   }

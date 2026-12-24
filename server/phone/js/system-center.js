@@ -1081,6 +1081,13 @@ function cloudDraw(root,status,data){
             'group_inventory_ambiguous','group_inventory_usage_mismatch','group_verified'];
           if(evidence.check!==undefined)row(card,'Group verification detail',label(allowed.includes(evidence.check)?evidence.check:'unknown'));
         }
+        if(pre.existingConfiguration&&typeof pre.existingConfiguration==='object'){
+          const c=pre.existingConfiguration;
+          row(card,'Existing database configuration',label(c.endpointStatus));
+          for(const [key,title] of [['sizeSyntax','Size limit format'],['allowAttach','Database attachment setting'],['blockReads','Read block setting'],['blockWrites','Write block setting'],['deleteProtection','Delete protection setting']])
+            row(card,title,label(['bytes','numeric_bytes','units','null','absent','invalid','true','false'].includes(c[key])?c[key]:'unknown'));
+          note(card,'Existing database configuration is read-only evidence, not the configuration of a new test database.');
+        }
         row(card,'Isolated test prerequisites',tri(pre.readyForIsolatedCheck));
         if(pre.usage&&typeof pre.usage==='object'){
           for(const [keys,title] of [[['databases','databases'],'Database count'],[['rowsRead','rows_read'],'Rows read'],[['rowsWritten','rows_written'],'Rows written'],[['storageBytes','storage_bytes'],'Storage bytes'],[['bytesSynced','bytes_synced'],'Bytes synchronized']]){
@@ -1103,6 +1110,13 @@ function cloudDraw(root,status,data){
         if(Number.isSafeInteger(application.tables)||Array.isArray(application.tables))
           row(card,'Tables in scope',integerCount(Array.isArray(application.tables)?application.tables.length:application.tables));
         if(typeof application.cleanup==='string')row(card,'Validation cleanup',label(application.cleanup));
+        if(application.candidateConfiguration&&typeof application.candidateConfiguration==='object'){
+          const c=application.candidateConfiguration;
+          row(card,'Candidate configuration',label(c.endpointStatus));
+          row(card,'Size limit verification',label(['within','exceeds','unconfirmed'].includes(c.sizeWithinTestLimit)?c.sizeWithinTestLimit:'unknown'));
+          for(const [key,title] of [['sizeSyntax','Size limit format'],['allowAttach','Database attachment setting'],['blockReads','Read block setting'],['blockWrites','Write block setting'],['deleteProtection','Delete protection setting']])
+            row(card,title,label(['bytes','numeric_bytes','units','null','absent','invalid','true','false'].includes(c[key])?c[key]:'unknown'));
+        }
         for(const [key,title] of Object.entries({schema:'Schema creation',roundTrip:'Table round-trip',rollback:'Transaction rollback',
           paired:'Paired-device data',calendar:'Calendar data',layout:'Layout data',aiShare:'Document sharing data',backup:'Backup data',
           listening:'Listening history data',cleanup:'Synthetic record cleanup'})){

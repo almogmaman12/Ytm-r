@@ -48,6 +48,7 @@ function fixture(options={}){
     if(rel==='/groups/default')return ok({group:{name:'default',uuid:groupId,locations:['aws-us-east-1']}});
     if(rel==='/groups')return ok({groups:[{name:'default',uuid:groupId,locations:['aws-us-east-1']}]});
     if(rel==='/databases/'+original){assert.equal(init.method,'GET');return ok({database:db});}
+    if(rel==='/databases/'+original+'/configuration')return ok({size_limit:'5gb',allow_attach:false,block_reads:false,block_writes:false,delete_protection:true,allowed_ips:['private-ip-fixture']});
     if(rel==='/databases'&&init.method==='POST'){
       assert.deepEqual(JSON.parse(init.body),{name,group:'default',size_limit:String(MAX_SIZE)});
       assert(!exists);exists=true;return ok({database:candidate});
@@ -187,6 +188,7 @@ test('read-only preflight supports existing aliases, path-safe org casing/unders
         if(rel==='/usage')return ok({organization:{uuid:groupId,usage:{rows_read:1,rows_written:1,databases:1,
           storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}});
         if(rel==='/databases/existing')return ok({database:existing});
+        if(rel==='/databases/existing/configuration')return ok({size_limit:'5gb',allow_attach:false,block_reads:false,block_writes:false,delete_protection:true});
         if(rel==='/groups/default')return ok({group:{name:'default',uuid:groupId,locations:['region']}});
         if(rel==='/groups')return ok({groups:[{name:'default',uuid:groupId,locations:['region']}]});
         assert.fail('unexpected endpoint');
@@ -194,7 +196,7 @@ test('read-only preflight supports existing aliases, path-safe org casing/unders
       const input={TURSO_ORGANIZATION:organization,TURSO_PLATFORM_TOKEN:platform,TURSO_DATABASE_URL:address};
       const result=await preflight(input,options);
       assert.equal(result.status,'metadata_verified');assert.equal(result.liveGroupVerified,true);
-      assert(!result.eligible);assert.equal(calls.length,8);
+      assert(!result.eligible);assert.equal(calls.length,9);
       for(const value of [organization,hostname,platform])assert(!JSON.stringify(result).includes(value));
       if(organization.includes('_')){
         const write=await lifecycle(input,{...options,allowCreate:true,runSynthetic:async()=>true,nonce:()=>suffix}).validate();
@@ -261,7 +263,7 @@ test('historical starter name alone is not billing proof: exact current zero-pri
   assert.equal(result.status,'metadata_verified');assert.equal(result.plan,'free');
   assert.deepEqual(result.planEvidence,{catalogStatus:'available',subscriptionStatus:'available',verified:true,check:'billing_verified',timelineEvidence:'explicit_agreement'});
   assert.deepEqual(result.accessEvidence,{reads:'allowed',writes:'allowed',management:'direct'});
-  assert(result.readyForIsolatedCheck&&!result.eligible);assert.equal(f.calls.length,8);noMutations(f);
+  assert(result.readyForIsolatedCheck&&!result.eligible);assert.equal(f.calls.length,9);noMutations(f);
   const zeroTimeline=starterFixture({catalog:freeCatalog('starter',{price:'0.00',prices:[{value:'0',timeline:'monthly'}]})});
   assert.equal((await preflight(env,zeroTimeline.testConfig)).plan,'free');
   for(const options of [
@@ -678,5 +680,50 @@ test('explicitly partial database inventory envelopes fail closed at preflight, 
     if(phase==='post'){assert.equal(result.reason,'created_inventory_unconfirmed');assert.equal(result.cleanup,'verified');
       assert(!f.calls.some(([m,,p])=>m==='POST'&&p.includes('/auth/tokens')));}
     if(phase==='cleanup'){assert.equal(result.cleanup,'unconfirmed');assert.equal(f.calls.filter(([m])=>m==='DELETE').length,1);}
+  }
+});
+
+test('read-only existing configuration diagnostics distinguish fixed states and never authorize or disclose raw metadata',async()=>{
+  const f=fixture({handle:({u})=>u.pathname.endsWith('/databases/'+original+'/configuration')?ok({
+    size_limit:'5gb',allow_attach:null,block_reads:false,block_writes:'malformed-private',delete_protection:true,
+    allowed_ips:['private-ip-address'],allowed_aws_vpc_ids:['private-vpc']
+  }):null});
+  const report=await preflight(env,f.testConfig);
+  assert.deepEqual(report.existingConfiguration,{endpointStatus:'available',sizeSyntax:'units',sizeWithinTestLimit:'exceeds',allowAttach:'null',
+    blockReads:'false',blockWrites:'invalid',deleteProtection:'true'});
+  assert(report.readyForIsolatedCheck&&!report.eligible);noMutations(f);
+  for(const value of ['5gb','malformed-private','private-ip-address','private-vpc',platform])assert(!JSON.stringify(report).includes(value));
+});
+test('candidate size cap accepts documented bounded byte/unit forms only and never relaxes unknown attachment or safety flags',async()=>{
+  const base={size_limit:'1048576',allow_attach:false,block_reads:false,block_writes:false,delete_protection:false};
+  const cases=[
+    [{size_limit:'1mb'},'verified','within'],
+    [{size_limit:'1024kb'},'verified','within'],
+    [{size_limit:1048576},'verified','within'],
+    [{size_limit:'1048577'},'blocked','exceeds'],
+    [{size_limit:'2mb'},'blocked','exceeds'],
+    [{size_limit:'0'},'blocked','unconfirmed'],
+    [{size_limit:'1.0mb'},'blocked','unconfirmed'],
+    [{size_limit:'unlimited'},'blocked','unconfirmed'],
+    [{size_limit:null},'blocked','unconfirmed'],
+    [{allow_attach:undefined},'blocked','within'],
+    [{allow_attach:true},'blocked','within'],
+    [{allow_attach:null},'blocked','within'],
+    [{block_reads:'false'},'blocked','within'],
+    [{block_writes:true},'blocked','within'],
+    [{delete_protection:true},'blocked','within']
+  ];
+  for(const [patch,status,bound] of cases){
+    const f=fixture({handle:({u})=>u.pathname.endsWith('/databases/'+name+'/configuration')?ok({...base,...patch,
+      allowed_ips:['private-address'],allowed_aws_vpc_ids:['private-vpc']}):null});
+    const report=await lifecycle(env,f.testConfig).validate();
+    assert.equal(report.status,status);assert.equal(report.cleanup,'verified');assert(!f.exists());assert(!report.eligible);
+    assert.equal(report.candidateConfiguration.sizeWithinTestLimit,bound);
+    assert(!JSON.stringify(report).includes('private-address')&&!JSON.stringify(report).includes('private-vpc'));
+    if(status==='blocked'){
+      assert.equal(report.reason,'test_database_configuration_unconfirmed');
+      assert(!f.calls.some(([m,,p])=>m==='POST'&&p.includes('/auth/tokens')));
+      assert(!f.calls.some(([,h])=>h===newHost));
+    }
   }
 });

@@ -183,10 +183,18 @@ assert.doesNotMatch(results.textContent, /Queued operations/);
 assert.match(results.textContent, /Turso transaction validation Verified.*Failover eligibility Ineligible.*Exact integer storage Verified.*Transaction rollback Verified.*Atomic compare and swap Verified.*Fresh readback Verified.*Validation cleanup Verified/);
 assert.match(results.textContent,/Database identity metadata Available.*Existing group metadata Available.*Group inventory metadata Denied.*Billing cycle group count 2.*Billing cycle location count 2.*Selected group locations 1.*Group verification detail Group inventory unconfirmed/);
 const observedGroup=structuredClone(report);
+observedGroup.resilience.providerValidation.Turso.isolatedPreflight.existingConfiguration={
+  endpointStatus:'available',sizeSyntax:'units',sizeWithinTestLimit:'exceeds',allowAttach:'absent',blockReads:'false',blockWrites:'false',deleteProtection:'true'};
+observedGroup.resilience.providerValidation.Turso.isolatedApplication.candidateConfiguration={
+  endpointStatus:'available',sizeSyntax:'bytes',sizeWithinTestLimit:'within',allowAttach:'false',blockReads:'false',blockWrites:'false',deleteProtection:'false'};
+
 Object.assign(observedGroup.resilience.providerValidation.Turso.isolatedPreflight.groupEvidence,
   {inventoryStatus:'available',accountGroups:0,accountLocations:0,inventoryGroups:1,inventoryLocations:1,check:'group_verified',inventoryAgreement:{groupCount:true,locationCount:true,selectedName:true,selectedUuid:true,selectedLocations:true,databaseMembership:true}});
 refresh.onclick();receive(observedGroup);
 assert.match(results.textContent,/Group inventory metadata Available.*Billing cycle group count 0.*Billing cycle location count 0.*Verified inventory groups 1.*Verified inventory locations 1.*Billing group count compatibility Verified.*Selected group identity agreement Verified.*Database group membership agreement Verified.*Group verification detail Group verified/);
+assert.match(results.textContent,/Existing database configuration Available.*Size limit format Units.*Database attachment setting Absent.*Delete protection setting True/);
+assert.match(results.textContent,/Candidate configuration Available.*Size limit verification Within.*Size limit format Bytes.*Database attachment setting False.*Delete protection setting False/);
+
 refresh.onclick();receive(report);
 
 assert.match(results.textContent,/Isolated application preflight.*Free plan catalog or subscription unconfirmed.*Organization read access Allowed.*Organization write access Blocked.*Organization management Direct.*not verified runtime access.*Plan catalog metadata Available.*Current subscription metadata Denied.*Free subscription evidence Unverified.*Billing verification detail Billing endpoint unconfirmed.*Billing cycle evidence Conflicting billing cycles.*does not reserve quota or authorize production writes/);

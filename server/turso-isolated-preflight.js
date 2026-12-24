@@ -142,6 +142,35 @@ async function planEvidence(org,request){
 // replicated synthetic DB storage/write costs are not yet measured.
 // https://docs.turso.tech/api-reference/groups/retrieve
 // https://docs.turso.tech/api-reference/groups/list
+// Provider docs distinguish byte strings and unit-suffixed size limits:
+// https://docs.turso.tech/api-reference/databases/configuration
+// Use an upper bound (binary units, never interpret zero as finite). Never
+// emit any raw configuration values, IP allowlists, or VPC identifiers.
+function configurationEvidence(response){
+  const obj=response?.status==='available'&&response.body&&typeof response.body==='object'&&!Array.isArray(response.body)?response.body:null;
+  const bool=key=>!obj||!Object.hasOwn(obj,key)?'absent':obj[key]===false?'false':obj[key]===true?'true':obj[key]===null?'null':'invalid';
+  let sizeSyntax='absent',sizeWithinTestLimit='unconfirmed';
+  if(obj&&Object.hasOwn(obj,'size_limit')){
+    const value=obj.size_limit;
+    if(value===null)sizeSyntax='null';
+    else if(typeof value==='string'){
+      const m=/^([1-9][0-9]{0,15})(kb|mb|gb)?$/.exec(value);
+      if(m){
+        sizeSyntax=m[2]?'units':'bytes';
+        const scale=m[2]==='gb'?1073741824n:m[2]==='mb'?1048576n:m[2]==='kb'?1024n:1n;
+        sizeWithinTestLimit=BigInt(m[1])*scale<=BigInt(MAX_SIZE)?'within':'exceeds';
+      }else sizeSyntax='invalid';
+    }else if(natural(value)&&value>0){
+      sizeSyntax='numeric_bytes';sizeWithinTestLimit=value<=MAX_SIZE?'within':'exceeds';
+    }else sizeSyntax='invalid';
+  }
+  return {endpointStatus:response?.status||'unknown',sizeSyntax,sizeWithinTestLimit,
+    allowAttach:bool('allow_attach'),blockReads:bool('block_reads'),blockWrites:bool('block_writes'),deleteProtection:bool('delete_protection')};
+}
+function safeTestConfiguration(evidence){
+  return evidence.endpointStatus==='available'&&evidence.sizeWithinTestLimit==='within'&&
+    ['allowAttach','blockReads','blockWrites','deleteProtection'].every(key=>evidence[key]==='false');
+}
 function safeGroup(row){
   if(!row||!slug(row.name)||!uuid(row.uuid)||!Array.isArray(row.locations)||
     row.locations.length===0||row.locations.length>100||row.locations.some(x=>!slug(x))||
@@ -250,6 +279,9 @@ async function inspect(c,request,now){
   }
   report.groupEvidence.check='group_verified';
   report.liveGroupVerified=true;report.status='metadata_verified';
+  // Read only the exact existing provider configuration for diagnostics.
+  // Its values are not used to authorize the newly created candidate.
+  report.existingConfiguration=configurationEvidence(await request('GET','/databases/'+db.Name+'/configuration'));
   // The authenticated create API returns the new host with the new identity.
   // Do not guess a hostname for this organization. Read-only metadata cannot
   // itself authorize data-plane access; the one-shot lifecycle must obtain
@@ -308,7 +340,7 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
       if(now()<snapshot.report.checkedAt||now()-snapshot.report.checkedAt>60000){
         report={status:'blocked',reason:'metadata_stale',eligible:false};return status();
       }
-      let expected=null,cleanup='unconfirmed',reason='creation_unconfirmed',batches=0,open=false,batchOutcomeUnknown=false;
+      let expected=null,cleanup='unconfirmed',reason='creation_unconfirmed',batches=0,open=false,batchOutcomeUnknown=false,candidateConfiguration;
       const pending=new Set();
       try{
         const groupBefore=await request('GET','/groups/'+snapshot.live.group);
@@ -361,8 +393,8 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
         // Verify the server accepted the size bound and did not enable
         // ATTACH (a database token must never reach unrelated databases).
         const cfg=await request('GET',path+'/configuration');
-        if(cfg.status!=='available'||String(cfg.body?.size_limit)!==String(MAX_SIZE)||cfg.body.allow_attach!==false||
-          cfg.body.block_reads!==false||cfg.body.block_writes!==false||cfg.body.delete_protection!==false){
+        candidateConfiguration=configurationEvidence(cfg);
+        if(!safeTestConfiguration(candidateConfiguration)){
           reason='test_database_configuration_unconfirmed';return;
         }
         const token=await request('POST',path+'/auth/tokens?expiration=5m&authorization=full-access');
@@ -422,7 +454,7 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
         // owned by this run. Never attempt cleanup based solely on name.
         report={status:!reason&&cleanup==='verified'?'verified':'blocked',
           reason:cleanup==='verified'?reason||undefined:reason||'cleanup_unconfirmed',cleanup,
-          batches,checkedAt:now(),eligible:false};
+          batches,...(candidateConfiguration?{candidateConfiguration}:{}),checkedAt:now(),eligible:false};
       }
     })();
     try{await flight;return status();}finally{flight=null;}

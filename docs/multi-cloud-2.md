@@ -610,3 +610,24 @@ the existing trusted relay authentication and authoritative operation receipts
 remain mandatory. See [the transport fixture](multi-cloud-d1-outbox-transport-fixture.md).
 A real D1 provider test and an independently authorized production binding,
 receipt wiring and valid quota/durability evidence are still required.
+
+## Phase 16: retain the completed isolated Turso attempt
+
+An actual isolated Turso database was created and independently identified.
+Its configuration could not be verified before token issuance, so no SQL
+application batch was sent. Exact synthetic cleanup was verified. This is a
+terminal blocked application test, not a completed application qualification.
+The one-shot enable flag is saved off for the next deployment; the durable
+attempt record is preserved, not cleared or retried.
+
+The metadata preflight now reads only the exact existing database's
+configuration, reporting fixed, redacted field-state enums; that is not
+evidence of the configuration of a future synthetic database. The documented
+[configuration API](https://docs.turso.tech/api-reference/databases/configuration)
+accepts byte strings and size units. The bounded candidate test interprets
+strict positive byte/unit forms conservatively (upper-bound binary units);
+unknown, unlimited or excess sizes still block. Explicit false attachment,
+read-block, write-block and delete-protection settings remain required.
+Deprecation alone is not proof that database attachment is disabled. No
+production configuration is changed. The previously completed attempt stays
+settled; another distinct attempt is not automatically authorized.
