@@ -205,3 +205,9 @@ test('Turso rolls back errors and rejects unsafe integers and missing commit ack
   assert.equal(calls,1,'the driver never retries a possibly committed batch');
   assert.deepEqual((await turso([op('SELECT id FROM ytmr_devices_v1')]))[0],[{id:'uncertain'}]);
 });
+
+test('optional Turso response size guard rejects an excessive response without exposing it',async()=>{
+  const env={TURSO_DATABASE_URL:'libsql://fictional.turso.io',TURSO_AUTH_TOKEN:'fixture-only'};
+  const run=atomic.tursoHTTP(env,async()=>new Response('x'.repeat(4096),{status:200}),{maxResponseBytes:1024});
+  await assert.rejects(run([op('SELECT 1')]),/Turso outcome unknown/);
+});

@@ -49,9 +49,22 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     const hold=name==='Neon'?quotaHold():undefined;
     return hold===undefined||providerPressure(name,hold)==='normal';
   }
+  function lastOwnershipTransfer(){return state?.history?.find(e=>['failover','failback'].includes(e.kind))?.at||0;}
+  function manualPromotionStatus(){
+    const source=state?.source,target=NEXT[source],epoch=state?String(state.epoch):null,cursor=state?.cursor||null;
+    const result={eligible:false,source,target,epoch,cursor,reason:'checkpoint_unverified'};
+    if(!state?.ready||reason||syncing||witnessStatus!=='verified'||databaseStatus!=='verified'||!target)return result;
+    if(health[target]!=='connected')return {...result,reason:'target_unhealthy'};
+    if(providerPressure(target)!=='normal')return {...result,reason:providerPressure(target)==='unknown'?'quota_unverified':'quota_reserved'};
+    if(!canRouteTo(target))return {...result,reason:'quota_reserved'};
+    if(stores[target.toLowerCase()]?.manualPromotionReady?.()!==true||stores.d1?.witnessReserveReady?.()!==true)return {...result,reason:'quota_unverified'};
+    const last=lastOwnershipTransfer();
+    if(!healthySince||now()-healthySince<300000||last&&now()-last<300000)return {...result,reason:'cooldown'};
+    return {...result,eligible:true,reason:'verified'};
+  }
   function status(){
     const target=NEXT[state?.source],ready=!!state?.ready&&!reason&&!syncing&&witnessStatus==='verified'&&databaseStatus==='verified';
-    return {witness:witnessStatus,database:databaseStatus,quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
+    return {witness:witnessStatus,database:databaseStatus,manualPromotion:manualPromotionStatus(),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
       replication:{source:state?.source,target,ready,reason,
         state:syncing?'syncing':reason||witnessStatus==='uncertain'||databaseStatus==='uncertain'?'blocked':ready?'ready':'dirty',
         epoch:state?.epoch,cursor:state?.cursor,verifiedAt:state?.verifiedAt,tables:state?.tables,
@@ -143,6 +156,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
       try{await verify(q,prior);}catch(e){reason='verification_failed';throw e;}
       // A telemetry refresh can land during verification. Recheck before the CAS.
       if(why!=='source_unavailable'&&!canRouteTo(name))return;
+      if(why==='owner_requested'&&(providerPressure(name)!=='normal'||stores[name.toLowerCase()]?.manualPromotionReady?.()!==true||stores.d1?.witnessReserveReady?.()!==true))return;
       if(why==='provider_quota'&&providerPressure(prior.source)!=='critical')return;
       if(why==='quota_pressure'&&pressure(prior.source)!=='critical')return;
       const next=transition(prior,name,why,now());
@@ -154,6 +168,38 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     if(state===prior)return;
     pendingSince=now();healthySince=0;reason='';databaseStatus='verified';
     log('Cloud ownership changed:',name,state.epoch,why);
+  }
+  // Restricted owner management action. The phone explicitly confirms the
+  // exact observed source/target/epoch/cursor; stale UI cannot elect a writer.
+  // Never performed automatically by a report or health check.
+  async function requestPromotion(input){
+    return serial(async()=>{
+      if(!input||input.confirmation!==true)return {status:'blocked',reason:'owner_confirmation_required'};
+      if(!['Neon','Supabase'].includes(input.target)||!['Neon','Supabase'].includes(input.source)||input.target===input.source||
+        typeof input.epoch!=='string'||typeof input.cursor!=='string')return {status:'blocked',reason:'invalid_target'};
+      const expected=manualPromotionStatus();
+      if(input.target!==expected.target||input.source!==expected.source||input.epoch!==expected.epoch||input.cursor!==expected.cursor)
+        return {status:'blocked',reason:'stale_checkpoint'};
+      if(!expected.eligible)return {status:'blocked',reason:expected.reason};
+      try{
+        const prior=state,live=await witness.load();
+        if(!live.ready||live.source!==prior.source||live.epoch!==prior.epoch||live.cursor!==prior.cursor||live.digest!==prior.digest||
+          live.verifiedAt!==prior.verifiedAt||live.tables!==prior.tables){
+          state=live;healthySince=0;databaseStatus='uncertain';reason='ownership_changed';
+          if(!state.ready)pendingSince=now();
+          return {status:'blocked',reason:'stale_checkpoint'};
+        }
+        // Same guarded CAS and verification as automatic failover. A failed
+        // target verification or quota refresh cannot consume the seal.
+        await switchTo(input.target,'owner_requested');
+        if(state===prior)return {status:'blocked',reason:'quota_reserved'};
+        if(state.source!==input.target)return {status:'unconfirmed',reason:'ownership_unconfirmed'};
+        return {status:'promoted',reason:'checkpoint_pending',target:state.source};
+      }catch{
+        reason='verification_failed';databaseStatus='uncertain';
+        return {status:'unconfirmed',reason:'ownership_unconfirmed'};
+      }
+    });
   }
   async function execute(sql,params,batch=null){
     const statements=batch||[{sql,params}];
@@ -265,7 +311,8 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     syncing=true;lastSync=now();
     try{
       await serial(async()=>{
-        state=await witness.load();
+        const previous=state;state=await witness.load();
+        if(previous?.source!==state.source)healthySince=0;
         const name=state.source,other=NEXT[name];
         // A normal checkpoint already contacts both databases. Only probe
         // separately for scheduled health checks or to diagnose a failure.
@@ -296,7 +343,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
         reason='';
         if(pressure(name)==='critical'&&canRouteTo(other)){
           await switchTo(other,name==='Neon'&&providerPressure(name)==='critical'?'provider_quota':'quota_pressure');
-        }else if(name==='Supabase'&&canRouteTo('Neon')&&now()-healthySince>=300000){
+        }else if(name==='Supabase'&&canRouteTo('Neon')&&now()-healthySince>=300000&&now()-lastOwnershipTransfer()>=300000){
           await switchTo('Neon','recovered');
         }
       });
@@ -419,7 +466,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     setTimeout(()=>void tick(true),12000).unref();
     setInterval(()=>void tick(),30000).unref();
   }
-  return {init,start,status,tick,named,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
+  return {init,start,status,tick,named,requestPromotion,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>execute(batch[0].sql,batch[0].params,batch));}};

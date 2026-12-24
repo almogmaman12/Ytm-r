@@ -105,3 +105,26 @@ test('a finite shadow attempt reserves the maximum local budget before target or
   await runtime.tick();assert.equal(amount,120);assert.equal(requests,0);assert.equal(runtime.status().reason,'quota_reserved');
   permit=true;await runtime.tick();assert.equal(runtime.status().phase,'unprovisioned');assert(requests>0);
 });
+
+test('15k-row fixture captures PG pages and copies Turso batches under independent bounded budgets',async t=>{
+  const {PGlite}=require('@electric-sql/pglite');
+  const {postgresRecoveryMigration}=require('./cloud-portable-recovery');
+  const pg=new PGlite();t.after(()=>pg.close());
+  for(const {sql} of postgresRecoveryMigration())await pg.exec(sql);
+  await pg.exec("INSERT INTO ytmr_device_activity_v1(id,room_key,at_ms,data) SELECT 'row-'||lpad(i::text,5,'0'),'fictional',i,'{\"fixture\":true}'::jsonb FROM generate_series(1,15000) AS i");
+  const target=sqlite(t,'turso');let reserve=0,sourceRead=0;
+  const proof=Object.freeze({source:'Supabase',epoch:'41',cursor:'500',digest:'a'.repeat(64),ready:true});
+  const router={portableSnapshot:async exporter=>pg.transaction(async tx=>({proof,data:await exporter(async(sql,params)=>{
+    sourceRead++;return (await tx.query(sql,params)).rows;
+  },proof)})),confirmSeal:async value=>value===proof};
+  const runtime=createShadowRuntime({enabled:true,router,target:target.adapter,budget:()=>true,reserveBudget:n=>{reserve=n;return true;}});
+  await runtime.tick();assert.equal(runtime.status().phase,'unprovisioned');
+  await runtime.initialize();const status=runtime.status();
+  assert.equal(status.phase,'verified',status.reason);
+  assert.equal(reserve,120);
+  assert.equal(status.checkpoint.rows,15000);assert.equal(status.checkpoint.tables,18);assert.equal(status.eligible,false);
+  assert.equal(status.attemptMetrics.sourcePages,sourceRead);assert(sourceRead<60,sourceRead);
+  assert(status.attemptMetrics.targetBatches<120,status.attemptMetrics.targetBatches);
+  assert.equal(target.db.prepare('SELECT count(*) AS n FROM ytmr_device_activity_v1').get().n,15000);
+  t.diagnostic('Synthetic PG pages '+sourceRead+', target batches '+status.attemptMetrics.targetBatches);
+});

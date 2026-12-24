@@ -129,3 +129,68 @@ test('identity mismatch immediately before cleanup never deletes a changed datab
   assert.equal(result.status,'blocked');assert.equal(result.cleanup,'unconfirmed');assert(f.exists());
   assert(!f.calls.some(([method])=>method==='DELETE'));
 });
+
+test('configuration errors are precise, redacted, and reject invalid paths/credentials before network calls',async()=>{
+  const cases=[
+    [{TURSO_ORG_SLUG:''},'organization_slug_missing'],
+    [{TURSO_ORG_SLUG:'../org'},'organization_slug_invalid'],
+    [{TURSO_ORG_SLUG:'x%2fy'},'organization_slug_invalid'],
+    [{TURSO_ORG_SLUG:'x?y'},'organization_slug_invalid'],
+    [{TURSO_ORG_SLUG:'x'.repeat(101)},'organization_slug_invalid'],
+    [{TURSO_API_TOKEN:''},'management_token_missing'],
+    [{TURSO_API_TOKEN:'not a credential'},'management_token_invalid'],
+    [{TURSO_API_TOKEN:'secret\nsecret'},'management_token_invalid'],
+    [{TURSO_DATABASE_URL:''},'live_database_url_missing'],
+    ...['https://foo.turso.io.evil.example','https://evil.example/a.turso.io','https://foo.turso.io@evil.example',
+      'https://foo.turso.io:443','https://foo.turso.io/path','https://foo.turso.io/a/..','https://foo.turso.io/?secret=x',
+      'https://foo.turso.io/#hash','https://foo.turso.io/%2e','https://foo.turso.io\\@evil.example',
+      'https://foo.turso.io\n','http://foo.turso.io','libsql://foo%2eturso.io','https://foo.turso.io.',
+      'https://foo.turso.io:8443','https://.turso.io','https://turso.io'].map(url=>[{TURSO_DATABASE_URL:url},'live_database_url_invalid'])
+  ];
+  for(const [patch,reason] of cases){
+    let calls=0;
+    const options={fetchImpl:async()=>{calls++;throw Error('unexpected');},now:()=>at,allowCreate:true,runSynthetic:async()=>true};
+    const input={...env,...patch};
+    const read=await preflight(input,options);
+    const write=await lifecycle(input,options).validate();
+    assert.equal(read.reason,reason);
+    assert.deepEqual(write,read);
+    assert.equal(calls,0);assert(!read.eligible&&!read.readyForIsolatedCheck);
+    assert(!JSON.stringify(read).includes(platform));
+    assert(!JSON.stringify(read).includes(liveHost));
+  }
+});
+test('read-only preflight supports existing aliases, path-safe org casing/underscore and canonical HTTPS or libsql host',async()=>{
+  for(const organization of ['FixtureORG','fixture_org']){
+    const hostname='existing-'+organization.toLowerCase()+'.turso.io';
+    const existing={...db,Name:'existing',Hostname:hostname};
+    for(const address of ['LIBSQL://'+hostname.toUpperCase(),'https://'+hostname.toUpperCase()+'/']){
+      const calls=[];
+      const options={now:()=>at,fetchImpl:async(address,init)=>{
+        const u=new URL(address),base='/v1/organizations/'+organization;
+        assert.equal(u.origin,'https://api.turso.tech');
+        assert.equal(init.method,'GET');assert.equal(init.headers.Authorization,'Bearer '+platform);
+        assert(u.pathname.startsWith(base));calls.push(u.pathname);
+        const rel=u.pathname.slice(base.length);
+        if(rel==='')return ok({organization:{slug:organization,plan_id:'free',overages:false,blocked_reads:false,blocked_writes:false}});
+        if(rel==='/databases')return ok({databases:[existing]});
+        if(rel==='/usage')return ok({organization:{uuid:groupId,usage:{rows_read:1,rows_written:1,databases:1,
+          storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}});
+        if(rel==='/databases/existing')return ok({database:existing});
+        if(rel==='/groups/default')return ok({group:{name:'default',uuid:groupId,locations:['region']}});
+        assert.fail('unexpected endpoint');
+      }};
+      const input={TURSO_ORGANIZATION:organization,TURSO_PLATFORM_TOKEN:platform,TURSO_DATABASE_URL:address};
+      const result=await preflight(input,options);
+      assert.equal(result.status,'metadata_verified');assert.equal(result.liveGroupVerified,true);
+      assert(!result.eligible);assert.equal(calls.length,5);
+      for(const value of [organization,hostname,platform])assert(!JSON.stringify(result).includes(value));
+      if(organization.includes('_')){
+        const write=await lifecycle(input,{...options,allowCreate:true,runSynthetic:async()=>true,nonce:()=>suffix}).validate();
+        // Existing metadata can be verified without declaring an unsafe
+        // candidate DNS label valid or widening creation/cleanup checks.
+        assert.equal(write.reason,'candidate_name_unconfirmed');
+      }
+    }
+  }
+});

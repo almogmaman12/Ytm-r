@@ -1,0 +1,71 @@
+'use strict';
+const assert=require('node:assert/strict'),{test}=require('node:test'),{PGlite}=require('@electric-sql/pglite');
+const {router}=require('./cloud-router'),{endpoint}=require('./cloud-postgres'),{initial}=require('./cloud-ledger'),{budget}=require('./cloud-storage');
+test('manual PostgreSQL promotion requires owner confirmation, exact sealed checkpoint, verified quota and cooldown',async t=>{
+  const engines={},db={};
+  let at=Date.parse('2026-01-01T00:00:00Z'),state=initial(),witnessDown=false,pressure='normal',flipTarget=false;
+  const now=()=>at,stores={neon:budget('Neon','writer',50000,true,now),supabase:budget('Supabase','copy',50000,true,now)};
+  stores.neon.providerPressure=()=>pressure;stores.supabase.providerPressure=()=>pressure;
+  stores.neon.manualPromotionReady=()=>true;stores.supabase.manualPromotionReady=()=>true;stores.d1={witnessReserveReady:()=>true};
+  const witness={async init(){return this.load();},async load(){if(witnessDown)throw Error('witness unavailable');return structuredClone(state);},
+    async cas(a,b){if(witnessDown||JSON.stringify(state)!==JSON.stringify(a))throw Error('CAS rejected');state=structuredClone(b);return b;}};
+  for(const name of ['Neon','Supabase']){
+    const pg=engines[name]=new PGlite();t.after(()=>pg.close());await pg.exec('CREATE SCHEMA ytmr_live');
+    db[name]=endpoint(name,{async connect(){return {release(){},async query(sql,p){
+      if(name==='Supabase'&&flipTarget&&typeof sql==='string'&&sql.startsWith('BEGIN')){pressure='watch';flipTarget=false;}
+      if(typeof sql==='object')return pg.query(sql.text,sql.values);if(sql.startsWith('BEGIN;'))return pg.exec(sql);return pg.query(sql,p);
+    }};}},()=>{});
+  }
+  const r=router({db,witness,stores,now,log:()=>{}});await r.init();
+  await r.query('CREATE TABLE ytmr_manual_fixture_v1 (id text PRIMARY KEY,data jsonb NOT NULL)');
+  await r.query("INSERT INTO ytmr_manual_fixture_v1 VALUES ('fixture','{}')");
+  await r.tick(true);assert(state.ready);
+  assert.equal(r.status().manualPromotion.reason,'cooldown');
+  at+=310000;await r.tick(true);let report=r.status().manualPromotion;
+  assert.equal(report.eligible,true);assert.equal(report.target,'Supabase');
+  const request={source:report.source,target:report.target,epoch:report.epoch,cursor:report.cursor,confirmation:true};
+  const old=structuredClone(state);
+  assert.equal((await r.requestPromotion({...request,confirmation:false})).reason,'owner_confirmation_required');
+  assert.equal((await r.requestPromotion({...request,target:'Turso'})).reason,'invalid_target');
+  assert.equal((await r.requestPromotion({...request,cursor:'999'})).reason,'stale_checkpoint');
+  pressure='unknown';assert.equal((await r.requestPromotion(request)).reason,'quota_unverified');
+  pressure='watch';assert.equal((await r.requestPromotion(request)).reason,'quota_reserved');
+  pressure='normal';stores.d1.witnessReserveReady=()=>false;assert.equal((await r.requestPromotion(request)).reason,'quota_unverified');
+  stores.d1.witnessReserveReady=()=>true;stores.supabase.manualPromotionReady=()=>false;assert.equal((await r.requestPromotion(request)).reason,'quota_unverified');
+  stores.supabase.manualPromotionReady=()=>true;assert.deepEqual(state,old);
+  flipTarget=true;assert.equal((await r.requestPromotion(request)).reason,'quota_reserved');assert.deepEqual(state,old);pressure='normal';
+  assert.deepEqual(await r.requestPromotion(request),{status:'promoted',reason:'checkpoint_pending',target:'Supabase'});
+  assert.equal(state.source,'Supabase');assert.equal(state.epoch,old.epoch+1);assert.equal(state.ready,false);
+  assert.equal((await r.requestPromotion(request)).reason,'stale_checkpoint');
+  assert.equal((await r.query("SELECT id FROM ytmr_manual_fixture_v1"))[0].id,'fixture');
+  await assert.rejects(engines.Neon.query("DELETE FROM ytmr_manual_fixture_v1"),/fenced/);
+  at+=60000;await r.tick(true);assert(state.ready);
+  report=r.status().manualPromotion;assert.equal(report.eligible,false);assert.equal(report.reason,'cooldown');
+});
+
+test('lost manual ownership CAS acknowledgement recovers without premature automatic failback',async t=>{
+  const engines={},db={};let at=Date.parse('2026-02-01T00:00:00Z'),state=initial(),lose=false,casCount=0;
+  const now=()=>at,stores={neon:budget('Neon','writer',50000,true,now),supabase:budget('Supabase','copy',50000,true,now),
+    d1:{witnessReserveReady:()=>true}};
+  for(const p of ['neon','supabase']){stores[p].providerPressure=()=> 'normal';stores[p].manualPromotionReady=()=>true;}
+  const witness={async init(){return this.load();},async load(){return structuredClone(state);},async cas(a,b){
+    if(JSON.stringify(state)!==JSON.stringify(a))throw Error('CAS rejected');state=structuredClone(b);casCount++;if(lose){lose=false;throw Error('Lost CAS acknowledgement');}return b;
+  }};
+  for(const name of ['Neon','Supabase']){
+    const pg=engines[name]=new PGlite();t.after(()=>pg.close());await pg.exec('CREATE SCHEMA ytmr_live');
+    db[name]=endpoint(name,{async connect(){return {release(){},async query(sql,p){
+      if(typeof sql==='object')return pg.query(sql.text,sql.values);if(sql.startsWith('BEGIN;'))return pg.exec(sql);return pg.query(sql,p);
+    }};}},()=>{});
+  }
+  const r=router({db,witness,stores,now,log:()=>{}});await r.init();
+  await r.query('CREATE TABLE ytmr_manual_fixture_v1(id text PRIMARY KEY,data jsonb NOT NULL)');
+  await r.query("INSERT INTO ytmr_manual_fixture_v1 VALUES ('fixture','{}')");await r.tick(true);
+  at+=310000;await r.tick(true);const candidate=r.status().manualPromotion;assert.equal(candidate.eligible,true);
+  const request={...candidate,confirmation:true},before=casCount;lose=true;
+  const result=await r.requestPromotion(request);assert.equal(result.status,'unconfirmed');assert(r.uncertain());
+  assert.equal(casCount,before+1);assert.equal(state.source,'Supabase');assert.equal(state.ready,false);
+  await assert.rejects(engines.Neon.query("DELETE FROM ytmr_manual_fixture_v1"),/fenced/);
+  at+=60000;await r.tick(true);assert.equal(state.source,'Supabase','durable transfer cooldown prevents immediate failback after lost ACK');
+  assert.equal(state.ready,true);assert.equal((await r.query('SELECT id FROM ytmr_manual_fixture_v1'))[0].id,'fixture');
+  assert.equal(r.status().manualPromotion.reason,'cooldown');
+});

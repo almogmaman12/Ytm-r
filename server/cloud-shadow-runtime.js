@@ -5,7 +5,7 @@
 const {migration,schemaVersion,schemas}=require('./cloud-portable');
 const {inventory,mirror,inspect,provision,guardedShadowTarget}=require('./cloud-checkpoints');
 const SIX_HOURS=6*60*60*1000,ONE_HOUR=3600000,FIVE_MINUTES=300000,THIRTY_MINUTES=30*60*1000;
-const MAX_BATCHES_PER_RUN=120;
+const MAX_TARGET_BATCHES_PER_RUN=120,MAX_SOURCE_PAGES_PER_RUN=240,MAX_SOURCE_CAPTURE_MS=30000;
 const expectedNames=new Set(Object.keys(schemas).concat(Object.values(schemas).flatMap(t=>Object.keys(t.indexes||{}))));
 const marker='ytmr_shadow_checkpoint';
 const query=(sql,params=[])=>({sql,params});
@@ -64,14 +64,21 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,reser
     // up front (retaining the provider's separate verified quota reserve).
     // Burst extrapolation must not interrupt the same reserved job mid-copy;
     // the per-request hard budget and fresh provider pressure still apply.
-    if(!reserveBudget(MAX_BATCHES_PER_RUN)){defer('quota_reserved');return;}
+    if(!reserveBudget(MAX_TARGET_BATCHES_PER_RUN)){defer('quota_reserved');return;}
     const at=now();if(lastAttempt!==null&&at-lastAttempt<Math.min(THIRTY_MINUTES,delay())&&!(provisionRequested&&phase==='unprovisioned'))return;
     lastAttempt=at;
-    let calls=0; attemptMetrics={targetBatches:0,sourcePages:0};
-    const permit=()=>available()&&calls<MAX_BATCHES_PER_RUN;
-    const bounded={...target,run:async ops=>{
-      if(!permit())throw Error('Replica budget reserved');
-      calls++;attemptMetrics.targetBatches++;return target.run(ops);
+    attemptMetrics={targetBatches:0,sourcePages:0};
+    let sourceStarted=null,sourceFinished=false;
+    // PostgreSQL capture pages and Turso HTTP batches consume separate
+    // services' resources. The Turso reserve must not be spent by a PG read.
+    // Both have explicit hard per-attempt caps; source is captured only from
+    // the router's independently verified sealed, budget-eligible database.
+    const permitTarget=()=>available()&&attemptMetrics.targetBatches<MAX_TARGET_BATCHES_PER_RUN;
+    const permitSource=()=>available()&&attemptMetrics.sourcePages<MAX_SOURCE_PAGES_PER_RUN&&
+      (sourceStarted===null||now()-sourceStarted<MAX_SOURCE_CAPTURE_MS);
+    const bounded={...target,bulk:true,scanPageSize:512,run:async ops=>{
+      if(!permitTarget())throw Error('Replica budget reserved');
+      attemptMetrics.targetBatches++;return target.run(ops);
     }};
     flight=(async()=>{
       try{
@@ -80,16 +87,17 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,reser
           if(!provisionRequested){phase='unprovisioned';reason='owner_initialization_required';log('Portable shadow awaiting empty schema authorization');return;}
           await provisionEmpty(bounded);
         }else if(provisionRequested){phase='blocked';reason='already_provisioned';return;}
-        if(!permit()){defer('quota_reserved');return;}
-        phase='capture';reason='';progress={};
+        if(!permitTarget()){defer('quota_reserved');return;}
+        phase='capture';reason='';progress={};sourceStarted=now();
         // Source inventory is captured under a verified sealed guard, and the
         // PostgreSQL transaction ends before any remote SQLite batch runs.
-        const capture=await router.portableSnapshot(async q=>inventory({provider:'postgres',run:async ops=>{
-          if(!permit())throw Error('Replica budget reserved');
-          calls++;attemptMetrics.sourcePages++;
+        const capture=await router.portableSnapshot(async q=>inventory({provider:'postgres',scanPageSize:512,run:async ops=>{
+          if(!permitSource())throw Error('Replica budget reserved');
+          attemptMetrics.sourcePages++;
           const results=[];for(const op of ops)results.push(await q(op.sql,op.params));
           return results;
-        }},permit));
+        }},permitSource));
+        sourceFinished=true;
         if(!capture?.proof||!capture.data){defer('source_not_sealed');return;}
         const proof={...capture.proof,ready:true,epoch:String(capture.proof.epoch),cursor:String(capture.proof.cursor),
           schema:schemaVersion,digest:capture.data.digest};
@@ -101,7 +109,7 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,reser
           return classification==='current';
         };
         const result=await mirrorCaptured({from:capture.data,target:bounded,proof,
-          confirm,budget:permit,progress:v=>{progress={...v};}});
+          confirm,budget:permitTarget,progress:v=>{progress={...v};}});
         if(result.eligible!==false||result.digest!==proof.digest)throw Error('Unexpected shadow result');
         checkpoint={epoch:proof.epoch,cursor:proof.cursor,tables:result.tables,rows:capture.data.count};
         lastVerified=now();phase='verified';reason=sourceAdvanced?'source_advanced':'';
@@ -113,7 +121,9 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,reser
           'Stale or conflicting seal':'stale_checkpoint','Source mismatch':'source_mismatch','Target mismatch':'target_mismatch',
           'Shadow capacity exceeded':'capacity_exceeded','Row exceeds shadow limit':'row_limit','Unknown portable table':'schema_mismatch',
           'Portable schema mismatch':'schema_mismatch','Invalid portable schema':'schema_mismatch','Unsupported schema':'schema_mismatch'};
-        reason=reasons[e.message]||'verification_required';
+        reason=e.message==='Replica budget reserved'&&sourceStarted!==null&&!sourceFinished&&now()-sourceStarted>=MAX_SOURCE_CAPTURE_MS?'source_time_limit':
+          e.message==='Replica budget reserved'&&attemptMetrics.sourcePages>=MAX_SOURCE_PAGES_PER_RUN?'source_page_limit':
+          e.message==='Replica budget reserved'&&attemptMetrics.targetBatches>=MAX_TARGET_BATCHES_PER_RUN?'target_batch_limit':reasons[e.message]||'verification_required';
         log('Portable shadow blocked:',reason,'source_pages',attemptMetrics.sourcePages,'target_batches',attemptMetrics.targetBatches);
       }finally{flight=null;}
     })();

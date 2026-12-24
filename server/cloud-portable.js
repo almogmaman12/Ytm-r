@@ -307,4 +307,32 @@ function statements(provider,name) {
     }
   };
 }
-module.exports={canonicalJson,schemas,schemaVersion,migration,canonicalKey,canonicalRow,encodeValue,statements};
+// Explicit SQLite bulk transport for verified shadow copying only. JSON
+// values in a canonical row are already lossless JSON *strings*. Binding the
+// outer array as JSON and extracting those strings does not parse away their
+// numeric lexemes. Signed 64-bit integers are decimal strings with explicit
+// INTEGER casts, including for composite keys.
+function sqliteBulkStatement(provider,name,kind,rows){
+  if(!['d1','turso'].includes(provider)||!['upsert','remove'].includes(kind)||
+    !Array.isArray(rows)||!rows.length||rows.length>256)throw Error('Invalid portable bulk operation');
+  const table=definition(name),fields=Object.keys(table.columns),keys=table.keys;
+  const target=quoted(name);
+  const value=field=>{
+    const extracted="json_extract(item.value,'$."+field+"')";
+    return typeOf(table.columns[field])==='int64'?'CAST('+extracted+' AS INTEGER)':extracted;
+  };
+  const selected=kind==='upsert'?fields:keys;
+  const rowsCanonical=rows.map(row=>kind==='upsert'?canonicalRow(name,row):canonicalKey(name,row));
+  const payload=JSON.stringify(rowsCanonical);
+  const projection=selected.map(value).join(',');
+  if(kind==='remove'){
+    const columns=keys.map(quoted).join(',');
+    return {sql:'DELETE FROM '+target+' WHERE '+(keys.length===1?columns:'('+columns+')')+
+      ' IN (SELECT '+projection+' FROM json_each(?1) AS item)',params:[payload]};
+  }
+  const updates=fields.filter(field=>!keys.includes(field)).map(field=>quoted(field)+'=excluded.'+quoted(field));
+  return {sql:'INSERT INTO '+target+'('+fields.map(quoted).join(',')+') SELECT '+projection+
+    ' FROM json_each(?1) AS item WHERE true ON CONFLICT('+keys.map(quoted).join(',')+') DO '+
+    (updates.length?'UPDATE SET '+updates.join(','):'NOTHING'),params:[payload]};
+}
+module.exports={canonicalJson,schemas,schemaVersion,migration,canonicalKey,canonicalRow,encodeValue,statements,sqliteBulkStatement};

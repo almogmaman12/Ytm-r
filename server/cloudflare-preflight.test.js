@@ -186,3 +186,70 @@ test('visible worker count and per-database storage warn conservatively without 
   assert.equal(result.dailyStatus,'unconfirmed');
   assert(!result.deployReady);
 });
+
+const analyticsToken='distinct-analytics-fixture-not-real';
+const analyticsEnv={...env,CLOUDFLARE_ANALYTICS_TOKEN:analyticsToken};
+function billingFallbackFixture(primaryHandler,analyticsHandler){
+  const f=fixture({handle:url=>url.pathname.endsWith('/subscriptions')?primaryHandler(url):undefined});
+  const analyticsCalls=[];
+  return {calls:f.calls,analyticsCalls,fetchImpl:async(address,init)=>{
+    if(init.headers.Authorization!=='Bearer '+analyticsToken)return f.fetchImpl(address,init);
+    const url=new URL(address);
+    // The second credential must never reach another endpoint, account, a
+    // redirect, a write request, token introspection or deployment.
+    assert.equal(url.origin,'https://api.cloudflare.com');
+    assert.equal(url.pathname,'/client/v4/accounts/'+account+'/subscriptions');
+    assert.equal(init.method,'GET');assert.equal(init.redirect,'error');assert.equal(init.body,undefined);
+    analyticsCalls.push(Number(url.searchParams.get('page')));
+    return analyticsHandler(url);
+  }};
+}
+test('explicit primary billing denial permits bounded exact-account analytics read fallback only',async()=>{
+  for(const status of [401,403]){
+    const f=billingFallbackFixture(()=>refused(status),()=>subscriptionList([subscription()]));
+    const result=await preflight(analyticsEnv,{fetchImpl:f.fetchImpl,now:()=>at});
+    assert.equal(result.plan,'explicit_free_evidence');
+    assert.deepEqual(result.billing,{status:'available',completeVisibleInventory:true,workersEvidence:'explicit_free',
+      credentialSource:'analytics',primaryStatus:'denied',analyticsStatus:'available'});
+    assert.equal(result.policy.status,'declared_only');
+    assert.equal(result.deploymentPolicy.status,'no_write_declaration');
+    assert.deepEqual(f.analyticsCalls,[1]);assert.equal(f.calls.length,5);
+    assert(!result.deployReady&&!result.writeVerified&&!result.eligible);
+    for(const secret of [analyticsToken,token,tokenId,account])assert(!JSON.stringify(result).includes(secret));
+  }
+});
+test('analytics fallback denial, missing evidence and partial inventory remain unknown and ineligible',async()=>{
+  for(const [handler,expectedStatus,expectedCalls] of [
+    [()=>refused(403),'denied',[1]],
+    [()=>subscriptionList([]),'available',[1]],
+    [url=>Number(url.searchParams.get('page'))===1?
+      ok(Array.from({length:20},(_,i)=>subscription({id:i.toString(16).padStart(32,'0')})),
+        {page:1,per_page:20,count:20,total_count:21}):refused(429),'rate_limited',[1,2]],
+    [()=>{throw Error(analyticsToken);},'unavailable',[1]]
+  ]){
+    const f=billingFallbackFixture(()=>refused(403),handler);
+    const result=await preflight(analyticsEnv,{fetchImpl:f.fetchImpl,now:()=>at});
+    assert.equal(result.billing.primaryStatus,'denied');
+    assert.equal(result.billing.analyticsStatus,expectedStatus);
+    assert.equal(result.plan,'unknown');assert.deepEqual(f.analyticsCalls,expectedCalls);
+    assert(!result.deployReady&&!result.eligible&&!JSON.stringify(result).includes(analyticsToken));
+  }
+});
+test('no analytics credential on success, missing data, transport errors, rate-limit, late denial or malformed token',async()=>{
+  const lateDenial=url=>Number(url.searchParams.get('page'))===1?
+    ok(Array.from({length:20},(_,i)=>subscription({id:i.toString(16).padStart(32,'0')})),
+      {page:1,per_page:20,count:20,total_count:21}):refused(403);
+  for(const primary of [()=>subscriptionList([]),()=>refused(429),()=>refused(500),
+    ()=>{throw Error(token);},lateDenial,()=>ok([])]){
+    const f=billingFallbackFixture(primary,()=>{assert.fail('Fallback forbidden');});
+    const result=await preflight(analyticsEnv,{fetchImpl:f.fetchImpl,now:()=>at});
+    assert.equal(result.plan,'unknown');assert.deepEqual(f.analyticsCalls,[]);
+    assert.equal(result.billing.credentialSource,undefined);
+  }
+  for(const candidate of ['',token,'x\ny','x'.repeat(4097),undefined]){
+    const f=billingFallbackFixture(()=>refused(403),()=>{assert.fail('Fallback forbidden');});
+    const result=await preflight({...env,CLOUDFLARE_ANALYTICS_TOKEN:candidate},{fetchImpl:f.fetchImpl,now:()=>at});
+    assert.equal(result.billing.status,'denied');assert.deepEqual(f.analyticsCalls,[]);
+    assert.equal(result.plan,'unknown');
+  }
+});

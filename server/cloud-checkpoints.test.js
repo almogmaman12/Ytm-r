@@ -234,3 +234,120 @@ test('late inbound dependency is rejected inside the atomic target mutation batc
   assert(injected);assert.equal((await target.query('SELECT COUNT(*) AS n FROM unrelated'))[0].n,1);
   assert.deepEqual(await inspect(target),previous);
 });
+
+test('opt-in bulk shadow copying reduces large sync requests, preserving exact values and composite keys', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'turso'),old=backend(t,'d1'),fast=backend(t,'turso');
+  const count=1536;
+  await source.run(Array.from({length:count},(_,i)=>statements('turso',eventTable).upsert(event(i,{at_ms:i%2?large:'-9223372036854775808'}))));
+  const metric=(boot,day,name,calls)=>({boot,day,name,calls,errors:'0',ms:'9007199254740993'});
+  const metricRows=[metric('boot','2026-04-24','one',large),metric('boot','2026-04-24','two','1'),metric('boot','2026-04-25','one','2')];
+  for(const r of metricRows)await source.put(metricsTable,r);
+  const layout='ytmr_phone_layout_v1',shares='ytmr_ai_shares_v1';
+  await source.put(layout,{room:'room',layout:largeJson,updated:large,lease_until:'2026-04-24T01:02:03.123456Z'});
+  const share=(id,slot,hash)=>({id,room:'room',secret_hash:hash,slot,config:'{}',history:'[]',synced:null,requests:large,bytes:'1',full_requests:'0',change_requests:'0',last_access:null,failures:'0',streak:0,saved_bytes:'0'});
+  for(const r of [share('left',1,'hash-left'),share('right',2,'hash-right')])await source.put(shares,r);
+  const proof=await seal(source,'2','1000');
+  let slowPages=0,fastPages=0;
+  const slowInventory=await inventory({...source,run:async ops=>{slowPages++;return source.run(ops);}});
+  const fastInventory=await inventory({...source,scanPageSize:512,run:async ops=>{fastPages++;return source.run(ops);}});
+  assert.equal(fastInventory.digest,slowInventory.digest);assert.equal(fastPages<slowPages,true);
+  await assert.rejects(inventory({...source,scanPageSize:513}),/scan page size/);
+  let slowCalls=0,fastCalls=0;
+  const legacy=await mirror({sourceInventory:slowInventory,target:{...old,run:async ops=>{slowCalls++;return old.run(ops);}},proof,confirm});
+  const grouped=await mirror({sourceInventory:fastInventory,target:{...fast,bulk:true,scanPageSize:512,run:async ops=>{
+    fastCalls++;
+    assert(Buffer.byteLength(JSON.stringify(ops))<=512000,'bounded exact operation envelope');
+    return fast.run(ops);
+  }},proof,confirm});
+  assert.equal(grouped.digest,legacy.digest);assert.equal(grouped.inserted,legacy.inserted);
+  t.diagnostic(JSON.stringify({rows:fastInventory.count,slowScan:slowPages,fastScan:fastPages,slowMutations:legacy.batches,fastMutations:grouped.batches,slowTargetCalls:slowCalls,fastTargetCalls:fastCalls}));
+  assert(grouped.batches<legacy.batches/4);assert(fastCalls<slowCalls*.65);
+  assert.equal((await inventory(fast)).digest,proof.digest);
+  assert.equal((await fast.get(eventTable,key(0))).at_ms,'-9223372036854775808');
+  assert.equal((await fast.get(eventTable,key(1))).data,largeJson);
+  assert.equal((await fast.get(layout,{room:'room'})).lease_until,'2026-04-24T01:02:03.123456Z');
+  // Composite-key removal and unique-value swaps require deleting all
+  // divergent rows before the first insertion.
+  for(const id of ['left','right'])await source.remove(shares,{id});
+  await source.put(shares,share('left',2,'hash-right'));await source.put(shares,share('right',1,'hash-left'));
+  await source.remove(metricsTable,{boot:'boot',day:'2026-04-24',name:'one'});
+  await source.put(metricsTable,metric('boot','2026-04-24','two',large));
+  await source.put(layout,{room:'room',layout:largeJson,updated:large,lease_until:null});
+  await source.remove(eventTable,key(0));await source.put(eventTable,event(1,{data:'{"n":90071992547409931234567891}'}));
+  const next=await seal(source,'3','1100');
+  const updated=await mirror({source,target:{...fast,bulk:true,scanPageSize:512},proof:next,confirm});
+  assert.equal(updated.removed,7);assert.equal(updated.inserted,5);assert.equal(updated.digest,next.digest);
+  assert.equal((await fast.get(shares,{id:'left'})).slot,2);
+  assert.equal((await fast.get(layout,{room:'room'})).lease_until,null);
+  assert.equal(await fast.get(metricsTable,{boot:'boot',day:'2026-04-24',name:'one'}),undefined);
+  assert.equal((await fast.get(metricsTable,{boot:'boot',day:'2026-04-24',name:'two'})).calls,large);
+  assert.equal((await fast.get(eventTable,key(1))).data,'{"n":90071992547409931234567891}');
+});
+
+test('bulk lost acknowledgement resumes exact partial generation and stale marker aborts atomically', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'d1'),target=backend(t,'turso');
+  await source.run(Array.from({length:1100},(_,i)=>statements('d1',eventTable).upsert(event(i))));
+  await target.run(Array.from({length:400},(_,i)=>statements('turso',eventTable).upsert(event(i+2000))));
+  const proof=await seal(source,'2','1000');
+  let lose=true;
+  const unstable={...target,bulk:true,scanPageSize:512,run:async ops=>{
+    const result=await target.run(ops);
+    if(lose&&guardBatch(ops)){lose=false;throw Error('bulk ACK lost');}
+    return result;
+  }};
+  await assert.rejects(mirror({source,target:unstable,proof,confirm}),/bulk ACK lost/);
+  assert.equal((await inspect(target)).manifest.phase,'copying');
+  assert.equal((await inventory(target)).count,0,'the bounded grouped delete transaction committed before its ACK was lost');
+  const result=await mirror({source,target:{...target,bulk:true,scanPageSize:512},proof,confirm});
+  assert.equal(result.removed,0);assert.equal(result.inserted,1100);assert.equal((await inventory(target)).digest,proof.digest);
+  await source.put(eventTable,event(100,{data:'{"changed":1}'}));
+  const next=await seal(source,'3','1100');
+  let notify,resume,blocked=false;
+  const entered=new Promise(r=>{notify=r;}),released=new Promise(r=>{resume=r;});
+  const delayed={...target,bulk:true,run:async ops=>{
+    if(!blocked&&guardBatch(ops)){blocked=true;notify();await released;}
+    return target.run(ops);
+  }};
+  const first=mirror({source,target:delayed,proof:next,confirm});
+  const rejected=assert.rejects(first,/NOT NULL/);
+  await entered;
+  try{
+    await mirror({source,target:{...target,bulk:true},proof:next,confirm});
+    const won=await inspect(target);resume();await rejected;
+    assert.deepEqual(await inspect(target),won);assert.equal((await inventory(target)).digest,next.digest);
+  }finally{resume();}
+});
+
+test('bulk byte preflight rejects oversize rows before deleting an existing verified generation', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'turso'),target=backend(t,'turso');
+  await source.put(eventTable,event(1));
+  const first=await seal(source,'2','100');
+  await mirror({source,target:{...target,bulk:true},proof:first,confirm});
+  await source.remove(eventTable,key(1));
+  await source.put(eventTable,event(2,{data:JSON.stringify({large:'x'.repeat(530000)})}));
+  const next=await seal(source,'3','101');
+  const before=await inspect(target);
+  await assert.rejects(mirror({source,target:{...target,bulk:true},proof:next,confirm}),/Row exceeds shadow limit/);
+  assert.deepEqual(await inspect(target),before);
+  assert.equal((await inventory(target)).digest,first.digest);
+});
+
+test('bulk batches split large escaped JSON rows at exact serialized byte envelope', {skip:!DatabaseSync},async t=>{
+  const source=backend(t,'turso'),target=backend(t,'turso');
+  const text='x'.repeat(125000)+'"\\'.repeat(2000);
+  const rows=Array.from({length:7},(_,i)=>event(i,{data:JSON.stringify({text,i,wide:'90071992547409931234567890'})}));
+  await source.run(rows.map(statements('turso',eventTable).upsert));
+  const proof=await seal(source,'2','100');
+  const sizes=[];
+  const result=await mirror({source,target:{...target,bulk:true,run:async ops=>{
+    if(guardBatch(ops)){
+      const bytes=Buffer.byteLength(JSON.stringify(ops));sizes.push(bytes);
+      assert(bytes+4096<=512000);
+    }
+    return target.run(ops);
+  }},proof,confirm});
+  assert.equal(result.inserted,7);
+  assert.equal(result.batches,4,'three bounded mutation batches and final checkpoint');
+  assert(sizes.some(n=>n>400000),'fixture approached the actual byte envelope');
+  assert.equal((await inventory(target)).digest,proof.digest);
+});

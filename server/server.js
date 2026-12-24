@@ -1148,17 +1148,34 @@ wss.on('connection', async (ws, info) => {
         try{
           let data;
           if(msg.cmd==='ops_cloud'){
-            const {action,preferences}=msg.value||{};
+            const {action,preferences,promotion}=msg.value||{};
+            let promotionResult;
             const cloud=require('./cloud-monitor');
             if(action==='shadow_initialize'&&(msg.value?.confirmation!==true||databaseRouter?.uncertain()))
               return send(ws,{type:msg.cmd,request,error:'Initialization requires owner confirmation and verified database access.'});
+            if(action==='promote'){
+              if(!promotion||promotion.confirmation!==true||!databaseRouter||databaseRouter.uncertain()||
+                !['Neon','Supabase'].includes(promotion.target)||!['Neon','Supabase'].includes(promotion.source)||
+                !/^[1-9][0-9]{0,15}$/.test(promotion.epoch||'')||!(/^(0|[1-9][0-9]{0,18})$/.test(promotion.cursor||'')))
+                return send(ws,{type:msg.cmd,request,error:'Promotion requires owner confirmation and a verified current checkpoint.'});
+              promotionResult=await databaseRouter.requestPromotion(promotion);
+            }
             if(action==='preferences'){
               if(!preferences||typeof preferences!=='object'||Array.isArray(preferences)||!Object.keys(preferences).length||
                 !Object.entries(preferences).every(([k,v])=>cloud.categories.includes(k)&&typeof v==='boolean'))
                 return send(ws,{type:msg.cmd,request,error:'Invalid notification preference.'});
               await ops.setPreference(token,{cloud:preferences});
             }
-            data={...await cloudManager.report(action),notifications:cloud.preferences(ops.preference(token).cloud)};
+            try{
+              data={...await cloudManager.report(action),notifications:cloud.preferences(ops.preference(token).cloud),...(promotionResult?{promotionResult}:{})};
+            }catch(error){
+              if(!promotionResult)throw error;
+              // Do not lose an acknowledged promotion if optional monitoring
+              // fails after the authority CAS. A partial report grants no
+              // new action and requires a fresh refresh.
+              const routing=databaseRouter?.status();
+              data={primary:routing?.primary,replication:routing?.replication,promotionResult,reportUnavailable:true,partial:true,sampledAt:Date.now()};
+            }
           }
           else if(msg.cmd==='ops_mark_read')data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
           else if(msg.cmd==='ops_push'){

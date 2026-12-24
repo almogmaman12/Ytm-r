@@ -2,7 +2,7 @@
 // Gated shadow replication only. No authority token or routing method is
 // exposed. Source and target must be independently fenced by their caller.
 const {createHash,randomUUID}=require('node:crypto');
-const {schemas,canonicalRow,statements,schemaVersion,migration}=require('./cloud-portable');
+const {schemas,canonicalRow,statements,schemaVersion,migration,sqliteBulkStatement}=require('./cloud-portable');
 const names=Object.keys(schemas).sort();
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const marker='ytmr_shadow_checkpoint';
@@ -91,17 +91,22 @@ function compareKeys(name,a,b){
   }
   return 0;
 }
+const highVolumeTables=new Set(['ytmr_device_activity_v1','ytmr_listening_sessions_v1','ytmr_ops_events_v1',
+  'ytmr_ops_latency_v1','ytmr_connections_v1','ytmr_ops_metrics_v1','ytmr_usage_v1','ytmr_relay_sessions_v1']);
 async function inventory(adapter,budget=()=>true){
+  const scanPageSize=adapter.scanPageSize??128;
+  if(!Number.isSafeInteger(scanPageSize)||scanPageSize<128||scanPageSize>512)throw Error('Invalid portable scan page size');
   await verifySchema(adapter,budget);
   const rows=new Map(),digests={};
   let bytes=0,count=0;
   for(const name of names){
     const table=statements(adapter.provider,name),data=new Map();
+    const pageSize=highVolumeTables.has(name)?scanPageSize:128;
     let after=null;
     do{
       if(!budget())throw Error('Replica budget reserved');
-      const [page]=await adapter.run([table.page(after,128)]);
-      if(!Array.isArray(page)||page.length>128)throw Error('Invalid page');
+      const [page]=await adapter.run([table.page(after,pageSize)]);
+      if(!Array.isArray(page)||page.length>pageSize)throw Error('Invalid page');
       for(const item of page){
         const value=canonicalRow(name,item),encoded=JSON.stringify(value);
         bytes+=Buffer.byteLength(encoded);
@@ -113,7 +118,7 @@ async function inventory(adapter,budget=()=>true){
         if(data.has(id))throw Error('Repeated primary key');
         data.set(id,{value,digest:hash(encoded)});
       }
-      if(page.length<128)break;
+      if(page.length<pageSize)break;
     }while(true);
     digests[name]=hash(JSON.stringify([...data].map(([id,r])=>[id,r.digest]).sort(([a],[b])=>a<b?-1:a>b?1:0)));
     rows.set(name,data);
@@ -178,21 +183,33 @@ async function mirror({source,sourceInventory,target,proof,confirm,budget=()=>tr
   const to=await inventory(target,budget);
   const stats={removed:0,inserted:0,batches:0,tables:names.length};
   const plan={epoch:proof.epoch,cursor:proof.cursor,digest:proof.digest,schema:schemaVersion};
-  const pg=target.provider==='postgres';
+  const pg=target.provider==='postgres',bulk=target.bulk===true;
+  if(bulk&&pg)throw Error('SQLite bulk target required');
   const param=n=>pg?'$'+n:'?'+n;
   // The NOT NULL guard makes a stale token or absent marker abort the whole
   // SQL batch (including D1 binding batches). Never rely on affected-row counts
   // to roll back a batch that was already committed.
-  async function commit(batch,phase){
-    if(!budget())throw Error('Replica budget reserved');
-    await check();
-    const next=randomUUID(),body=JSON.stringify({...plan,phase});
-    const guard=sql(`INSERT INTO ${marker}(id,token,manifest) VALUES (1,
+  function markerGuard(old,next,phase){
+    const body=JSON.stringify({...plan,phase});
+    return sql(`INSERT INTO ${marker}(id,token,manifest) VALUES (1,
       CASE WHEN EXISTS(SELECT 1 FROM ${marker} WHERE id=1 AND token=${param(1)}) THEN ${param(2)} ELSE NULL END,${param(3)})
       ON CONFLICT(id) DO UPDATE SET token=CASE WHEN ${marker}.token=${param(1)} THEN excluded.token ELSE NULL END,
-      manifest=excluded.manifest`,token,next,body);
+      manifest=excluded.manifest`,old,next,body);
+  }
+  const MAX_BATCH_BYTES=512000,TRANSPORT_HEADROOM=4096;
+  const operationBytes=op=>Buffer.byteLength(JSON.stringify(op));
+  // Include the dependency assertion and worst-case marker identifiers in
+  // the exact serialized operation envelope. Each opt-in bulk statement
+  // is preflighted; bounded groups pack several into a single transaction.
+  const reserved=bulk?operationBytes([sqliteShadowGuard(),markerGuard('x'.repeat(36),'x'.repeat(36),'copying')])+1+TRANSPORT_HEADROOM:0;
+  async function commit(batch,phase,counts){
+    if(!budget())throw Error('Replica budget reserved');
+    await check();
+    const next=randomUUID(),guard=markerGuard(token,next,phase);
+    if(bulk&&operationBytes([sqliteShadowGuard(),guard,...batch])+TRANSPORT_HEADROOM>MAX_BATCH_BYTES)throw Error('Row exceeds shadow limit');
     await target.run([guard,...batch]);
     token=next;stats.batches++;
+    if(counts){stats.removed+=counts.removed;stats.inserted+=counts.inserted;}
     progress({...stats,phase});
   }
   let batch=[],size=0;
@@ -202,31 +219,87 @@ async function mirror({source,sourceInventory,target,proof,confirm,budget=()=>tr
     if(size+bytes>512000||batch.length>=32){await commit(batch,'copying');batch=[];size=0;}
     batch.push(op);size+=bytes;
   }
-  // Preflight every row/operation size before changing an otherwise verified
-  // target. A too-large row must not first delete the previous copy.
-  for(const name of names){
-    if(from.digests[name]===to.digests[name])continue;
-    const table=statements(target.provider,name);
-    for(const [id,old] of to.rows.get(name))if(from.rows.get(name).get(id)?.digest!==old.digest&&Buffer.byteLength(JSON.stringify(table.remove(key(name,old.value))))>512000)throw Error('Row exceeds shadow limit');
-    for(const [id,item] of from.rows.get(name))if(to.rows.get(name).get(id)?.digest!==item.digest&&Buffer.byteLength(JSON.stringify(table.upsert(item.value)))>512000)throw Error('Row exceeds shadow limit');
-  }
-  // Delete every divergent old key before inserting any updated row.
-  // A crash resumes by re-diffing the quarantined partial generation.
-  for(const name of names){
-    if(from.digests[name]===to.digests[name])continue;
-    for(const [id,old] of to.rows.get(name)){
-      if(from.rows.get(name).get(id)?.digest===old.digest)continue;
-      await push(statements(target.provider,name).remove(key(name,old.value)));stats.removed++;
+  if(bulk){
+    // The outer array payload is itself a bound SQL string. Its escaped
+    // JSON serialized byte size can be accounted incrementally: each
+    // additional canonical row adds its escaped bytes plus a comma.
+    const escapedCost=row=>Buffer.byteLength(JSON.stringify(JSON.stringify(row)))-2;
+    function* changes(kind,name){
+      const left=kind==='remove'?to:from,right=kind==='remove'?from:to;
+      if(left.digests[name]===right.digests[name])return;
+      for(const [id,item] of left.rows.get(name)){
+        if(right.rows.get(name).get(id)?.digest===item.digest)continue;
+        yield kind==='remove'?key(name,item.value):item.value;
+      }
     }
-  }
-  for(const name of names){
-    if(from.digests[name]===to.digests[name])continue;
-    for(const [id,item] of from.rows.get(name)){
-      if(to.rows.get(name).get(id)?.digest===item.digest)continue;
-      await push(statements(target.provider,name).upsert(item.value));stats.inserted++;
+    function* chunks(kind,name){
+      let values=[],bytes=0,base;
+      const finish=()=>{
+        const op=sqliteBulkStatement(target.provider,name,kind,values),n=values.length;
+        if(operationBytes(op)+reserved>MAX_BATCH_BYTES)throw Error('Row exceeds shadow limit');
+        return {op,n};
+      };
+      for(const value of changes(kind,name)){
+        const cost=escapedCost(value);
+        if(base===undefined)base=operationBytes(sqliteBulkStatement(target.provider,name,kind,[value]))-cost;
+        if(base+cost+reserved>MAX_BATCH_BYTES)throw Error('Row exceeds shadow limit');
+        if(values.length&&(values.length>=256||base+bytes+cost+1+reserved>MAX_BATCH_BYTES)){
+          yield finish();values=[];bytes=0;
+        }
+        bytes+=cost+(values.length?1:0);values.push(value);
+      }
+      if(values.length)yield finish();
     }
+    // Preflight all operation sizes before deleting anything. Rebuild the
+    // bounded chunks rather than retaining a second full serialized copy.
+    for(const kind of ['remove','upsert'])for(const name of names)for(const unused of chunks(kind,name))void unused;
+    // Delete all divergent keys first, globally, preserving unique-value
+    // moves, then insert the revised generation. Unknown ACK leaves a
+    // quarantined copy which is re-diffed, never blindly replayed.
+    // Several small bulk statements fit in one atomic HTTP transaction.
+    // This keeps the target-request cap independent of row count while still
+    // reserving exact serialized bytes for the dependency + marker guards.
+    // Finish all deletes before beginning the upsert phase.
+    for(const kind of ['remove','upsert']){
+      let grouped=[],groupBytes=reserved,groupRows=0;
+      async function flushGroup(){
+        if(grouped.length)await commit(grouped,'copying',{removed:kind==='remove'?groupRows:0,inserted:kind==='upsert'?groupRows:0});
+        grouped=[];groupBytes=reserved;groupRows=0;
+      }
+      for(const name of names)for(const {op,n} of chunks(kind,name)){
+        const cost=operationBytes(op)+1;
+        if(grouped.length&&(grouped.length>=8||groupBytes+cost>MAX_BATCH_BYTES))await flushGroup();
+        grouped.push(op);groupBytes+=cost;groupRows+=n;
+      }
+      await flushGroup();
+    }
+  }else{
+    // Preflight every row/operation size before changing an otherwise verified
+    // target. A too-large row must not first delete the previous copy.
+    for(const name of names){
+      if(from.digests[name]===to.digests[name])continue;
+      const table=statements(target.provider,name);
+      for(const [id,old] of to.rows.get(name))if(from.rows.get(name).get(id)?.digest!==old.digest&&Buffer.byteLength(JSON.stringify(table.remove(key(name,old.value))))>512000)throw Error('Row exceeds shadow limit');
+      for(const [id,item] of from.rows.get(name))if(to.rows.get(name).get(id)?.digest!==item.digest&&Buffer.byteLength(JSON.stringify(table.upsert(item.value)))>512000)throw Error('Row exceeds shadow limit');
+    }
+    // Delete every divergent old key before inserting any updated row.
+    // A crash resumes by re-diffing the quarantined partial generation.
+    for(const name of names){
+      if(from.digests[name]===to.digests[name])continue;
+      for(const [id,old] of to.rows.get(name)){
+        if(from.rows.get(name).get(id)?.digest===old.digest)continue;
+        await push(statements(target.provider,name).remove(key(name,old.value)));stats.removed++;
+      }
+    }
+    for(const name of names){
+      if(from.digests[name]===to.digests[name])continue;
+      for(const [id,item] of from.rows.get(name)){
+        if(to.rows.get(name).get(id)?.digest===item.digest)continue;
+        await push(statements(target.provider,name).upsert(item.value));stats.inserted++;
+      }
+    }
+    if(batch.length)await commit(batch,'copying');
   }
-  if(batch.length)await commit(batch,'copying');
   const final=batch.length||stats.batches?await inventory(target,budget):to;
   if(final.digest!==proof.digest)throw Error('Target mismatch');
   await check();

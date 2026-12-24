@@ -55,6 +55,7 @@ function element(id) {
 const sent = [];
 let ownerCode = '';
 let nextRequest = 0;
+let confirmation=false,confirmationText='',advance=0;
 const menuEntry = element('cloudMenuEntry');
 menuEntry.dataset = { systemTab: 'cloud' };
 const context = vm.createContext({
@@ -69,6 +70,9 @@ const context = vm.createContext({
   dateTime: value => String(value),
   rawCmd: (cmd, value) => { sent.push({ cmd, value }); return true; },
   reqId: () => String(++nextRequest),
+  confirm: message => { confirmationText=message; return confirmation; },
+  Date: class extends Date { static now(){return Date.now()+advance;} },
+
   setTimeout: () => 1,
   clearTimeout: () => {},
   settingsBody: {},
@@ -129,7 +133,7 @@ const report = {
         token:{status:'active',type:'account'},policy:{status:'declared_only'},
         d1:{status:'available',visibleCount:2,visibleStorageBytes:1240,completeVisibleInventory:true},
         workers:{status:'denied',visibleCount:null,countSource:'unknown'},capacityStatus:'unconfirmed',
-        deployReady:false,billing:{status:'denied',completeVisibleInventory:false,workersEvidence:'none'},
+        deployReady:false,billing:{status:'denied',completeVisibleInventory:false,workersEvidence:'none',credentialSource:'analytics',primaryStatus:'denied',analyticsStatus:'denied'},
         deploymentPolicy:{status:'account_create_declared',effectiveVerified:false},
         namespace:{status:'production_witness_not_isolated',isolatedVerified:false,candidateStorageBytes:null},
         dailyStatus:'unconfirmed',usage:{rowsRead:{source:'provider',used:100,checkedAt:now},rowsWritten:null,workerRequests:null}},
@@ -180,6 +184,8 @@ assert.match(results.textContent,/Isolated synthetic application test.*Status Ve
 
 assert.match(results.textContent,/Cloudflare D1 capability preflight Metadata checked.*Failover eligibility Ineligible.*Token status Active.*Billing plan evidence Unknown.*Token type Account.*Policy visibility Declared only.*D1 inventory Available.*Visible databases 2.*Visible database storage bytes 1,240.*Visible inventory is complete; account-wide inventory may still be permission-filtered.*Worker inventory Denied.*Visible Workers Unknown.*Count source Unknown.*Capacity assessment Unconfirmed.*D1 rows read 100.*D1 rows written Unknown.*Worker requests Unknown/);
 assert.match(results.textContent,/Metadata checks do not establish deployment permission or a verified billing plan/);
+assert.match(results.textContent,/Billing read credential source Analytics credential.*Primary credential billing read Denied.*Analytics credential billing read Denied.*Billing credential checks are read-only evidence/);
+
 assert.match(results.textContent,/Billing metadata Denied.*Workers subscription evidence None.*Visible billing inventory complete No.*Deployment policy declaration Account create declared.*Effective deployment permission Unverified.*Candidate database namespace Production witness not isolated.*Namespace isolation Unverified.*Candidate database storage bytes Unknown.*Daily quota assessment Unconfirmed.*Sampled usage is not reserved emergency capacity/);
 
 assert.match(results.textContent,/Provider health Connected.*Health probe batch time.*Provider health does not establish transaction or failover capability/);
@@ -203,6 +209,63 @@ function descendants(node) {
   return node.children.flatMap(child => [child,...descendants(child)]);
 }
 const button=text=>descendants(results).find(child=>child.tag==='button'&&child.textContent===text);
+assert.equal(button('Promote Neon'),undefined,'No default manual promotion without explicit backend eligibility');
+const promotion={eligible:true,target:'Neon',source:'Supabase',epoch:'9007199254740997',cursor:'9007199254740993',reason:'verified'};
+const promotionReport={...report,manualPromotion:promotion};
+for(const invalid of [
+  {...promotion,target:'Turso'},
+  {...promotion,target:'Cloudflare D1'},
+  {...promotion,epoch:'999'},
+  {...promotion,source:'Neon'},
+  {...promotion,eligible:false,reason:'quota_reserved'},
+  {...promotion,reason:'cooldown'}
+]){
+  refresh.onclick();receive({...report,manualPromotion:invalid});
+  assert.equal(button('Promote Neon'),undefined);
+  assert.equal(button('Promote Turso'),undefined);
+  assert.equal(button('Promote Cloudflare D1'),undefined);
+}
+refresh.onclick();receive({...promotionReport,resilience:{...report.resilience,witness:'uncertain'}});
+assert.equal(button('Promote Neon'),undefined,'Uncertain ownership blocks manual promotion');
+refresh.onclick();receive(promotionReport);
+assert.match(results.textContent,/Manual PostgreSQL promotion.*Promotion target Neon.*Current writer Supabase/);
+let promote=button('Promote Neon');assert(promote);
+const before=sent.length;promote.onclick();
+assert.equal(sent.length,before,'Cancelled owner confirmation must not send anything');
+assert.match(confirmationText,/Switch the active PostgreSQL database to Neon/);
+assert.match(confirmationText,/not a permanent pin.*five-minute safety window/s);
+ownerCode='';confirmation=true;promote.onclick();assert.equal(sent.length,before,'Lost owner access must not send promotion');
+ownerCode='owner-code';
+advance=31000;promote.onclick();assert.equal(sent.length,before,'Stale report cannot send promotion');
+assert.equal(promote.disabled,true);advance=0;
+refresh.onclick();receive(promotionReport);
+promote=button('Promote Neon');promote.onclick();
+assert.equal(sent.at(-1).cmd,'ops_cloud');
+assert.equal(sent.at(-1).value.action,'promote');
+assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1).value.promotion)),{confirmation:true,target:'Neon',source:'Supabase',epoch:promotion.epoch,cursor:promotion.cursor});
+assert.equal(promote.disabled,true);
+receive({...promotionReport,promotionResult:{status:'unconfirmed',reason:'stale_checkpoint',target:'Neon'}});
+assert.match(results.textContent,/Manual promotion result Unconfirmed.*The outcome is unconfirmed. Refresh to verify the active database/);
+assert.equal(element('systemStatus').textContent,'Manual promotion result · Unconfirmed');
+assert(descendants(results).some(child=>child.tag==='details'&&child.open&&child.textContent.startsWith('Manual promotion result')));
+
+assert.equal(button('Promote Neon'),undefined,'Unconfirmed outcome must not allow a blind retry');
+for(const outcome of ['promoted','blocked','unconfirmed']){
+  refresh.onclick();
+  receive({...promotionReport,reportUnavailable:true,promotionResult:{status:outcome,target:'Neon'}});
+  assert.match(results.textContent,/Cloud report unavailable.*Manual promotion result.*The full report is unavailable/);
+  assert.equal(descendants(results).filter(child=>child.tag==='button').length,0,'Partial report exposes no cloud mutation actions');
+}
+
+refresh.onclick();receive({...promotionReport,promotionResult:{status:'promoted',target:'Neon'}});
+assert.match(results.textContent,/Manual promotion result Promoted.*Writer authority changed and was confirmed. A new synchronized standby checkpoint is still required/);
+assert.equal(button('Promote Neon'),undefined);
+refresh.onclick();receive(promotionReport);promote=button('Promote Neon');
+refresh.onclick();assert.equal(promote.disabled,true);
+context.opsReceive({type:'ops_cloud',request:sent.at(-1).value.request,error:'Cloud unavailable'});
+assert.equal(button('Promote Neon').disabled,true,'Retained failed-refresh report remains disabled');
+refresh.onclick();receive(report);
+
 assert.equal(button('Initialize shadow copy'),undefined);
 refresh.onclick();
 receive({...report,resilience:{...report.resilience,
@@ -211,6 +274,13 @@ receive({...report,resilience:{...report.resilience,
   shadow:{...report.resilience.shadow,phase:'deferred',reason:'quota_reserved',attemptMetrics:{targetBatches:19,sourcePages:4}}}});
 assert.match(results.textContent,/Isolated application preflight.*Billing plan evidence Free.*Overages policy Unknown.*Visible databases —/);
 assert.match(results.textContent,/Portable shadow copy Deferred.*Target batch requests 19.*Source inventory pages 4.*Quota reserved.*finite synchronization request budget.*does not mean the provider quota is exhausted/);
+for(const [reason,expected] of [['source_page_limit','The source inventory page limit was reached'],['target_batch_limit','The target batch request limit was reached']]){
+  refresh.onclick();
+  receive({...report,resilience:{...report.resilience,shadow:{...report.resilience.shadow,phase:'deferred',reason,attemptMetrics:{targetBatches:19,sourcePages:4}}}});
+  assert(results.textContent.includes(expected));
+  assert.match(results.textContent,/PostgreSQL source inventory pages and Turso target batch requests have separate bounded budgets/);
+}
+
 refresh.onclick();receive(report);
 
 assert.equal(descendants(results).find(child=>child.className==='cloud-topology-nodes').attrs['role'],'group');
@@ -344,6 +414,17 @@ assert.match(hebrewRoot.textContent,/מצב המחשוב במצב המתנה.*ע
 assert.match(hebrewRoot.textContent,/קצב הבקשות הוגבל.*שיעור השימוש ממכסת הייחוס 10%.*יתרה עד למכסת הייחוס 90,000 בקשות.*איפוס מכסה/);
 assert.match(hebrewRoot.textContent,/מכסת הספק 500,000 פקודות.*יתרה זמינה 450,000 פקודות.*מועד האיפוס אינו זמין/);
 assert(hebrewStatus.textContent.includes(new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeStyle:'short'}).format(now)));
+hebrewRoot.textContent='';
+vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,manualPromotion:{eligible:false,target:'Neon',source:'Supabase',reason:'quota_unverified'}});",hebrew);
+assert.match(hebrewRoot.textContent,/קידום ידני של PostgreSQL.*יעד הקידום Neon.*כותב נוכחי Supabase.*המכסה לא אומתה.*קידום ידני אינו זמין/);
+assert.match(hebrewRoot.textContent,/הקידום הידני אינו בחירה קבועה.*חמש הדקות/);
+hebrewRoot.textContent='';
+vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{reportUnavailable:true,promotionResult:{status:'promoted',target:'Neon'}});",hebrew);
+assert.match(hebrewRoot.textContent,/דוח הענן אינו זמין.*תוצאת הקידום הידני.*הדוח המלא אינו זמין/);
+hebrewRoot.textContent='';
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
+
+
 assert.match(hebrewRoot.textContent,/Turso לא ידוע.*טרם דווח גיבוי מאומת עבור ספק זה/);
 assert.match(hebrewRoot.textContent,/בדיקת יכולות מקדימה של Cloudflare D1.*מטא-נתונים נבדקו.*ראיות למסלול החיוב לא ידוע.*Workers גלויים לא ידוע.*שורות D1 שנכתבו לא ידוע/);
 assert.match(hebrewRoot.textContent,/מטא-נתוני חיוב גישה נדחתה.*ראיות למנוי Workers אין.*הרשאת פריסה בפועל לא אומת.*עד הבעלות בייצור אינו מבודד.*בידוד מרחב מסד הנתונים לא אומת/);
@@ -355,5 +436,9 @@ assert.match(hebrewRoot.textContent,/אימות עסקאות Turso.*אחסון �
 hebrewRoot.textContent='';
 vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,resilience:{...report.resilience,mode:'emergency',queue:{enabled:true,pending:2},recovery:{state:'syncing',provider:'Supabase',phase:'catch_up'}}});",hebrew);
 assert.match(hebrewRoot.textContent,/מצב שרידות מצב חירום.*נשמרו בתור עמיד —.*ממתינים לאישור 2.*דורשים פתרון התנגשויות —.*התקדמות ההתאוששות/);
+
+hebrewRoot.textContent='';
+vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,resilience:{...report.resilience,providerValidation:{...report.resilience.providerValidation,Turso:{...report.resilience.providerValidation.Turso,isolatedPreflight:{status:'blocked',reason:'management_token_missing'}}},shadow:{...report.resilience.shadow,phase:'deferred',reason:'source_page_limit',attemptMetrics:{sourcePages:7,targetBatches:4}}}});",hebrew);
+assert.match(hebrewRoot.textContent,/בדיקה מקדימה ליישום מבודד.*חסר אסימון ניהול.*מגבלת דפי המקור.*מכסות נפרדות ומוגבלות.*הושגה מגבלת דפי מלאי המקור/);
 
 console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');

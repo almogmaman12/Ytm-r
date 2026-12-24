@@ -312,3 +312,50 @@ name; the lifecycle uses a fresh exact immutable-ID/host/name readback and
 unique 128-bit synthetic name, and refuses any uncertain or mismatched
 cleanup. This cannot eliminate an external administrator's simultaneous
 same-name replacement race; it is not general production database deletion.
+
+## Phase 6: actual copy bottleneck and guarded owner controls
+
+Production verification identified a concrete bottleneck: the prior shadow
+attempt consumed 117 PostgreSQL source-page reads and only three Turso
+requests, reaching a mistakenly shared 120-request cap before completing
+capture. Source-page and target HTTP limits are now separate (240 and 120,
+respectively). The finite target budget retains at least 25% local headroom;
+optional witness traffic requires fresh account-scoped D1 daily row evidence
+below reserve. High-volume portable telemetry/session tables can use 512-row
+pages, other application tables retain the smaller default. Source capture
+checks a 30-second elapsed gate between pages and target HTTP responses have
+an explicit 8 MiB ceiling. Provider pressure, verified seal, exact schema and
+row/byte bounds remain required.
+
+Only the explicitly non-electable SQLite shadow uses prepared JSON-array
+bulk mutations, up to 256 canonical rows per statement and eight statements
+per bounded atomic transaction. Byte limits include the checkpoint and
+dependency guard plus transport headroom. The CAS and all-row digest remain
+mandatory; all divergent keys are removed before upserts, and partial
+generations after lost acknowledgements are re-diffed, never elected.
+No generic SQL string substitution or PostgreSQL recovery changes.
+A local 15,000-row PostgreSQL/SQLite fixture verified the complete digest
+with 48 source pages and 83 target batches, below both caps. These are
+synthetic operation counts, not provider billing. Live readback is required.
+
+Cloud Manager now supports an explicitly confirmed manual promotion only
+between the existing PostgreSQL providers. It binds the exact current
+checkpoint/owner/target and requires healthy verified ownership, current
+target quota evidence, D1 reserve and the five-minute cooldown. Stale
+requests and optional monitoring uncertainty do not change ownership.
+A confirmed owner change still needs the next sealed checkpoint; a later
+healthy-Neon automatic failback is possible under the existing policy.
+A lost CAS acknowledgement cannot trigger premature failback: the cooldown
+checks the durable last ownership event, including after restart/recovery.
+An optional report failure cannot hide the actual promotion outcome.
+No production manual failover was invoked for demonstration.
+
+A separate Turso encrypted-outbox candidate is documented and tested in
+isolation. Its `durable:false` status remains mandatory until the existing
+account's exact durability/region status, separate scoped namespace, fresh
+owner authorization, fenced replay receipts and actual remote persistence
+are verified. The D1 billing audit can use an already-configured distinct
+analytics credential only after an explicit billing permission denial;
+it remains a read-only account-scoped check. Turso preflight reports exact
+sanitized configuration failures. Neither provider is enabled as a writer
+or as an unproven emergency queue.

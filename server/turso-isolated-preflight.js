@@ -3,17 +3,31 @@
 // All provider payloads and credentials are private; public summaries are fixed
 // enums and bounded aggregate counts only.
 const {randomBytes}=require('node:crypto');
+const {endpoint}=require('./cloud-probes');
 const ROOT='https://api.turso.tech/v1';
 const references=Object.freeze({databases:100,storage_bytes:5000000000,rows_read:500000000,rows_written:10000000,bytes_synced:3000000000});
 const MAX_BODY=1024*1024,MAX_BATCH_BYTES=256*1024,MAX_BATCHES=24,MAX_SIZE=1048576,TTL_SECONDS=300;
-const slug=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(x);
+// Match the existing management client's bounded path-segment alphabet.
+// Exact provider identity checks below are still mandatory.
+const slug=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x);
 const natural=x=>Number.isSafeInteger(x)&&x>=0;
 const secret=x=>typeof x==='string'&&x.length>0&&x.length<=8192&&!/[\r\n\0]/.test(x);
 const host=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.turso\.io$/.test(x);
 const fingerprint=db=>db&&[db.Name,db.DbId,db.Hostname,db.group].join('|');
+// Read-only metadata may use the provider's path-safe existing organization
+// names and hostname spelling. Creation still requires the strict DNS
+// candidate hostname and exact new DB identity; no live SQL is sent here.
+const inventoryHost=x=>typeof x==='string'&&/^[a-z0-9_-]{1,63}\.turso\.io$/.test(x);
 function liveHostname(raw){
-  try{const u=new URL(raw);return ['https:','libsql:'].includes(u.protocol)&&!u.username&&!u.password&&!u.port&&!u.search&&!u.hash&&(!u.pathname||u.pathname==='/')&&host(u.hostname)?u.hostname:null;}catch{return null;}
+  // Reject ambiguous URL normalization (userinfo, encoded segments,
+  // backslashes, explicit ports, controls, path traversal and queries).
+  // HTTPS normalizes DNS case, unlike a custom-scheme libsql URL.
+  if(typeof raw!=='string'||! /^(?:https|libsql):\/\/[A-Za-z0-9_-]{1,63}\.turso\.io\/?$/i.test(raw))return null;
+  try{const normalized=raw.replace(/^libsql:/i,'https:').replace(/^https:/i,'https:');
+    const hostname=new URL(endpoint(normalized,'.turso.io',true)).hostname;
+    return inventoryHost(hostname)?hostname:null;
+  }catch{return null;}
 }
 async function bounded(response){
   const reader=response.body?.getReader?.();if(!reader)throw Error('Missing response');
@@ -24,19 +38,27 @@ async function bounded(response){
   return JSON.parse(Buffer.concat(parts).toString('utf8'));
 }
 function safeDb(row){
-  if(!row||!slug(row.Name)||!uuid(row.DbId)||!host(row.Hostname)||!slug(row.group))return null;
+  if(!row||!slug(row.Name)||!uuid(row.DbId)||!inventoryHost(row.Hostname)||!slug(row.group))return null;
   return {Name:row.Name,DbId:row.DbId,Hostname:row.Hostname,group:row.group,
     parent:row.parent??null,deleteProtection:row.delete_protection===false};
 }
 function matchesNew(row,expected){
   const db=safeDb(row);
-  return !!db&&fingerprint(db)===fingerprint(expected)&&db.parent===null&&db.deleteProtection;
+  return !!db&&host(row.Hostname)&&fingerprint(db)===fingerprint(expected)&&db.parent===null&&db.deleteProtection;
 }
 function config(env){
   const org=env?.TURSO_ORG_SLUG||env?.TURSO_ORGANIZATION;
   const platform=env?.TURSO_API_TOKEN||env?.TURSO_PLATFORM_TOKEN;
-  const live=liveHostname(env?.TURSO_DATABASE_URL);
-  return slug(org)&&secret(platform)&&live?{org,platform,live}:null;
+  const raw=env?.TURSO_DATABASE_URL;
+  const missing=value=>value===undefined||value===null||value==='';
+  if(missing(org))return {reason:'organization_slug_missing'};
+  if(!slug(org))return {reason:'organization_slug_invalid'};
+  if(missing(platform))return {reason:'management_token_missing'};
+  if(!secret(platform)||/\s/.test(platform))return {reason:'management_token_invalid'};
+  if(missing(raw))return {reason:'live_database_url_missing'};
+  const live=liveHostname(raw);
+  if(!live)return {reason:'live_database_url_invalid'};
+  return {org,platform,live};
 }
 function client(c,fetchImpl){
   const base=ROOT+'/organizations/'+c.org;
@@ -102,7 +124,7 @@ async function inspect(c,request,now){
 }
 async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now}={}){
   const c=config(env);
-  if(!c)return {status:'blocked',reason:'not_configured',eligible:false,readyForIsolatedCheck:false};
+  if(c.reason)return {status:'blocked',reason:c.reason,plan:'unknown',overages:'unknown',eligible:false,readyForIsolatedCheck:false};
   return (await inspect(c,client(c,fetchImpl),now)).report;
 }
 function validToken(token,at){
@@ -127,14 +149,15 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
     if(flight){await flight;return status();}
     if(spent)return status();
     flight=(async()=>{
-      if(!allowCreate||typeof runSynthetic!=='function'||!c){
+      if(!allowCreate||typeof runSynthetic!=='function'){
         report={status:'deferred',reason:'creation_not_authorized',eligible:false};return status();
       }
+      if(c.reason){report={status:'blocked',reason:c.reason,plan:'unknown',overages:'unknown',eligible:false,readyForIsolatedCheck:false};return status();}
       const request=client(c,fetchImpl),snapshot=await inspect(c,request,now);
       if(!snapshot.report.readyForIsolatedCheck){report=snapshot.report;return status();}
       const suffix=nonce();
       if(typeof suffix!=='string'||!/^[0-9a-f]{32}$/.test(suffix)){report={status:'blocked',reason:'invalid_nonce',eligible:false};return status();}
-      const name='ytmr-test-'+suffix,expectedHost=name+'-'+c.org+'.turso.io';
+      const name='ytmr-test-'+suffix,expectedHost=name+'-'+c.org.toLowerCase()+'.turso.io';
       if(!host(expectedHost)||snapshot.dbs.some(db=>db.Name===name||db.Hostname===expectedHost)){
         report={status:'blocked',reason:'candidate_name_unconfirmed',eligible:false};return status();
       }

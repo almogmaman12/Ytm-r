@@ -62,7 +62,16 @@ function turso(sendBatch){
     }));
   };
 }
-function tursoHTTP(env,fetchImpl=globalThis.fetch){
+async function boundedJSON(response,max){
+  if(!max)return response.json();
+  const length=Number(response.headers?.get?.('content-length')||0);
+  if(length>max||!response.body?.getReader)throw Error('Turso response unconfirmed');
+  const reader=response.body.getReader();let size=0;const pieces=[];
+  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();throw Error('Turso response limit');}pieces.push(Buffer.from(value));}}
+  finally{reader.releaseLock();}
+  return JSON.parse(Buffer.concat(pieces).toString('utf8'));
+}
+function tursoHTTP(env,fetchImpl=globalThis.fetch,{maxResponseBytes=0}={}){
   const origin=require('./cloud-probes').endpoint(env.TURSO_DATABASE_URL,'.turso.io',true);
   if(!env.TURSO_AUTH_TOKEN)throw Error('Missing database authorization');
   return turso(async batch=>{
@@ -71,7 +80,7 @@ function tursoHTTP(env,fetchImpl=globalThis.fetch){
         signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+env.TURSO_AUTH_TOKEN,'Content-Type':'application/json'},
         body:JSON.stringify({requests:[{type:'batch',batch},{type:'close'}]})});
       if(!response.ok)throw Error();
-      const {results}=await response.json();
+      const {results}=await boundedJSON(response,maxResponseBytes);
       if(results?.length!==2||results[0].type!=='ok'||results[0].response.type!=='batch'||results[1].type!=='ok')throw Error();
       return results[0].response.result;
     }catch{throw Error('Turso outcome unknown');}

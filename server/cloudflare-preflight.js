@@ -117,10 +117,10 @@ async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind=
   if(!validId(account,id)||typeof token!=='string'||!token.length||token.length>4096||
      /[\r\n\0]/.test(token)||!['auto','account','user'].includes(tokenKind))return {...base,status:'not_configured'};
   const accountPath='/accounts/'+account;
-  async function get(path){
+  async function get(path,credential=token){
     try{
       const response=await fetchImpl(ROOT+path,{method:'GET',redirect:'error',signal:AbortSignal.timeout(6000),
-        headers:{Authorization:'Bearer '+token,'Accept':'application/json'}});
+        headers:{Authorization:'Bearer '+credential,'Accept':'application/json'}});
       if(response.redirected)return {status:'unavailable'};
       if(!response.ok)return {status:response.status===401||response.status===403?'denied':
         response.status===404?'not_found':response.status===429?'rate_limited':'unavailable'};
@@ -149,13 +149,13 @@ async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind=
     }
     return {token:last};
   }
-  async function billingMetadata(at){
+  async function billingInventory(at,credential){
     // Billing Read is sufficient for this read-only endpoint. The provider
     // may omit the default Free plan or restrict subscription visibility.
     // https://developers.cloudflare.com/api/accounts/subscriptions/methods/get/
     const seen=new Set(),evidence=new Set();let complete=false,status='available',total;
     for(let page=1;page<=MAX_PAGES;page++){
-      const result=await get(accountPath+'/subscriptions?page='+page+'&per_page='+PAGE);
+      const result=await get(accountPath+'/subscriptions?page='+page+'&per_page='+PAGE,credential);
       if(result.status!=='available'){status=result.status;break;}
       const rows=result.body.result,info=result.body.result_info;
       if(!Array.isArray(rows)||rows.length>PAGE||!natural(info?.page)||info.page!==page||
@@ -176,7 +176,25 @@ async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind=
     }
     const workersEvidence=evidence.has('paid_or_contract')?'paid_or_contract':
       evidence.has('ambiguous')?'ambiguous':complete&&evidence.has('explicit_free')?'explicit_free':'none';
-    return {status,completeVisibleInventory:complete,workersEvidence};
+    return {status,completeVisibleInventory:complete,workersEvidence,firstRequestDenied:status==='denied'&&total===undefined};
+  }
+  async function billingMetadata(at){
+    // Only this exact account's bounded subscription GET may use the
+    // separately configured analytics credential, and only when the first
+    // primary request was explicitly denied (HTTP 401/403). Do not switch
+    // credentials on rate limiting, transport failure, empty/partial data,
+    // or after any primary page succeeded. Never combine inventory pages.
+    // Cloudflare account type, DNS plan, or absent paid subscription do not
+    // establish the Workers billing entitlement. See the billing FAQ:
+    // https://developers.cloudflare.com/billing/understand/faq/
+    const {firstRequestDenied,...primary}=await billingInventory(at,token);
+    const analytics=env?.CLOUDFLARE_ANALYTICS_TOKEN;
+    if(!firstRequestDenied||typeof analytics!=='string'||!analytics.length||
+      analytics.length>4096||/[\r\n\0]/.test(analytics)||analytics===token)return primary;
+    const {firstRequestDenied:unused,...fallback}=await billingInventory(at,analytics);
+    // Status is permission evidence from the actual GET, not a token role
+    // declaration. Primary policy and deployment evidence remain untouched.
+    return {...fallback,credentialSource:'analytics',primaryStatus:primary.status,analyticsStatus:fallback.status};
   }
   async function d1Metadata(){
     const seen=new Set();let storage=0,sizeKnown=true,complete=false,maxStorage=0,candidateStorage=null;

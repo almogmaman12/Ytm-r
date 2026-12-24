@@ -66,7 +66,8 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
         for(let i=0;i<count;i++)stores.turso.observe();
         return true;
       }});
-      if(shadowEnabled)shadowTarget={provider:'turso',run:batch=>stores.turso.run(()=>atomic(batch))};
+      if(shadowEnabled){const shadowAtomic=require('./cloud-atomic').tursoHTTP(env,globalThis.fetch,{maxResponseBytes:8*1024*1024});
+        shadowTarget={provider:'turso',run:batch=>stores.turso.run(()=>shadowAtomic(batch))};}
       if(crypt)appProof=require('./cloud-turso-app-proof').createAppProof({
         run:batch=>stores.turso.run(()=>atomic(batch)),scope:digest(env.TURSO_DATABASE_URL),codec:crypt,now,
         budget:count=>tursoBudget(count,true),makeLifecycle:claimAttempt=>{
@@ -171,9 +172,12 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     }).catch(()=>{d1Validation={status:'blocked',eligible:false,checkedAt:now()};})
       .finally(()=>{d1ValidationFlight=null;});
   }
+  const shadowWitnessBudget=()=>{
+    return stores.d1.witnessRowsReserveReady?.()===true;
+  };
   const shadow=require('./cloud-shadow-runtime').createShadowRuntime({enabled:shadowEnabled,target:shadowTarget,router:databaseRouter,now,
-    budget:()=>validationReport.status==='verified'&&tursoBudget(1,true),
-    reserveBudget:count=>validationReport.status==='verified'&&tursoBudget(count,true),sourceReady:()=>databaseRouter?.status()?.replication?.ready===true,log:(...args)=>console.log(...args)});
+    budget:()=>validationReport.status==='verified'&&shadowWitnessBudget()&&tursoBudget(1,true),
+    reserveBudget:count=>validationReport.status==='verified'&&shadowWitnessBudget()&&tursoBudget(count,true),sourceReady:()=>databaseRouter?.status()?.replication?.ready===true,log:(...args)=>console.log(...args)});
   async function maintainShadow(){
     // The explicit deployment bootstrap gate expresses the owner's existing
     // authorization to make a copy. It never provisions a mixed schema and

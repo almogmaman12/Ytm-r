@@ -235,3 +235,17 @@ test('local restart-partial daily counters never replace authoritative metrics',
   assert.equal(get(u.describe('d1',info),'rows_written').used,97000);
   assert.equal(d1.providerPressure(),'critical');
 });
+
+test('optional witness traffic requires fresh verified account row headroom',async()=>{
+  let at=Date.parse('2026-12-24T12:00:00Z');
+  const stores={d1:{...store(),info:()=>({used:10,limit:100,blockedUntil:0})}};
+  const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'fixture'};
+  const u=usage(env,stores,()=>at,async()=>({ok:true,json:async()=>({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:10000,rowsWritten:100}}]}]}}})}));
+  assert.equal(stores.d1.witnessRowsReserveReady(),false);
+  await u.refresh();u.describe('d1',info);
+  assert.equal(stores.d1.witnessRowsReserveReady(),true);
+  assert.equal(stores.d1.witnessReserveReady(),false,'manual promotion needs verified storage too');
+  u.record('d1','storage',1,'measured',at,{scope:'database'});assert.equal(stores.d1.witnessReserveReady(),true);
+  u.record('d1','rows_written',90000,'provider',at,{scope:'account'});assert.equal(stores.d1.witnessRowsReserveReady(),false);
+  u.record('d1','rows_written',100,'provider',at,{scope:'account'});at+=3*HOUR;assert.equal(stores.d1.witnessRowsReserveReady(),false);
+});

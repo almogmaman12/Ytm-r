@@ -197,10 +197,16 @@ function connectionCheckNativeReceive(m){
 }
 $('connectionCheckRun').onclick=connectionCheckStart;
 function systemDisconnected(){
+  invalidateCloudPromotion();
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;$('systemRefresh').disabled=false;$('systemResults').textContent='';$('systemStatus').textContent='Disconnected. Refresh after reconnecting.';
 }
 const systemTitles={native:'Windows status',overview:'Notifications',history:'Connection history',analytics:'Connection analytics',usage:'Database usage',optimization:'Neon optimization',cloud:'Cloud Manager',logs:'Live relay logs',security:'Security monitor',report:'Diagnostic report',updates:'App updates'};
+let cloudPromotionControl=null;
+function invalidateCloudPromotion(){
+  if(cloudPromotionControl){cloudPromotionControl.disabled=true;cloudPromotionControl=null;}
+}
 function systemShowMenu(restore=false){
+  invalidateCloudPromotion();
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;systemTab='';
   $('systemMenu').hidden=false;$('systemOwner').hidden=true;$('systemUpdateCard').hidden=true;
   $('systemResults').textContent='';$('systemRefresh').disabled=false;
@@ -211,6 +217,7 @@ function systemShowMenu(restore=false){
 function systemOpen(){settingsSystemScroll=0;systemShowMenu();checkAppUpdate(false);}
 function systemSelect(tab){
   if(!systemTitles[tab]||(tab!=='updates'&&(!getToken()||!getCode())))return;
+  invalidateCloudPromotion();
   if(!systemTab)settingsSystemScroll=settingsBody.scrollTop;
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsSearch='';opsSeverity='all';opsReport=null;systemTab=tab;
   $('systemMenu').hidden=true;$('systemOwner').hidden=tab==='updates';$('systemUpdateCard').hidden=tab!=='updates';
@@ -220,13 +227,14 @@ function systemSelect(tab){
 function systemRequest(live=false,action,preferences){
   if(!getToken()||!getCode()||!systemTab||systemTab==='updates')return;
   if(systemTab==='cloud'&&systemId)return;
+  if(systemTab==='cloud')invalidateCloudPromotion();
   opsPendingAction='';opsLive=live===true;
   clearTimeout(systemTimer);systemId=reqId();$('systemRefresh').disabled=true;
-  $('systemStatus').textContent=phoneT(action==='preferences'?'Saving…':opsLive?'Refreshing live events…':'Loading…');
+  $('systemStatus').textContent=phoneT(action==='promote'?'Checking promotion safety…':action==='preferences'?'Saving…':opsLive?'Refreshing live events…':'Loading…');
   if(!opsLive&&(systemTab!=='cloud'||!opsData))$('systemResults').textContent='';
-  const cloudParams=systemTab==='cloud'?{action,...(action==='preferences'?{preferences}:{}),...(action==='shadow_initialize'?{confirmation:preferences===true}:{})}:{};
+  const cloudParams=systemTab==='cloud'?{action,...(action==='preferences'?{preferences}:{}),...(action==='shadow_initialize'?{confirmation:preferences===true}:{}),...(action==='promote'?{promotion:preferences}:{})}:{};
   if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive,...cloudParams})){systemDisconnected();return;}
-  systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent=phoneT('No response. Try again.');},25000);
+  systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent=phoneT(action==='promote'?'Promotion not confirmed. Refresh to verify the active database before trying again.':'No response. Try again.');},25000);
 }
 $('systemRefresh').onclick=()=>systemRequest();
 document.querySelectorAll('[data-system-tab]').forEach(b=>b.onclick=()=>{systemSelect(b.dataset.systemTab);buzz();});
@@ -635,7 +643,7 @@ function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return
 function opsReceive(m){
   if(!getToken()||(systemTab==='cloud'&&!getCode())||m.request!==systemId||m.type!=='ops_'+(opsPendingAction||systemTab))return;
   clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
-  if(m.error){opsPendingAction='';$('systemStatus').textContent=phoneT(m.error);return;}
+  if(m.error){if(systemTab==='cloud')invalidateCloudPromotion();opsPendingAction='';$('systemStatus').textContent=phoneT(m.error);return;}
   if(opsPendingAction){opsPendingAction='';if(opsData)opsData.prefs=m.data.prefs;opsDraw();return;}
   const data=m.data||{};
   if(systemTab==='logs'&&opsLive&&opsData){data.events=[...new Map([...(opsData.events||[]),...(data.events||[])].map(e=>[e.id,e])).values()].sort((a,b)=>b.at-a.at).slice(0,400);}
@@ -840,6 +848,27 @@ function cloudDraw(root,status,data){
   const providers=Array.isArray(data.providers)?data.providers.filter(p=>p&&typeof p.name==='string'):[];
   const providerCards=new Map();
   status.textContent=hasDate(data.sampledAt??data.checkedAt)?phoneT('Last refreshed')+' · '+timestamp(data.sampledAt??data.checkedAt):phoneT('Cloud Manager');
+  function renderPromotionOutcome(host,outcome){
+    if(!outcome||!['promoted','blocked','unconfirmed'].includes(outcome.status))return false;
+    const panel=details(host,'manual-promotion-result',phoneT('Manual promotion result'),label(outcome.status),false);
+    panel.parentElement.open=true;
+    status.textContent=phoneT('Manual promotion result')+' · '+label(outcome.status);
+
+    if(['Neon','Supabase'].includes(outcome.target))row(panel,'Promotion target',outcome.target);
+    if(typeof outcome.reason==='string')row(panel,'Reason',label(outcome.reason));
+    note(panel,outcome.status==='promoted'?'Writer authority changed and was confirmed. A new synchronized standby checkpoint is still required.':
+      outcome.status==='unconfirmed'?'The outcome is unconfirmed. Refresh to verify the active database; do not repeat the promotion.':
+      'The promotion was blocked. Refresh before making another request.');
+    return true;
+  }
+
+  if(data.reportUnavailable===true){
+    const panel=section('Cloud report unavailable');
+    if(!renderPromotionOutcome(panel,data.promotionResult))status.textContent=phoneT('Cloud report unavailable');
+    note(panel,'The full report is unavailable. Refresh Cloud Manager to verify the current database and synchronization before taking another action.');
+    return;
+  }
+
 
   const hero=sysEl('section','cloud-hero');
   const heroHeading=sysEl('div','cloud-hero-heading');
@@ -1041,6 +1070,12 @@ function cloudDraw(root,status,data){
       if(d1Validation.policy)row(body,'Policy visibility',label(d1Validation.policy.status));
       if(d1Validation.billing){
         row(body,'Billing metadata',label(d1Validation.billing.status));
+        if(['analytics','primary'].includes(d1Validation.billing.credentialSource))
+          row(body,'Billing read credential source',phoneT(d1Validation.billing.credentialSource==='analytics'?'Analytics credential':'Primary credential'));
+        if(d1Validation.billing.primaryStatus)row(body,'Primary credential billing read',label(d1Validation.billing.primaryStatus));
+        if(d1Validation.billing.analyticsStatus)row(body,'Analytics credential billing read',label(d1Validation.billing.analyticsStatus));
+        note(body,'Billing credential checks are read-only evidence, not authorization to deploy.');
+
         row(body,'Workers subscription evidence',label(d1Validation.billing.workersEvidence));
         row(body,'Visible billing inventory complete',phoneT(d1Validation.billing.completeVisibleInventory===true?'Yes':d1Validation.billing.completeVisibleInventory===false?'No':'Unknown'));
         note(body,'Visible subscriptions are evidence only, not a guarantee of free deployment.');
@@ -1144,8 +1179,11 @@ function cloudDraw(root,status,data){
       }
       if(shadow.phase==='disabled')note(body,'Portable shadow synchronization is disabled by deployment configuration.');
       if(shadow.reason)row(body,'Phase',label(shadow.reason));
-      if(shadow.reason==='quota_reserved'&&shadow.attemptMetrics){
+      if(['quota_reserved','source_page_limit','target_batch_limit'].includes(shadow.reason)&&shadow.attemptMetrics){
         note(body,'The relay protects its finite synchronization request budget. This status alone does not mean the provider quota is exhausted.');
+        note(body,'PostgreSQL source inventory pages and Turso target batch requests have separate bounded budgets.');
+        if(shadow.reason==='source_page_limit')note(body,'The source inventory page limit was reached; the target provider quota may still be available.');
+        if(shadow.reason==='target_batch_limit')note(body,'The target batch request limit was reached; the source page budget is separate.');
       }
 
       if(shadow.sourceAdvanced===true||shadow.reason==='source_advanced')
@@ -1196,6 +1234,53 @@ function cloudDraw(root,status,data){
     checkpointTiming(body,replication);
     if(replication.reason)note(body,label(replication.reason));
     note(body,'Automatic failover requires a verified, synchronized replica.');
+  }
+
+
+  const outcome=data.promotionResult;
+  renderPromotionOutcome(replicaSection,outcome);
+  const promotion=data.manualPromotion;
+  if(promotion&&typeof promotion==='object'){
+    const panel=details(replicaSection,'manual-promotion',phoneT('Manual PostgreSQL promotion'),
+      phoneT('Safety evidence'),false);
+    const pair=['Neon','Supabase'];
+    const target=pair.includes(promotion.target)?promotion.target:null;
+    const source=pair.includes(promotion.source)?promotion.source:null;
+    if(target)row(panel,'Promotion target',target);
+    if(source)row(panel,'Current writer',source);
+    if(typeof promotion.reason==='string')row(panel,'Reason',label(promotion.reason));
+    if(hasDate(promotion.nextEligibleAt))row(panel,'Next eligible time',timestamp(promotion.nextEligibleAt));
+    if(hasDate(promotion.cooldownUntil))row(panel,'Cooldown until',timestamp(promotion.cooldownUntil));
+
+    // UI gating is advisory only; the authenticated server must recheck
+    // ownership, the exact checkpoint, health, budget and cooldown atomically.
+    const validEpoch=value=>typeof value==='string'&&/^[1-9][0-9]{0,15}$/.test(value);
+    const validCursor=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(value);
+    const verified=!outcome&&promotion.eligible===true&&promotion.reason==='verified'&&source&&target&&source!==target&&
+      readiness&&resilience?.witness==='verified'&&resilience.mode==='normal'&&canPromote&&
+      source===replication?.source&&source===data.primary&&target===replication?.target&&
+      validEpoch(promotion.epoch)&&validCursor(promotion.cursor)&&promotion.epoch===sequence(replication.epoch)&&promotion.cursor===sequence(replication.cursor);
+    note(panel,'Only Neon and Supabase may be manually promoted; verified safety checks are required again at execution.');
+    note(panel,'Manual promotion is not a permanent pin. The existing automatic policy may return to healthy Neon after its five-minute safety window.');
+    if(verified){
+      row(panel,'Replication epoch',promotion.epoch);
+      row(panel,'Replication cursor',promotion.cursor);
+      const actions=sysEl('div','ops-actions cloud-actions');
+      const button=opsButton(actions,phoneT('Promote {target}').replace('{target}',target),()=>{
+        if(button.disabled||systemId||systemTab!=='cloud'||!getToken()||!getCode()||opsData!==data)return;
+        if(Date.now()-now>30000||Date.now()<now){
+          button.disabled=true;$('systemStatus').textContent=phoneT('Promotion status is stale. Refresh Cloud Manager first.');return;
+        }
+        if(!confirm(phoneT('Switch the active PostgreSQL database to {target}? Writes may pause briefly. Safety checks will run again.').replace('{target}',target)+'\n\n'+phoneT('Manual promotion is not a permanent pin. The existing automatic policy may return to healthy Neon after its five-minute safety window.')))return;
+        if(button.disabled||Date.now()-now>30000||!getToken()||!getCode()||systemTab!=='cloud'||opsData!==data||systemId){
+          button.disabled=true;$('systemStatus').textContent=phoneT('Promotion status is stale. Refresh Cloud Manager first.');return;
+        }
+        button.disabled=true;
+        systemRequest(false,'promote',{confirmation:true,target,source,epoch:promotion.epoch,cursor:promotion.cursor});
+      });
+      if(typeof cloudPromotionControl!=='undefined')cloudPromotionControl=button;
+      panel.append(actions);
+    }else note(panel,'Manual promotion is unavailable until a fresh eligible checkpoint is confirmed.');
   }
   const replicaActions=sysEl('div','ops-actions cloud-actions');
   if(replication&&replication.state!=='disabled'){

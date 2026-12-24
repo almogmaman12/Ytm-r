@@ -93,6 +93,27 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     const required=Object.entries(references[name]).filter(([,value])=>value[0]>0).map(([key])=>key);
     return diagnostics[name]==='available'&&success[name]>after&&required.every(key=>known.some(m=>m.key===key&&m.provider))?'normal':'unknown';
   };
+  // Optional owner-requested promotion is stricter than emergency failover.
+  // An unknown or partial metric must not authorize discretionary switching.
+  // These predicates only consume the existing fresh account telemetry.
+  function strictHeadroom(name,key){
+    const [published,,period]=references[name][key],at=now(),m=samples[name+'.'+key];
+    if(!published||!currentSample(m,at,period)||at-m.at>=2*HOUR||m.scope!==metricScope(name,key))return false;
+    if(m.source!=='provider'&&!(key==='storage'&&m.source==='measured'&&m.scope==='database'))return false;
+    const limit=m.limit||published;
+    return valid(m.used)&&valid(limit)&&limit>0&&m.used<limit*.8;
+  }
+  const freshProvider=name=>diagnostics[name]==='available'&&success[name]>0&&now()-success[name]<2*HOUR;
+  for(const name of ['neon','supabase'])if(stores[name])stores[name].manualPromotionReady=()=>freshProvider(name)&&
+    Object.entries(references[name]).filter(([,entry])=>entry[0]>0).every(([key])=>strictHeadroom(name,key));
+  if(stores.d1){
+    stores.d1.witnessRowsReserveReady=()=>{
+      const info=stores.d1.info?.();
+      return !!info&&freshProvider('d1')&&!stores.d1.deferOptional&&info.blockedUntil<=now()&&
+        info.used<info.limit*.8&&['rows_read','rows_written'].every(key=>strictHeadroom('d1',key));
+    };
+    stores.d1.witnessReserveReady=()=>stores.d1.witnessRowsReserveReady()&&strictHeadroom('d1','storage');
+  }
   let flight;
   function record(name,key,value,source='measured',at=now(),extra={}){
     if(!valid(value)||!references[name]?.[key])return;

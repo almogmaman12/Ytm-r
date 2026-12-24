@@ -430,6 +430,67 @@ Object.assign(phoneHebrew,{
 
 
 });
+
+Object.assign(phoneHebrew,{
+  'Manual PostgreSQL promotion':'קידום ידני של PostgreSQL',
+  'Reported eligible':'דווח כשיר',
+  'Not eligible':'אינו כשיר',
+  'Promotion target':'יעד הקידום',
+  'Current writer':'כותב נוכחי',
+  'Only Neon and Supabase may be manually promoted; verified safety checks are required again at execution.':'ניתן לקדם ידנית רק את Neon או Supabase; בדיקות הבטיחות המאומתות נדרשות שוב בעת הביצוע.',
+  'Promote {target}':'קידום {target} למסד הראשי',
+  'Switch the active PostgreSQL database to {target}? Writes may pause briefly. Safety checks will run again.':'להעביר את מסד הנתונים הפעיל PostgreSQL אל {target}? הכתיבה עשויה להיעצר זמנית. בדיקות הבטיחות יבוצעו שוב.',
+  'Promotion status is stale. Refresh Cloud Manager first.':'מצב הקידום אינו עדכני. יש לרענן תחילה את ניהול הענן.',
+  'Manual promotion is unavailable until a fresh eligible checkpoint is confirmed.':'קידום ידני אינו זמין עד לאימות נקודת סנכרון כשירה ועדכנית.',
+  'Checking promotion safety…':'בודק את בטיחות הקידום…',
+  'Promotion not confirmed. Refresh to verify the active database before trying again.':'הקידום לא אומת. יש לרענן ולוודא איזה מסד נתונים פעיל לפני ניסיון נוסף.',
+  'Billing read credential source':'מקור הרשאת הקריאה של נתוני החיוב',
+  'Analytics credential':'הרשאת ניתוח',
+  'Primary credential':'הרשאה ראשית',
+  'Primary credential billing read':'קריאת חיוב באמצעות הרשאה ראשית',
+  'Analytics credential billing read':'קריאת חיוב באמצעות הרשאת ניתוח',
+  'Billing credential checks are read-only evidence, not authorization to deploy.':'בדיקות הרשאת החיוב הן ראיות לקריאה בלבד ולא הרשאה לפריסה.',
+  'Manual promotion result':'תוצאת הקידום הידני',
+  'Promoted':'קודם',
+  'Writer authority changed and was confirmed. A new synchronized standby checkpoint is still required.':'בעלות הכותב השתנתה ואומתה. עדיין נדרשת נקודת סנכרון חדשה של עותק הכוננות.',
+  'The outcome is unconfirmed. Refresh to verify the active database; do not repeat the promotion.':'התוצאה לא אומתה. יש לרענן ולוודא איזה מסד נתונים פעיל; אין לחזור על הקידום.',
+  'The promotion was blocked. Refresh before making another request.':'הקידום נחסם. יש לרענן לפני בקשה נוספת.',
+  'Checkpoint unverified':'נקודת הסנכרון לא אומתה',
+  'Target unhealthy':'יעד הקידום אינו תקין',
+  'Quota unverified':'המכסה לא אומתה',
+  'Cooldown':'תקופת המתנה',
+  'Cooldown until':'תקופת המתנה עד',
+  'Next eligible time':'זמן כשירות הבא',
+  'Stale checkpoint':'נקודת סנכרון אינה עדכנית',
+  'Invalid target':'יעד לא תקין',
+  'Owner confirmation required':'נדרש אישור הבעלים',
+  'Safety evidence':'ראיות בטיחות',
+  'Checkpoint pending':'ממתין לנקודת סנכרון',
+  'Promotion requires owner confirmation and a verified current checkpoint.':'קידום מחייב אישור בעלים ונקודת סנכרון נוכחית מאומתת.'
+
+
+});
+
+Object.assign(phoneHebrew,{
+  'Organization slug missing':'חסר מזהה ארגון',
+  'Organization slug invalid':'מזהה הארגון אינו תקין',
+  'Management token missing':'חסר אסימון ניהול',
+  'Management token invalid':'אסימון הניהול אינו תקין',
+  'Live database url missing':'חסרה כתובת מסד הנתונים הפעיל',
+  'Live database url invalid':'כתובת מסד הנתונים הפעיל אינה תקינה',
+  'Source time limit':'מגבלת משך צילום המקור',
+  'Source page limit':'מגבלת דפי המקור',
+  'Target batch limit':'מגבלת אצוות היעד',
+  'PostgreSQL source inventory pages and Turso target batch requests have separate bounded budgets.':'דפי מלאי המקור ב-PostgreSQL ובקשות אצווה ליעד Turso משתמשים במכסות נפרדות ומוגבלות.',
+  'The source inventory page limit was reached; the target provider quota may still be available.':'הושגה מגבלת דפי מלאי המקור; ייתכן שמכסת ספק היעד עדיין זמינה.',
+  'The target batch request limit was reached; the source page budget is separate.':'הושגה מגבלת בקשות האצווה ליעד; מכסת דפי המקור נפרדת.'
+});
+
+Object.assign(phoneHebrew,{
+  'Manual promotion is not a permanent pin. The existing automatic policy may return to healthy Neon after its five-minute safety window.':'הקידום הידני אינו בחירה קבועה. המדיניות האוטומטית הקיימת עשויה לחזור ל-Neon התקין לאחר חלון הבטיחות בן חמש הדקות.',
+  'Cloud report unavailable':'דוח הענן אינו זמין',
+  'The full report is unavailable. Refresh Cloud Manager to verify the current database and synchronization before taking another action.':'הדוח המלא אינו זמין. יש לרענן את ניהול הענן כדי לוודא את מסד הנתונים הנוכחי ואת הסנכרון לפני פעולה נוספת.'
+});
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;
   if(Object.hasOwn(phoneHebrew,value))return phoneHebrew[value];
