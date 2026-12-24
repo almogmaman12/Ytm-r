@@ -240,6 +240,57 @@ Object.assign(phoneHebrew,{
   'Primary database · Encrypted snapshots':'מסד נתונים ראשי · תמונות מצב מוצפנות',
   'Writer election · Layout replica':'בחירת מסד לכתיבה · עותק משוכפל של הפריסה'
 });
+Object.assign(phoneHebrew,{"Portable shadow copy":"עותק צל נייד","A verified shadow is a data copy, not an authorized writer.":"עותק צל מאומת הוא עותק נתונים, ולא כותב מורשה.","Portable shadow synchronization is disabled until its provider is verified.":"סנכרון עותק הצל מושבת עד לאימות הספק.","Shadow rows":"רשומות בעותק הצל","This shadow is behind the current writer checkpoint.":"עותק הצל מפגר אחרי נקודת הביקורת של הכותב הנוכחי.","Initialize shadow copy":"אתחול עותק צל","Create a read-only shadow copy in this provider? The existing primary and user data will not be changed.":"ליצור עותק צל לקריאה בלבד אצל ספק זה? בסיס הנתונים הראשי ונתוני המשתמש לא ישתנו.","Unprovisioned":"טרם אותחל","Owner initialization required":"נדרש אתחול בעלים","Source not sealed":"המקור טרם אומת","Seal changed":"נקודת הביקורת השתנתה","Schema mismatch":"מבנה מסד לא תואם","Quota reserved":"המכסה שמורה","Adapter unavailable":"מתאם לא זמין","Already provisioned":"כבר אותחל","Capture":"לכידת נתונים","Copying":"מעתיק","Deferred":"נדחה"});
+
+Object.assign(phoneHebrew,{"Cloud writes blocked to protect ownership":"כתיבה בענן נחסמה להגנה על הבעלות","Cloud write authority recovered":"הרשאת הכתיבה בענן שוחזרה","Portable shadow verification failed":"אימות עותק הצל נכשל","Portable shadow recovered":"עותק הצל שוחזר","Secondary backup copy failed":"עותק הגיבוי המשני נכשל","Secondary backup copy recovered":"עותק הגיבוי המשני שוחזר"});
+
+Object.assign(phoneHebrew,{"Turso transaction validation":"אימות עסקאות Turso","Synthetic provider validation is not permission to become the primary database.":"אימות ספק באמצעות נתוני בדיקה אינו אישור להפוך למסד הראשי.","Validation requests":"בקשות אימות","Exact integer storage":"אחסון מספרים שלמים מדויק","Transaction rollback":"ביטול עסקה","Atomic compare and swap":"השוואה והחלפה אטומית","Fresh readback":"קריאה חוזרת עדכנית","Validation cleanup":"ניקוי נתוני בדיקה","Not run":"טרם בוצע","Proof unconfirmed":"הוכחה לא אומתה","Proof missing":"חסרה הוכחה","Proof schema mismatch":"מבנה ההוכחה אינו תואם","Previous probe unconfirmed":"בדיקה קודמת לא אומתה","Cleanup unconfirmed":"ניקוי לא אומת","Probe race":"בדיקות מתחרות","Probe unconfirmed":"בדיקה לא אומתה","Capability unconfirmed":"יכולת לא אומתה","Ownership unconfirmed":"בעלות לא אומתה","Absent":"לא קיים"});
+
+Object.assign(phoneHebrew,{"Redis queue validation":"אימות תור Redis","Redis capability does not establish durable emergency acknowledgement.":"אימות יכולת Redis אינו הוכחה לשמירת פעולת חירום עמידה.","Provider configuration":"תצורת ספק","Queue quota verification":"אימות מכסת תור","Validation command budget":"תקציב פקודות אימות","Configuration not verified":"התצורה לא אומתה","Metadata unavailable":"נתוני ספק אינם זמינים","Resource mismatch":"משאב לא תואם","Quota unavailable":"מכסה לא זמינה","Probe eligible":"ניתן לבדוק","Quota reserve":"מכסה שמורה","Capability verified":"יכולת אומתה","Cleanup pending":"ממתין לניקוי","Unverified":"לא אומת","Ttl or not created":"תפוגה מוגדרת או שלא נוצר"});
+
+Object.assign(phoneHebrew,{
+  'Database roles and failover eligibility':'תפקידי מסדי נתונים וכשירות למעבר',
+  'Only eligible synchronized standbys can take over writes. Expand a provider to see its safety evidence.':'רק עותקי גיבוי מסונכרנים וכשירים רשאים לקבל אחריות על כתיבה. פתחו ספק לצפייה בראיות הבטיחות.',
+  'Token status':'מצב אסימון',
+  'Policy visibility':'גישה למדיניות הרשאות',
+  'D1 inventory':'רשימת משאבי D1',
+  'Visible databases':'מסדי נתונים גלויים',
+  'Worker inventory':'רשימת Workers',
+  'Visible Workers':'Workers גלויים',
+  'Capacity assessment':'הערכת מכסה',
+  'Metadata checked':'מטא-נתונים נבדקו',
+  'Not configured':'לא הוגדר',
+  'Denied':'גישה נדחתה',
+  'Unconfirmed':'לא אומת',
+  'Reserve or limit reached':'סף המכסה השמורה או הגבול הושג',
+  'Inventory access is incomplete or unverified.':'הגישה לרשימת המשאבים חלקית או לא אומתה.',
+  'Metadata checks do not establish deployment permission or a verified billing plan.':'בדיקות מטא-נתונים אינן מוכיחות הרשאת פריסה או מסלול חיוב מאומת.',
+  'Cloudflare D1 capability preflight':'בדיקת יכולות מקדימה של Cloudflare D1',
+  'Atomic batch':'אצווה אטומית',
+  'Worker binding':'חיבור לסביבת Worker',
+  'Strong read':'קריאה עקבית',
+  'Free plan confirmed':'חבילה חינמית אומתה',
+  'Eviction disabled':'פינוי אוטומטי מושבת',
+  'Single region':'אזור יחיד',
+  'Automatic paid upgrade disabled':'שדרוג אוטומטי בתשלום מושבת',
+  'Provider reports strong consistency':'הספק מדווח על עקביות חזקה',
+  'Remaining commands':'פקודות שנותרו',
+  'Remaining storage bytes':'נפח אחסון שנותר בבתים',
+  'Durable queue confirmed':'שמירה עמידה בתור אומתה',
+  'Commands executed':'פקודות שבוצעו',
+  'Automatic initialization':'אתחול אוטומטי',
+  'Portable shadow synchronization is disabled by deployment configuration.':'סנכרון עותק הצל מושבת בהגדרות הפריסה.',
+  'Current checkpoint freshness is unconfirmed.':'עדכניות נקודת הסנכרון הנוכחית טרם אומתה.',
+
+  'Deployment authorization permits automatic initialization only after quota and safety checks. Writer promotion remains disabled.':'הרשאת הפריסה מאפשרת אתחול אוטומטי רק לאחר בדיקות מכסה ובטיחות. קידום לכותב נשאר מושבת.',
+  'Last synchronization attempt':'ניסיון סנכרון אחרון',
+  'Shadow synchronization progress':'התקדמות סנכרון עותק הצל',
+  'Completed batches':'אצוות שהושלמו',
+  'Rows staged for insertion':'שורות שהוכנו להוספה',
+  'Rows staged for removal':'שורות שהוכנו להסרה',
+  'Progress counts are not a verified checkpoint or a percentage complete.':'מונה ההתקדמות אינו נקודת סנכרון מאומתת או אחוז השלמה.'
+});
+
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;
   if(Object.hasOwn(phoneHebrew,value))return phoneHebrew[value];
@@ -334,11 +385,3 @@ Object.assign(phoneHebrew,{"Watched documents":"מסמכים במעקב","Enable
 Object.assign(phoneHebrew,{"Background notification preferences":"העדפות התראות ברקע","Calendar reminders":"תזכורות יומן","Document changes":"שינויים במסמכים","A watched document was saved":"מסמך במעקב נשמר","A calendar reminder was sent":"נשלחה תזכורת יומן","Unread":"לא נקרא","No alerts yet.":"אין התראות עדיין.","Preferences apply to all owner phones. Enable browser notifications in Calendar. Background delivery is best-effort; private details stay off the lock screen.":"ההעדפות חלות על כל טלפוני המנהל. יש להפעיל התראות דפדפן ביומן. מסירה ברקע אינה מובטחת ופרטים פרטיים מוסתרים ממסך הנעילה."});
 
 Object.assign(phoneHebrew,{"Edit Word copy":"עריכת עותק Word","Word editing studio":"עריכת מסמך Word","Saved document text":"טקסט המסמך השמור","Find and replace first match":"חיפוש והחלפת המופע הראשון","Append paragraph":"הוספת פסקה","Format first matching text":"עיצוב המופע הראשון","Append table":"הוספת טבלה","Edit operation":"פעולת עריכה","Exact text to find":"טקסט מדויק לחיפוש","New text":"טקסט חדש","Keep formatting":"שמירת עיצוב","Bold":"מודגש","Italic":"נטוי","Underline":"קו תחתון","Normal":"רגיל","Font size":"גודל גופן","Formatting":"עיצוב","Table rows":"שורות בטבלה","Table columns":"עמודות בטבלה","Add edit":"הוספת עריכה","Undo":"ביטול פעולה","Redo":"ביצוע מחדש","Save edited copy":"שמירת עותק ערוך","Edit a new copy. The original and unsaved PC changes will not be modified.":"עריכת עותק חדש. המסמך המקורי ושינויים שלא נשמרו במחשב לא ישתנו.","Edited Word copy saved.":"עותק Word ערוך נשמר.","pending edits":"עריכות ממתינות","Saving through Microsoft Word…":"שומר באמצעות Microsoft Word…","Discard this editing session?":"לבטל את פעולת העריכה?","Saving was already requested. Closing will not cancel it.":"השמירה כבר התבקשה. הסגירה לא תבטל אותה.","Save a new edited Word copy on the PC? The original will remain unchanged.":"לשמור עותק Word ערוך חדש במחשב? המסמך המקורי יישאר ללא שינוי."});
-
-Object.assign(phoneHebrew,{"Portable shadow copy":"עותק צל נייד","A verified shadow is a data copy, not an authorized writer.":"עותק צל מאומת הוא עותק נתונים, ולא כותב מורשה.","Portable shadow synchronization is disabled until its provider is verified.":"סנכרון עותק הצל מושבת עד לאימות הספק.","Shadow rows":"רשומות בעותק הצל","This shadow is behind the current writer checkpoint.":"עותק הצל מפגר אחרי נקודת הביקורת של הכותב הנוכחי.","Initialize shadow copy":"אתחול עותק צל","Create a read-only shadow copy in this provider? The existing primary and user data will not be changed.":"ליצור עותק צל לקריאה בלבד אצל ספק זה? בסיס הנתונים הראשי ונתוני המשתמש לא ישתנו.","Unprovisioned":"טרם אותחל","Owner initialization required":"נדרש אתחול בעלים","Source not sealed":"המקור טרם אומת","Seal changed":"נקודת הביקורת השתנתה","Schema mismatch":"מבנה מסד לא תואם","Quota reserved":"המכסה שמורה","Adapter unavailable":"מתאם לא זמין","Already provisioned":"כבר אותחל","Capture":"לכידת נתונים","Copying":"מעתיק","Deferred":"נדחה"});
-
-Object.assign(phoneHebrew,{"Cloud writes blocked to protect ownership":"כתיבה בענן נחסמה להגנה על הבעלות","Cloud write authority recovered":"הרשאת הכתיבה בענן שוחזרה","Portable shadow verification failed":"אימות עותק הצל נכשל","Portable shadow recovered":"עותק הצל שוחזר","Secondary backup copy failed":"עותק הגיבוי המשני נכשל","Secondary backup copy recovered":"עותק הגיבוי המשני שוחזר"});
-
-Object.assign(phoneHebrew,{"Turso transaction validation":"אימות עסקאות Turso","Synthetic provider validation is not permission to become the primary database.":"אימות ספק באמצעות נתוני בדיקה אינו אישור להפוך למסד הראשי.","Validation requests":"בקשות אימות","Exact integer storage":"אחסון מספרים שלמים מדויק","Transaction rollback":"ביטול עסקה","Atomic compare and swap":"השוואה והחלפה אטומית","Fresh readback":"קריאה חוזרת עדכנית","Validation cleanup":"ניקוי נתוני בדיקה","Not run":"טרם בוצע","Proof unconfirmed":"הוכחה לא אומתה","Proof missing":"חסרה הוכחה","Proof schema mismatch":"מבנה ההוכחה אינו תואם","Previous probe unconfirmed":"בדיקה קודמת לא אומתה","Cleanup unconfirmed":"ניקוי לא אומת","Probe race":"בדיקות מתחרות","Probe unconfirmed":"בדיקה לא אומתה","Capability unconfirmed":"יכולת לא אומתה","Ownership unconfirmed":"בעלות לא אומתה","Absent":"לא קיים"});
-
-Object.assign(phoneHebrew,{"Redis queue validation":"אימות תור Redis","Redis capability does not establish durable emergency acknowledgement.":"אימות יכולת Redis אינו הוכחה לשמירת פעולת חירום עמידה.","Provider configuration":"תצורת ספק","Queue quota verification":"אימות מכסת תור","Validation command budget":"תקציב פקודות אימות","Configuration not verified":"התצורה לא אומתה","Metadata unavailable":"נתוני ספק אינם זמינים","Resource mismatch":"משאב לא תואם","Quota unavailable":"מכסה לא זמינה","Probe eligible":"ניתן לבדוק","Quota reserve":"מכסה שמורה","Capability verified":"יכולת אומתה","Cleanup pending":"ממתין לניקוי","Unverified":"לא אומת","Ttl or not created":"תפוגה מוגדרת או שלא נוצר"});

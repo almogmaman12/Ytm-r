@@ -35,7 +35,8 @@ for(const [key,[,message]] of Object.entries(cloudEvents)){
   }
 }
 function feature(sql){const q=String(sql);if(/ytmr_ai_shares_v1/.test(q))return 'AI document sync';if(/ytmr_listening_/.test(q))return 'Listening statistics';if(/ytmr_device_activity_v1/.test(q))return 'Device activity';if(/ytmr_calendar_v1/.test(q))return 'Calendar';if(/ytmr_push_v1|ytmr_private_config_v1/.test(q))return 'Notifications';if(/ytmr_devices_v1|ytmr_migrations_v1/.test(q))return 'Paired devices';return 'Diagnostics / setup';}
-function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{}}={}){
+function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{}}={}){
+ if(operations&&['loadPreferences','setOpsPreferences','flushOps','pruneOps','readEvents','readLatency','readOpsBreakdown'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid ops operation adapter');
  let pending=[],local=[],samples=[],metrics=new Map(),flight=null,ready=false,lastPrune=0,dbState=null,failed=false;
  const prefs=new Map(),states=new Map(),lastEvent=new Map(),lastSample=new Map(),boot=id();
  const scope=t=>t?roomKey(t):'*';
@@ -70,20 +71,22 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
   if(!ok&&dbState!==false)emit(null,'database_error');if(ok&&dbState===false)emit(null,'database_recovered');dbState=ok;
  }
  async function init(){if(raw){
-  await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_events_v1 (id text PRIMARY KEY,scope text NOT NULL,at_ms bigint NOT NULL,kind text NOT NULL)');
+  if(schemaInitializer){if(!operations)throw Error('Provider operations required');await schemaInitializer();}
+  else {await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_events_v1 (id text PRIMARY KEY,scope text NOT NULL,at_ms bigint NOT NULL,kind text NOT NULL)');
   await raw('CREATE INDEX IF NOT EXISTS ytmr_ops_events_scope_at ON ytmr_ops_events_v1 (scope,at_ms DESC)');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_latency_v1 (id text PRIMARY KEY,scope text NOT NULL,at_ms bigint NOT NULL,role text NOT NULL,ms integer NOT NULL)');
   await raw('CREATE INDEX IF NOT EXISTS ytmr_ops_latency_scope_at ON ytmr_ops_latency_v1 (scope,at_ms DESC)');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_metrics_v1 (boot text NOT NULL,day text NOT NULL,name text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day,name))');
-  await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_prefs_v1 (scope text PRIMARY KEY,data jsonb NOT NULL)');
-  for(const r of await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1')){try{const p=JSON.parse(r.data);prefs.set(r.scope,{readAt:Number(p.readAt)||0,push:p.push===true,documents:p.documents!==false,calendar:p.calendar!==false,...(p.cloud?{cloud:cloudPreferences(p.cloud)}:{})});}catch{}}
+  await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_prefs_v1 (scope text PRIMARY KEY,data jsonb NOT NULL)');}
+  for(const r of operations?await operations.loadPreferences():await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1')){try{const p=typeof r.data==='string'?JSON.parse(r.data):r.data;prefs.set(r.scope,{readAt:Number(p.readAt)||0,push:p.push===true,documents:p.documents!==false,calendar:p.calendar!==false,...(p.cloud?{cloud:cloudPreferences(p.cloud)}:{})});}catch{}}
  }ready=true;emit(null,'relay_started');await flush();}
  async function flush(){if(!ready||!raw)return true;if(flight)return flight;
   const batch=pending.slice(),points=samples.slice(),counts=[...metrics.values()].filter(d=>d.saved!==d.calls||d.savedMs!==d.ms||d.savedErrors!==d.errors).map(d=>({day:d.day,name:d.name,calls:d.calls,errors:d.errors,ms:d.ms}));
   if(!batch.length&&!points.length&&!counts.length&&now()-lastPrune<DAY)return true;
   flight=(async()=>{try{
    if(batch.length||points.length||counts.length){
-    await raw(`WITH events AS (
+    if(operations)await operations.flushOps({boot,events:batch,points,totals:counts});
+    else await raw(`WITH events AS (
       INSERT INTO ytmr_ops_events_v1 (id,scope,at_ms,kind)
       SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind'
       FROM jsonb_array_elements($2::jsonb) t(x) ON CONFLICT DO NOTHING
@@ -104,7 +107,8 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
    }
    if(now()-lastPrune>=DAY){
     const cut=now()-TTL,day=new Date(cut).toISOString().slice(0,10);
-    await raw(`WITH old_events AS (DELETE FROM ytmr_ops_events_v1 WHERE at_ms<=$1::bigint),
+    if(operations)await operations.pruneOps(cut,day);
+    else await raw(`WITH old_events AS (DELETE FROM ytmr_ops_events_v1 WHERE at_ms<=$1::bigint),
       old_latency AS (DELETE FROM ytmr_ops_latency_v1 WHERE at_ms<=$1::bigint),
       old_metrics AS (DELETE FROM ytmr_ops_metrics_v1 WHERE day<$2) SELECT 1`,[String(cut),day]);
     for(const [k,d] of metrics)if(d.day<day)metrics.delete(k);
@@ -114,19 +118,19 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
   }catch{if(!failed)warn();failed=true;return false;}})().finally(()=>{flight=null;});return flight;
  }
  async function list(token,liveOnly=false){const key=scope(token),cut=now()-TTL,before=local.slice();let rows=[];
-  if(raw&&!liveOnly){const r=await raw("SELECT id,kind,at_ms FROM ytmr_ops_events_v1 WHERE scope IN ($1,'*') AND at_ms>$2::bigint ORDER BY at_ms DESC LIMIT 400",[key,String(cut)]);rows=r.map(x=>({id:x.id,kind:x.kind,at:Number(x.at_ms)}));}
+  if(raw&&!liveOnly){const r=operations?await operations.readEvents(key,String(cut)):await raw("SELECT id,kind,at_ms FROM ytmr_ops_events_v1 WHERE scope IN ($1,'*') AND at_ms>$2::bigint ORDER BY at_ms DESC LIMIT 400",[key,String(cut)]);rows=r.map(x=>({id:x.id,kind:x.kind,at:Number(x.at_ms)}));}
   for(const r of [...before,...local])if((r.scope===key||r.scope==='*')&&r.at>cut)rows.push(r);
   return [...new Map(rows.map(r=>[r.id,r])).values()].filter(r=>EVENTS[r.kind]&&cloudEnabled(key,r.kind)).sort((a,b)=>b.at-a.at).slice(0,400).map(r=>{const [severity,category,message]=EVENTS[r.kind];return {id:r.id,kind:r.kind,...cloudKinds.get(r.kind),at:r.at,severity,category,message,alert:ALERTS.has(r.kind)};});
  }
  function preference(token){return prefs.get(scope(token))||{readAt:0,push:false,documents:true,calendar:true};}
  let prefTail=Promise.resolve();
- function setPreference(token,patch){const run=prefTail.then(async()=>{const key=scope(token),prev=preference(token),p={...prev,...patch,...(patch.cloud?{cloud:cloudPreferences({...prev.cloud,...patch.cloud})}:{})};if(raw)await raw('INSERT INTO ytmr_ops_prefs_v1 VALUES ($1,$2::jsonb) ON CONFLICT(scope) DO UPDATE SET data=EXCLUDED.data',[key,JSON.stringify(p)]);prefs.set(key,p);return p;});prefTail=run.catch(()=>{});return run;}
+ function setPreference(token,patch){const run=prefTail.then(async()=>{const key=scope(token),prev=preference(token),p={...prev,...patch,...(patch.cloud?{cloud:cloudPreferences({...prev.cloud,...patch.cloud})}:{})};if(raw){if(operations)await operations.setOpsPreferences(key,JSON.stringify(p));else await raw('INSERT INTO ytmr_ops_prefs_v1 VALUES ($1,$2::jsonb) ON CONFLICT(scope) DO UPDATE SET data=EXCLUDED.data',[key,JSON.stringify(p)]);}prefs.set(key,p);return p;});prefTail=run.catch(()=>{});return run;}
  async function analytics(token){const key=scope(token),cut=now()-DAY,before=samples.slice();let points=[];
-  if(raw){const r=await raw('SELECT id,role,at_ms,ms FROM ytmr_ops_latency_v1 WHERE scope=$1 AND at_ms>$2::bigint ORDER BY at_ms DESC LIMIT 900',[key,String(cut)]);points=r.map(x=>({id:x.id,role:x.role,at:Number(x.at_ms),ms:Number(x.ms)}));}
+  if(raw){const r=operations?await operations.readLatency(key,String(cut)):await raw('SELECT id,role,at_ms,ms FROM ytmr_ops_latency_v1 WHERE scope=$1 AND at_ms>$2::bigint ORDER BY at_ms DESC LIMIT 900',[key,String(cut)]);points=r.map(x=>({id:x.id,role:x.role,at:Number(x.at_ms),ms:Number(x.ms)}));}
   for(const r of [...before,...samples])if(r.scope===key&&r.at>cut)points.push(r);
   return [...new Map(points.map(r=>[r.id,r])).values()].sort((a,b)=>a.at-b.at).slice(-900).map(({role,at,ms})=>({role,at,ms}));
  }
- async function breakdown(){const day=new Date(now()).toISOString().slice(0,10),totals=new Map();if(raw){const rows=await raw('SELECT name,sum(calls)::text calls,sum(errors)::text errors,sum(ms)::text ms FROM ytmr_ops_metrics_v1 WHERE day=$1 AND boot<>$2 GROUP BY name',[day,boot]);for(const r of rows)totals.set(r.name,{name:r.name,calls:Number(r.calls),errors:Number(r.errors),ms:Number(r.ms)});}
+ async function breakdown(){const day=new Date(now()).toISOString().slice(0,10),totals=new Map();if(raw){const rows=operations?await operations.readOpsBreakdown(day,boot):await raw('SELECT name,sum(calls)::text calls,sum(errors)::text errors,sum(ms)::text ms FROM ytmr_ops_metrics_v1 WHERE day=$1 AND boot<>$2 GROUP BY name',[day,boot]);for(const r of rows)totals.set(r.name,{name:r.name,calls:Number(r.calls),errors:Number(r.errors),ms:Number(r.ms)});}
   for(const d of metrics.values())if(d.day===day){const t=totals.get(d.name)||{name:d.name,calls:0,errors:0,ms:0};t.calls+=d.calls;t.errors+=d.errors;t.ms+=d.ms;totals.set(d.name,t);}
   return [...totals.values()].sort((a,b)=>b.calls-a.calls);
  }

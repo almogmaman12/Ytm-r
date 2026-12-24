@@ -4,7 +4,7 @@
 // evidence of copied rows, not a production promotion authorization.
 const {migration,schemaVersion,schemas}=require('./cloud-portable');
 const {inventory,mirror,inspect,provision}=require('./cloud-checkpoints');
-const SIX_HOURS=6*60*60*1000,THIRTY_MINUTES=30*60*1000;
+const SIX_HOURS=6*60*60*1000,ONE_HOUR=3600000,THIRTY_MINUTES=30*60*1000;
 const MAX_BATCHES_PER_RUN=120;
 const expectedNames=new Set(Object.keys(schemas).concat(Object.values(schemas).flatMap(t=>Object.keys(t.indexes||{}))));
 const marker='ytmr_shadow_checkpoint';
@@ -90,16 +90,23 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,now=D
         checkpoint={epoch:proof.epoch,cursor:proof.cursor,tables:result.tables,rows:capture.data.count};
         lastVerified=now();phase='verified';reason='';
         log('Portable shadow checkpoint verified:',target.provider,result.tables);
-      }catch(e){phase='blocked';reason=e.message==='Replica budget reserved'?'quota_reserved':
-        e.message==='Seal changed'?'seal_changed':e.message==='Shadow schema mismatch'?'schema_mismatch':'verification_required';
+      }catch(e){
+        phase='blocked';
+        const reasons={'Replica budget reserved':'quota_reserved','Seal changed':'seal_changed','Shadow schema mismatch':'schema_mismatch',
+          'Shadow trigger mismatch':'schema_mismatch','Missing shadow checkpoint':'checkpoint_missing','Invalid shadow checkpoint':'checkpoint_invalid',
+          'Stale or conflicting seal':'stale_checkpoint','Source mismatch':'source_mismatch','Target mismatch':'target_mismatch',
+          'Shadow capacity exceeded':'capacity_exceeded','Row exceeds shadow limit':'row_limit','Unknown portable table':'schema_mismatch',
+          'Portable schema mismatch':'schema_mismatch','Unsupported schema':'schema_mismatch'};
+        reason=reasons[e.message]||'verification_required';
         log('Portable shadow blocked:',reason);
       }finally{flight=null;}
     })();
     return flight;
   }
-  function tick(){if(!enabled||flight||lastAttempt!==null&&now()-lastAttempt<SIX_HOURS)return;return run();}
+  function delay(){return ['source_not_sealed','seal_changed'].includes(reason)?ONE_HOUR:SIX_HOURS;}
+  function tick(){if(!enabled||flight||lastAttempt!==null&&now()-lastAttempt<delay())return;return run();}
   return {tick,sync:()=>run(),initialize:()=>run(true),status:()=>({provider:target?.provider||'Turso',enabled:!!enabled,eligible:false,
-    phase,reason,lastAttempt,lastVerified,nextCheck:lastAttempt===null?null:lastAttempt+SIX_HOURS,
+    phase,reason,lastAttempt,lastVerified,nextCheck:lastAttempt===null?null:lastAttempt+delay(),
     ...(checkpoint?{checkpoint:{...checkpoint}}:{}),progress:{...progress}})};
 }
 module.exports={schemaState,provisionEmpty,createShadowRuntime};

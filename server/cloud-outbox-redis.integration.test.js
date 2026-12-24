@@ -104,3 +104,22 @@ test('Lua checks corruption and rejects unauthorized state transitions',async t=
   await assert.rejects(f.put(operation()),/queue corrupt/);
   assert.equal(await command('HGET',f.key,'active'),'bad');
 });
+
+test('Lua invariant validation and terminal acknowledgment free only resolved capacity',async t=>{
+  const f=await fixture(t),a=operation(),b=operation();
+  assert.equal(await f.put(a,1),'inserted');
+  assert.equal(await f.exec('ack',a.id,a.ciphertext,'conflict'),0);
+  assert.equal(await f.put(b,1),'full');
+  assert.equal(await f.claim(a),1);
+  assert.equal(await f.settle(a,'uncertain'),1);
+  assert.equal(await f.exec('ack',a.id,a.ciphertext,'uncertain'),0);
+  assert.equal(await f.settle(a,'conflict'),1);
+  assert.equal(await f.exec('ack',a.id,'wrong','conflict'),0);
+  assert.equal(await f.exec('ack',a.id,a.ciphertext,'conflict'),1);
+  assert.equal(await f.get(a),null);
+  assert.equal(await f.put(b,1),'inserted');
+  await command('HSET',f.key,'active','0.5');
+  await assert.rejects(f.put(operation()),/queue corrupt/);
+  await command('HSET',f.key,'active','1','completed','1');
+  await assert.rejects(f.put(operation()),/queue corrupt/);
+});

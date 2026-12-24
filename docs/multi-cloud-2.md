@@ -177,3 +177,38 @@ for test cases.
   real PostgreSQL semantics and both explicit SQLite dialects. Existing
   PostgreSQL-only service paths still need migration and authority validation
   before a fourth-provider writer can serve the full application.
+
+## Phase 3: service entry points and automatic shadow provisioning
+
+The existing PostgreSQL relay now routes calendar snapshots and notifications,
+encrypted Companion backups, device activity, phone layouts, listening
+statistics, System Center and System Ops via the explicit named operation
+registry as well as paired devices and AI shares. Old PostgreSQL schemas and
+legacy initialization remain supported; SQLite uses an explicit separately
+validated schema initializer. Four-provider synthetic integration tests run
+the actual service entry points, including room/permission isolation, backup
+authentication and exact integer wire types, lost acknowledgements, retention,
+and transaction semantics. They are not proof that remote SQLite providers
+can replace the entire production PostgreSQL router.
+
+Deployment may additionally authorize `CLOUD_PORTABLE_SHADOW_BOOTSTRAP=1`
+alongside the Turso shadow gate, only following successful persisted real
+provider capability proof and with verified reserved quota. This permits
+provisioning an empty verified schema, not overwriting a partial/foreign
+schema or granting writer authority. Interrupted/stale source captures may
+retry after one hour; normal successful scheduling remains six hours.
+Actual completion still requires a matching source checkpoint and full digest.
+
+A bounded D1/Workers read-only management preflight reports visible inventory,
+token status and declared permissions without exposing token values, resource
+IDs, or raw errors. A visible resource list is not proof of write permission,
+verified billing plan, or a live Worker binding; actual action eligibility
+remains false pending independent verification. No live D1 schema or Worker
+deployment is performed by the preflight. Local SQLite write guards and
+transaction tickets are separate isolated fixtures, not an elected writer
+or a replacement witness.
+
+Redis queue probes expose the precise reason for conservative deferral; a
+verified terminal receipt may be explicitly acknowledged by an authenticated
+owner, never an uncertain dispatch. The queue remains inactive until remote
+durability and current authorization guarantees have been proven.

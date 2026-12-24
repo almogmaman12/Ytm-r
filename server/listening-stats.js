@@ -12,12 +12,32 @@ function sameTrack(a,b){
   if(x&&y)return x===y;
   return !!a.title&&a.title===b.title&&(a.artist||'')===(b.artist||'')&&(!a.duration||!b.duration||Math.abs(a.duration-b.duration)<=3);
 }
+// The portable adapters intentionally return wide integers as decimal text.
+ // Retain that precision while keeping normal millisecond/count values numeric
+ // for the existing phone dashboard.
+function exactInteger(v){if(typeof v==='number'&&Number.isSafeInteger(v))return BigInt(v);if(typeof v==='string'&&/^-?\d+$/.test(v))return BigInt(v);throw Error('Invalid listening aggregate');}
+function displayInteger(v){const n=exactInteger(v);return n>=BigInt(Number.MIN_SAFE_INTEGER)&&n<=BigInt(Number.MAX_SAFE_INTEGER)?Number(n):n.toString();}
+function exactSum(a,b){return displayInteger((exactInteger(a??0)+exactInteger(b??0)).toString());}
+function historyGap(a,b){
+  const gap=exactInteger(a)-exactInteger(b);
+  return gap>=0n&&gap<=BigInt(HISTORY_GAP);
+}
+function sameDay(a,b){
+  const x=Number(a),y=Number(b);
+  return Number.isSafeInteger(x)&&Number.isSafeInteger(y)&&Math.abs(x)<=8640000000000000&&Math.abs(y)<=8640000000000000&&dayOf(x)===dayOf(y);
+}
+function normalizeStats(result){
+  const clean=(row,fields)=>{const next={...row};for(const field of fields)if(next[field]!==undefined&&next[field]!==null)next[field]=displayInteger(next[field]);return next;};
+  const stats=clean(result,['ms','plays','short','tracks','artists','days']);
+  for(const key of ['topTracks','topArtists','daily','history'])stats[key]=(result[key]||[]).map(row=>clean(row,key==='history'?['started','ended','ms','plays','short']:['ms','plays']));
+  return stats;
+}
 function groupHistory(rows){
   const out=[];
   for(const source of rows||[]){
-    const r={...source,segments:1},p=out.at(-1),gap=p?Number(p.started)-Number(r.ended):Infinity;
-    if(p&&sameTrack(p,r)&&gap>=0&&gap<=HISTORY_GAP&&dayOf(Number(p.started))===dayOf(Number(r.started))){
-      p.started=Math.min(Number(p.started),Number(r.started));p.ended=Math.max(Number(p.ended),Number(r.ended));p.ms=Number(p.ms||0)+Number(r.ms||0);p.plays=Number(p.plays||0)+Number(r.plays||0);p.short=Number(p.short||0)+Number(r.short||0);p.segments++;p.art=p.art||r.art||'';p.video_id=p.video_id||r.video_id||'';
+    const r={...source,segments:1},p=out.at(-1);
+    if(p&&sameTrack(p,r)&&historyGap(p.started,r.ended)&&sameDay(p.started,r.started)){
+      p.started=displayInteger(exactInteger(p.started)<exactInteger(r.started)?p.started:r.started);p.ended=displayInteger(exactInteger(p.ended)>exactInteger(r.ended)?p.ended:r.ended);p.ms=exactSum(p.ms,r.ms);p.plays=exactSum(p.plays,r.plays);p.short=exactSum(p.short,r.short);p.segments++;p.art=p.art||r.art||'';p.video_id=p.video_id||r.video_id||'';
     }else out.push(r);
   }
   return out;
@@ -48,18 +68,24 @@ function observedMs(prev,next,elapsed){
   if(advance<=0||advance>elapsed/1000*speed+2)return 0;
   return Math.round(Math.min(elapsed,advance/speed*1000));
 }
-function createListeningStore(query,now=Date.now){
+function createListeningStore(query,now=Date.now,{operations,schemaInitializer}={}){
+  if(operations&&['listListeningSettings','upsertListening','setListeningSettings','clearListening','pruneListening','listeningStats','exportListening'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid listening operation adapter');
+  if(schemaInitializer!==undefined&&typeof schemaInitializer!=='function')throw Error('Invalid listening schema initializer');
+  const available=!!operations||typeof query==='function';
   const settings=new Map(),active=new Map(),pending=new Map();
   let initialized=null,tail=Promise.resolve(),lastFlush=0,flushQueued=false,writeFailed=false,lastPrune=0;
   function serial(fn){const task=tail.then(fn);tail=task.catch(()=>{});return task;}
   function init(){
-    if(!query)return Promise.resolve(false);
+    if(!available)return Promise.resolve(false);
     if(!initialized)initialized=(async()=>{
+      if(schemaInitializer)await schemaInitializer();
+      else if(!operations){
       await query("CREATE TABLE IF NOT EXISTS ytmr_listening_settings_v1 (room text PRIMARY KEY, data jsonb NOT NULL)");
       await query("CREATE TABLE IF NOT EXISTS ytmr_listening_sessions_v1 (room text NOT NULL, id uuid NOT NULL, day date NOT NULL, track text NOT NULL, title text NOT NULL, artist text NOT NULL, site text NOT NULL, video_id text NOT NULL, duration integer NOT NULL, started bigint NOT NULL, ended bigint NOT NULL, listened bigint NOT NULL, plays integer NOT NULL, short integer NOT NULL, PRIMARY KEY(room,id,day))");
       await query("ALTER TABLE ytmr_listening_sessions_v1 ADD COLUMN IF NOT EXISTS art text NOT NULL DEFAULT ''");
       await query("CREATE INDEX IF NOT EXISTS ytmr_listening_room_day_v1 ON ytmr_listening_sessions_v1(room,day DESC,started DESC)");
-      const rows=await query("SELECT room,data::text AS data FROM ytmr_listening_settings_v1");
+      }
+      const rows=operations?await operations.listListeningSettings():await query("SELECT room,data::text AS data FROM ytmr_listening_settings_v1");
       for(const r of rows){try{if(validScope(r.room))settings.set(r.room,cleanSettings(JSON.parse(r.data)));}catch{}}
       return true;
     })().catch(e=>{initialized=null;throw e;});
@@ -92,7 +118,7 @@ function createListeningStore(query,now=Date.now){
     }
   }
   function observe(scope,s,at=now()){
-    if(!query||!validScope(scope))return;
+    if(!available||!validScope(scope))return;
     const p=prefs(scope),t=trackOf(s);
     if(!p.enabled||(t?.site==='yt'&&!p.includeYoutube)){end(scope);return;}
     if(!t){suspend(scope);return;}
@@ -114,28 +140,29 @@ function createListeningStore(query,now=Date.now){
     a.prev=s;a.prevAt=at;if(s.playing)a.lastPlaying=at;
   }
   async function write(){
-    if(!query||!pending.size)return;
+    if(!available||!pending.size)return;
     const batch=[...pending.entries()].slice(0,1000);
     try{
       await init();
-      await query("INSERT INTO ytmr_listening_sessions_v1(room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short) SELECT room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short FROM jsonb_to_recordset($1::jsonb) AS r(room text,id uuid,day date,track text,title text,artist text,site text,video_id text,art text,duration integer,started bigint,ended bigint,listened bigint,plays integer,short integer) ON CONFLICT(room,id,day) DO UPDATE SET ended=GREATEST(ytmr_listening_sessions_v1.ended,EXCLUDED.ended),listened=GREATEST(ytmr_listening_sessions_v1.listened,EXCLUDED.listened),plays=GREATEST(ytmr_listening_sessions_v1.plays,EXCLUDED.plays),short=GREATEST(ytmr_listening_sessions_v1.short,EXCLUDED.short),art=coalesce(nullif(EXCLUDED.art,''),ytmr_listening_sessions_v1.art),video_id=coalesce(nullif(EXCLUDED.video_id,''),ytmr_listening_sessions_v1.video_id)",[JSON.stringify(batch.map(([,r])=>r))]);
+      if(operations)await operations.upsertListening(batch.map(([,r])=>r));
+      else await query("INSERT INTO ytmr_listening_sessions_v1(room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short) SELECT room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short FROM jsonb_to_recordset($1::jsonb) AS r(room text,id uuid,day date,track text,title text,artist text,site text,video_id text,art text,duration integer,started bigint,ended bigint,listened bigint,plays integer,short integer) ON CONFLICT(room,id,day) DO UPDATE SET ended=GREATEST(ytmr_listening_sessions_v1.ended,EXCLUDED.ended),listened=GREATEST(ytmr_listening_sessions_v1.listened,EXCLUDED.listened),plays=GREATEST(ytmr_listening_sessions_v1.plays,EXCLUDED.plays),short=GREATEST(ytmr_listening_sessions_v1.short,EXCLUDED.short),art=coalesce(nullif(EXCLUDED.art,''),ytmr_listening_sessions_v1.art),video_id=coalesce(nullif(EXCLUDED.video_id,''),ytmr_listening_sessions_v1.video_id)",[JSON.stringify(batch.map(([,r])=>r))]);
       for(const [k,r] of batch)if(pending.get(k)===r)pending.delete(k);
       lastFlush=now();writeFailed=false;
     }catch{writeFailed=true;throw Error('Listening history could not be saved');}
   }
   function flush(){
-    if(flushQueued||!query)return tail;
+    if(flushQueued||!available)return tail;
     flushQueued=true;
     return serial(async()=>{try{await write();}catch{}finally{flushQueued=false;}});
   }
   async function prune(){
-    if(!query)return;
+    if(!available)return;
     for(const [scope,a] of active)if(now()-a.prevAt>SESSION_GAP)end(scope);
     if(now()-lastPrune<DAY)return;
-    return serial(async()=>{try{await init();await query("DELETE FROM ytmr_listening_sessions_v1 s USING ytmr_listening_settings_v1 p WHERE s.room=p.room AND (p.data->>'retentionDays')::int>0 AND s.day < CURRENT_DATE-((p.data->>'retentionDays')::int-1)");lastPrune=now();}catch{}});
+    return serial(async()=>{try{await init();if(operations)await operations.pruneListening();else await query("DELETE FROM ytmr_listening_sessions_v1 s USING ytmr_listening_settings_v1 p WHERE s.room=p.room AND (p.data->>'retentionDays')::int>0 AND s.day < CURRENT_DATE-((p.data->>'retentionDays')::int-1)");lastPrune=now();}catch{}});
   }
   async function request(scope,action,value,paired=false){
-    if(!validScope(scope)||!query)throw Error('Neon is required for listening statistics');
+    if(!validScope(scope)||!available)throw Error('Persistent database is required for listening statistics');
     await init();
     return serial(async()=>{
       let p=prefs(scope);
@@ -144,7 +171,8 @@ function createListeningStore(query,now=Date.now){
       if(action==='configure'){
         if(paired)throw Error('Owner only');
         const next=cleanSettings(value.settings);
-        await query("INSERT INTO ytmr_listening_settings_v1(room,data) VALUES ($1,$2::jsonb) ON CONFLICT(room) DO UPDATE SET data=EXCLUDED.data",[scope,JSON.stringify(next)]);
+        if(operations)await operations.setListeningSettings(scope,JSON.stringify(next));
+        else await query("INSERT INTO ytmr_listening_settings_v1(room,data) VALUES ($1,$2::jsonb) ON CONFLICT(room) DO UPDATE SET data=EXCLUDED.data",[scope,JSON.stringify(next)]);
         if(p.enabled!==next.enabled||p.includeYoutube!==next.includeYoutube)end(scope);
         settings.set(scope,next);lastPrune=0;return {settings:next};
       }
@@ -152,7 +180,8 @@ function createListeningStore(query,now=Date.now){
         if(paired||value.confirm!==true)throw Error('Confirmation required');
         // Serialized with writes: no buffered record can resurrect deleted history.
         active.delete(scope);for(const [k,r] of pending)if(r.room===scope)pending.delete(k);
-        await query("DELETE FROM ytmr_listening_sessions_v1 WHERE room=$1",[scope]);
+        if(operations)await operations.clearListening(scope);
+        else await query("DELETE FROM ytmr_listening_sessions_v1 WHERE room=$1",[scope]);
         return {cleared:true,settings:p};
       }
       const [from,to]=cleanRange(value);
@@ -160,8 +189,12 @@ function createListeningStore(query,now=Date.now){
       await write();
       const params=[scope,from,to];
       if(action==='read'){
+        let stats;
+        if(operations)stats=normalizeStats(await operations.listeningStats(scope,from,to));
+        else {
         const rows=await query("WITH r AS (SELECT * FROM ytmr_listening_sessions_v1 WHERE room=$1 AND day BETWEEN $2::date AND $3::date), tracks AS (SELECT CASE WHEN video_id<>'' THEN site||':'||video_id ELSE track END track,max(title) title,max(artist) artist,max(site) site,max(video_id) video_id,max(art) art,sum(listened) ms,sum(plays) plays FROM r GROUP BY 1 ORDER BY ms DESC,track LIMIT 10), artists AS (SELECT artist,(array_agg(art ORDER BY listened DESC) FILTER (WHERE art<>''))[1] art,(array_agg(video_id ORDER BY listened DESC) FILTER (WHERE video_id<>''))[1] video_id,sum(listened) ms,sum(plays) plays FROM r GROUP BY artist ORDER BY ms DESC,artist LIMIT 10), days AS (SELECT day,sum(listened) ms,sum(plays) plays FROM r GROUP BY day ORDER BY day DESC LIMIT 366), history AS (SELECT id,min(started) started,max(ended) ended,max(title) title,max(artist) artist,max(site) site,max(video_id) video_id,max(art) art,max(duration) duration,sum(listened) ms,sum(plays) plays,sum(short) short FROM r GROUP BY id ORDER BY ended DESC LIMIT 100) SELECT jsonb_build_object('ms',coalesce(sum(listened),0),'plays',coalesce(sum(plays),0),'short',coalesce(sum(short),0),'tracks',count(DISTINCT CASE WHEN video_id<>'' THEN site||':'||video_id ELSE track END),'artists',count(DISTINCT nullif(artist,'')),'days',count(DISTINCT day),'topTracks',coalesce((SELECT jsonb_agg(to_jsonb(tracks) ORDER BY ms DESC,track) FROM tracks),'[]'::jsonb),'topArtists',coalesce((SELECT jsonb_agg(to_jsonb(artists) ORDER BY ms DESC,artist) FROM artists),'[]'::jsonb),'daily',coalesce((SELECT jsonb_agg(to_jsonb(days) ORDER BY day) FROM days),'[]'::jsonb),'history',coalesce((SELECT jsonb_agg(to_jsonb(history) ORDER BY ended DESC) FROM history),'[]'::jsonb))::text AS data FROM r",params);
-        const stats=JSON.parse(rows[0].data);
+        stats=JSON.parse(rows[0].data);
+        }
         // Reuse artwork already saved by another session in this result, without
         // external requests or guesses about historical songs.
         const all=[...(stats.topTracks||[]),...(stats.history||[])];
@@ -177,6 +210,7 @@ function createListeningStore(query,now=Date.now){
         if(paired)throw Error('Owner only');
         const cursor=value.cursor;
         if(cursor&&(!dateValid(cursor.day)||typeof cursor.id!=='string'||!/^[a-f0-9-]{36}$/.test(cursor.id)))throw Error('Invalid export cursor');
+        if(operations)return operations.exportListening(scope,from,to,cursor||null);
         const rows=await query("SELECT id::text,day::text,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short FROM ytmr_listening_sessions_v1 WHERE room=$1 AND day BETWEEN $2::date AND $3::date AND ($4::date IS NULL OR (day,id)>($4::date,$5::uuid)) ORDER BY day,id LIMIT 201",[...params,cursor?.day||null,cursor?.id||null]);
         const page=rows.slice(0,200),last=page.at(-1);
         return {rows:page,next:rows.length>200?{day:last.day,id:last.id}:null};

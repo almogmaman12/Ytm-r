@@ -153,7 +153,25 @@ function createCloudOutbox({enabled=false,store,key,authorize,applyLayoutOnce,lo
     }catch{return {status:'uncertain'};}
   }
 
-  return {enabled:true,enqueue,replay,reconcile};
+  // Explicit owner acknowledgement frees unresolved capacity ONLY when an
+  // independently verified authoritative terminal receipt survives. No send,
+  // retry or deletion of a possibly committed operation occurs.
+  async function acknowledgeResolved(id,principal,{confirmed=false}={}){
+    if(confirmed!==true||!validId(id)||!validIdentity(principal?.scope)||!validIdentity(principal?.owner))throw error('unauthorized');
+    if(typeof store.acknowledge!=='function')throw error('unavailable');
+    const row=await store.get(id);
+    if(!row)return {status:'missing'};
+    const operation=decode(row);
+    if(operation.scope!==principal.scope||operation.owner!==principal.owner||
+      await authorizeOwner(operation,'acknowledge')!==true)throw error('unauthorized');
+    if(!['conflict','revoked','expired'].includes(row.status))return {status:'not_resolved'};
+    try{
+      if(await authoritativeOutcome(operation)!==row.status)return {status:'uncertain'};
+      return {status:await store.acknowledge(id,row.status,row.ciphertext)===true?'acknowledged':'uncertain'};
+    }catch{return {status:'uncertain'};}
+  }
+
+  return {enabled:true,enqueue,replay,reconcile,acknowledgeResolved};
 }
 
 const OUTBOX_SCHEMA=`CREATE TABLE ytmr_outbox_v1 (
@@ -180,6 +198,7 @@ function sqliteOutboxStore(db,{persistentVolume=false}={}){
   const insert=db.prepare("INSERT INTO ytmr_outbox_v1 VALUES (?,?,?,'queued')");
   const claim=db.prepare("UPDATE ytmr_outbox_v1 SET status='dispatching' WHERE id=? AND status='queued' AND expires_at>? AND ciphertext=?");
   const revoke=db.prepare("UPDATE ytmr_outbox_v1 SET status='revoked' WHERE id=? AND status='queued' AND ciphertext=?");
+  const acknowledge=db.prepare("DELETE FROM ytmr_outbox_v1 WHERE id=? AND status=? AND status IN ('conflict','revoked','expired') AND ciphertext=?");
   const settle=db.prepare("UPDATE ytmr_outbox_v1 SET status=? WHERE id=? AND status IN ('dispatching','uncertain') AND ciphertext=?");
 
   async function putIfAbsent(row,started,capacity){
@@ -210,6 +229,7 @@ function sqliteOutboxStore(db,{persistentVolume=false}={}){
     putIfAbsent,
     claim:async(id,at,ciphertext)=>claim.run(id,at,ciphertext).changes===1,
     revoke:async(id,ciphertext)=>revoke.run(id,ciphertext).changes===1,
+    acknowledge:async(id,status,ciphertext)=>acknowledge.run(id,status,ciphertext).changes===1,
     settle:async(id,status,ciphertext)=>settle.run(status,id,ciphertext).changes===1
   };
 }

@@ -26,14 +26,16 @@ return redis.call('DEL',KEYS[1])`;
 
 async function inspectRedisQueue({env=process.env,databaseId=env.UPSTASH_DATABASE_ID,fetchImpl=globalThis.fetch}={}){
   const result={metadataVerified:false,quotaVerified:false,eligibleForProbe:false,durable:false};
-  if(!env.UPSTASH_EMAIL||!env.UPSTASH_API_KEY||typeof databaseId!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(databaseId))
-    return {...result,reason:'metadata_unavailable'};
+  if(!env.UPSTASH_EMAIL||!env.UPSTASH_API_KEY)return {...result,reason:'management_credentials_missing'};
+  if(typeof databaseId!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(databaseId))
+    return {...result,reason:'database_identity_missing'};
   try{
     const host=new URL(endpoint(env.UPSTASH_REDIS_REST_URL,'.upstash.io')).hostname;
     const Authorization='Basic '+Buffer.from(env.UPSTASH_EMAIL+':'+env.UPSTASH_API_KEY).toString('base64');
     async function read(path){
       const r=await fetchImpl('https://api.upstash.com/v2/redis/'+path,{method:'GET',redirect:'error',signal:AbortSignal.timeout(5000),headers:{Authorization,'User-Agent':'ytmr-cloud-queue'}});
-      if(!r.ok)throw Error('Metadata unavailable');
+      if(!r.ok)throw Object.assign(Error('Metadata unavailable'),{code:r.status===401||r.status===403?
+        'management_denied':r.status===429?'management_rate_limited':r.status===404?'management_resource_missing':'management_unavailable'});
       return r.json();
     }
     const meta=await read('database/'+databaseId+'?credentials=hide');
@@ -41,15 +43,34 @@ async function inspectRedisQueue({env=process.env,databaseId=env.UPSTASH_DATABAS
       return {...result,reason:'resource_mismatch'};
     // Unknown or contradictory metadata never qualifies. "consistent" is
     // reported as a provider field only; documentation describes async/LWW.
-    const singleRegion=typeof meta.primary_region==='string'&&Array.isArray(meta.all_members)&&
-      meta.all_members.length===1&&meta.all_members[0]===meta.primary_region&&Array.isArray(meta.read_regions)&&meta.read_regions.length===0;
-    const evictionDisabled=meta.eviction===false&&meta.db_eviction===false;
-    const free=meta.type==='free';
+    // Current documented API provides both eviction fields and two plan names.
+    // One explicitly reported equivalent field is enough; contradictory fields
+    // (or neither field) fail closed. Missing read_regions can be proven by a
+    // complete all_members list with only the documented primary region.
+    const planFields=['type','database_type'].filter(k=>Object.hasOwn(meta,k)).map(k=>meta[k]);
+    const evictionFields=['eviction','db_eviction'].filter(k=>Object.hasOwn(meta,k)).map(k=>meta[k]);
+    const primary=meta.primary_region;
+    const knownPrimary=typeof primary==='string'&&/^[a-z]{2,12}-[a-z0-9-]+$/.test(primary);
+    const members=Object.hasOwn(meta,'all_members')?meta.all_members:null;
+    const reads=Object.hasOwn(meta,'read_regions')?meta.read_regions:null;
+    const primaries=Object.hasOwn(meta,'primary_members')?meta.primary_members:null;
+    const validMembers=Array.isArray(members)&&members.length===1&&members[0]===primary;
+    const validReads=Array.isArray(reads)&&reads.length===0;
+    const validPrimaries=Array.isArray(primaries)&&primaries.length===1&&primaries[0]===primary;
+    const singleRegion=knownPrimary&&(validMembers||validReads&&validPrimaries)&&
+      (!Object.hasOwn(meta,'all_members')||validMembers)&&
+      (!Object.hasOwn(meta,'read_regions')||validReads)&&
+      (!Object.hasOwn(meta,'primary_members')||validPrimaries);
+    const evictionDisabled=evictionFields.length>0&&evictionFields.every(v=>v===false);
+    const free=planFields.length>0&&planFields.every(v=>v==='free');
     Object.assign(result,{metadataVerified:true,free,evictionDisabled,singleRegion,
       active:meta.state==='active',autoUpgradeDisabled:meta.auto_upgrade===false,
       providerReportsStrongConsistency:typeof meta.consistent==='boolean'?meta.consistent:null});
-    if(!free||!evictionDisabled||!singleRegion||!result.active||!result.autoUpgradeDisabled)
-      return {...result,reason:'configuration_not_verified'};
+    if(!free)return {...result,reason:planFields.length?'free_plan_not_verified':'plan_missing'};
+    if(!evictionDisabled)return {...result,reason:evictionFields.length?'eviction_not_disabled':'eviction_metadata_missing'};
+    if(!singleRegion)return {...result,reason:'single_region_not_verified'};
+    if(!result.active)return {...result,reason:'database_not_active'};
+    if(!result.autoUpgradeDisabled)return {...result,reason:'auto_upgrade_not_disabled'};
     const stats=await read('stats/'+databaseId+'?period=1h');
     if(!positive(meta.db_request_limit)||meta.db_request_limit>1000000||!positive(meta.db_disk_threshold)||
       !nonnegative(stats.total_monthly_requests)||!nonnegative(stats.current_storage))
@@ -58,18 +79,21 @@ async function inspectRedisQueue({env=process.env,databaseId=env.UPSTASH_DATABAS
     const storageRemainingBytes=Math.max(0,meta.db_disk_threshold-stats.current_storage);
     const enough=commandsRemaining>=RESERVE_COMMANDS+MAX_BILLABLE_COMMANDS&&storageRemainingBytes>=RESERVE_STORAGE_BYTES;
     return {...result,quotaVerified:true,commandsRemaining,storageRemainingBytes,eligibleForProbe:enough,
-      reason:enough?'probe_eligible':'quota_reserve'};
-  }catch{return {...result,reason:'metadata_unavailable'};}
+      reason:enough?'probe_eligible':commandsRemaining<RESERVE_COMMANDS+MAX_BILLABLE_COMMANDS?'command_reserve':'storage_reserve'};
+  }catch(e){return {...result,reason:['management_denied','management_rate_limited','management_resource_missing','management_unavailable'].includes(e.code)?e.code:'metadata_unavailable'};}
 }
 
 async function probeRedisQueue({explicit=false,env=process.env,databaseId,fetchImpl=globalThis.fetch,budget}={}){
   if(explicit!==true)return {status:'not_requested',durable:false};
   const info=await inspectRedisQueue({env,databaseId,fetchImpl});
-  if(!info.eligibleForProbe||!env.UPSTASH_REDIS_REST_TOKEN||!budget?.configured||typeof budget.run!=='function'||
-      typeof budget.info!=='function')return {status:'blocked',durable:false,metadata:info};
+  const blocked=reason=>({status:'blocked',reason,durable:false,metadata:info});
+  if(!info.eligibleForProbe)return blocked(info.reason);
+  if(!env.UPSTASH_REDIS_REST_TOKEN)return blocked('data_token_missing');
+  if(!budget?.configured||typeof budget.run!=='function'||typeof budget.info!=='function')return blocked('local_budget_missing');
   const current=budget.info();
-  if(current.pressure!=='normal'||!nonnegative(current.used)||!positive(current.limit)||current.limit-current.used<MAX_BILLABLE_COMMANDS)
-    return {status:'blocked',durable:false,metadata:info};
+  if(!current||current.pressure!=='normal')return blocked('local_budget_pressure');
+  if(!nonnegative(current.used)||!positive(current.limit))return blocked('local_budget_unverified');
+  if(current.limit-current.used<MAX_BILLABLE_COMMANDS)return blocked('local_command_reserve');
   const key='ytmr:queue-probe:'+randomUUID(),id=randomUUID(),payload='synthetic-only';
   const expiresAt=Date.now()+60000;
   let commands=0,initialized=false,verified=false,cleaned=false;

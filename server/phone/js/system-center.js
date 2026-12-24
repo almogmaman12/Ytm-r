@@ -882,6 +882,10 @@ function cloudDraw(root,status,data){
     const adapters=(Array.isArray(resilience.adapters)?resilience.adapters:[])
       .filter(adapter=>adapter&&typeof adapter.name==='string'&&Object.hasOwn(roles,adapter.role));
     const nodes=sysEl('div','cloud-topology-nodes');
+    nodes.setAttribute('role','group');
+    nodes.setAttribute('aria-label',phoneT('Database roles and failover eligibility'));
+    note(topology,'Only eligible synchronized standbys can take over writes. Expand a provider to see its safety evidence.');
+
     const seen=new Set();
     for(const [role,roleLabel] of Object.entries(roles)){
       for(const adapter of adapters.filter(item=>item.role===role)){
@@ -890,6 +894,9 @@ function cloudDraw(root,status,data){
         seen.add(key);
         const eligible=resilience.witness==='verified'&&resilience.mode==='normal'&&adapter.eligible===true;
         const body=details(nodes,key,adapter.name,phoneT(roleLabel),role==='primary'&&eligible);
+        body.parentElement.firstElementChild.setAttribute('aria-label',[adapter.name,phoneT(roleLabel),
+          phoneT(role==='primary'?(eligible?'Verified':'Unverified'):(eligible?'Eligible':'Ineligible'))].join(' · '));
+
         if(role==='standby')row(body,'Failover eligibility',phoneT(eligible?'Eligible':'Ineligible'));
         if(role==='primary')row(body,'Writer ownership',phoneT(eligible?'Verified':'Unverified'));
         if(role==='standby'){
@@ -947,12 +954,40 @@ function cloudDraw(root,status,data){
       const body=details(topology,'topology:turso-validation',phoneT('Turso transaction validation'),label(validation.status),validation.status==='verified');
       note(body,'Synthetic provider validation is not permission to become the primary database.');
       row(body,'Last verification',timestamp(validation.checkedAt));
+      row(body,'Failover eligibility',phoneT('Ineligible'));
       if(validation.reason)row(body,'Phase',label(validation.reason));
       if(Number.isSafeInteger(validation.batches))row(body,'Validation requests',integerCount(validation.batches));
       for(const [key,title] of Object.entries({i64:'Exact integer storage',rollback:'Transaction rollback',cas:'Atomic compare and swap',freshReadback:'Fresh readback'})){
         if(typeof validation.checks?.[key]==='boolean')row(body,title,phoneT(validation.checks[key]?'Verified':'Unverified'));
       }
       if(typeof validation.cleanup==='string')row(body,'Validation cleanup',label(validation.cleanup));
+    }
+    const d1Validation=resilience.providerValidation?.D1??resilience.providerValidation?.['Cloudflare D1'];
+    if(d1Validation&&typeof d1Validation==='object'){
+      const body=details(topology,'topology:d1-validation',phoneT('Cloudflare D1 capability preflight'),label(d1Validation.status),false);
+      note(body,'Synthetic provider validation is not permission to become the primary database.');
+      row(body,'Failover eligibility',phoneT('Ineligible'));
+      row(body,'Last verification',timestamp(d1Validation.checkedAt));
+      if(d1Validation.reason)row(body,'Phase',label(d1Validation.reason));
+      if(d1Validation.token)row(body,'Token status',label(d1Validation.token.status));
+      if(d1Validation.policy)row(body,'Policy visibility',label(d1Validation.policy.status));
+      if(d1Validation.d1){
+        row(body,'D1 inventory',label(d1Validation.d1.status));
+        if(Number.isSafeInteger(d1Validation.d1.visibleCount))row(body,'Visible databases',integerCount(d1Validation.d1.visibleCount));
+        if(d1Validation.d1.completeVisibleInventory===false)note(body,'Inventory access is incomplete or unverified.');
+      }
+      if(d1Validation.workers){
+        row(body,'Worker inventory',label(d1Validation.workers.status));
+        if(Number.isSafeInteger(d1Validation.workers.visibleCount))row(body,'Visible Workers',integerCount(d1Validation.workers.visibleCount));
+      }
+      if(d1Validation.capacityStatus)row(body,'Capacity assessment',label(d1Validation.capacityStatus));
+      if(d1Validation.deployReady===false)note(body,'Metadata checks do not establish deployment permission or a verified billing plan.');
+
+      if(Number.isSafeInteger(d1Validation.batches))row(body,'Validation requests',integerCount(d1Validation.batches));
+      for(const [key,title] of Object.entries({i64:'Exact integer storage',rollback:'Transaction rollback',cas:'Atomic compare and swap',freshReadback:'Fresh readback',atomicBatch:'Atomic batch',binding:'Worker binding',strongRead:'Strong read'})){
+        if(typeof d1Validation.checks?.[key]==='boolean')row(body,title,phoneT(d1Validation.checks[key]?'Verified':'Unverified'));
+      }
+      if(typeof d1Validation.cleanup==='string')row(body,'Validation cleanup',label(d1Validation.cleanup));
     }
     const redisValidation=resilience.providerValidation?.Redis;
     if(redisValidation&&typeof redisValidation==='object'){
@@ -963,17 +998,39 @@ function cloudDraw(root,status,data){
         row(body,'Provider configuration',phoneT(redisValidation.metadata.metadataVerified===true?'Verified':'Unverified'));
         row(body,'Queue quota verification',phoneT(redisValidation.metadata.quotaVerified===true?'Verified':'Unverified'));
         if(redisValidation.metadata.reason)row(body,'Phase',label(redisValidation.metadata.reason));
+        for(const [key,title] of Object.entries({free:'Free plan confirmed',evictionDisabled:'Eviction disabled',singleRegion:'Single region',active:'Active',autoUpgradeDisabled:'Automatic paid upgrade disabled',providerReportsStrongConsistency:'Provider reports strong consistency'})){
+          if(typeof redisValidation.metadata[key]==='boolean')row(body,title,phoneT(redisValidation.metadata[key]?'Yes':'No'));
+        }
+        if(hasNumber(redisValidation.metadata.commandsRemaining))row(body,'Remaining commands',count(redisValidation.metadata.commandsRemaining));
+        if(hasNumber(redisValidation.metadata.storageRemainingBytes))row(body,'Remaining storage bytes',count(redisValidation.metadata.storageRemainingBytes));
+
       }
+      row(body,'Durable queue confirmed',phoneT(redisValidation.durable===true?'Verified':redisValidation.durable===false?'Unverified':'Unknown'));
+      if(Number.isSafeInteger(redisValidation.commands))row(body,'Commands executed',integerCount(redisValidation.commands));
       if(Number.isSafeInteger(redisValidation.estimatedMaxBillableCommands))row(body,'Validation command budget',integerCount(redisValidation.estimatedMaxBillableCommands));
       if(typeof redisValidation.cleanup==='string')row(body,'Validation cleanup',label(redisValidation.cleanup));
     }
     const shadow=resilience.shadow;
     if(shadow&&typeof shadow==='object'){
-      const body=details(topology,'topology:shadow',phoneT('Portable shadow copy'),label(shadow.phase),shadow.phase==='verified'&&!shadow.stale);
-      row(body,'Provider',typeof shadow.provider==='string'?shadow.provider:'—');
+      const body=details(topology,'topology:shadow',phoneT('Portable shadow copy'),label(shadow.phase),shadow.phase==='verified'&&shadow.stale===false);
+      row(body,'Provider',shadow.provider==='turso'?'Turso':typeof shadow.provider==='string'?shadow.provider:'—');
       row(body,'Failover eligibility',phoneT('Ineligible'));
       note(body,'A verified shadow is a data copy, not an authorized writer.');
-      if(shadow.phase==='disabled')note(body,'Portable shadow synchronization is disabled until its provider is verified.');
+      row(body,'Automatic initialization',phoneT(shadow.automaticBootstrap===true?'Enabled':shadow.automaticBootstrap===false?'Disabled':'Unknown'));
+      if(shadow.automaticBootstrap===true)note(body,'Deployment authorization permits automatic initialization only after quota and safety checks. Writer promotion remains disabled.');
+      if(hasDate(shadow.lastAttempt))row(body,'Last synchronization attempt',timestamp(shadow.lastAttempt));
+      if(shadow.progress&&typeof shadow.progress==='object'&&Object.keys(shadow.progress).length){
+        const progress=shadow.progress;
+        const card=sysEl('div','cloud-usage cloud-shadow-progress');
+        card.append(sysEl('h5','',phoneT('Shadow synchronization progress')));
+        if(typeof progress.phase==='string')row(card,'Phase',label(progress.phase));
+        for(const [key,title] of Object.entries({batches:'Completed batches',inserted:'Rows staged for insertion',removed:'Rows staged for removal',tables:'Tables in scope'}))
+          if(Number.isSafeInteger(progress[key])&&progress[key]>=0)row(card,title,integerCount(progress[key]));
+        note(card,'Progress counts are not a verified checkpoint or a percentage complete.');
+        body.append(card);
+      }
+
+      if(shadow.phase==='disabled')note(body,'Portable shadow synchronization is disabled by deployment configuration.');
       if(shadow.reason)row(body,'Phase',label(shadow.reason));
       if(shadow.checkpoint){
         row(body,'Replication epoch',sequence(shadow.checkpoint.epoch));
@@ -982,9 +1039,10 @@ function cloudDraw(root,status,data){
         row(body,'Shadow rows',integerCount(shadow.checkpoint.rows));
         row(body,'Last verification',timestamp(shadow.lastVerified));
         if(shadow.stale===true)note(body,'This shadow is behind the current writer checkpoint.');
+        else if(shadow.stale!==false)note(body,'Current checkpoint freshness is unconfirmed.');
       }
       if(hasDate(shadow.nextCheck))row(body,'Next scheduled check',timestamp(shadow.nextCheck));
-      if(shadow.enabled===true&&shadow.phase==='unprovisioned'&&resilience.mode==='normal'){
+      if(shadow.enabled===true&&shadow.automaticBootstrap!==true&&shadow.phase==='unprovisioned'&&resilience.mode==='normal'){
         const actions=sysEl('div','ops-actions cloud-actions');
         opsButton(actions,'Initialize shadow copy',()=>{
           if(confirm(phoneT('Create a read-only shadow copy in this provider? The existing primary and user data will not be changed.')))

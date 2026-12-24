@@ -4,16 +4,18 @@ const {roomKey}=require('./calendar-neon');
 const DAY=86400000,TTL=30*DAY;
 const dayKey=t=>new Date(t).toISOString().slice(0,10);
 const TABLES=[['Paired devices','ytmr_devices_v1'],['Calendar cache','ytmr_calendar_v1'],['Notifications','ytmr_push_v1'],['Private configuration','ytmr_private_config_v1'],['Device activity','ytmr_device_activity_v1'],['Connection history','ytmr_connections_v1'],['Relay sessions','ytmr_relay_sessions_v1'],['Usage metrics','ytmr_usage_v1'],['Migration records','ytmr_migrations_v1'],['System logs','ytmr_ops_events_v1'],['Latency samples','ytmr_ops_latency_v1'],['Feature metrics','ytmr_ops_metrics_v1'],['Alert preferences','ytmr_ops_prefs_v1']];
-function createSystem(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System metrics could not be saved; retrying.')}={}){
+function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System metrics could not be saved; retrying.')}={}){
+  if(operations&&['startRelay','flushSystem','pruneSystem','readConnections','readRelaySessions','readUsageTotals','measureTableStorage'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid system operation adapter');
   const boot=id(),started=now(),days=new Map(),events=[],memory=[],connections=new Map();
   let ready=false,flight=null,lastBeat=started,lastPrune=started,dbState=null,failed=false,lastObserved=started,ended=null,dirtySession=false,storageCache=null;
-  const query=raw?async(q,p)=>{
+  async function track(task){
     const start=now(),day=dayKey(start),d=days.get(day)||{calls:0,errors:0,ms:0};
     days.set(day,d);d.calls++;
-    try{const result=await raw(q,p);if(dbState===false)recordGlobal('database_recovered');dbState=true;return result;}
+    try{const result=await task();if(dbState===false)recordGlobal('database_recovered');dbState=true;return result;}
     catch(e){d.errors++;if(dbState!==false)recordGlobal('database_error');dbState=false;throw e;}
     finally{d.ms+=Math.max(0,now()-start);}
-  }:null;
+  }
+  const query=raw?(q,p)=>track(()=>raw(q,p)):null;
   function add(scope,kind){const row={id:id(),scope,kind,at:now()};events.push(row);if(events.length>1000){events.shift();if(!failed)warn();failed=true;}if(!raw){memory.push(row);if(memory.length>1000)memory.shift();events.length=0;}}
   function recordGlobal(kind){add('*',kind);}
   function transition(token,kind,online){
@@ -26,11 +28,13 @@ function createSystem(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('
   }
   async function init(){
     if(raw){
-      await raw('CREATE TABLE IF NOT EXISTS ytmr_connections_v1 (id text PRIMARY KEY,scope text NOT NULL,at_ms bigint NOT NULL,kind text NOT NULL)');
+      if(schemaInitializer){if(!operations)throw Error('Provider operations required');await schemaInitializer();}
+      else {await raw('CREATE TABLE IF NOT EXISTS ytmr_connections_v1 (id text PRIMARY KEY,scope text NOT NULL,at_ms bigint NOT NULL,kind text NOT NULL)');
       await raw('CREATE INDEX IF NOT EXISTS ytmr_connections_scope_at ON ytmr_connections_v1 (scope,at_ms DESC)');
       await raw('CREATE TABLE IF NOT EXISTS ytmr_relay_sessions_v1 (id text PRIMARY KEY,started_ms bigint NOT NULL,observed_ms bigint NOT NULL,ended_ms bigint)');
-      await raw('CREATE TABLE IF NOT EXISTS ytmr_usage_v1 (boot text NOT NULL,day text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day))');
-      await raw('INSERT INTO ytmr_relay_sessions_v1 (id,started_ms,observed_ms) VALUES ($1,$2::bigint,$2::bigint) ON CONFLICT DO NOTHING',[boot,String(started)]);
+      await raw('CREATE TABLE IF NOT EXISTS ytmr_usage_v1 (boot text NOT NULL,day text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day))');}
+      if(operations)await operations.startRelay(boot,started);
+      else await raw('INSERT INTO ytmr_relay_sessions_v1 (id,started_ms,observed_ms) VALUES ($1,$2::bigint,$2::bigint) ON CONFLICT DO NOTHING',[boot,String(started)]);
     }
     ready=true;recordGlobal('relay_started');await flush();
   }
@@ -48,7 +52,8 @@ function createSystem(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('
         const batch=events.slice(),stamp=lastObserved,stop=ended,saveSession=dirtySession;
         if(batch.length||usage.length||saveSession){
           // Keep the checkpoints pending until all three changes commit together.
-          await raw(`WITH connection_events AS (
+          if(operations)await operations.flushSystem({boot,events:batch,totals:usage,...(saveSession?{checkpoint:{observed:stamp,ended:stop}}:{})});
+          else await raw(`WITH connection_events AS (
             INSERT INTO ytmr_connections_v1 (id,scope,at_ms,kind)
             SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind'
             FROM jsonb_array_elements($2::jsonb) t(x) ON CONFLICT DO NOTHING
@@ -68,7 +73,8 @@ function createSystem(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('
         }
         if(now()-lastPrune>=DAY){const cutoff=String(now()-TTL);
           const day=dayKey(Number(cutoff));
-          await raw(`WITH old_connections AS (DELETE FROM ytmr_connections_v1 WHERE at_ms<=$1::bigint),
+          if(operations)await operations.pruneSystem(cutoff,day);
+          else await raw(`WITH old_connections AS (DELETE FROM ytmr_connections_v1 WHERE at_ms<=$1::bigint),
             old_sessions AS (DELETE FROM ytmr_relay_sessions_v1 WHERE observed_ms<=$1::bigint),
             old_usage AS (DELETE FROM ytmr_usage_v1 WHERE day<$2) SELECT 1`,[cutoff,day]);
           for(const k of days.keys())if(k<day)days.delete(k);
@@ -87,9 +93,9 @@ function createSystem(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('
     const scope=roomKey(token),cutoff=now()-TTL,queued=events.slice();
     let entries=[],sessions=[];
     if(raw){
-      const rows=await raw("SELECT id,kind,at_ms FROM ytmr_connections_v1 WHERE scope IN ($1,'*') AND at_ms>$2::bigint ORDER BY at_ms DESC LIMIT 200",[scope,String(cutoff)]);
+      const rows=operations?await operations.readConnections(scope,String(cutoff)):await raw("SELECT id,kind,at_ms FROM ytmr_connections_v1 WHERE scope IN ($1,'*') AND at_ms>$2::bigint ORDER BY at_ms DESC LIMIT 200",[scope,String(cutoff)]);
       entries=rows.map(r=>({id:r.id,kind:r.kind,at:Number(r.at_ms)}));
-      const rr=await raw('SELECT id,started_ms,observed_ms,ended_ms FROM ytmr_relay_sessions_v1 WHERE observed_ms>$1::bigint ORDER BY started_ms DESC LIMIT 50',[String(cutoff)]);
+      const rr=operations?await operations.readRelaySessions(String(cutoff)):await raw('SELECT id,started_ms,observed_ms,ended_ms FROM ytmr_relay_sessions_v1 WHERE observed_ms>$1::bigint ORDER BY started_ms DESC LIMIT 50',[String(cutoff)]);
       sessions=rr.map(r=>({id:r.id,started:Number(r.started_ms),observed:Number(r.observed_ms),ended:r.ended_ms==null?null:Number(r.ended_ms)}));
     }
     for(const r of raw?[...queued,...events]:memory)if((r.scope===scope||r.scope==='*')&&r.at>cutoff)entries.push({id:r.id,kind:r.kind,at:r.at});
@@ -100,16 +106,18 @@ function createSystem(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('
   async function usage(){
     if(!raw)return {configured:false};
     const today=dayKey(now()),since=dayKey(now()-6*DAY);
-    const rows=await raw('SELECT day,sum(calls)::text AS calls,sum(errors)::text AS errors,sum(ms)::text AS ms FROM ytmr_usage_v1 WHERE day >= $1 AND boot<>$2 GROUP BY day ORDER BY day',[since,boot]);
+    const rows=operations?await operations.readUsageTotals(since,boot):await raw('SELECT day,sum(calls)::text AS calls,sum(errors)::text AS errors,sum(ms)::text AS ms FROM ytmr_usage_v1 WHERE day >= $1 AND boot<>$2 GROUP BY day ORDER BY day',[since,boot]);
     const totals=new Map(rows.map(r=>[r.day,{day:r.day,calls:Number(r.calls),errors:Number(r.errors),ms:Number(r.ms)}]));
     for(const [day,d] of days){if(day<since)continue;const t=totals.get(day)||{day,calls:0,errors:0,ms:0};t.calls+=d.calls;t.errors+=d.errors;t.ms+=d.ms;totals.set(day,t);}
     if(!storageCache||now()-storageCache.at>300000){
-      const rs=await raw('SELECT name,COALESCE(pg_total_relation_size(to_regclass(name)),0)::text AS bytes FROM unnest($1::text[]) AS t(name)', ['{'+TABLES.map(t=>t[1]).join(',')+'}']);
-      storageCache={at:now(),tables:TABLES.map(([name,table])=>({name,bytes:Number(rs.find(r=>r.name===table)?.bytes||0)}))};
+      const result=operations?await operations.measureTableStorage(TABLES.map(t=>t[1])):{supported:true,tables:await raw('SELECT name,COALESCE(pg_total_relation_size(to_regclass(name)),0)::text AS bytes FROM unnest($1::text[]) AS t(name)', ['{'+TABLES.map(t=>t[1]).join(',')+'}'])};
+      // SQLite cannot reliably report physical bytes per relation. Never
+      // substitute fabricated zero-value tables for an unsupported measure.
+      storageCache={at:now(),supported:result.supported,tables:result.supported?TABLES.map(([name,table])=>({name,bytes:Number(result.tables.find(r=>r.name===table)?.bytes||0)})):[]};
     }
     const week=Array.from({length:7},(_,i)=>{const day=dayKey(now()-(6-i)*DAY);return totals.get(day)||{day,calls:0,errors:0,ms:0};});
     return {configured:true,day:today,week,storage:storageCache,healthy:dbState!==false,trackingSince:started};
   }
-  return {query,init,transition,observe,flush,stop,history,usage};
+  return {query,track,init,transition,observe,flush,stop,history,usage};
 }
 module.exports={createSystem};

@@ -120,6 +120,14 @@ const report = {
   resilience: {
     witness: 'verified', mode: 'normal', fences: { verified: 18, total: 18 },
     queue: { enabled: false, pending: 0 },
+    providerValidation:{
+      Turso:{status:'verified',eligible:false,checkedAt:now,batches:10,checks:{i64:true,rollback:true,cas:true,freshReadback:true},cleanup:'verified'},
+      D1:{status:'blocked',eligible:false,checkedAt:now,reason:'quota_reserved'},
+      Redis:{status:'blocked',durable:false,checkedAt:now,metadata:{metadataVerified:true,quotaVerified:false,reason:'configuration_not_verified',free:true,evictionDisabled:false,singleRegion:true,autoUpgradeDisabled:true}}
+    },
+    shadow:{provider:'Turso',enabled:true,eligible:false,automaticBootstrap:true,phase:'copying',lastAttempt:now,
+      progress:{phase:'copying',batches:2,inserted:9,removed:1,tables:18}}
+,
     adapters: [
       { name: 'Supabase', role: 'primary', eligible: true, reason: 'verified' },
       { name: 'Neon', role: 'standby', eligible: true, reason: 'verified' },
@@ -156,6 +164,11 @@ assert.match(results.textContent, /Emergency queue Disabled.*Emergency operation
 assert.match(results.textContent,/Supabase Verified.*Sample time.*Last verification.*Turso Unknown.*No verified backup has been reported.*A previous verification does not certify current availability/);
 
 assert.doesNotMatch(results.textContent, /Queued operations/);
+assert.match(results.textContent, /Turso transaction validation Verified.*Failover eligibility Ineligible.*Exact integer storage Verified.*Transaction rollback Verified.*Atomic compare and swap Verified.*Fresh readback Verified.*Validation cleanup Verified/);
+assert.match(results.textContent,/Cloudflare D1 capability preflight Blocked.*Failover eligibility Ineligible.*Quota reserved/);
+assert.match(results.textContent,/Redis queue validation Blocked.*Queue quota verification Unverified.*Eviction disabled No.*Durable queue confirmed Unverified/);
+assert.match(results.textContent,/Portable shadow copy Copying.*Failover eligibility Ineligible.*Automatic initialization Enabled.*Writer promotion remains disabled.*Completed batches 2.*Rows staged for insertion 9.*Rows staged for removal 1.*Tables in scope 18.*not a verified checkpoint or a percentage complete/);
+
 assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 9007199254740997.*Replication cursor 9007199254740993.*Pending database operations —/);
 assert.match(results.textContent, /Latency 32 ms.*Requests today \(UTC\) 91 \/ 100.*Projected requests today 145.*Budget pressure Critical/);
 assert.match(results.textContent, /Failover Neon → Supabase · Quota pressure/);
@@ -171,6 +184,19 @@ function descendants(node) {
   return node.children.flatMap(child => [child,...descendants(child)]);
 }
 const button=text=>descendants(results).find(child=>child.tag==='button'&&child.textContent===text);
+assert.equal(button('Initialize shadow copy'),undefined);
+assert.equal(descendants(results).find(child=>child.className==='cloud-topology-nodes').attrs['role'],'group');
+refresh.onclick();
+receive({...report,resilience:{...report.resilience,shadow:{...report.resilience.shadow,phase:'unprovisioned',automaticBootstrap:true}}});
+assert.equal(button('Initialize shadow copy'),undefined,'Deployment-gated bootstrap does not expose a duplicate initialization action');
+refresh.onclick();
+receive({...report,resilience:{...report.resilience,shadow:{...report.resilience.shadow,phase:'unprovisioned',automaticBootstrap:false}}});
+assert(button('Initialize shadow copy'),'Manual initialization remains available when owner action is needed');
+refresh.onclick();
+receive({...report,resilience:{...report.resilience,shadow:{...report.resilience.shadow,phase:'verified',checkpoint:{epoch:'9007199254740997',cursor:'9007199254740993',tables:18,rows:50},lastVerified:now,stale:undefined}}});
+assert.match(results.textContent,/Portable shadow copy Verified.*Failover eligibility Ineligible.*Current checkpoint freshness is unconfirmed/);
+refresh.onclick();receive(report);
+
 assert(descendants(results).some(child=>child.tag==='meter'&&child.value===91&&child.max===100));
 assert(descendants(results).some(child=>child.className==='cloud-chart-bars'&&child.children.length===2));
 const findCard=text=>descendants(results).find(child=>child.tag==='details'&&child.textContent.startsWith(text));
@@ -285,6 +311,8 @@ assert.match(hebrewRoot.textContent,/קצב הבקשות הוגבל.*שיעור 
 assert.match(hebrewRoot.textContent,/מכסת הספק 500,000 פקודות.*יתרה זמינה 450,000 פקודות.*מועד האיפוס אינו זמין/);
 assert(hebrewStatus.textContent.includes(new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeStyle:'short'}).format(now)));
 assert.match(hebrewRoot.textContent,/Turso לא ידוע.*טרם דווח גיבוי מאומת עבור ספק זה/);
+assert.match(hebrewRoot.textContent,/אימות עסקאות Turso.*אחסון מספרים שלמים מדויק.*ביטול עסקה.*אימות תור Redis.*עותק צל נייד.*אתחול אוטומטי.*התקדמות סנכרון עותק הצל.*אצוות שהושלמו 2/);
+
 hebrewRoot.textContent='';
 vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,resilience:{...report.resilience,mode:'emergency',queue:{enabled:true,pending:2},recovery:{state:'syncing',provider:'Supabase',phase:'catch_up'}}});",hebrew);
 assert.match(hebrewRoot.textContent,/מצב שרידות מצב חירום.*נשמרו בתור עמיד —.*ממתינים לאישור 2.*דורשים פתרון התנגשויות —.*התקדמות ההתאוששות/);

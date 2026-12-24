@@ -59,3 +59,19 @@ test('probe requires explicit request and sufficient budget, isolates synthetic 
   const pending=await probeRedisQueue({explicit:true,env,budget,fetchImpl:lost.fetchImpl});
   assert.equal(pending.status,'unverified');assert.equal(pending.commands,1);assert.equal(pending.cleanup,'ttl_or_not_created');
 });
+
+test('documented alternate metadata fields give explicit evidence and contradictions block',async()=>{
+  const alias={...meta,database_type:'free'};delete alias.type;delete alias.db_eviction;delete alias.read_regions;
+  const proved=await inspectRedisQueue({env,fetchImpl:fixture({metadata:alias}).fetchImpl});
+  assert.equal(proved.eligibleForProbe,true);
+  const alternative={...meta,primary_members:['us-east-1']};delete alternative.all_members;
+  assert.equal((await inspectRedisQueue({env,fetchImpl:fixture({metadata:alternative}).fetchImpl})).eligibleForProbe,true);
+  const contradictory={...meta,database_type:'Pay as You Go'};
+  assert.equal((await inspectRedisQueue({env,fetchImpl:fixture({metadata:contradictory}).fetchImpl})).reason,'free_plan_not_verified');
+  const missing={...meta};delete missing.eviction;delete missing.db_eviction;
+  assert.equal((await inspectRedisQueue({env,fetchImpl:fixture({metadata:missing}).fetchImpl})).reason,'eviction_metadata_missing');
+  assert.equal((await inspectRedisQueue({env,fetchImpl:fixture({metadata:{...meta,read_regions:['us-east-2']}}).fetchImpl})).reason,'single_region_not_verified');
+  const noToken={...env};delete noToken.UPSTASH_REDIS_REST_TOKEN;
+  assert.equal((await probeRedisQueue({explicit:true,env:noToken,budget,fetchImpl:fixture().fetchImpl})).reason,'data_token_missing');
+  assert.equal((await probeRedisQueue({explicit:true,env,budget:{...budget,info:()=>({pressure:'critical'})},fetchImpl:fixture().fetchImpl})).reason,'local_budget_pressure');
+});

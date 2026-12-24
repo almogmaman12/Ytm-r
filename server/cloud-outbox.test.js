@@ -276,3 +276,25 @@ test('Redis candidate remains non-durable and rejects malformed transport replie
   await assert.rejects(store.get(id),/corrupt/);
   assert(queries.every(q=>q[0]==='EVAL'&&q[2]==='1'&&q[3]==='ytmr:outbox:v1'&&q[1].includes("schema")));
 });
+
+test('owner may acknowledge only a matching verified nonapplied receipt, freeing unresolved capacity',async t=>{
+  const {options,store}=fixture(t);
+  const receipts=new Map();let consent=true,lookupAvailable=true;
+  const queue=createCloudOutbox({...options,
+    authorize:async()=>consent,
+    lookupReceipt:async op=>lookupAvailable?receipts.get(op.operationId):null,
+    applyLayoutOnce:async op=>{const proof=receipt(op,'conflict');receipts.set(op.operationId,proof);return proof;}});
+  const cmd=example();await queue.enqueue(cmd,principal,unsent);
+  assert.equal((await queue.acknowledgeResolved(cmd.operationId,principal,{confirmed:true})).status,'not_resolved');
+  assert.equal((await queue.replay(cmd.operationId)).status,'conflict');
+  await assert.rejects(queue.acknowledgeResolved(cmd.operationId,principal),{code:'unauthorized'});
+  await assert.rejects(queue.acknowledgeResolved(cmd.operationId,{...principal,owner:'c'.repeat(64)},{confirmed:true}),{code:'unauthorized'});
+  consent=false;await assert.rejects(queue.acknowledgeResolved(cmd.operationId,principal,{confirmed:true}),{code:'unauthorized'});
+  consent=true;lookupAvailable=false;
+  assert.equal((await queue.acknowledgeResolved(cmd.operationId,principal,{confirmed:true})).status,'uncertain');
+  assert.equal((await store.get(cmd.operationId)).status,'conflict');
+  lookupAvailable=true;
+  assert.equal((await queue.acknowledgeResolved(cmd.operationId,principal,{confirmed:true})).status,'acknowledged');
+  assert.equal(await store.get(cmd.operationId),undefined);
+  assert.equal((await queue.enqueue(cmd,principal,unsent)).status,'conflict');
+});

@@ -234,32 +234,33 @@ const cloudProbes=createCloudProbes(process.env,globalThis.fetch,stores);
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores);
 let databaseReady=!databaseRouter;
 const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
-const ops=createOps(rawQuery,{onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
-const system=createSystem(rawQuery);
+const rawNamedOps=databaseRouter?require('./cloud-operations').operations('Neon',databaseRouter.batch):null;
+const ops=createOps(rawQuery,{operations:rawNamedOps,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
+const system=createSystem(rawQuery,{operations:rawNamedOps});
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
 const serviceHealth=createServiceHealth(cloudQuery);
 // Migrate live application callsites incrementally onto the named operation
 // interface. The currently verified runtime remains PostgreSQL only.
-const applicationOperations=databaseRouter?require('./cloud-app-ops').createAppOps('postgres',async batch=>{
+const applicationOperations=databaseRouter?require('./cloud-operations').operations('Neon',async batch=>{
   if(batch.length===1)return [await cloudQuery(batch[0].sql,batch[0].params)];
   const at=Date.now();let ok=false;
-  try{const result=await databaseRouter.batch(batch);ok=true;return result;}
+  try{const result=await system.track(()=>databaseRouter.batch(batch));ok=true;return result;}
   finally{ops.measure(batch[0].sql,Date.now()-at,ok);}
 }):null;
 const cloudDevices=cloudQuery?createDeviceStore(cloudQuery,applicationOperations):null;
-const cloudCalendar=cloudQuery?createCalendarCloud(cloudQuery):null;
-const activity=createActivity(cloudQuery);
+const cloudCalendar=cloudQuery?createCalendarCloud(cloudQuery,applicationOperations):null;
+const activity=createActivity(cloudQuery,{operations:applicationOperations});
 const {createAiShares,weeklyPrefixOf}=require('./ai-shares');
 const aiShares=createAiShares(cloudQuery,{operations:applicationOperations,isOnline:key=>{
   for(const [token,room] of rooms)if(roomKey(token)===key)return room.native?.readyState===1&&room.nativeState?.filesEnabled===true;
   return false;
 }});
-const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
+const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure,applicationOperations);
 const cloudManager=require('./cloud-manager').createManager({
-  notify:ops.cloudAlert,stores,databaseRouter,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
+  notify:ops.cloudAlert,stores,databaseRouter,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{operations:applicationOperations,leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
 });
 const phoneLayout=cloudManager.layout;
-const listening=require('./listening-stats').createListeningStore(cloudQuery);
+const listening=require('./listening-stats').createListeningStore(cloudQuery,Date.now,{operations:applicationOperations});
 const relayStarted=Date.now();
 const pendingPairs=new Map();
 const deviceAccessPending=new Set();

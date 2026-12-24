@@ -61,3 +61,85 @@ test('Telemetry flushes batch related writes and replay a lost acknowledgement s
     }
   }finally{await db.close();}
 });
+
+const {operations}=require('./cloud-operations');
+const {migration}=require('./cloud-portable');
+let DatabaseSync;
+try{({DatabaseSync}=require('node:sqlite'));}catch(e){if(e.code!=='ERR_UNKNOWN_BUILTIN_MODULE')throw e;}
+for(const provider of ['Neon','Supabase','Cloudflare D1','Turso'])test(provider+' live telemetry services use named batches, recover lost acknowledgements and isolate history',{
+  skip:['Cloudflare D1','Turso'].includes(provider)&&!DatabaseSync
+},async t=>{
+  const pg=['Neon','Supabase'].includes(provider),at=Date.parse('2026-12-23T12:00Z');
+  let now=at,dropAck=false,rawCalls=0,batchCalls=0,seq=0,db,initialize,run;
+  if(pg){
+    db=new PGlite();t.after(()=>db.close());
+    const q=async(sql,params)=>(await db.query(sql,params)).rows;
+    // Existing PostgreSQL migration path; after setup every persistence call
+    // below is through an explicit operation, never the legacy SQL fallback.
+    await createSystem(q).init();await createOps(q).init();
+    initialize=async()=>{};
+    run=batch=>db.transaction(async tx=>{
+      const out=[];for(const {sql,params} of batch)out.push((await tx.query(sql,params)).rows);
+      return out;
+    });
+  }else{
+    db=new DatabaseSync(':memory:');t.after(()=>db.close());
+    initialize=async()=>{for(const {sql} of migration())db.exec(sql);};
+    run=async batch=>{
+      db.exec('BEGIN');try{
+        const out=batch.map(({sql,params})=>db.prepare(sql).all(...params));
+        db.exec('COMMIT');return out;
+      }catch(e){db.exec('ROLLBACK');throw e;}
+    };
+  }
+  const adapter=operations(provider,async batch=>{
+    batchCalls++;
+    const rows=await run(batch);
+    if(dropAck){dropAck=false;throw Error('Lost acknowledgement after commit');}
+    return rows;
+  });
+  await initialize();
+  const raw=async()=>{rawCalls++;throw Error('Unexpected raw SQL');};
+  const options={operations:adapter,schemaInitializer:async()=>{},now:()=>now,id:()=>`fixture-${++seq}`,warn:()=>{}};
+  const system=createSystem(raw,options),ops=createOps(raw,options);
+  await system.init();await ops.init();
+  now+=1800000;
+  system.transition('room-a','pc',true);system.transition('room-b','helper',true);system.observe(true);
+  await system.track(async()=>42);
+  batchCalls=0;dropAck=true;
+  assert.equal(await system.flush(),false);
+  assert.equal(await system.flush(),true);
+  assert.equal(await system.flush(),true);
+  assert.equal(batchCalls,2);
+  const h=await system.history('room-a');
+  assert.equal(h.entries.filter(e=>e.kind==='pc_connected').length,1);
+  assert.equal(h.entries.filter(e=>e.kind==='helper_connected').length,0);
+  assert.equal(h.sessions.filter(e=>e.current).length,1);
+  const m=await system.usage();
+  assert.equal(m.week.at(-1).calls,1);
+  assert.equal(m.storage.supported,pg);
+  assert.equal(m.storage.tables.length,pg?13:0);
+
+  ops.emit('room-a','paired');ops.emit('room-b','calendar_allowed');
+  ops.sample('room-a','pc',31);ops.sample('room-b','helper',56);
+  ops.measure('SELECT * FROM ytmr_calendar_v1',8,true);
+  batchCalls=0;dropAck=true;
+  assert.equal(await ops.flush(),false);
+  ops.measure('SELECT * FROM ytmr_calendar_v1',4,false);
+  assert.equal(await ops.flush(),true);
+  assert.equal(await ops.flush(),true);
+  assert.equal(batchCalls,2);
+  assert.equal((await ops.list('room-a')).filter(e=>e.kind==='paired').length,1);
+  assert.equal((await ops.list('room-a')).filter(e=>e.kind==='calendar_allowed').length,0);
+  assert.deepEqual((await ops.analytics('room-a')).map(x=>x.ms),[31]);
+  const [counts]=await ops.breakdown();assert.deepEqual(counts,{name:'Calendar',calls:2,errors:1,ms:12});
+  await ops.setPreference('room-a',{push:true,cloud:{provider:false}});
+  const restored=createOps(raw,options);await restored.init();
+  assert.equal(restored.preference('room-a').push,true);
+  assert.equal(restored.cloudEnabled(require('./calendar-neon').roomKey('room-a'),'cloud_provider_down'),false);
+  assert.equal(restored.preference('room-b').push,false);
+  now+=31*86400000;assert.equal(await system.flush(),true);assert.equal(await ops.flush(),true);
+  assert.equal((await system.history('room-a')).entries.filter(e=>e.kind==='pc_connected').length,0);
+  assert.equal((await ops.list('room-a')).filter(e=>e.kind==='paired').length,0);
+  assert.equal(rawCalls,0);
+});

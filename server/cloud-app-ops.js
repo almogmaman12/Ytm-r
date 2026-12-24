@@ -107,6 +107,19 @@ function createAppOps(provider,runAtomic) {
     return rows.length===1;
   }
 
+  async function saveLayout(room,input,updated,leases=false) {
+    const values=[scope(room),JSON.stringify(cleanLayout(input)),natural64(updated)];
+    const [row]=await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated${leases?',lease_until':''})
+      VALUES (${param(1)},${param(2,'jsonb')},${param(3,'bigint')}${leases?','+lease:''})
+      ON CONFLICT(room) DO UPDATE SET layout=excluded.layout,updated=excluded.updated${leases?',lease_until='+lease:''}
+      ${leases?'WHERE ytmr_phone_layout_v1.lease_until IS NULL OR ytmr_phone_layout_v1.lease_until<='+clock:''}
+      RETURNING CAST(updated AS TEXT) AS updated`,values);
+    return row?{updated:natural64(row.updated)}:null;
+  }
+  async function loadLayout(room) {
+    const [row]=await query(`SELECT ${projection} FROM ytmr_phone_layout_v1 WHERE room=${param(1)}`,[scope(room)]);
+    return row?{layout:cleanLayout(JSON.parse(row.layout)),updated:natural64(row.updated)}:null;
+  }
   async function readLayoutLease(room) {
     const expires=pg?`GREATEST(lease_until,${lease})`:`MAX(COALESCE(lease_until,''),${lease})`;
     const [row]=await query(`UPDATE ytmr_phone_layout_v1 SET lease_until=${expires}
@@ -258,7 +271,7 @@ function createAppOps(provider,runAtomic) {
 
   return Object.freeze({
     importDevices,listDevices,lookupDevice,insertDevice,revokeDevice,setDeviceAccess,setDeviceProfile,renameDevice,
-    readLayoutLease,saveLayoutIfCurrent,
+    readLayoutLease,saveLayoutIfCurrent,saveLayout,loadLayout,
     listShares,readShare,readShareForSync,readShareByHash,createShare,reconfigureShare,rotateShare,heartbeatShare,failShareSync,
     readShareSnapshot,saveShareSnapshotIfCurrent,revokeShare,recordShareAccess,confirmShareAccess
   });
