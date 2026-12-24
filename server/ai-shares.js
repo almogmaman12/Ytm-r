@@ -189,12 +189,13 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now}={}){
       }
       // Preserve the existing distinction between missing shares and unpublished snapshots.
     }
-    const [row]=await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND config->>\'configVersion\'=$3',[room,msg.id,msg.configVersion]);
-    if(!row)throw fail(404,'Share not found.');
     if(msg.action==='failure'){
       const [failed]=await query("UPDATE ytmr_ai_shares_v1 SET failures=failures+1,streak=LEAST(streak+1,4) WHERE room=$1 AND id=$2 AND config->>'configVersion'=$3 RETURNING streak",[room,msg.id,msg.configVersion]);
+      if(!failed)throw fail(404,'Share not found.');
       return {id:msg.id,failed:true,alert:Number(failed?.streak)===3};
     }
+    const [row]=await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND config->>\'configVersion\'=$3',[room,msg.id,msg.configVersion]);
+    if(!row)throw fail(404,'Share not found.');
     if(msg.action==='unchanged'){
       if(!parse(row).history.length)throw fail(409,'Publish a full snapshot first.');
       // A concurrent first publication may have completed since the guarded update.

@@ -44,7 +44,7 @@ function monitor({env,crypt,stores,now,notify,usage}){
     const key=kind+':'+provider;
     if(at-(sent[key]??-Infinity)<1800000||at-(sent[kind]??-Infinity)<300000)return;
     sent[key]=sent[kind]=at;
-    notify('cloud_'+kind);
+    notify('cloud_'+kind,provider);
   }
   function change(id,value,bad,good,name){
     const prev=states[id];
@@ -55,9 +55,9 @@ function monitor({env,crypt,stores,now,notify,usage}){
   }
   function inspect(providers,routing){
     for(const p of providers){
-      if(['not_configured','pending'].includes(p.status))continue;
-      const down=!['connected','verified','budget_exhausted'].includes(p.status);
-      change('outage:'+p.name,down,'provider_down','provider_up',p.name);
+      if(p.status==='not_configured')continue;
+      const down=!['connected','verified','budget_exhausted','pending'].includes(p.status);
+      if(p.status!=='pending')change('outage:'+p.name,down,'provider_down','provider_up',p.name);
       const levels=p.metrics.filter(m=>m.used!==null&&m.source!=='estimate'&&m.at>=now()-21600000)
         .map(m=>Math.max(m.used/m.limit,(m.forecast||0)/m.limit,m.exhaustAt&&m.exhaustAt-now()<3600000?1:0));
       const ratio=Math.max(...levels,p.limit?p.used/p.limit:0,!down&&p.limit?p.forecast/p.limit:0);
@@ -72,7 +72,9 @@ function monitor({env,crypt,stores,now,notify,usage}){
       previousRoute=item.at;
       event(item.kind==='repair'?'replica_recovered':item.kind,item.to,now()-item.at<300000,item.at);
     }
-    if(now()-stamp>=1800000)changed=true;
+    // Persist bounded history every two hours. Transitions use the shorter
+    // rate-limited path above, without polling any application database.
+    if(now()-stamp>=7200000)changed=true;
     void persist();
   }
   function backup(status,target){

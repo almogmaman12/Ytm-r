@@ -59,7 +59,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     if(r.busy||records.get(room)!==r)return;
     r.busy=true;
     await Promise.all([...r.pending].map(async store=>{
-      if(store.deferOptional)return;
+      if(store.deferOptional||store.info().pressure==='critical')return;
       try{
         await store.access(r.id,r.value);
         if(await store.access(r.id)===r.value){store.verify();r.pending.delete(store);}
@@ -153,8 +153,12 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     if(backupStatus==='not_configured'||backupFlight||now()-lastAttempt<1800000)return backupFlight;
     if(!manual&&backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
     const usable=s=>s.configured&&!['budget_exhausted','cooldown'].includes(s.info().status);
-    if(!usable(stores.supabase)&&!usable(stores.turso))return;
     lastAttempt=now();
+    if(!usable(stores.supabase)&&!usable(stores.turso)){
+      backupStatus='failed';
+      monitor.backup(backupStatus,'');
+      return;
+    }
     backupStatus='running';
     let stage='snapshot';
     backupFlight=(async()=>{
@@ -163,6 +167,10 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       const bytes=standby||await snapshot(query);
       stage='encryption';
       const value=crypt.seal(bytes,path);
+      // Check recoverability before a rotating slot can be overwritten.
+      stage='restore';
+      await recover(crypt,path,value);
+      stage='supabase_upload';
       try{
         if(!usable(stores.supabase))throw Error();
         await stores.supabase.save(path,value);
@@ -173,9 +181,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
         await saveChunks(path,value);
         backupTarget='Turso';
       }
-      // save() checks byte-for-byte equality against the remote readback.
-      stage='restore';
-      await recover(crypt,path,value);
+      // Both destinations verify equality with the validated ciphertext.
       backupAt=now();backupStatus='verified';
     })().catch(e=>{backupStatus='failed';console.warn('Encrypted cloud snapshot stage:',stage,['Snapshot size','Missing schema','Archive mismatch','Manifest mismatch','Archive limit','Neon database request failed'].includes(e.message)?e.message:'unavailable');}).finally(()=>{monitor.backup(backupStatus,backupStatus==='verified'?backupTarget:'');console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);backupFlight=null;});
     return backupFlight;
@@ -188,7 +194,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     const value=crypt.seal(crypto.randomBytes(32),id);
     const results=await Promise.all(replicas.map(async s=>{
       const name=s.info().name;
-      if(s.deferOptional)return [name,'deferred'];
+      if(s.deferOptional||s.info().pressure==='critical')return [name,'deferred'];
       try{
         await s.access(id,value);
         if(await s.access(id)===value){s.verify();return [name,'verified'];}
@@ -205,7 +211,18 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
         else if(r.pending.size)void replicate(room,r);
       }
     };
-    void monitor.init().finally(()=>{
+    void monitor.init().then(async()=>{
+      const latest=monitor.view().backups[0];
+      if(backupStatus!=='scheduled'||latest?.status!=='verified'||latest.target!=='Supabase'||
+        latest.at>now()||now()-latest.at>=86400000||!env.SUPABASE_BACKUP_DATABASE_URL)return;
+      // A restart may reuse a recent backup only after authenticating and
+      // decompressing the stored bytes with the current key.
+      const slot=String(Math.floor(latest.at/86400000)%7);
+      await stores.supabase.meter(()=>require('./cloud-recovery').verifySlot('supabase',slot,env));
+      if(backupStatus!=='scheduled')return;
+      backupAt=latest.at;backupTarget=latest.target;backupStatus='verified';
+      console.log('Encrypted cloud snapshot: verified Supabase readback');
+    }).catch(()=>{/* A missing or invalid archive leaves the scheduled backup due. */}).finally(()=>{
       void usage.refresh().then(()=>sample()).then(({providers})=>console.log('Cloud usage sources:',JSON.stringify(providers.map(p=>[p.name,p.diagnostic,p.metrics.map(m=>m.key+'='+m.source)])))).catch(()=>{});
       setInterval(()=>void usage.refresh().catch(()=>{}),3600000).unref();
       setInterval(()=>void sample().catch(()=>{}),60000).unref();
@@ -238,7 +255,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     });
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
     monitor.inspect(providers,routing);
-    return {...monitor.view(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
+    return {...monitor.view(),sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
   return {layout,report,start,backup,prepare:()=>primary.init()};
 }

@@ -7,7 +7,7 @@ const HOUR=3600000,DAY=24*HOUR;
 const references={
   neon:{compute:[100,'CUh','month'],storage:[1000,'MB','storage']},
   supabase:{storage:[500,'MB','storage']},
-  d1:{rows_read:[5000000,'rows','day'],rows_written:[100000,'rows','day']},
+  d1:{rows_read:[5000000,'rows','day'],rows_written:[100000,'rows','day'],storage:[500,'MB','storage']},
   kv:{reads:[100000,'requests','day'],writes:[1000,'requests','day']},
   redis:{commands:[500000,'commands','month'],storage:[250,'MB','storage']},
   turso:{rows_read:[500000000,'rows','month'],rows_written:[10000000,'rows','month'],storage:[5000,'MB','storage']}
@@ -30,9 +30,22 @@ function project(used,limit,points,at,period){
   if(!valid(used)||!limit)return {};
   if(used>=limit)return {exhaustAt:at};
   const [start,end]=bounds(at,period);
-  const first=points.find(p=>p.at>=start&&p.at<at-900000&&p.value<=used);
-  if(!first||first.value===used)return {};
-  const rate=(used-first.value)/(at-first.at);
+  // A counter can reset mid-month. Discard pre-reset history and use a
+  // median of recent slopes so one startup burst cannot dominate a day.
+  const slopes=[];
+  let next=used;
+  for(let i=points.length-1;i>=0;i--){
+    const p=points[i];
+    if(p.at>=at)continue;
+    if(period!=='storage'&&(p.at<start||p.value>next))break;
+    next=p.value;
+    if(at-p.at>900000)slopes.push((used-p.value)/(at-p.at));
+    if(slopes.length>=12&&period==='day')break;
+  }
+  if(!slopes.length)return {};
+  slopes.sort((a,b)=>a-b);
+  const rate=slopes[Math.floor((slopes.length-1)/2)];
+  if(!(rate>0))return {};
   const exhaustAt=at+Math.ceil((limit-used)/rate);
   if(period==='storage')return exhaustAt<at+365*DAY?{exhaustAt}:{};
   return {forecast:Math.round((used+rate*(end-at))*100)/100,...(exhaustAt<=end?{exhaustAt}:{})};
@@ -40,16 +53,16 @@ function project(used,limit,points,at,period){
 function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   const samples={},diagnostics={},local={},last={},disabled={};
   let flight;
-  function record(name,key,value,source='measured'){
+  function record(name,key,value,source='measured',at=now()){
     if(!valid(value)||!references[name]?.[key])return;
-    const id=name+'.'+key,at=now(),prev=samples[id];
+    const id=name+'.'+key,prev=samples[id];
     const history=prev?.source===source?prev.history:[];
     addPoint(history,at,value);
     samples[id]={at,used:value,source,history};
   }
   function describe(name,info){
     const at=now(),history=local[name]??=[];
-    if(valid(stores[name]?.bytes)&&stores[name].sizeAt>=(samples[name+'.storage']?.at??0))record(name,'storage',stores[name].bytes/1e6);
+    if(valid(stores[name]?.bytes)&&stores[name].sizeAt>(samples[name+'.storage']?.at??0))record(name,'storage',stores[name].bytes/1e6,'measured',stores[name].sizeAt);
     addPoint(history,at,info.used);
     const metrics=Object.entries(references[name]||{}).map(([key,[limit,unit,period]])=>{
       let item=samples[name+'.'+key];
@@ -64,20 +77,20 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
         record(name,key,stores.neon.computeHours(),'estimate');item=samples[name+'.'+key];
       }
       const m={key,limit,unit,period,source:'reference',used:null,history:[],...item};
-      if(item&&item.source!=='estimate')Object.assign(m,project(item.used,limit,item.history,item.at,period));
+      if(item&&at-item.at<=6*HOUR&&item.source!=='estimate')Object.assign(m,project(item.used,limit,item.history,item.at,period));
       return m;
     });
     // Only reduce optional replica work. Telemetry never grants ownership.
-    if(stores[name])stores[name].deferOptional=metrics.some(m=>m.source==='provider'&&at-m.at<=6*HOUR&&
+    if(stores[name])stores[name].deferOptional=metrics.some(m=>(m.source==='provider'||(m.source==='measured'&&m.period==='day'))&&at-m.at<=6*HOUR&&
       (m.used>=.9*m.limit||m.forecast>=m.limit));
     const diagnostic=metrics.some(m=>m.at&&at-m.at>6*HOUR)?'stale':diagnostics[name]||'measured_only';
     const {exhaustAt}=project(info.used,info.limit,history,at,'day');
-    return {...info,metrics,diagnostic,history,exhaustAt};
+    return {...info,metrics,diagnostic,history,exhaustAt,deferred:!!stores[name]?.deferOptional};
   }
   async function json(url,authorization,body){
     const r=await fetchImpl(url,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(7000),
       headers:{Authorization:authorization,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
-    if(!r.ok)throw Error('Usage unavailable');
+    if(!r.ok)throw Object.assign(Error('Usage unavailable'),{denied:r.status===401||r.status===403});
     return r.json();
   }
   async function cloudflare(name){
@@ -90,7 +103,10 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       '(limit:100,filter:{date_geq:$day,date_leq:$day}){'+fields+'}}}}';
     const r=await json('https://api.cloudflare.com/client/v4/graphql','Bearer '+token,{query,variables:{account,day:date}});
     const rows=r.data?.viewer?.accounts?.[0]?.[dataset];
-    if(r.errors?.length||!Array.isArray(rows)||!rows.length)throw Error();
+    if(r.errors?.length||!Array.isArray(rows)||!rows.length){
+      const denied=Array.isArray(r.errors)&&r.errors.some(e=>/permission|not authori[sz]ed|forbidden|access denied|does not have access|authentication/i.test(e?.message));
+      throw Object.assign(Error('Usage unavailable'),{denied});
+    }
     if(d1){
       for(const [field,key] of [['rowsRead','rows_read'],['rowsWritten','rows_written']]){
         if(!rows.every(row=>valid(row.sum?.[field])))throw Error();
@@ -146,8 +162,8 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
         }
       }
       diagnostics[name]='available';
-    }catch{
-      diagnostics[name]='analytics_unavailable';
+    }catch(e){
+      diagnostics[name]=e?.denied?'analytics_access_denied':'analytics_unavailable';
       disabled[name]=now()+6*HOUR;
     }
   }

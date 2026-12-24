@@ -16,7 +16,6 @@ const {createActivity}=require('./device-activity');
 const {createSystem}=require('./system-center');
 const {createOps}=require('./system-ops');
 const {createCloudProbes}=require('./cloud-probes');
-const cloudProbes=createCloudProbes();
 const {createCompanionBackup}=require('./companion-backup');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
 const {createServiceHealth}=require('./service-health');
@@ -231,6 +230,7 @@ const MAX_DEVICES_PER_ROOM = 8;
 const pairCodes = new Map();      // code -> { token, exp }
 const devices = new Map();        // id -> { id, name, hash, token, created, lastSeen }
 const stores=require('./cloud-storage').storage(process.env,globalThis.fetch,Date.now);
+const cloudProbes=createCloudProbes(process.env,globalThis.fetch,stores);
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores);
 const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
 const ops=createOps(rawQuery,{onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
@@ -247,7 +247,7 @@ const aiShares=createAiShares(cloudQuery,{isOnline:key=>{
 }});
 const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure);
 const cloudManager=require('./cloud-manager').createManager({
-  notify:kind=>ops.emit(null,kind),stores,databaseRouter,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
+  notify:ops.cloudAlert,stores,databaseRouter,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
 });
 const phoneLayout=cloudManager.layout;
 const listening=require('./listening-stats').createListeningStore(cloudQuery);
@@ -1085,7 +1085,7 @@ wss.on('connection', async (ws, info) => {
       if(['ops_cloud','ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push','ops_notification_pref'].includes(msg.cmd)){
         if(viaDevice||!accessCode())return;
         const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
-        if(Date.now()-lastOpsRead<1000)return send(ws,{type:msg.cmd,request,error:'Wait a moment before refreshing.'});
+        if(Date.now()-lastOpsRead<(msg.cmd==='ops_cloud'&&msg.value?.action==='preferences'?250:1000))return send(ws,{type:msg.cmd,request,error:'Wait a moment before refreshing.'});
         lastOpsRead=Date.now();
         try{
           let data;

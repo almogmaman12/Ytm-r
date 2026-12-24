@@ -1,9 +1,17 @@
 'use strict';
 // Read-only connectivity probes. No automatic writes or cross-provider failover.
-function createCloudProbes(env=process.env,fetchImpl=globalThis.fetch){
+const PROBE_INTERVAL=30*60*1000;
+function createCloudProbes(env=process.env,fetchImpl=globalThis.fetch,stores={}){
  const {createD1}=require('./cloudflare-d1');
+ function rejectRateLimit(response){
+  if(response.status!==429)return;
+  const header=response.headers?.get('retry-after');
+  const delay=header&&/^\d+$/.test(header)?Number(header)*1000:Date.parse(header)-Date.now();
+  throw Object.assign(Error('Probe rate limited'),{status:429,retryDelay:delay});
+ }
  async function request(url,token,body){
   const r=await fetchImpl(url,{method:body===undefined?'GET':'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
+  rejectRateLimit(r);
   if(!r.ok)throw Error('Provider unavailable');return r.json();
  }
  const supa=env.SUPABASE_SERVICE_ROLE_KEY||env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_KEY;
@@ -26,23 +34,54 @@ function createCloudProbes(env=process.env,fetchImpl=globalThis.fetch){
    }
    if(!supa)throw Error();
    const r=await fetchImpl(endpoint(env.SUPABASE_URL,'.supabase.co')+'/storage/v1/bucket',{redirect:'error',signal:AbortSignal.timeout(5000),headers:{apikey:supa,Authorization:'Bearer '+supa}});
+   rejectRateLimit(r);
    return r.ok&&Array.isArray(await r.json());
   }],
-  d1:[env.CLOUDFLARE_D1_DATABASE_ID,async()=>{const q=createD1(env,fetchImpl);return Number((await q('SELECT 1 AS ok'))[0]?.ok)===1;}],
+  d1:[env.CLOUDFLARE_D1_DATABASE_ID,async()=>{const q=createD1(env,fetchImpl,stores.d1?.track);return Number((await q('SELECT 1 AS ok'))[0]?.ok)===1;}],
   kv:[env.CLOUDFLARE_KV_NAMESPACE_ID,async()=>{
    const ns=env.CLOUDFLARE_KV_NAMESPACE_ID.trim().replaceAll('-','');
    if(!/^[a-f0-9]{32}$/i.test(ns))return 'invalid_namespace';
    if(!/^[a-f0-9]{32}$/i.test(env.CLOUDFLARE_ACCOUNT_ID))return 'invalid_account';
    const r=await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+env.CLOUDFLARE_ACCOUNT_ID+'/storage/kv/namespaces/'+ns+'/keys?limit=10',{redirect:'error',signal:AbortSignal.timeout(5000),headers:{Authorization:'Bearer '+env.CLOUDFLARE_API_TOKEN}});
+   rejectRateLimit(r);
    if(!r.ok){const code=(await r.json().catch(()=>({}))).errors?.[0]?.code;return 'http_'+r.status+(Number.isInteger(code)?'_code_'+code:'');}
    return (await r.json()).success===true;
   }],
   redis:[env.UPSTASH_REDIS_REST_URL,async()=>{const r=await request(endpoint(env.UPSTASH_REDIS_REST_URL,'.upstash.io'),env.UPSTASH_REDIS_REST_TOKEN,['PING']);return r.result==='PONG';}],
   turso:[env.TURSO_DATABASE_URL,async()=>{const r=await request(endpoint(env.TURSO_DATABASE_URL,'.turso.io',true)+'/v2/pipeline',env.TURSO_AUTH_TOKEN,{requests:[{type:'execute',stmt:{sql:'SELECT 1'}},{type:'close'}]});return r.results?.[0]?.type==='ok';}]
  };
+ const cooldowns=new Map();
+ async function probeProvider(name,[configured,check]){
+  if(!configured)return 'not_configured';
+  const store=stores[name];
+  if(store?.deferOptional||store?.info?.().pressure==='critical'||Date.now()<(cooldowns.get(name)||0))return 'pending';
+  let started=false;
+  const run=()=>{
+   started=true;
+   return check();
+  };
+  try{
+   const result=await (store?.meter?store.meter(run):run());
+   return typeof result==='string'?result:result?'connected':'unavailable';
+  }catch(e){
+   if(e.status===429){
+    const delay=Number.isFinite(e.retryDelay)?Math.max(PROBE_INTERVAL,e.retryDelay):2*PROBE_INTERVAL;
+    cooldowns.set(name,Date.now()+delay);
+    return 'pending';
+   }
+   // The meter can reject an optional check if its budget changed recently.
+   return started?'unavailable':'pending';
+  }
+ }
  let cache=null,flight=null;
- async function probe(){if(cache&&Date.now()-cache.at<1800000)return cache;if(flight)return flight;
- flight=Promise.all(Object.entries(providers).map(async([name,[configured,check]])=>{if(!configured)return [name,'not_configured'];try{const result=await check();return [name,typeof result==='string'?result:result?'connected':'unavailable'];}catch{return [name,'unavailable'];}})).then(entries=>cache={at:Date.now(),providers:Object.fromEntries(entries)}).finally(()=>flight=null);return flight;}
+ async function probe(){
+  if(cache&&Date.now()-cache.at<PROBE_INTERVAL)return cache;
+  if(flight)return flight;
+  flight=Promise.all(Object.entries(providers).map(async([name,provider])=>[name,await probeProvider(name,provider)]))
+   .then(entries=>cache={at:Date.now(),providers:Object.fromEntries(entries)})
+   .finally(()=>flight=null);
+  return flight;
+ }
  return {probe};
 }
  function endpoint(value,suffix,libsql=false){

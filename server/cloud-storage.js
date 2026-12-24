@@ -91,6 +91,9 @@ function storage(env,fetchImpl,now){
   for(const store of [d1,kv]){
     let day,counts;
     store.track=values=>{
+      if(store===d1&&Number.isSafeInteger(values.size_after)&&values.size_after>0){
+        store.bytes=values.size_after;store.sizeAt=now();
+      }
       const current=Math.floor(now()/DAY);
       if(current!==day){counts={};day=current;}
       for(const key of ['rows_read','rows_written','reads','writes']){

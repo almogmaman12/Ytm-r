@@ -30,9 +30,17 @@ async function savePostgres(url,path,value,run){
       await sql('CREATE SCHEMA IF NOT EXISTS ytmr_private');
       await sql('CREATE TABLE IF NOT EXISTS ytmr_private.snapshots_v1 (slot text PRIMARY KEY,payload text NOT NULL,saved_at timestamptz NOT NULL DEFAULT now())');
     }
-    await sql('INSERT INTO ytmr_private.snapshots_v1(slot,payload) VALUES ($1,$2) ON CONFLICT(slot) DO UPDATE SET payload=excluded.payload,saved_at=now()',[path,value]);
-    const result=await sql('SELECT payload FROM ytmr_private.snapshots_v1 WHERE slot=$1',[path]);
-    if(result.rows[0]?.payload!==value)throw Error('Snapshot verification failed');
+    await sql('BEGIN');
+    try{
+      await sql('INSERT INTO ytmr_private.snapshots_v1(slot,payload) VALUES ($1,$2) ON CONFLICT(slot) DO UPDATE SET payload=excluded.payload,saved_at=now()',[path,value]);
+      const result=await sql('SELECT payload FROM ytmr_private.snapshots_v1 WHERE slot=$1',[path]);
+      if(result.rows[0]?.payload!==value)throw Error('Snapshot verification failed');
+      await sql('COMMIT');
+    }catch(e){
+      // A paused optional request budget must never prevent rollback.
+      await client.query('ROLLBACK').catch(()=>{});
+      throw e;
+    }
   });
 }
 module.exports={connection,withSupabase,savePostgres};

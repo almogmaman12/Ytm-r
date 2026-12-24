@@ -5,6 +5,7 @@ const {usage,project}=require('./cloud-usage');
 const {monitor}=require('./cloud-monitor');
 const {createOps}=require('./system-ops');
 const {roomKey}=require('./calendar-neon');
+const {storage}=require('./cloud-storage');
 
 const HOUR=3600000;
 const info={used:1,limit:100,forecast:1,status:'connected'};
@@ -71,4 +72,39 @@ test('alerts deduplicate failures and recoveries while preserving preference cat
   await ops.setPreference(token,{cloud:{backup:false}});
   assert.equal(ops.cloudEnabled(key,'cloud_provider_down'),false);
   assert.equal(ops.cloudEnabled(key,'cloud_backup_failed'),false);
+});
+
+test('counter resets do not project from older high readings',()=>{
+  const at=Date.parse('2026-03-02T12:00:00Z');
+  assert.deepEqual(project(10,100,[{at:at-3*HOUR,value:90},{at:at-HOUR,value:5}],at,'month'),
+    {forecast:Math.round((10+5/HOUR*(Date.UTC(2026,3,1)-at))*100)/100,exhaustAt:at+18*HOUR});
+  assert.deepEqual(project(10,100,[{at:at-HOUR,value:90}],at,'month'),{});
+});
+
+test('D1 size metadata is sampled without another request',()=>{
+  const at=Date.parse('2026-03-02T12:00:00Z');
+  const stores=storage({CLOUDFLARE_ACCOUNT_ID:'1'.repeat(32),CLOUDFLARE_API_TOKEN:'x',CLOUDFLARE_D1_DATABASE_ID:'11111111-1111-1111-1111-111111111111'},null,()=>at);
+  stores.d1.track({size_after:1230000,rows_read:7});
+  const u=usage({},stores,()=>at);
+  const measured=get(u.describe('d1',info),'storage');
+  assert.equal(measured.used,1.23);
+  assert.equal(measured.source,'measured');
+  assert.equal(measured.at,at);
+});
+
+test('pending checks still trigger high quota warning and identify the provider',async()=>{
+  const at=Date.parse('2026-03-02T12:00:00Z'),seen=[];
+  const m=monitor({env:{},crypt:null,stores:{},now:()=>at,notify:(...v)=>seen.push(v),usage:{exportHistory:()=>({})}});
+  m.inspect([{...info,name:'Cloudflare D1',status:'pending',metrics:[{used:90,limit:100,at,source:'provider'}]}]);
+  m.inspect([{...info,name:'Cloudflare D1',status:'pending',metrics:[{used:90,limit:100,at,source:'provider'}]}]);
+  assert.deepEqual(seen,[['cloud_quota_warning','Cloudflare D1']]);
+  const alerts=[];
+  const ops=createOps(null,{now:()=>at,onAlert:(key,event)=>alerts.push(event)});
+  const token='owner-token',key=roomKey(token);
+  ops.cloudAlert('cloud_quota_warning','Cloudflare D1');
+  assert.equal(alerts[0].provider,'Cloudflare D1');
+  assert.equal((await ops.list(token))[0].provider,'Cloudflare D1');
+  await ops.setPreference(token,{cloud:{quota:false}});
+  assert.equal(ops.cloudEnabled(key,alerts[0].kind),false);
+  assert.deepEqual(await ops.list(token),[]);
 });

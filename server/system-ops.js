@@ -21,16 +21,28 @@ const EVENTS={
 };
 const ALERTS=new Set(['pc_long_offline','pc_recovered','database_error','database_recovered','backup_failed','backup_recovered','blocked','paired','document_changed','calendar_reminder']);
 const {events:cloudEvents,preferences:cloudPreferences}=require('./cloud-monitor');
+const providerNames=['Neon','Supabase','Upstash Redis','Cloudflare D1','Cloudflare KV','Turso'];
+const cloudKinds=new Map();
 for(const [key,[,message]] of Object.entries(cloudEvents)){
   const kind='cloud_'+key;
   EVENTS[kind]=[/up$|recovered|verified|failback/.test(key)?'success':/failed|down|critical/.test(key)?'error':'warning','system',message];
   ALERTS.add(kind);
+  for(const [index,provider] of providerNames.entries()){
+    const scoped=kind+'_'+index;
+    EVENTS[scoped]=EVENTS[kind];
+    cloudKinds.set(scoped,{kind,provider});
+    ALERTS.add(scoped);
+  }
 }
 function feature(sql){const q=String(sql);if(/ytmr_ai_shares_v1/.test(q))return 'AI document sync';if(/ytmr_listening_/.test(q))return 'Listening statistics';if(/ytmr_device_activity_v1/.test(q))return 'Device activity';if(/ytmr_calendar_v1/.test(q))return 'Calendar';if(/ytmr_push_v1|ytmr_private_config_v1/.test(q))return 'Notifications';if(/ytmr_devices_v1|ytmr_migrations_v1/.test(q))return 'Paired devices';return 'Diagnostics / setup';}
 function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{}}={}){
  let pending=[],local=[],samples=[],metrics=new Map(),flight=null,ready=false,lastPrune=0,dbState=null,failed=false;
  const prefs=new Map(),states=new Map(),lastEvent=new Map(),lastSample=new Map(),boot=id();
  const scope=t=>t?roomKey(t):'*';
+ function cloudAlert(kind,provider){
+   const variant=kind+'_'+providerNames.indexOf(provider);
+   emit(null,cloudKinds.has(variant)?variant:kind);
+ }
  function emit(token,kind){return emitScope(scope(token),kind);}
  function emitScope(key,kind){if(!EVENTS[kind]||!(key==='*'||/^[0-9a-f]{64}$/.test(key)))return;const at=now(),k=key+':'+kind;
   // Reduce attack/reconnect storms without storing addresses, names, secrets or input.
@@ -39,7 +51,7 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
   lastEvent.set(k,at);if(lastEvent.size>2000)lastEvent.delete(lastEvent.keys().next().value);
   const row={id:id(),scope:key,at,kind};local.push(row);if(local.length>1000)local.shift();
   if(raw){pending.push(row);if(pending.length>1000)pending.shift();}
-  if(ALERTS.has(kind)){const [severity,category,message]=EVENTS[kind];try{onAlert(key,{id:row.id,kind,at,severity,category,message,alert:true});}catch{}}
+  if(ALERTS.has(kind)){const [severity,category,message]=EVENTS[kind];try{onAlert(key,{id:row.id,kind,...cloudKinds.get(kind),at,severity,category,message,alert:true});}catch{}}
  }
  function conn(token,role,online){if(!['pc','helper'].includes(role))return;const key=scope(token)+':'+role,prev=states.get(key);
   if(prev?.online===online)return;
@@ -104,7 +116,7 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
  async function list(token,liveOnly=false){const key=scope(token),cut=now()-TTL,before=local.slice();let rows=[];
   if(raw&&!liveOnly){const r=await raw("SELECT id,kind,at_ms FROM ytmr_ops_events_v1 WHERE scope IN ($1,'*') AND at_ms>$2::bigint ORDER BY at_ms DESC LIMIT 400",[key,String(cut)]);rows=r.map(x=>({id:x.id,kind:x.kind,at:Number(x.at_ms)}));}
   for(const r of [...before,...local])if((r.scope===key||r.scope==='*')&&r.at>cut)rows.push(r);
-  return [...new Map(rows.map(r=>[r.id,r])).values()].filter(r=>EVENTS[r.kind]&&cloudEnabled(key,r.kind)).sort((a,b)=>b.at-a.at).slice(0,400).map(r=>{const [severity,category,message]=EVENTS[r.kind];return {id:r.id,kind:r.kind,at:r.at,severity,category,message,alert:ALERTS.has(r.kind)};});
+  return [...new Map(rows.map(r=>[r.id,r])).values()].filter(r=>EVENTS[r.kind]&&cloudEnabled(key,r.kind)).sort((a,b)=>b.at-a.at).slice(0,400).map(r=>{const [severity,category,message]=EVENTS[r.kind];return {id:r.id,kind:r.kind,...cloudKinds.get(r.kind),at:r.at,severity,category,message,alert:ALERTS.has(r.kind)};});
  }
  function preference(token){return prefs.get(scope(token))||{readAt:0,push:false,documents:true,calendar:true};}
  let prefTail=Promise.resolve();
@@ -119,12 +131,13 @@ function createOps(raw,{now=Date.now,id=()=>crypto.randomBytes(16).toString('hex
   return [...totals.values()].sort((a,b)=>b.calls-a.calls);
  }
  function cloudEnabled(key,kind){
+   kind=cloudKinds.get(kind)?.kind||kind;
    const category=kind.startsWith('cloud_')&&cloudEvents[kind.slice(6)]?.[0];
    return !category||prefs.get(key)?.cloud?.[category]!==false;
  }
  function recentAlerts(key,after){return local.filter(r=>r.at>after&&cloudEnabled(key,r.kind)&&(r.scope===key||r.scope==='*')&&ALERTS.has(r.kind)&&!['document_changed','calendar_reminder'].includes(r.kind));}
  function pushEnabled(key){return prefs.get(key)?.push===true;}
  function categoryEnabled(key,kind){return ['documents','calendar'].includes(kind)&&prefs.get(key)?.[kind]!==false;}
- return {cloudEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
+ return {cloudAlert,cloudEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
 }
 module.exports={createOps,feature};

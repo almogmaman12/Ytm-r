@@ -8,6 +8,7 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
   const health={Neon:'pending',Supabase:'pending'};
   const initialized=new Set();
+  let standbyAudit;
   function serial(fn){
     const p=tail.then(fn);
     tail=p.catch(()=>{});
@@ -73,6 +74,10 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
       await synchronize();
     }
   }
+  async function verifyStandby(q,prior){
+    try{await verify(q,prior);}
+    catch(e){if(e.message==='Verification failed')reason='verification_failed';throw e;}
+  }
   async function switchTo(name,why){
     const prior=state;
     if(!prior.ready||NEXT[prior.source]!==name)throw Error('Not synchronized');
@@ -88,15 +93,17 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
     log('Cloud ownership changed:',name,state.epoch,why);
   }
   async function execute(sql,params){
-    lastWork=now();
     const read=readOnly(sql);
     let sent=false;
     for(let attempt=0;attempt<2;attempt++){
       const current=state;
       // Only identical sealed generations may serve reads outside the owner.
       const balance=!reason&&read&&/\bFROM\s+ytmr_[a-z0-9_]+_v[0-9]+\b/i.test(sql)&&!/(pg_|to_regclass|current_schema)/i.test(sql)&&current.ready&&!attempt&&health[NEXT[current.source]]==='connected'&&
-        pressure(NEXT[current.source])==='normal'&&(pressure(current.source)!=='normal'||++reads%3===0);
+        pressure(NEXT[current.source])==='normal'&&(pressure(current.source)!=='normal'||(current.source==='Neon'&&now()-lastWork>=240000)||++reads%3===0);
       const name=balance?NEXT[current.source]:current.source;
+      // Sparse, sealed reads can stay on the standby without extending the
+      // Neon activity window. A failed standby check retries the owner.
+      if(name==='Neon')lastWork=now();
       try{
         await prepare(name);
         return await db[name].transaction(async(q,c)=>{
@@ -104,6 +111,11 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
           if(current.ready){
             if(!matches(row,current)||row.phase!==(balance?'standby':'frozen'))throw Error('Fenced');
             if(read){
+              if(balance&&now()-current.verifiedAt>=1800000&&
+                (standbyAudit?.epoch!==current.epoch||now()-standbyAudit.at>=1800000)){
+                await verifyStandby(q,current);
+                standbyAudit={epoch:current.epoch,at:now()};
+              }
               const live=await witness.load();
               if(!live.ready||live.epoch!==current.epoch||live.digest!==current.digest)throw Error('Stale generation');
             }else{
@@ -167,8 +179,9 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
       // A sealed, idle primary can scale to zero. Foreground requests still
       // check the witness and probe immediately on failure. Keep a shorter
       // recovery cadence while Supabase is serving writes.
-      const interval=state.source==='Supabase'?300000:quiet?21600000:900000;
-      if(state.ready&&!reason&&now()-lastHealth<interval)return;
+      const interval=state.source==='Supabase'?(pressure('Neon')==='normal'?300000:1800000):quiet?21600000:900000;
+      const redistribute=pressure(state.source)==='critical'&&pressure(NEXT[state.source])==='normal';
+      if(state.ready&&!reason&&!redistribute&&now()-lastHealth<interval)return;
     }
     syncing=true;lastSync=now();
     try{
@@ -224,7 +237,7 @@ function router({witness,db,stores,now=Date.now,log=console.log}){
       return db.Supabase.transaction(async q=>{
         const row=await guard(q);
         if(row.phase!=='standby'||!matches(row,prior))return null;
-        await verify(q,prior);
+        await verifyStandby(q,prior);
         const bytes=await exporter(q);
         const current=await witness.load();
         if(!current.ready||current.epoch!==prior.epoch||current.digest!==prior.digest)return null;

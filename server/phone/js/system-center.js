@@ -642,7 +642,7 @@ function opsReceive(m){
   opsData=data;opsDraw();
 }
 function opsEvents(root,events){
-  for(const e of events){const row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',phoneT(e.message)),sysEl('small','',dateTime(e.at)+' · '+e.severity+' · '+e.category));root.append(row);}
+  for(const e of events){const row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',(e.provider?e.provider+' · ':'')+phoneT(e.message)),sysEl('small','',dateTime(e.at)+' · '+e.severity+' · '+e.category));root.append(row);}
   if(!events.length)root.append(sysEl('p','relay-health-caption','No matching events yet.'));
 }
 let notificationFilter='all';
@@ -676,7 +676,7 @@ function opsDraw(){
     }
     root.append(filters);
     const visible=events.filter(e=>notificationFilter==='all'||notificationCategory(e)===notificationFilter);
-    for(const e of visible){const category=notificationCategory(e),row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',phoneT(e.message)),sysEl('small','',dateTime(e.at)+(e.at>(p.readAt||0)?' · '+phoneT('Unread'):'')));if(category!=='system'){const b=sysEl('button','secondary',phoneT(category==='documents'?'Documents':'Calendar'));b.type='button';b.onclick=()=>notificationOpen(category);row.append(b);}root.append(row);}
+    for(const e of visible){const category=notificationCategory(e),row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',(e.provider?e.provider+' · ':'')+phoneT(e.message)),sysEl('small','',dateTime(e.at)+(e.at>(p.readAt||0)?' · '+phoneT('Unread'):'')));if(e.kind?.startsWith('cloud_')){const b=sysEl('button','secondary',phoneT('Cloud Manager'));b.type='button';b.onclick=()=>systemSelect('cloud');row.append(b);}else if(category!=='system'){const b=sysEl('button','secondary',phoneT(category==='documents'?'Documents':'Calendar'));b.type='button';b.onclick=()=>notificationOpen(category);row.append(b);}root.append(row);}
     if(!visible.length)root.append(sysEl('p','relay-health-caption',phoneT('No alerts yet.')));
   }else if(systemTab==='logs'||systemTab==='security'){
     const events=d.events||[];
@@ -807,7 +807,7 @@ function cloudDraw(root,status,data){
   root.append(screen);
   const replication=data.replication;
   const providers=Array.isArray(data.providers)?data.providers.filter(p=>p&&typeof p.name==='string'):[];
-  status.textContent=hasDate(data.checkedAt)?phoneT('Last refreshed')+' · '+timestamp(data.checkedAt):phoneT('Cloud Manager');
+  status.textContent=hasDate(data.sampledAt??data.checkedAt)?phoneT('Last refreshed')+' · '+timestamp(data.sampledAt??data.checkedAt):phoneT('Cloud Manager');
 
   const hero=sysEl('section','cloud-hero');
   const heroHeading=sysEl('div','cloud-hero-heading');
@@ -857,6 +857,7 @@ function cloudDraw(root,status,data){
     const connected=['connected','verified'].includes(provider.status);
     const body=details(providersSection,'provider:'+provider.name,provider.name,label(provider.status),connected);
     row(body,'Role',label(provider.role));
+    if(provider.deferred)note(body,'Optional checks paused to conserve quota.');
     if(provider.diagnostic)row(body,'Diagnostics',label(provider.diagnostic));
     if(hasNumber(provider.latency))row(body,'Latency',duration(provider.latency));
     if(hasDate(provider.blockedUntil)&&provider.blockedUntil>Date.now())row(body,'Requests paused until',timestamp(provider.blockedUntil));

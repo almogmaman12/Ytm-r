@@ -131,3 +131,32 @@ test('verified session endpoint preserves the encoded database password and enfo
   assert.equal(config.user,'postgres.abcdefghijklmnopqrst');
   assert.throws(()=>connection(source,endpoint.replace('.com:','.com.invalid:')));
 });
+
+test('blocked backup destinations alert without querying the primary',async()=>{
+  const at=100000000,seen=[];
+  const stores=storage({SUPABASE_DATABASE_URL:'configured',TURSO_DATABASE_URL:'libsql://test.turso.io',TURSO_AUTH_TOKEN:'test'},null,()=>at);
+  stores.supabase.info=()=>({name:'Supabase',status:'budget_exhausted'});
+  stores.turso.info=()=>({name:'Turso',status:'cooldown'});
+  let queries=0;
+  const m=createManager({env:{DATABASE_URL:'secret'},stores,now:()=>at,notify:(...v)=>seen.push(v),
+    query:async()=>{queries++;throw Error('must not query');},
+    probes:{probe:async()=>({providers:{}})},serviceHealth:{probe:async()=>({neon:{status:'connected'}})}});
+  await m.backup();
+  const result=await m.report();
+  assert.equal(queries,0);
+  assert.equal(result.backupStatus,'failed');
+  assert(seen.some(([kind])=>kind==='cloud_backup_failed'));
+});
+
+test('malformed backup payload is rejected before overwriting a slot',async()=>{
+  const at=100000000;
+  const stores=storage({SUPABASE_DATABASE_URL:'configured'},null,()=>at);
+  let writes=0;
+  stores.supabase.save=async()=>{writes++;};
+  const m=createManager({env:{DATABASE_URL:'secret'},stores,now:()=>at,
+    query:async sql=>sql.includes('pg_tables')?[{tablename:'ytmr_test_v1'}]:[{payload:'{"ytmr_test_v1":{}}'}],
+    probes:{probe:async()=>({providers:{}})},serviceHealth:{probe:async()=>({neon:{status:'connected'}})}});
+  await m.backup();
+  assert.equal((await m.report()).backupStatus,'failed');
+  assert.equal(writes,0);
+});

@@ -8,6 +8,7 @@ const {initial}=require('./cloud-ledger');
 const {budget}=require('./cloud-storage');
 test('two PostgreSQL databases, failover, failback, stale writers and quota pressure',async t=>{
   const engines={},db={},offline=new Set();
+  let neonConnections=0;
   let at=Date.parse('2026-01-01T00:00:00Z'),state=initial(),witnessDown=false;
   const now=()=>at;
   const stores={neon:budget('Neon','writer',50,true,now),supabase:budget('Supabase','copy',500,true,now)};
@@ -21,6 +22,7 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
     t.after(()=>pg.close());
     await pg.exec('CREATE SCHEMA ytmr_live');
     db[name]=endpoint(name,{async connect(){
+      if(name==='Neon')neonConnections++;
       if(offline.has(name))throw Error('offline');
       return {release(){},async query(sql,p){
         if(typeof sql==='object')return pg.query(sql.text,sql.values);
@@ -46,10 +48,17 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal(await r.standbySnapshot(async()=>42),42);
   const read="SELECT clock::text AS clock,secret_hash FROM ytmr_docs_v1 WHERE id='a'";
   assert.equal((await r.query(read))[0].clock,'9223372036854775807');
+  const idleConnections=neonConnections;
+  at+=31*60000;
+  await r.tick();
+  assert.equal((await r.query(read))[0].clock,'9223372036854775807');
+  assert.equal(neonConnections,idleConnections,'sealed idle reads and monitoring leave Neon asleep');
+  assert.equal(state.source,'Neon');
   await assert.rejects(engines.Neon.query('DELETE FROM ytmr_docs_v1'),/fenced/);
   // Inject replica corruption outside normal application permissions.
   await engines.Supabase.exec("ALTER TABLE ytmr_live.ytmr_docs_v1 DISABLE TRIGGER ytmr_fence; UPDATE ytmr_live.ytmr_docs_v1 SET clock=0; ALTER TABLE ytmr_live.ytmr_docs_v1 ENABLE TRIGGER ytmr_fence");
   await assert.rejects(r.standbySnapshot(async()=>42),/Verification failed/);
+  assert.equal(r.status().replication.ready,false,'corrupt standby quarantined');
   offline.add('Neon');
   await assert.rejects(r.query('SELECT 1'),/Verification failed/);
   assert.equal(state.source,'Neon','a diverged standby never wins the election');
@@ -83,8 +92,10 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.equal(state.source,'Neon');
   assert.equal((await r.query(read))[0].clock,'11');
   await r.query("DELETE FROM ytmr_docs_v1 WHERE id='a'");
-  for(let i=0;i<50;i++)stores.neon.observe(10);
   at+=60000;await r.tick(true);
+  assert.equal(state.ready,true);
+  for(let i=0;i<50;i++)stores.neon.observe(10);
+  at+=60000;await r.tick();
   assert.equal(state.source,'Supabase');
   assert.deepEqual(await r.query(read),[]);
   assert.equal(state.history[0].reason,'quota_pressure');
