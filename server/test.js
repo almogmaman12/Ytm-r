@@ -667,16 +667,20 @@ let port;
     const editData='A'.repeat(2000);
     phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'pc_files',value:{...editValue,request:'edit_valid',editData,text:'must not forward'}}));await wait(100);
     const forwardedEdit=native.w.msgs.find(m=>m.request==='edit_valid');assert(forwardedEdit&&forwardedEdit.editData===editData&&!('text' in forwardedEdit),'bounded encrypted edit forwarded, extra plaintext omitted');
-    native.w.send(JSON.stringify({type:'files_result',id:forwardedEdit.id,index:0,total:1,key:fileKey,iv:'A'.repeat(16),data:'YWJj'}));await wait(1100);
+    native.w.send(JSON.stringify({type:'files_result',id:forwardedEdit.id,index:0,total:1,key:fileKey,iv:'A'.repeat(16),data:'YWJj'}));
+    await waitForMessage(phoneOk.w,m=>m.type==='pc_files'&&m.request==='edit_valid'&&m.data==='YWJj','Encrypted edit response');
+    await wait(1100); // preserve the intentional file request rate-limit window
     native.w.send(JSON.stringify({type:'native_snapshot',filesEnabled:true,fileLive:true,fileLiveUnsaved:true}));
     await wait(100);
     phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'native_status',value:{request:'ai_live_capability'}}));await wait(100);
     assert.equal(find(phoneOk.w,'ai_live_capability').data.state.fileLiveUnsaved,true);
     const aiGrant={request:'ai_authorize_live',action:'ai_authorize',entry:'a'.repeat(32),page:0,key:fileKey,
       mode:'schedule',employee:'נועה',allowUnsaved:true,weeklyPrefix:'',consent:true};
-    phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'pc_files',value:aiGrant}));await wait(100);
-    const aiReq=native.w.msgs.find(m=>m.request==='ai_authorize_live');
-    assert(aiReq&&aiReq.unsaved&&aiReq.employee==='נועה'&&aiReq.weeklyPrefix==='','relay preserves requested unsaved scope for Windows authorization');
+    phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'pc_files',value:aiGrant}));
+    // The single request must reach the native peer with exactly the requested
+    // scope; a late frame under CI load is not an authentication failure.
+    const aiReq=await waitForMessage(native.w,m=>m.type==='files_request'&&m.request==='ai_authorize_live','AI sharing authorization forwarding');
+    assert(aiReq.unsaved===true&&aiReq.employee==='נועה'&&aiReq.weeklyPrefix==='','relay preserves requested unsaved scope for Windows authorization');
     native.w.send(JSON.stringify({type:'files_result',id:aiReq.id,index:0,total:1,key:fileKey,iv:'A'.repeat(16),data:'YWJj'}));await wait(100);
     assert(phoneOk.w.msgs.some(m=>m.type==='pc_files'&&m.request==='ai_authorize_live'&&m.data==='YWJj'));
     phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'ai_share',value:{request:'ai_storage',action:'list'}}));await wait(1100);

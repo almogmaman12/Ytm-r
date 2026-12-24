@@ -197,7 +197,7 @@ function connectionCheckNativeReceive(m){
 }
 $('connectionCheckRun').onclick=connectionCheckStart;
 function systemDisconnected(){
-  invalidateCloudPromotion();
+  cloudAlertTarget=null;invalidateCloudPromotion();
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;$('systemRefresh').disabled=false;$('systemResults').textContent='';$('systemStatus').textContent='Disconnected. Refresh after reconnecting.';
 }
 const systemTitles={native:'Windows status',overview:'Notifications',history:'Connection history',analytics:'Connection analytics',usage:'Database usage',optimization:'Neon optimization',cloud:'Cloud Manager',logs:'Live relay logs',security:'Security monitor',report:'Diagnostic report',updates:'App updates'};
@@ -206,7 +206,7 @@ function invalidateCloudPromotion(){
   if(cloudPromotionControl){cloudPromotionControl.disabled=true;cloudPromotionControl=null;}
 }
 function systemShowMenu(restore=false){
-  invalidateCloudPromotion();
+  cloudAlertTarget=null;invalidateCloudPromotion();
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;systemTab='';
   $('systemMenu').hidden=false;$('systemOwner').hidden=true;$('systemUpdateCard').hidden=true;
   $('systemResults').textContent='';$('systemRefresh').disabled=false;
@@ -215,9 +215,9 @@ function systemShowMenu(restore=false){
   $('systemOwnerNote').hidden=owner;$('settingsHeading').textContent='System Center';$('settingsBreadcrumb').textContent='Settings';$('closeSettings').textContent='Back to settings';settingsBody.scrollTop=restore?settingsSystemScroll:0;
 }
 function systemOpen(){settingsSystemScroll=0;systemShowMenu();checkAppUpdate(false);}
-function systemSelect(tab){
+function systemSelect(tab,alert=null){
   if(!systemTitles[tab]||(tab!=='updates'&&(!getToken()||!getCode())))return;
-  invalidateCloudPromotion();
+  cloudAlertTarget=tab==='cloud'?cloudAlertDestination(alert):null;invalidateCloudPromotion();
   if(!systemTab)settingsSystemScroll=settingsBody.scrollTop;
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsSearch='';opsSeverity='all';opsReport=null;systemTab=tab;
   $('systemMenu').hidden=true;$('systemOwner').hidden=tab==='updates';$('systemUpdateCard').hidden=tab!=='updates';
@@ -666,7 +666,7 @@ function notificationOpen(category){
 function opsDraw(){
   const d=opsData||{},root=$('systemResults'),status=$('systemStatus');root.textContent='';
   if(systemTab==='overview'){
-    const events=d.events||[],p=d.prefs||{},unread=events.filter(e=>e.at>(p.readAt||0)).length;
+    const events=Array.isArray(d.events)?d.events.filter(e=>e&&typeof e==='object'&&Number.isFinite(e.at)):[],p=d.prefs||{},unread=events.filter(e=>e.at>(p.readAt||0)).length;
     status.textContent=unread+' unread · last 30 days · '+(d.mode==='neon'?'Saved in Neon':'Session only');
     opsMetric(root,[['Unread alerts',unread],['System push',p.push?'On':'Off']]);
     const a=sysEl('div','ops-actions');opsButton(a,'Mark all read',()=>opsAction('mark_read'));opsButton(a,p.push?'Disable push alerts':'Enable push alerts',()=>opsAction('push',{enabled:!p.push}));root.append(a);
@@ -684,7 +684,7 @@ function opsDraw(){
     }
     root.append(filters);
     const visible=events.filter(e=>notificationFilter==='all'||notificationCategory(e)===notificationFilter);
-    for(const e of visible){const category=notificationCategory(e),row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',(e.provider?e.provider+' · ':'')+phoneT(e.message)),sysEl('small','',dateTime(e.at)+(e.at>(p.readAt||0)?' · '+phoneT('Unread'):'')));if(e.kind?.startsWith('cloud_')){const b=sysEl('button','secondary',phoneT('Cloud Manager'));b.type='button';b.onclick=()=>systemSelect('cloud');row.append(b);}else if(category!=='system'){const b=sysEl('button','secondary',phoneT(category==='documents'?'Documents':'Calendar'));b.type='button';b.onclick=()=>notificationOpen(category);row.append(b);}root.append(row);}
+    for(const e of visible){const category=notificationCategory(e),row=sysEl('div','ops-alert-row');row.append(sysEl('strong','',(e.provider?e.provider+' · ':'')+phoneT(e.message)),sysEl('small','',dateTime(e.at)+(e.at>(p.readAt||0)?' · '+phoneT('Unread'):'')));if(typeof e.kind==='string'&&e.kind.startsWith('cloud_')){const b=sysEl('button','secondary',phoneT('Cloud Manager'));b.type='button';b.onclick=()=>systemSelect('cloud',e);row.append(b);}else if(category!=='system'){const b=sysEl('button','secondary',phoneT(category==='documents'?'Documents':'Calendar'));b.type='button';b.onclick=()=>notificationOpen(category);row.append(b);}root.append(row);}
     if(!visible.length)root.append(sysEl('p','relay-health-caption',phoneT('No alerts yet.')));
   }else if(systemTab==='logs'||systemTab==='security'){
     const events=d.events||[];
@@ -731,6 +731,26 @@ function opsDraw(){
   }
 }
 const cloudOpenCards=new Set();
+let cloudAlertTarget=null;
+// Notifications select only known local panels. They do not carry commands,
+// initiate a provider action or grant access to an owner-only screen.
+function cloudAlertDestination(event){
+  const providers=['Neon','Supabase','Cloudflare D1','Cloudflare KV','Upstash Redis','Turso'];
+  const provider=providers.includes(event?.provider)?'provider:'+event.provider:null;
+  switch(event?.kind){
+    case 'cloud_quota_warning':case 'cloud_quota_critical':
+    case 'cloud_provider_down':case 'cloud_provider_up':return provider?[provider,'replication']:['replication'];
+    case 'cloud_sync_failed':case 'cloud_sync_recovered':
+    case 'cloud_replica_recovered':return ['replication'];
+    case 'cloud_failover':case 'cloud_failback':return ['routing','replication'];
+    case 'cloud_authority_failed':case 'cloud_authority_recovered':return ['replication'];
+    case 'cloud_shadow_failed':case 'cloud_shadow_recovered':return ['topology:shadow',provider,'replication'].filter(Boolean);
+    case 'cloud_backup_failed':case 'cloud_backup_verified':return ['backups'];
+    case 'cloud_backup_copy_failed':case 'cloud_backup_copy_recovered':
+      return ['Supabase','Turso'].includes(event?.provider)?['backupCopy:'+event.provider,'backups']:['backups'];
+    default:return null;
+  }
+}
 function cloudDraw(root,status,data){
   const locale=phoneLocale==='he'?'he-IL':'en-US';
   const number=new Intl.NumberFormat(locale,{maximumFractionDigits:2});
@@ -819,6 +839,7 @@ function cloudDraw(root,status,data){
     dates.append(tagged('small','',timestamp(series[0].at)),tagged('small','',timestamp(series.at(-1).at)));
     figure.append(bars,dates);host.append(figure);
   }
+  const detailCards=new Map();
   function details(host,key,name,summaryValue,good){
     const panel=sysEl('details','cloud-card');
     panel.open=cloudOpenCards.has(key);
@@ -828,7 +849,7 @@ function cloudDraw(root,status,data){
     if(summaryValue)summary.append(sysEl('span','cloud-pill '+(good?'cloud-pill-good':'cloud-pill-muted'),summaryValue));
     panel.append(summary);
     const body=sysEl('div','cloud-card-body');
-    panel.append(body);host.append(panel);
+    panel.append(body);host.append(panel);detailCards.set(key,{panel,summary});
     return body;
   }
   function events(host,entries,empty,render){
@@ -914,7 +935,11 @@ function cloudDraw(root,status,data){
     if(resilience.witness!=='verified'){
       note(safety,'Automatic failover requires confirmed writer ownership.');
     }
-    if(resilience.mode!=='normal')note(safety,'Some functions may be unavailable until safe ownership and database access are restored.');
+    if(resilience.mode!=='normal'){
+      note(safety,'Some functions may be unavailable until safe ownership and database access are restored.');
+      note(safety,'Already authenticated owner phones may still use basic playback when the PC is connected, and check connection diagnostics.');
+      note(safety,'New sign-ins, guest commands, sensitive settings, documents, browser and PC controls, and persistent writes require verified database access.');
+    }
     topology.append(safety);
 
     const roles={primary:'Primary',standby:'Standby',witness:'Witness',shadow:'Read-only shadow',archive:'Archive'};
@@ -1516,6 +1541,11 @@ function cloudDraw(root,status,data){
   const notifications=section('Notification preferences');
   const options={quota:'Quota warnings',provider:'Provider outages',sync:'Synchronization failures',routing:'Failover and failback',backup:'Backup failures'};
   const notificationBody=details(notifications,'notifications',phoneT('Cloud notifications'));
+  if(cloudAlertTarget){
+    const key=cloudAlertTarget.find(item=>detailCards.has(item));
+    cloudAlertTarget=null;
+    if(key){const {panel,summary}=detailCards.get(key);panel.open=true;cloudOpenCards.add(key);summary.focus({preventScroll:true});panel.scrollIntoView({block:'nearest'});}
+  }
   if(!data.notifications){note(notificationBody,'Notification preferences unavailable');return;}
   for(const [key,title] of Object.entries(options)){
     const toggle=sysEl('label','cloud-toggle');

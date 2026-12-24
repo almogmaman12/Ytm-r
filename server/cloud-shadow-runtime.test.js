@@ -54,6 +54,28 @@ test('mixed unknown schema is never provisioned or overwritten',async t=>{
   assert.equal(db.prepare('SELECT legacy FROM ytmr_devices_v1').get().legacy,'keep');
 });
 
+test('unknown mixed-case application tables block empty-shadow provisioning, including a race',async t=>{
+  for(const provider of ['d1','turso']){
+    const {db,adapter}=sqlite(t,provider);
+    db.exec("CREATE TABLE YTMR_Future_V2 (id TEXT PRIMARY KEY,body TEXT);INSERT INTO YTMR_Future_V2 VALUES('x','keep')");
+    await assert.rejects(provisionEmpty(adapter));
+    assert.equal(db.prepare("SELECT body FROM YTMR_Future_V2").get().body,'keep');
+    assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='ytmr_shadow_checkpoint'").get().n,0);
+    db.exec('DROP TABLE YTMR_Future_V2');
+    const run=adapter.run;let raced=false;
+    const racing={...adapter,run:async batch=>{
+      if(!raced&&batch.some(op=>op.sql.startsWith('CREATE TABLE ytmr_shadow_checkpoint'))){
+        raced=true;
+        db.exec("CREATE TABLE YTMR_Future_V2 (id TEXT PRIMARY KEY,body TEXT);INSERT INTO YTMR_Future_V2 VALUES('x','keep')");
+      }
+      return run(batch);
+    }};
+    await assert.rejects(provisionEmpty(racing));assert(raced);
+    assert.equal(db.prepare("SELECT body FROM YTMR_Future_V2").get().body,'keep');
+    assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='ytmr_shadow_checkpoint'").get().n,0);
+  }
+});
+
 test('startup waits for a sealed source without provisioning or consuming target quota',async t=>{
   const target=sqlite(t,'turso');let sourceReady=false,captures=0,requests=0;
   const counted={...target.adapter,run:async b=>{requests++;return target.adapter.run(b);}};

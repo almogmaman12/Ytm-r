@@ -40,9 +40,18 @@ test('PostgreSQL portable definitions cover the migrated application schema and 
     uuid:'uuid',date:'date','timestamp with time zone':'timestamp',bytea:'bytea'};
   const columns=await q(`SELECT table_name,column_name,data_type,is_nullable FROM information_schema.columns
     WHERE table_schema='public' AND table_name ~ '^ytmr_[a-z0-9_]+_v[0-9]+$'`);
+  // Keyset replication depends on the actual migrated keys, including order.
+  const keys=await q(`SELECT c.relname AS name,k.contype AS kind,string_agg(a.attname,',' ORDER BY x.pos) AS fields
+    FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON c.oid=k.conrelid
+    CROSS JOIN LATERAL unnest(k.conkey) WITH ORDINALITY x(num,pos)
+    JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.num
+    WHERE c.relnamespace=current_schema()::regnamespace AND k.contype IN ('p','u')
+    GROUP BY c.relname,k.oid,k.contype`);
   assert.equal(Object.keys(schemas).length,18);
   assert.deepEqual([...new Set(columns.map(col=>col.table_name))].sort(),Object.keys(schemas).sort());
   for(const [name,table] of Object.entries(schemas)){
+    const constraints=keys.filter(k=>k.name===name).map(k=>k.kind+':'+k.fields);
+    assert.deepEqual(constraints.sort(),['p:'+table.keys.join(','),...(table.unique||[]).map(u=>'u:'+u.join(','))].sort(),name);
     const actual=Object.fromEntries(columns.filter(col=>col.table_name===name).map(col=>
       [col.column_name,sqlTypes[col.data_type]+(col.is_nullable==='YES'?'?':'')]));
     assert.deepEqual(actual,table.columns,name);
@@ -57,6 +66,15 @@ test('PostgreSQL portable definitions cover the migrated application schema and 
     await execute(adapter.remove(key));
     assert.deepEqual(await execute(adapter.read(key)),[]);
   }
+  // Portable source discovery must not omit a quoted, mixed-case future
+  // PostgreSQL application table either. No production schema is touched.
+  const source={provider:'postgres',run:batch=>Promise.all(batch.map(st=>q(st.sql,st.params)))};
+  const {inventory}=require('./cloud-checkpoints');
+  await inventory(source);
+  await q('CREATE TABLE "YTMR_Future_V2" (id text PRIMARY KEY)');
+  await assert.rejects(inventory(source),/Unknown application table/);
+  await q('DROP TABLE "YTMR_Future_V2"');
+  await inventory(source);
 });
 
 test('SQLite schema and row operations round-trip on both adapter paths', {skip:!DatabaseSync},()=>{

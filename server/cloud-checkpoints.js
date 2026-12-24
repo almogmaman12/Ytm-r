@@ -4,6 +4,9 @@
 const {createHash,randomUUID}=require('node:crypto');
 const {schemas,canonicalRow,statements,schemaVersion,migration,sqliteBulkStatement}=require('./cloud-portable');
 const names=Object.keys(schemas).sort();
+const infrastructure=new Set(['ytmr_writer_v1','ytmr_monitor_v1','ytmr_layout_replica_v1','ytmr_outbox_v1','ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1']);
+function unknownShadowTable(name){return typeof name!=='string'||(/^ytmr_.*_v[0-9]/i.test(name)&&!names.includes(name)&&!infrastructure.has(name));}
+const knownShadowTableSql=[...names,...infrastructure].map(name=>{if(!/^[a-z0-9_]+$/.test(name))throw Error('Invalid shadow schema name');return "'"+name+"'";}).join(',');
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const marker='ytmr_shadow_checkpoint';
 const key=(name,row)=>Object.fromEntries(schemas[name].keys.map(k=>[k,row[k]]));
@@ -33,13 +36,18 @@ function sqliteShadowGuard(){
   const sourceNames=list(shadowNames),foreignNames=list(shadowNames),triggers=list(shadowNames),indexTables=list(shadowNames),indexes=list(indexNames);
   return sql(`SELECT CASE WHEN
     (SELECT COUNT(*) FROM sqlite_schema WHERE type='table')>1000
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name) GLOB 'ytmr_*_v[0-9]*'
+      AND name COLLATE BINARY NOT IN (${knownShadowTableSql}))
+    -- The stale-token CAS depends on the provisioned NOT NULL constraint.
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name)='ytmr_shadow_checkpoint'
+      AND (type<>'table' OR sql IS NOT ?${n+1}))
     OR EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name) IN ('ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1','portable_election_fixture_receipt','ytmr_writer_guard','ytmr_writer_v1'))
     OR EXISTS(SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f
       WHERE s.type='table' AND (lower(s.name) IN (${sourceNames}) OR lower(f."table") IN (${foreignNames})))
     OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND lower(tbl_name) IN (${triggers}))
     OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL
       AND lower(tbl_name) IN (${indexTables}) AND lower(name) NOT IN (${indexes}))
-    THEN json_extract('unsafe shadow dependencies','$') ELSE 1 END AS shadow_safe`,...params);
+    THEN json_extract('unsafe shadow dependencies','$') ELSE 1 END AS shadow_safe`,...params,provision()[0].sql);
 }
 function guardedShadowTarget(target){
   if(!target||!['d1','turso'].includes(target.provider)||guardedTargets.has(target))return target;
@@ -56,13 +64,13 @@ function guardedShadowTarget(target){
 // Verify the shadow DDL, not merely that known SELECTs happen to work.
 // Unknown application tables fail closed until a portable schema version is
 // explicitly added. The few infrastructure tables are never copied.
-const infrastructure=new Set(['ytmr_writer_v1','ytmr_monitor_v1','ytmr_layout_replica_v1','ytmr_outbox_v1','ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1']);
+
 const primaryTypes={text:'text',int16:'smallint',int32:'integer',int64:'bigint',json:'jsonb',uuid:'uuid',date:'date',timestamp:'timestamp with time zone',bytea:'bytea'};
 async function verifySchema(adapter,budget) {
   if(!budget())throw Error('Replica budget reserved');
   if(adapter.provider==='postgres'){
     const [columns]=await adapter.run([sql(`SELECT table_name,column_name,data_type,is_nullable
-      FROM information_schema.columns WHERE table_schema=current_schema() AND table_name ~ '^ytmr_[a-z0-9_]+_v[0-9]+$'`)]);
+      FROM information_schema.columns WHERE table_schema=current_schema() AND table_name ~* '^ytmr_[a-z0-9_]+_v[0-9]+$'`)]);
     if(!Array.isArray(columns)||columns.length>1000)throw Error('Invalid portable schema');
     for(const name of names){
       const fields=columns.filter(col=>col.table_name===name),expected=schemas[name].columns;
@@ -74,14 +82,14 @@ async function verifySchema(adapter,budget) {
     }
     if(columns.some(col=>!names.includes(col.table_name)&&!infrastructure.has(col.table_name)))throw Error('Unknown application table');
   }else if(['d1','turso'].includes(adapter.provider)){
-    const [rows]=await adapter.run([sql("SELECT name,tbl_name,type,sql FROM sqlite_schema WHERE name LIKE 'ytmr_%' AND type IN ('table','index')")]);
+    const [rows]=await adapter.run([sql("SELECT name,tbl_name,type,sql FROM sqlite_schema WHERE lower(name) GLOB 'ytmr_*' AND type IN ('table','index')")]);
     if(!Array.isArray(rows)||rows.length>1000)throw Error('Invalid portable schema');
     for(const {sql:ddl} of migration()){
       const name=/^CREATE (?:TABLE|INDEX) IF NOT EXISTS "([^"]+)"/.exec(ddl)?.[1];
       const matches=rows.filter(row=>row.name===name);
       if(matches.length!==1||matches[0].sql!==ddl.replace(' IF NOT EXISTS',''))throw Error('Invalid portable schema');
     }
-    if(rows.some(row=>row.type==='table'&&/^ytmr_[a-z0-9_]+_v[0-9]+$/.test(row.name)&&!names.includes(row.name)&&!infrastructure.has(row.name)))throw Error('Unknown application table');
+    if(rows.some(row=>row.type==='table'&&unknownShadowTable(row.name)))throw Error('Unknown application table');
   }else throw Error('Unknown portable provider');
 }
 function compareKeys(name,a,b){
@@ -308,4 +316,4 @@ async function mirror({source,sourceInventory,target,proof,confirm,budget=()=>tr
   }else await commit([],'verified');
   return {...stats,...plan,eligible:false};
 }
-module.exports={inventory,mirror,inspect,provision,sqliteShadowGuard,guardedShadowTarget};
+module.exports={unknownShadowTable,inventory,mirror,inspect,provision,sqliteShadowGuard,guardedShadowTarget};

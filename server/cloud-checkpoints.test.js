@@ -161,9 +161,15 @@ test('equivalent JSON spelling has equal digest and schema drift blocks the copy
   assert.equal((await inventory(target)).digest,proof.digest);
   const done=await mirror({source,target,proof,confirm});
   assert.equal(done.inserted,0);
+  await target.query('CREATE TABLE YTMR_Future_V2 (id TEXT)');
+  await assert.rejects(inventory(target),/Unknown application table/);
+  await assert.rejects(mirror({source,target,proof,confirm}),/malformed JSON/);
+  await target.query('DROP TABLE YTMR_Future_V2');
   await target.query('CREATE TABLE ytmr_future_v2 (id TEXT)');
-  await assert.rejects(mirror({source,target,proof,confirm}),/Unknown application table/);
+  await assert.rejects(inventory(target),/Unknown application table/);
+  await assert.rejects(mirror({source,target,proof,confirm}),/malformed JSON/);
   await target.query('DROP TABLE ytmr_future_v2');
+  assert.equal((await inventory(target)).digest,proof.digest,'blocked attempts did not change the verified copy');
   await target.query('ALTER TABLE ytmr_device_activity_v1 ADD COLUMN unsupported TEXT');
   await assert.rejects(mirror({source,target,proof,confirm}),/Invalid portable schema/);
 });
@@ -350,4 +356,26 @@ test('bulk batches split large escaped JSON rows at exact serialized byte envelo
   assert.equal(result.batches,4,'three bounded mutation batches and final checkpoint');
   assert(sizes.some(n=>n>400000),'fixture approached the actual byte envelope');
   assert.equal((await inventory(target)).digest,proof.digest);
+});
+
+test('checkpoint schema drift cannot bypass a stale-token rollback', {skip:!DatabaseSync},async t=>{
+  for(const provider of ['d1','turso']){
+    const source=backend(t,'d1'),target=backend(t,provider);
+    await source.put(eventTable,event(1));
+    const proof=await seal(source),run=target.run;
+    let raced=false;
+    target.run=async batch=>{
+      if(!raced&&guardBatch(batch)){
+        raced=true;
+        await target.query('DROP TABLE ytmr_shadow_checkpoint');
+        await target.query('CREATE TABLE ytmr_shadow_checkpoint (id INTEGER PRIMARY KEY CHECK(id=1),token TEXT,manifest TEXT NOT NULL)');
+        await target.query("INSERT INTO ytmr_shadow_checkpoint VALUES(1,'changed','{}')");
+      }
+      return run(batch);
+    };
+    await assert.rejects(mirror({source,target,proof,confirm}));
+    assert.equal(raced,true);
+    assert.equal(await target.get(eventTable,key(1)),undefined);
+    assert.equal((await target.query('SELECT token FROM ytmr_shadow_checkpoint'))[0].token,'changed');
+  }
 });

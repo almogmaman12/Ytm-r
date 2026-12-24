@@ -20,6 +20,8 @@ Object.assign(phoneHebrew,{
   'A previous verification does not certify current availability.':'אימות קודם אינו מבטיח זמינות נוכחית.',
 
   'Some functions may be unavailable until safe ownership and database access are restored.':'ייתכן שחלק מהפעולות לא יהיו זמינות עד לשחזור הבעלות הבטוחה והגישה למסד הנתונים.',
+  'Already authenticated owner phones may still use basic playback when the PC is connected, and check connection diagnostics.':'טלפוני מנהל שכבר מחוברים ומאומתים עשויים להמשיך לשלוט בנגינה בסיסית כשהמחשב מחובר, ולבדוק את תקינות החיבור.',
+  'New sign-ins, guest commands, sensitive settings, documents, browser and PC controls, and persistent writes require verified database access.':'כניסות חדשות, פקודות אורח, הגדרות רגישות, מסמכים, שליטה בדפדפן ובמחשב וכתיבות קבועות דורשים גישה מאומתת למסד הנתונים.',
   'No verified checkpoint is available for this adapter.':'אין נקודת סנכרון מאומתת עבור מתאם זה.',
   'Not eligible to become the primary database.':'אינו כשיר להפוך למסד הנתונים הראשי.',
   'Emergency queue status is unavailable.':'מצב תור החירום אינו זמין.',

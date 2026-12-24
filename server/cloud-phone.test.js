@@ -80,8 +80,9 @@ const context = vm.createContext({
 });
 const viewScripts=[
   'let systemId="",systemTab="",systemTimer,settingsSystemScroll,opsData,opsSearch,opsSeverity,opsReport,opsPendingAction,opsLive;',
-  scriptSection('const systemTitles=', 'function nativeAction('),
+  scriptSection('function systemDisconnected()', 'function nativeAction('),
   scriptSection('function opsMetric(', 'function opsEvents('),
+  scriptSection('let notificationFilter=', 'function opsDraw(){'),
   scriptSection('function opsDraw(){', "setInterval(()=>{if(systemTab==='")
 ].join('\n');
 const localization=scriptSection('const phoneLocale=', 'document.documentElement.lang=phoneLocale');
@@ -413,6 +414,7 @@ assert.match(results.textContent, /Writer ownership Unverified.*Failover eligibi
 assert.match(results.textContent, /Pending layout copies —.*Replication epoch —.*Pending database operations 3/);
 assert.doesNotMatch(results.textContent, /Failover ready|Failover eligibility Eligible/);
 assert.match(results.textContent, /Some functions may be unavailable/);
+assert.match(results.textContent,/Already authenticated owner phones may still use basic playback.*New sign-ins, guest commands, sensitive settings, documents, browser and PC controls, and persistent writes require verified database access/);
 assert(descendants(results).some(child=>child.className?.includes('cloud-topology-warning')));
 refresh.onclick();
 receive({
@@ -460,6 +462,11 @@ vm.runInContext(localization+
 assert.equal(hebrewRoot.children[0].dir,'rtl');
 assert.match(hebrewRoot.textContent,/מוכן למעבר בעת תקלה.*מכסת בקשות בממסר.*היסטוריית גיבויים.*העדפות התראות/);
 assert.match(hebrewRoot.textContent,/מפת תשתית הענן.*מצב שרידות תקין.*עד בלעדיות הכתיבה אומת.*כשירות למעבר בעת תקלה כשיר.*תור חירום מושבת/);
+const blockedHebrew=new Element('main');
+hebrew.blockedHebrew=blockedHebrew;
+vm.runInContext("cloudDraw(blockedHebrew,hebrewStatus,{...report,resilience:{...report.resilience,mode:'blocked',witness:'uncertain'}});",hebrew);
+assert.match(blockedHebrew.textContent,/טלפוני מנהל שכבר מחוברים ומאומתים.*כניסות חדשות, פקודות אורח/);
+
 assert.match(hebrewRoot.textContent,/מצב המחשוב במצב המתנה.*עדכון שימוש מוצלח אחרון.*בדיקת השימוש הבאה/);
 assert.match(hebrewRoot.textContent,/קצב הבקשות הוגבל.*שיעור השימוש ממכסת הייחוס 10%.*יתרה עד למכסת הייחוס 90,000 בקשות.*איפוס מכסה/);
 assert.match(hebrewRoot.textContent,/מכסת הספק 500,000 פקודות.*יתרה זמינה 450,000 פקודות.*מועד האיפוס אינו זמין/);
@@ -505,5 +512,58 @@ assert.match(hebrewRoot.textContent,/מצב שרידות מצב חירום.*נש
 hebrewRoot.textContent='';
 vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,resilience:{...report.resilience,providerValidation:{...report.resilience.providerValidation,Turso:{...report.resilience.providerValidation.Turso,isolatedPreflight:{status:'blocked',reason:'management_token_missing'}}},shadow:{...report.resilience.shadow,phase:'deferred',reason:'source_page_limit',attemptMetrics:{sourcePages:7,targetBatches:4}}}});",hebrew);
 assert.match(hebrewRoot.textContent,/בדיקה מקדימה ליישום מבודד.*חסר אסימון ניהול.*מגבלת דפי המקור.*מכסות נפרדות ומוגבלות.*הושגה מגבלת דפי מלאי המקור/);
+
+// Alert links open only their corresponding local panel after verified report
+// receipt. They must not send a sync, promotion, or other action.
+function alertCard(event,expected,fixture=report){
+  const before=sent.length;
+  context.systemSelect('cloud',event);
+  assert.equal(sent.length,before+1);
+  assert.equal(sent.at(-1).cmd,'ops_cloud');
+  assert.equal(sent.at(-1).value.action,undefined);
+  receive(fixture);
+  const picked=descendants(results).filter(node=>node.tag==='details'&&node.scrolled);
+  assert.equal(picked.length,1);
+  assert.match(picked[0].firstElementChild.textContent,expected);
+  assert.equal(picked[0].open,true);
+  assert.equal(picked[0].firstElementChild.focused,true);
+}
+alertCard({kind:'cloud_quota_critical',provider:'Neon'},/^Neon/);
+alertCard({kind:'cloud_failover',provider:'Supabase'},/^Routing history/);
+alertCard({kind:'cloud_backup_copy_failed',provider:'Turso'},/^Turso/);
+alertCard({kind:'cloud_shadow_failed',provider:'Turso'},/^Portable shadow copy/);
+alertCard({kind:'cloud_sync_failed',provider:'invalid'},/^Replication details/);
+alertCard({kind:'cloud_provider_down',provider:'__proto__'},/^Replication details/);
+context.systemSelect('cloud',{kind:'cloud_arbitrary',provider:'Neon'});
+receive(report);
+assert.equal(descendants(results).filter(node=>node.tag==='details'&&node.scrolled).length,0);
+context.systemSelect('cloud',{kind:'cloud_quota_warning',provider:'Neon'});
+const abandoned=sent.at(-1).value.request;
+context.systemSelect('cloud');
+receive(report,abandoned);
+receive(report);
+assert.equal(descendants(results).filter(node=>node.tag==='details'&&node.scrolled).length,0);
+ownerCode='';
+const guestBefore=sent.length;
+context.systemSelect('cloud',{kind:'cloud_quota_warning',provider:'Neon'});
+assert.equal(sent.length,guestBefore);
+ownerCode='owner-code';
+
+
+context.systemSelect('overview');
+context.opsReceive({type:'ops_overview',request:sent.at(-1).value.request,data:{events:[null,{kind:42,at:now,message:'Malformed kind'},{kind:'cloud_quota_warning',at:now,message:'Quota warning',provider:'Neon'}],prefs:{}}});
+const actualAlert=button('Cloud Manager');
+assert(actualAlert);
+actualAlert.onclick();
+assert.equal(sent.at(-1).cmd,'ops_cloud');
+assert.equal(sent.at(-1).value.action,undefined);
+receive(report);
+const focusedAlert=descendants(results).find(node=>node.tag==='details'&&node.scrolled);
+assert.match(focusedAlert.firstElementChild.textContent,/^Neon/);
+context.systemSelect('cloud',{kind:'cloud_quota_warning',provider:'Neon'});
+context.systemDisconnected();
+refresh.onclick();
+receive(report);
+assert.equal(descendants(results).filter(node=>node.tag==='details'&&node.scrolled).length,0);
 
 console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');

@@ -631,3 +631,46 @@ read-block, write-block and delete-protection settings remain required.
 Deprecation alone is not proof that database attachment is disabled. No
 production configuration is changed. The previously completed attempt stays
 settled; another distinct attempt is not automatically authorized.
+
+## Phase 17: phone alerts and clear degraded-operation status
+
+A cloud notification opens the corresponding provider, replication, routing,
+shadow or backup disclosure within the existing owner-only Cloud Manager. It
+only selects a known local card after the matching authenticated report returns;
+it never passes an action to the relay. Unknown events use the ordinary
+overview, and stale navigation is cleared on disconnect or leaving the screen.
+
+The protected-mode notice distinguishes basic playback on already-authenticated
+owner devices (when the PC is connected) and connection diagnostics from
+operations that require verified database access. This changes presentation only,
+not the actual permission checks or emergency policy.
+
+The existing Settings style hid the summary of every open nested disclosure,
+including Cloud Manager cards. A scoped style keeps cloud card summaries
+visible and keyboard-focusable, without changing the outer Settings view.
+Regression tests check owner gating, stale reports, alert-specific focus,
+malformed events and both languages. The Chromium layout fixture uses only
+fictional data and verifies 320/390/430-pixel layouts; it does not exercise
+the production relay or any real account.
+
+Independent review also found three reproducible portable-path defects. A
+listening-statistics report now uses explicit read-only statements with
+bounded nested CTEs; reading statistics no longer consumes a writer epoch
+or dirties a verified checkpoint, while actual listening-history writes
+remain unchanged. The SQLite shadow guard verifies the exact checkpoint
+table definition within the same target batch, preventing a nullable
+replacement token from defeating the stale-token rollback. SQLite schema
+discovery uses literal, case-insensitive application-name matching, and portable
+PostgreSQL source discovery now includes quoted mixed-case application names.
+Both refuse unknown mixed-case application tables rather than omit them. Regression tests verify these cases,
+including migrated primary-key order and unique constraints on all eighteen
+PostgreSQL application tables. No production writer gate changes. SQLite
+aggregate values that exceed signed 64-bit range still reject rather than
+round silently.
+
+The same static, versioned application-table allow-list is checked inside the
+SQLite atomic shadow guard prior to provisioning and copying. Unknown
+application-shaped table names, including mixed-case names introduced between
+preflight and a mutation, cause the batch to roll back. Known cache/archive
+tables remain untouched; no additional bind parameters are needed. The
+selected PostgreSQL production routing and witness code are unchanged.

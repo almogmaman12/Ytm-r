@@ -300,6 +300,10 @@
     inline-size:12px;border-block-start:1px solid var(--studio-rule)
   }
   .cloud-card{border:1px solid var(--studio-rule);border-radius:13px;background:var(--phone-panel);min-inline-size:0}
+  /* Settings hides the outer open section summary, not nested Cloud Manager
+     cards. Keep each disclosure visible, keyboard-focusable and collapsible. */
+  #settings[data-page="sub"] details.cloud-card,#settings[data-page="sub"] details.cloud-card[open]{border:1px solid var(--studio-rule);border-radius:13px;background:var(--phone-panel);padding:0;margin:0}
+  #settings[data-page="sub"] details.cloud-card>summary.cloud-card-summary,#settings[data-page="sub"] details.cloud-card[open]>summary.cloud-card-summary{display:flex;min-height:44px}
   .cloud-card-summary{cursor:pointer;min-block-size:44px;padding:6px 12px;box-sizing:border-box;list-style:none}
   .cloud-card-summary::-webkit-details-marker{display:none}
   .cloud-card-summary>strong{margin-inline-end:auto;min-inline-size:0;font-size:14px}

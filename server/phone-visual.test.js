@@ -269,6 +269,33 @@ async function inspectSetupGuide(send){
   const result=await evaluate('(()=>{const $=id=>document.getElementById(id),phoneT=x=>x;let configured=false,pairs=0;const getToken=()=>configured?"owner":"",getDevice=()=>"";const location={origin:"https://example.invalid"};$("pairToggle").onclick=()=>{$("pairBox").hidden=false;pairs++};'+code+';setupGuideOpen();const ownerStart=$("setupGuideStep").textContent;$("setupGuideNext").click();const relay=!$("setupGuideDlg").querySelector("[data-guide-step=relay]").hidden;$("setupGuideNext").click();$("setupGuideNext").click();$("setupGuideNext").click();const ownerFinish=$("setupGuideStep").textContent;setupGuideFinish();setupGuideOpen();const basic=$("setupGuideDlg").querySelector("input[value=basic]");basic.checked=true;basic.onchange();$("setupGuideNext").click();$("setupGuideNext").click();const basicDownload=!$("setupGuideBasicDownload").hidden&&$("setupGuideOtaDownload").hidden;const basicRoute=$("setupGuideStep").textContent;$("setupGuideNext").click();const basicSkip=!$("setupGuideDlg").querySelector("[data-guide-step=connect]").hidden;setupGuideFinish();setupGuideOpen();const ota=$("setupGuideDlg").querySelector("input[value=ota]");ota.checked=true;ota.onchange();$("setupGuideNext").click();$("setupGuideNext").click();const otaDownload=$("setupGuideBasicDownload").hidden&&!$("setupGuideOtaDownload").hidden;setupGuideFinish();setupGuideOpen();const guest=$("setupGuideDlg").querySelector("input[value=guest]");guest.checked=true;guest.onchange();$("setupGuideNext").click();const guestStep=$("setupGuideStep").textContent;setupGuideFinish();const paired=pairs===1;configured=true;setupGuideOpen();const existing=$("setupGuideDlg").querySelector("input[value=existing]").checked;$("setupGuideNext").click();const note=!$("setupGuideExistingNote").hidden;setupGuideFinish();return {ownerStart,relay,ownerFinish,basicDownload,basicRoute,basicSkip,otaDownload,guestStep,paired,existing,note,untouched:pairs===1};})()');
   assert.deepEqual(result,{ownerStart:'Step 1 of 5',relay:true,ownerFinish:'Step 5 of 5',basicDownload:true,basicRoute:'Step 3 of 4',basicSkip:true,otaDownload:true,guestStep:'Step 2 of 2',paired:true,existing:true,note:true,untouched:true});console.log('PASS: first-time setup wizard owner/guest routes and existing device preservation');
 }
+// Actual Chrome DOM/layout with a fictional report; no live data or network.
+async function inspectCloudManager(send){
+  const source=require('./phone-shell').readPhoneShell();
+  const slice=(from,to)=>{const a=source.indexOf(from),b=source.indexOf(to,a);assert(a>=0&&b>a,from);return source.slice(a,b);};
+  const locale=slice('const phoneLocale=', 'document.documentElement.lang=phoneLocale');
+  const dom=slice('function sysEl(', 'function nativeAction(');
+  const button=slice('function opsButton(', 'function opsAction(');
+  const cloud=slice('const cloudOpenCards=', "setInterval(()=>{if(systemTab==='");
+  const now=Date.now(),names=['Neon','Supabase','Cloudflare D1','Cloudflare KV','Upstash Redis','Turso'];
+  const report={primary:'Supabase',checkedAt:now,sampledAt:now,pending:0,
+    replication:{ready:false,state:'blocked',source:'Supabase',target:'Neon',tables:18,epoch:'42',cursor:'100',verifiedAt:now-1000,lagMs:1000},
+    resilience:{mode:'blocked',witness:'uncertain',adapters:[{name:'Supabase',role:'primary',eligible:false},{name:'Neon',role:'standby',eligible:false},{name:'Cloudflare D1',role:'witness',eligible:false},{name:'Turso',role:'archive',eligible:false}],queue:{enabled:false}},
+    providers:names.map(name=>({name,status:'connected',role:'Standby',metrics:[],limit:100,used:20})),
+    history:[],backups:[],notifications:{}};
+  for(const [width,lang] of [[320,'en'],[390,'he'],[430,'en']]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
+    const tree=await send('Page.getFrameTree');
+    await send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html});
+    const script='(()=>{const localStorage={getItem:()=>'+JSON.stringify(lang)+'};const $=id=>document.getElementById(id);let actions=0;const systemRequest=()=>actions++;'+locale+dom+button+cloud+
+      ';document.documentElement.dir=phoneLocale==="he"?"rtl":"ltr";$("settings").dataset.page="sub";$("settingsHome").hidden=true;$("settings").querySelectorAll(".sheetBody > details").forEach(d=>{d.hidden=d.id!=="systemSec"});document.getElementById("systemSec").hidden=false;$("systemSec").open=true;$("systemMenu").hidden=true;$("systemOwner").hidden=false;$("settings").showModal();const root=$("systemResults"),status=$("systemStatus");cloudAlertTarget=cloudAlertDestination({kind:"cloud_quota_warning",provider:"Neon"});cloudDraw(root,status,'+JSON.stringify(report)+');const selected=document.activeElement;const panel=selected?.closest("details"),r=panel?.getBoundingClientRect(),rootBounds=root.getBoundingClientRect();return {focused:selected?.tagName==="SUMMARY"&&selected.textContent.includes("Neon"),open:panel?.open===true,summaryVisible:!!selected&&getComputedStyle(selected).display!=="none"&&selected.getBoundingClientRect().height>=44,visible:!!r&&r.width>0&&r.height>0&&rootBounds.width>0,withinWidth:!!r&&r.left>=rootBounds.left-2&&r.right<=rootBounds.right+2,rtl:root.firstElementChild.dir==="rtl",degraded:root.textContent.includes(phoneT("Already authenticated owner phones may still use basic playback when the PC is connected, and check connection diagnostics.")),noAction:actions===0}})()';
+    const reply=await send('Runtime.evaluate',{expression:script,returnByValue:true});
+    assert(!reply.exceptionDetails,JSON.stringify(reply.exceptionDetails));
+    assert.deepEqual(reply.result.value,{focused:true,open:true,summaryVisible:true,visible:true,withinWidth:true,rtl:lang==='he',degraded:true,noAction:true});
+  }
+  console.log('PASS: Cloud Manager actual Chromium narrow layouts, RTL, alert panel focus, and degraded guidance (synthetic report)');
+}
+
 async function inspectHebrew(send){
   const source=require('./phone-shell').readPhoneShell();
   const locale=source.split('// BEGIN phone localization')[1]?.split('// END phone localization')[0];
@@ -354,6 +381,7 @@ async function inspectHebrew(send){
     activeStep='inspectCommandFeedback';await inspectCommandFeedback(send);
     activeStep='inspectSetupGuide';await inspectSetupGuide(send);
     activeStep='inspectHebrew';await inspectHebrew(send);
+    activeStep='inspectCloudManager';await inspectCloudManager(send);
     activeStep='inspectAiDocuments';await inspectAiDocuments(send);
     activeStep='inspectAiLinkVault';await inspectAiLinkVault(send);
     activeStep='inspectPasswordVaultUi';await inspectPasswordVaultUi(send);

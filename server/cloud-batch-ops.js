@@ -192,23 +192,29 @@ function createBatchOps(provider,runAtomic) {
     const trackFields=['title','artist','site','video_id','art'].map(maximum).join(',');
     const scope='WITH r AS (SELECT * FROM '+sessions+' WHERE '+where+') ';
     const numericTotals='CAST(sum(listened) AS TEXT) AS ms,CAST(sum(plays) AS TEXT) AS plays';
+    // Keep read-only CTEs inside a SELECT without relaxing router fencing.
+    // Apply sorting and limits at the outer level, before serializing totals.
+    const read=(fields,body,order='')=>statement('SELECT '+fields+' FROM ('+scope+body+') AS stats'+order,params);
     const batch=[
-      'SELECT CAST(coalesce(sum(listened),0) AS TEXT) AS ms,CAST(coalesce(sum(plays),0) AS TEXT) AS plays,'+
+      read('*','SELECT CAST(coalesce(sum(listened),0) AS TEXT) AS ms,CAST(coalesce(sum(plays),0) AS TEXT) AS plays,'+
         'CAST(coalesce(sum(short),0) AS TEXT) AS short,CAST(count(DISTINCT '+track+') AS TEXT) AS tracks,'+
-        "CAST(count(DISTINCT nullif(artist,'')) AS TEXT) AS artists,CAST(count(DISTINCT day) AS TEXT) AS days FROM r",
-      ', grouped AS (SELECT '+track+' AS track,'+trackFields+',sum(listened) AS total,sum(plays) AS play_count FROM r GROUP BY 1) '+
-        'SELECT track,title,artist,site,video_id,art,CAST(total AS TEXT) AS ms,CAST(play_count AS TEXT) AS plays FROM grouped ORDER BY total DESC,'+binary('track')+' LIMIT 10',
-      ", refs AS (SELECT artist,listened,plays,first_value(nullif(art,'')) OVER (PARTITION BY artist ORDER BY CASE WHEN art='' THEN 1 ELSE 0 END,listened DESC,id,day) AS preferred_art,"+
+        "CAST(count(DISTINCT nullif(artist,'')) AS TEXT) AS artists,CAST(count(DISTINCT day) AS TEXT) AS days FROM r"),
+      read('track,title,artist,site,video_id,art,CAST(total AS TEXT) AS ms,CAST(play_count AS TEXT) AS plays',
+        ', grouped AS (SELECT '+track+' AS track,'+trackFields+',sum(listened) AS total,sum(plays) AS play_count FROM r GROUP BY 1) '+
+        'SELECT * FROM grouped',' ORDER BY total DESC,'+binary('track')+' LIMIT 10'),
+      read('artist,art,video_id,CAST(total AS TEXT) AS ms,CAST(play_count AS TEXT) AS plays',
+        ", refs AS (SELECT artist,listened,plays,first_value(nullif(art,'')) OVER (PARTITION BY artist ORDER BY CASE WHEN art='' THEN 1 ELSE 0 END,listened DESC,id,day) AS preferred_art,"+
         "first_value(nullif(video_id,'')) OVER (PARTITION BY artist ORDER BY CASE WHEN video_id='' THEN 1 ELSE 0 END,listened DESC,id,day) AS preferred_video FROM r),"+
         ' grouped AS (SELECT artist,max(preferred_art) AS art,max(preferred_video) AS video_id,sum(listened) AS total,sum(plays) AS play_count FROM refs GROUP BY artist) '+
-        'SELECT artist,art,video_id,CAST(total AS TEXT) AS ms,CAST(play_count AS TEXT) AS plays FROM grouped ORDER BY total DESC,'+binary('artist')+' LIMIT 10',
-      ', days AS (SELECT day,'+numericTotals+' FROM r GROUP BY day ORDER BY day DESC LIMIT 366) '+
-        'SELECT CAST(day AS TEXT) AS day,ms,plays FROM days ORDER BY day',
-      ', grouped AS (SELECT id,min(started) AS first_at,max(ended) AS last_at,'+trackFields+
+        'SELECT * FROM grouped',' ORDER BY total DESC,'+binary('artist')+' LIMIT 10'),
+      read('CAST(day AS TEXT) AS day,ms,plays',
+        ', days AS (SELECT day,'+numericTotals+' FROM r GROUP BY day ORDER BY day DESC LIMIT 366) '+
+        'SELECT * FROM days',' ORDER BY day'),
+      read('CAST(id AS TEXT) AS id,CAST(first_at AS TEXT) AS started,CAST(last_at AS TEXT) AS ended,title,artist,site,video_id,art,duration,ms,plays,short',
+        ', grouped AS (SELECT id,min(started) AS first_at,max(ended) AS last_at,'+trackFields+
         ',max(duration) AS duration,'+numericTotals+',CAST(sum(short) AS TEXT) AS short FROM r GROUP BY id) '+
-        'SELECT CAST(id AS TEXT) AS id,CAST(first_at AS TEXT) AS started,CAST(last_at AS TEXT) AS ended,title,artist,site,video_id,art,duration,ms,plays,short '+
-        'FROM grouped ORDER BY last_at DESC,id LIMIT 100'
-    ].map(sql=>statement(scope+sql,params));
+        'SELECT * FROM grouped',' ORDER BY last_at DESC,id LIMIT 100'),
+    ];
     const [[totals],topTracks,topArtists,daily,history]=await execute(batch);
     const plain=rows=>rows.map(row=>({...row}));
     return {...totals,topTracks:plain(topTracks),topArtists:plain(topArtists),daily:plain(daily),history:plain(history)};

@@ -32,8 +32,8 @@ function postgresRecoveryMigration(){
 const sampleValue={text:'x',int16:0,int32:0,int64:'0',json:'{}',uuid:'00000000-0000-0000-0000-000000000000',date:'2020-01-01',timestamp:'2020-01-01T00:00:00.000000Z',bytea:'00'};
 const schemaInventorySql={
   postgres:`SELECT table_name,column_name,data_type,is_nullable
-      FROM information_schema.columns WHERE table_schema=current_schema() AND table_name ~ '^ytmr_[a-z0-9_]+_v[0-9]+$'`,
-  sqlite:"SELECT name,tbl_name,type,sql FROM sqlite_schema WHERE name LIKE 'ytmr_%' AND type IN ('table','index')"
+      FROM information_schema.columns WHERE table_schema=current_schema() AND table_name ~* '^ytmr_[a-z0-9_]+_v[0-9]+$'`,
+  sqlite:"SELECT name,tbl_name,type,sql FROM sqlite_schema WHERE lower(name) GLOB 'ytmr_*' AND type IN ('table','index')"
 };
 function restrictedOperations(provider,ops,{mutations=false}={}){
   require('./cloud-atomic').checked(ops);

@@ -66,6 +66,9 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   assert.deepEqual(await named.lookupDevice(namedDevice.id),namedDevice);
   const stale=make();await stale.init();
   await r.tick(true);assert.equal(state.ready,true);
+  const sealedState=structuredClone(state);
+  assert.equal((await named.listeningStats('a'.repeat(64),'2026-01-01','2026-01-02')).ms,'0');
+  assert.deepEqual(state,sealedState,'reading statistics must preserve the verified seal');
   assert.equal(await r.standbySnapshot(async()=>42),42);
   const beforeSnapshot=neonConnections;
   const snapshot=await r.portableSnapshot(async(q,proof)=>{

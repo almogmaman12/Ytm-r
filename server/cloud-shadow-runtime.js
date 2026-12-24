@@ -3,7 +3,7 @@
 // the router's SQL writer or ownership CAS function. A portable checkpoint is
 // evidence of copied rows, not a production promotion authorization.
 const {migration,schemaVersion,schemas}=require('./cloud-portable');
-const {inventory,mirror,inspect,provision,guardedShadowTarget}=require('./cloud-checkpoints');
+const {inventory,mirror,inspect,provision,guardedShadowTarget,unknownShadowTable}=require('./cloud-checkpoints');
 const SIX_HOURS=6*60*60*1000,ONE_HOUR=3600000,FIVE_MINUTES=300000,THIRTY_MINUTES=30*60*1000;
 const MAX_TARGET_BATCHES_PER_RUN=120,MAX_SOURCE_PAGES_PER_RUN=240,MAX_SOURCE_CAPTURE_MS=30000;
 const expectedNames=new Set(Object.keys(schemas).concat(Object.values(schemas).flatMap(t=>Object.keys(t.indexes||{}))));
@@ -22,6 +22,7 @@ async function schemaState(target){
   target=guardedShadowTarget(target);
   const [rows]=await target.run([query(schemaSQL)]);
   if(!Array.isArray(rows))throw Error('Invalid shadow schema');
+  if(rows.some(r=>r.type==='table'&&unknownShadowTable(r.name)))throw Error('Shadow schema mismatch');
   const own=rows.filter(r=>expectedNames.has(r.name));
   const markerRow=rows.find(r=>r.type==='table'&&r.name===marker);
   const marked=!!markerRow;
