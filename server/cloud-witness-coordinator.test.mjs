@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
-import {createCoordinator,isolatedTransportContract as transport} from './cloud-witness-coordinator.mjs';
+import {createCoordinator,createPendingVerifier,isolatedTransportContract as transport} from './cloud-witness-coordinator.mjs';
 
 const namespace='a'.repeat(64),migrationId='b'.repeat(64),legacyDigest='c'.repeat(64),migrationDigest='d'.repeat(64),retirementDigest='e'.repeat(64);
 const legacyEpoch='19',retiredEpoch='20',data=Array.from({length:18},(_,i)=>['fictional-table-'+String(i).padStart(2,'0'),'value-'+i]);
@@ -108,7 +108,7 @@ function fixture(t){
     return {namespace,migrationId,legacyWitnessDigest:legacyDigest,migrationWitnessDigest:migrationDigest,retiredWitnessDigest:retirementDigest,legacySource:'Supabase',legacyEpoch,retiredEpoch,
       checkpoint:cp,floors:{Neon:makeFloor('Neon'),Supabase:makeFloor('Supabase')}};
   };
-  return {witness,d1,turso,adapters,make:(w=witness)=>createCoordinator({namespace,witness:w,adapters,verifyRetirement,id:()=>String(++nonce).padStart(64,'0')}),
+  return {witness,d1,turso,adapters,verifyRetirement,make:(w=witness)=>createCoordinator({namespace,witness:w,adapters,verifyRetirement,id:()=>String(++nonce).padStart(64,'0')}),
     get legacyReads(){return legacyReads;},set legacyOffline(v){legacyOffline=v;},set wrongFloor(v){wrongFloor=v;}};
 }
 test('missing witness fails closed, never initializes or elects',async t=>{
@@ -232,4 +232,34 @@ test('real isolated coordinator uses mandatory independent journal through retir
   f.witness.restore(sealed);
   assert.equal((await f.make(wrapper()).startup()).status,'sealed_report_only');
   assert.throws(()=>f.turso.write('21','late-old-writer'),/fenced/);
+});
+
+test('durable pending proposals recover only with exact phase evidence after precommit loss',async t=>{
+  const {wrapWitness}=await import('./cloud-witness-journal.mjs');
+  const f=fixture(t),original=f.witness.raw,state=f.witness.state;
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  db.exec('CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL)');
+  const pointer={index:state.index,epoch:state.epoch,digest:createHash('sha256').update(original).digest('hex'),raw:original};
+  db.prepare('INSERT INTO journal VALUES(1,?)').run(JSON.stringify({version:1,namespace,sequence:'1',phase:'committed',committed:pointer,proposal:null}));
+  const authorityStore={namespace,transport,failureDomain:'fixture-authority',read:()=>f.witness.read(),cas:(a,b)=>f.witness.cas(a,b)};
+  const journalStore={namespace,transport,failureDomain:'fixture-journal',read:async()=>db.prepare('SELECT raw FROM journal WHERE id=1').get().raw,
+    cas:async(a,b)=>db.prepare('UPDATE journal SET raw=? WHERE id=1 AND raw=?').run(b,a).changes===1};
+
+  const verify=createPendingVerifier({namespace,adapters:f.adapters,verifyRetirement:f.verifyRetirement});
+  const wrapper=()=>wrapWitness({namespace,authorityStore,journalStore,verifyPending:verify});
+  const c=f.make(wrapper());
+  async function failRecover(action,block,expect){
+    f.witness.fail();assert.equal((await action()).status,'protected');
+    const j=JSON.parse(await journalStore.read());assert.equal(j.phase,'pending');assert.equal(JSON.parse(j.proposal.raw).phase,expect);assert.equal(f.witness.raw,j.committed.raw);
+    assert.equal(await verify({namespace,before:j.committed.raw,after:j.proposal.raw,beforeDigest:'0'.repeat(64),afterDigest:j.proposal.digest}),false);
+    block(true);await assert.rejects(wrapper().recoverPending(),/evidence unverified/);assert.equal(f.witness.raw,j.committed.raw);
+    block(false);assert.equal((await wrapper().recoverPending()).status,'confirmed');assert.equal(f.witness.state.phase,expect);
+    assert.equal(JSON.parse(await journalStore.read()).phase,'committed');
+  }
+  await failRecover(()=>c.retire(),v=>{f.legacyOffline=v;},'retired_read_only');
+  await failRecover(()=>c.begin('Turso'),v=>{f.turso.offline=v;},'pending');
+  await failRecover(()=>c.resume(),v=>{f.turso.offline=v;},'active');
+  f.turso.write('21','new-fixture');
+  await failRecover(()=>c.seal(),v=>{f.turso.offline=v;},'sealed');
+  assert.throws(()=>f.turso.write('21','late'),/fenced/);
 });

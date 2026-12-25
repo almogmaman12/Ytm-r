@@ -2,6 +2,7 @@
 // missing production witness or create a second authority namespace.
 import {createHash,randomBytes} from 'node:crypto';
 import portable from './cloud-portable.js';
+import {checkTransition} from './cloud-witness-journal.mjs';
 const {schemaVersion,schemas}=portable;
 const TABLES=Object.keys(schemas).length;
 const MAX=9223372036854775807n;
@@ -97,6 +98,34 @@ function activationClaim(s){
 }
 function blocked(reason){return {status:'protected',reason,productionEligible:false};}
 const required='isolated-strong-cas-durable-no-restore';
+// Read-only revalidation for an exact durable journal proposal; never elects
+// a different target or mutates any provider. Dependencies remain fixtures.
+export function createPendingVerifier({namespace,adapters,verifyRetirement}={}){
+  if(!hex(namespace)||typeof verifyRetirement!=='function'||!adapters||Object.keys(adapters).some(n=>!NAMES.includes(n))||Object.values(adapters).some(a=>a?.transport!==required||!['inspect','verifySeal'].every(k=>typeof a[k]==='function')))throw Error('Isolated proof dependencies required');
+  const digestRaw=raw=>createHash('sha256').update(raw).digest('hex');
+  async function sealed(name,epoch,p,phase,receiptState=null){
+    const a=adapters[name];if(!a)throw Error('Fixture provider unavailable');
+    const check=g=>{inspectSealed(g,epoch,p);if(g.phase!==phase||receiptState&&!transferred(receiptState,g))throw Error('Exact pending seal not confirmed');};
+    check(await a.inspect());if(await a.verifySeal(epoch,structuredClone(p))!==true)throw Error('Complete seal not verified');check(await a.inspect());
+  }
+  return async function verifyPending(proposal){try{
+    if(!exact(proposal,['namespace','before','after','beforeDigest','afterDigest'])||proposal.namespace!==namespace||typeof proposal.before!=='string'||typeof proposal.after!=='string'||digestRaw(proposal.before)!==proposal.beforeDigest||digestRaw(proposal.after)!==proposal.afterDigest)return false;
+    checkTransition(proposal.before,proposal.after,namespace);const old=parse(proposal.before,namespace),next=parse(proposal.after,namespace);
+    switch(old.phase+'>'+next.phase){
+      case 'migration_read_only>retired_read_only':
+        return eq(receipt(await verifyRetirement(structuredClone(old)),namespace,old.legacy),next.retirement);
+      case 'retired_read_only>pending':case 'sealed>pending':
+        await sealed(next.owner,old.epoch,old.checkpoint,next.owner===old.owner?'frozen':'standby',next.owner===old.owner?old:null);return true;
+      case 'pending>active':{
+        const a=adapters[next.owner];if(!a)return false;inspectActive(next,await a.inspect());return true;
+      }
+      case 'active>sealed':
+        await sealed(old.owner,next.epoch,next.checkpoint,'frozen',old);return true;
+      default:return false;
+    }
+  }catch{return false;}};
+}
+
 // witness and adapter claims below are explicit contract assumptions, never a
 // claim of qualification for any production provider. Provide fixtures only.
 export function createCoordinator({namespace,witness,adapters,verifyRetirement,id=()=>randomBytes(32).toString('hex')}){
@@ -132,10 +161,11 @@ export function createCoordinator({namespace,witness,adapters,verifyRetirement,i
     if(!Object.hasOwn(adapters,name))throw Error('Qualified fixture provider unavailable');
     return adapters[name];
   }
-  async function verifySealed(target,epoch,p){
-    const a=provider(target);inspectSealed(await a.inspect(),epoch,p);
+  async function verifySealed(target,epoch,p,phase=null,receiptState=null){
+    const a=provider(target),check=g=>{inspectSealed(g,epoch,p);if(phase&&g.phase!==phase||receiptState&&!transferred(receiptState,g))throw Error('Exact pending seal not confirmed');};
+    check(await a.inspect());
     if(await a.verifySeal(epoch,structuredClone(p))!==true)throw Error('Complete seal proof unavailable');
-    inspectSealed(await a.inspect(),epoch,p);
+    check(await a.inspect());
   }
   async function retirement(){
     let previous;
@@ -156,7 +186,7 @@ export function createCoordinator({namespace,witness,adapters,verifyRetirement,i
     try{
       let previous=await live(),s=previous.state;
       if(!['retired_read_only','sealed'].includes(s.phase))return blocked('sealed_authority_required');
-      await verifySealed(target,s.epoch,s.checkpoint);
+      await verifySealed(target,s.epoch,s.checkpoint,target===s.owner?'frozen':'standby',target===s.owner?s:null);
       await confirm(previous);
       const nonce=id();if(!hex(nonce))throw Error('Transfer nonce invalid');
       const t={id:nonce,from:s.owner,target,priorEpoch:s.epoch,checkpoint:structuredClone(s.checkpoint)};

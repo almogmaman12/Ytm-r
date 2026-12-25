@@ -59,7 +59,7 @@ function authority(raw,namespace){
   }
   return x;
 }
-function checkTransition(before,after,namespace){
+export function checkTransition(before,after,namespace){
   const old=authority(before,namespace),next=authority(after,namespace);
   if(next.index!==inc(old.index)||!eq(next.legacy,old.legacy)||BigInt(next.epoch)<BigInt(old.epoch)||
       BigInt(next.checkpoint.revision)<BigInt(old.checkpoint.revision))throw Error('Monotonic proposal invalid');
