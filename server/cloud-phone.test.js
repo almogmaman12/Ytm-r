@@ -109,7 +109,7 @@ const report = {
         {key:'storage',unit:'MB',limit:500,used:null,source:'reference'}
       ]
     },
-    {name:'Supabase',status:'connected',metrics:[{key:'storage',unit:'MB',limit:500,used:4.1,source:'measured',at:now}]},
+    {name:'Supabase',status:'connected',capacity:{complete:false,remainingFraction:.98},metrics:[{key:'storage',unit:'MB',limit:500,used:4.1,source:'measured',at:now}]},
     {name:'Cloudflare KV',status:'unavailable',diagnostic:'rate_limited',metrics:[
       {key:'reads',unit:'requests',limit:100000,used:10000,period:'day',source:'provider',scope:'account',resetAt:now+300000},
       {key:'lists',unit:'requests',limit:1000,used:10,period:'day',source:'provider',scope:'account'}
@@ -118,6 +118,7 @@ const report = {
       {key:'commands',unit:'commands',limit:500000,limitSource:'provider',used:50000,period:'month',source:'provider',scope:'database'}
     ]}
   ],
+  migrationPreparation:{status:'pair_verified',checkedAt:now,tables:18,productionEligible:false},
   replication: {
     state: 'ready', ready: true, source: 'Supabase', target: 'Neon', epoch: '9007199254740997', cursor: '9007199254740993',
     tables: ['ytmr_devices_v1', 'ytmr_phone_layout_v1'], verifiedAt: now, lagMs: 1
@@ -214,6 +215,8 @@ assert.match(results.textContent,/Checkpoint age at report Just now/);
 assert.match(results.textContent,/Redis queue validation Blocked.*Queue quota verification Unverified.*Eviction not disabled.*provider can evict queue records.*Eviction disabled No.*Durable queue confirmed Unverified/);
 assert.match(results.textContent,/Portable shadow copy Copying.*Failover eligibility Ineligible.*Automatic initialization Enabled.*Writer promotion remains disabled.*Completed batches 2.*Rows staged for insertion 9.*Rows staged for removal 1.*Tables in scope 18.*not a verified checkpoint or a percentage complete/);
 
+assert.match(results.textContent,/Independent authority preparation Read-only pair verified.*Tables in scope 18.*never authorizes a new writer/);
+assert.match(results.textContent,/Capacity for elective failover Incomplete capacity evidence/);
 assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 9007199254740997.*Replication cursor 9007199254740993.*Pending database operations —/);
 assert.match(results.textContent, /Latency 32 ms.*Requests today \(UTC\) 91 \/ 100.*Projected requests today 145.*Budget pressure Critical/);
 assert.match(results.textContent, /Failover Neon → Supabase · Quota pressure/);
@@ -279,7 +282,7 @@ let promote=button('Promote Neon');assert(promote);
 const before=sent.length;promote.onclick();
 assert.equal(sent.length,before,'Cancelled owner confirmation must not send anything');
 assert.match(confirmationText,/Switch the active PostgreSQL database to Neon/);
-assert.match(confirmationText,/not a permanent pin.*five-minute safety window/s);
+assert.match(confirmationText,/materially greater verified capacity.*ownership and cooldown checks/s);
 ownerCode='';confirmation=true;promote.onclick();assert.equal(sent.length,before,'Lost owner access must not send promotion');
 ownerCode='owner-code';
 advance=31000;promote.onclick();assert.equal(sent.length,before,'Stale report cannot send promotion');
@@ -460,6 +463,8 @@ vm.runInContext(localization+
   scriptSection('const cloudOpenCards=', "setInterval(()=>{if(systemTab==='")+
   'cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
 assert.equal(hebrewRoot.children[0].dir,'rtl');
+assert.match(hebrewRoot.textContent,/הכנה לבעלות עצמאית.*צמד אומת לקריאה בלבד/);
+assert.match(hebrewRoot.textContent,/קיבולת למעבר יזום.*נתוני קיבולת חלקיים או חסרים/);
 assert.match(hebrewRoot.textContent,/מוכן למעבר בעת תקלה.*מכסת בקשות בממסר.*היסטוריית גיבויים.*העדפות התראות/);
 assert.match(hebrewRoot.textContent,/מפת תשתית הענן.*מצב שרידות תקין.*עד בלעדיות הכתיבה אומת.*כשירות למעבר בעת תקלה כשיר.*תור חירום מושבת/);
 const blockedHebrew=new Element('main');
@@ -474,7 +479,7 @@ assert(hebrewStatus.textContent.includes(new Intl.DateTimeFormat('he-IL',{dateSt
 hebrewRoot.textContent='';
 vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,manualPromotion:{eligible:false,target:'Neon',source:'Supabase',reason:'quota_unverified'}});",hebrew);
 assert.match(hebrewRoot.textContent,/קידום ידני של PostgreSQL.*יעד הקידום Neon.*כותב נוכחי Supabase.*המכסה לא אומתה.*קידום ידני אינו זמין/);
-assert.match(hebrewRoot.textContent,/הקידום הידני אינו בחירה קבועה.*חמש הדקות/);
+assert.match(hebrewRoot.textContent,/חזרה אוטומטית דורשת קיבולת מאומתת גבוהה משמעותית.*זמן ההמתנה/);
 hebrewRoot.textContent='';
 vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{reportUnavailable:true,promotionResult:{status:'promoted',target:'Neon'}});",hebrew);
 assert.match(hebrewRoot.textContent,/דוח הענן אינו זמין.*תוצאת הקידום הידני.*הדוח המלא אינו זמין/);

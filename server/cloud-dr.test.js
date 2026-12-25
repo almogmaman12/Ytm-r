@@ -214,8 +214,18 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   at+=310000;await restarted.tick(true);
   assert.equal(state.source,'Supabase','an old normal sample does not clear the hold');
   sample={at,pressure:'normal'};
+  let targetCapacity={complete:false,remainingFraction:.95};
+  stores.neon.providerCapacity=()=>targetCapacity;
+  stores.supabase.providerCapacity=()=>({complete:true,remainingFraction:.80});
   at+=310000;await restarted.tick(true);
-  assert.equal(state.source,'Neon');
+  assert.equal(state.source,'Supabase','incomplete quota cannot cause elective failback');
+  targetCapacity={complete:true,remainingFraction:.92};
+  at+=310000;await restarted.tick(true);
+  assert.equal(state.source,'Supabase','small advantage does not cause elective failback');
+  stores.supabase.providerCapacity=()=>({complete:true,remainingFraction:.60});
+  at+=310000;await restarted.tick(true);
+  assert.equal(state.source,'Neon','material verified headroom can justify fenced failback');
+  delete stores.neon.providerCapacity;delete stores.supabase.providerCapacity;
   assert.equal(state.neonQuotaHoldAt,undefined);
   assert.equal((await restarted.query("SELECT clock::text AS value FROM ytmr_docs_v1 WHERE id='once'"))[0].value,'3');
   // Use the real PG routing path and bounded cache operations for every

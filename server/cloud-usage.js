@@ -65,12 +65,23 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   // an endpoint belonging to the supplied project and a fresh live sample.
   if(stores.neon)stores.neon.providerPressure=(after=0)=>{
     const item=samples['neon.compute'],at=now();
-    if(!matched||diagnostics.neon!=='available'||!success.neon||item?.source!=='provider'||item.at<=after||
+    if(!matched||diagnostics.neon!=='available'||!success.neon||item?.source!=='provider'||item.scope!=='project'||item.at<=after||item.at>at||
       at-item.at>=2*HOUR||!valid(item.resetAt)||item.resetAt<=at||at-stateAt>2*HOUR)return 'unknown';
-    const transfer=samples['neon.transfer'];
+    const transfer=samples['neon.transfer'],storage=samples['neon.storage'];
+    const fresh=(m,key)=>m?.source==='provider'&&m.scope==='project'&&m.at>after&&
+      at-m.at<2*HOUR&&currentSample(m,at,references.neon[key][2])&&
+      (key==='storage'||m.resetAt===item.resetAt);
+    const knownTransfer=fresh(transfer,'transfer'),knownStorage=fresh(storage,'storage');
+    // A single database measurement is only a lower bound on project storage.
+    const measured=stores.neon,measuredFresh=valid(measured.bytes)&&measured.sizeAt>after&&
+      measured.sizeAt<=at&&at-measured.sizeAt<2*HOUR;
     const ratio=Math.max(item.used/(item.limit||references.neon.compute[0]),
-      transfer?.source==='provider'&&transfer.at>=item.at&&transfer.at>after?transfer.used/references.neon.transfer[0]:0);
-    return ratio>=.95?'critical':ratio>=.8?'watch':'normal';
+      knownTransfer?transfer.used/(transfer.limit||references.neon.transfer[0]):0,
+      knownStorage?storage.used/(storage.limit||references.neon.storage[0]):0,
+      measuredFresh?measured.bytes/1e6/references.neon.storage[0]:0);
+    if(ratio>=.95)return 'critical';
+    if(ratio>=.8)return 'watch';
+    return knownTransfer&&knownStorage?'normal':'unknown';
   };
   // For non-Neon providers, current correctly scoped provider metrics and
   // measured per-database storage can establish pressure. Unknown or partial
@@ -114,6 +125,24 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     };
     stores.d1.witnessReserveReady=()=>stores.d1.witnessRowsReserveReady()&&strictHeadroom('d1','storage');
   }
+  // Advisory capacity ranking from already collected telemetry. A partial
+  // lower bound can warn but cannot authorize an elective ownership change.
+  for(const name of ['neon','supabase','d1','turso'])if(stores[name])stores[name].providerCapacity=()=>{
+    const at=now(),ratios=[],missing=[];let referenceUsed=false;
+    for(const [key,[reference,,period]] of Object.entries(references[name])){
+      if(!reference)continue;
+      let m=samples[name+'.'+key];
+      if(name!=='neon'&&key==='storage'&&valid(stores[name].bytes)&&stores[name].sizeAt>(m?.at??0))
+        m={at:stores[name].sizeAt,used:stores[name].bytes/1e6,scope:'database',source:'measured'};
+      const allowed=m?.source==='provider'||key==='storage'&&m?.source==='measured'&&metricScope(name,key)==='database';
+      if(!currentSample(m,at,period)||!allowed||m.scope!==metricScope(name,key)||at-m.at>=2*HOUR||
+        !valid(m.used)||!valid(m.limit||reference)||(m.limit||reference)<=0){missing.push(key);continue;}
+      referenceUsed||=m.limitSource!=='provider';
+      ratios.push(Math.max(0,Math.min(1,1-m.used/(m.limit||reference))));
+    }
+    const complete=missing.length===0&&freshProvider(name)&&(name!=='neon'||matched&&at-stateAt<2*HOUR);
+    return {complete,remainingFraction:ratios.length?Math.min(...ratios):null,missing,limitBasis:ratios.length?(referenceUsed?'published_reference':'provider'):'unknown'};
+  };
   let flight;
   function record(name,key,value,source='measured',at=now(),extra={}){
     if(!valid(value)||!references[name]?.[key])return;
@@ -164,7 +193,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     const diagnostic=metrics.some(m=>m.at&&at-m.at>6*HOUR)?'stale':diagnostics[name]||'measured_only';
     const {exhaustAt}=project(info.used,info.limit,history,at,'day');
     const lastSuccessAt=success[name]||Math.max(0,...metrics.filter(m=>m.source==='provider'||m.key==='storage'&&m.source==='measured').map(m=>m.at));
-    return {...info,metrics,diagnostic,history,exhaustAt,providerPressure,lastSuccessAt,nextRefreshAt:due[name],
+    return {...info,metrics,diagnostic,history,exhaustAt,providerPressure,capacity:stores[name]?.providerCapacity?.(),lastSuccessAt,nextRefreshAt:due[name],
       ...(name==='neon'?{computeState:at-stateAt<=2*HOUR?computeState:undefined,lastIdleAt}:{}),deferred:!!stores[name]?.deferOptional};
   }
   async function json(url,authorization,body){

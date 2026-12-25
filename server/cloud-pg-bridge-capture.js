@@ -105,6 +105,7 @@ function createPgBridgeCapture({db,loadLegacy,budget=()=>true}={}){
   if(!providers.every(name=>typeof db?.[name]?.transaction==='function')||
      typeof loadLegacy!=='function'||typeof budget!=='function')throw Error('Fixture PG boundary required');
   let busy=false;
+  const bounded=q=>async(sql,params)=>{if(!budget())throw Error('Replica budget reserved');return q(sql,params);};
   async function capture(q,legacy,provider){
     const local=await exactGuard(q,legacy,provider);
     // Lock rows and known data tables. SHARE locks prevent a concurrent
@@ -128,21 +129,24 @@ function createPgBridgeCapture({db,loadLegacy,budget=()=>true}={}){
     if(busy||typeof callback!=='function'||confirmAuthority!==undefined&&typeof confirmAuthority!=='function')throw Error('Pair capture unavailable');
     const legacy=validateLegacy(input),confirm=confirmAuthority|| (async()=>isDeepStrictEqual(await loadLegacy(),legacy));busy=true;
     try{
+      if(!budget())throw Error('Replica budget reserved');
       if(await confirm()!==true)throw Error('Legacy witness changed');
       // Both transactions and both row/table locks are held while the
       // caller performs its reviewed single-authority migration CAS.
       // Never assume a commit result after a transport failure.
       return await db.Neon.transaction(async neon=>db.Supabase.transaction(async supabase=>{
         // Fixed lock order across all bridge callers; no reverse-order retry.
-        const first=await capture(neon,legacy,'Neon');
-        const second=await capture(supabase,legacy,'Supabase');
+        const n=bounded(neon),p=bounded(supabase);
+        const first=await capture(n,legacy,'Neon');
+        const second=await capture(p,legacy,'Supabase');
         if(!isDeepStrictEqual(first.portable,second.portable))throw Error('Portable pair disagrees');
+        if(!budget())throw Error('Replica budget reserved');
         if(await confirm()!==true)throw Error('Legacy witness changed');
         const evidence=Object.freeze({Neon:first,Supabase:second});
         const result=await callback(evidence);
         // The callback may have performed the witness CAS. Verify local
         // guard readback only; never restore an earlier witness or retry.
-        await exactGuard(neon,legacy,'Neon');await exactGuard(supabase,legacy,'Supabase');
+        await exactGuard(n,legacy,'Neon');await exactGuard(p,legacy,'Supabase');
         return result;
       }));
     }finally{busy=false;}

@@ -555,8 +555,7 @@ let port;
   const uGot = uPc.msgs.filter((m) => m.type === 'cmd' && m.cmd !== 'get_state').map((m) => `${m.cmd} ${m.value}`);
   assert.deepStrictEqual(uGot, [`queue_restore 0;${A},${B}`, `queue_restore 0;${A}|2;${B}`, `yt_remove_many 1:${A},0:${B}`, `yt_move_many top;${A},${B}`], 'restore and many-song commands are validated');
   uPc.send(JSON.stringify({ type: 'ytqueue', items: [{ kind: 'song', videoId: A, title: 'T', explicit: true }, { kind: 'song', videoId: B, title: 'U', explicit: 'yes' }] }));
-  await wait(150);
-  const uyq = uPhone.msgs.find((m) => m.type === 'ytqueue');
+  const uyq = await waitForMessage(uPhone,m=>m.type==='ytqueue','explicit flag queue snapshot');
   assert(uyq && uyq.items[0].explicit === true && uyq.items[1].explicit === undefined, 'explicit flag is passed on only when it is true');
   [uPc, uPhone].forEach((w) => w.close());
 
@@ -663,15 +662,17 @@ let port;
     native.w.send(JSON.stringify({type:'native_snapshot',controls:false,filesEnabled:true,fileEditCopy:true}));await wait(100);
     fileAsk(phoneOk.w,'edit_path','edit_prepare','../private');await wait(100);
     assert(!native.w.msgs.some(m=>m.request==='edit_path'),'raw edit path rejected');
-    fileAsk(phoneOk.w,'edit_prepare','edit_prepare','a'.repeat(32));await wait(100);
-    const editPrep=native.w.msgs.find(m=>m.request==='edit_prepare');assert(editPrep&&editPrep.action==='edit_prepare');
-    native.w.send(JSON.stringify({type:'files_result',id:editPrep.id,index:0,total:1,key:fileKey,iv:'A'.repeat(16),data:'YWJj'}));await wait(400);
+    fileAsk(phoneOk.w,'edit_prepare','edit_prepare','a'.repeat(32));
+    const editPrep=await waitForMessage(native.w,m=>m.request==='edit_prepare','edit prepare forwarded');assert(editPrep&&editPrep.action==='edit_prepare');
+    native.w.send(JSON.stringify({type:'files_result',id:editPrep.id,index:0,total:1,key:fileKey,iv:'A'.repeat(16),data:'YWJj'}));
+    await waitForMessage(phoneOk.w,m=>m.type==='pc_files'&&m.request==='edit_prepare'&&m.data==='YWJj','encrypted edit preparation response');
+    await wait(400); // retain the existing test's pacing of file requests
     const editValue={request:'edit_bad',action:'edit_copy',entry:'a'.repeat(32),page:0,key:fileKey,editRevision:'b'.repeat(32),editIv:'A'.repeat(16),editData:'not-valid!'};
     phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'pc_files',value:editValue}));await wait(100);
     assert(!native.w.msgs.some(m=>m.request==='edit_bad'),'invalid ciphertext rejected');
     const editData='A'.repeat(2000);
-    phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'pc_files',value:{...editValue,request:'edit_valid',editData,text:'must not forward'}}));await wait(100);
-    const forwardedEdit=native.w.msgs.find(m=>m.request==='edit_valid');assert(forwardedEdit&&forwardedEdit.editData===editData&&!('text' in forwardedEdit),'bounded encrypted edit forwarded, extra plaintext omitted');
+    phoneOk.w.send(JSON.stringify({type:'cmd',cmd:'pc_files',value:{...editValue,request:'edit_valid',editData,text:'must not forward'}}));
+    const forwardedEdit=await waitForMessage(native.w,m=>m.request==='edit_valid','bounded encrypted edit forwarded');assert(forwardedEdit&&forwardedEdit.editData===editData&&!('text' in forwardedEdit),'bounded encrypted edit forwarded, extra plaintext omitted');
     native.w.send(JSON.stringify({type:'files_result',id:forwardedEdit.id,index:0,total:1,key:fileKey,iv:'A'.repeat(16),data:'YWJj'}));
     await waitForMessage(phoneOk.w,m=>m.type==='pc_files'&&m.request==='edit_valid'&&m.data==='YWJj','Encrypted edit response');
     await wait(1100); // preserve the intentional file request rate-limit window

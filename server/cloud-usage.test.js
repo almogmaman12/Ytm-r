@@ -171,13 +171,15 @@ test('Neon pressure requires current verified project telemetry and a matching c
     if(url.endsWith('/endpoints'))return {ok:true,json:async()=>({endpoints:[{project_id:'project-one',host:'ep-safe.example.neon.tech',current_state:'idle'}]})};
     if(failed)return {ok:false,status:403};
     return {ok:true,json:async()=>({project:{id:'project-one',compute_time_seconds:96*3600,
-      consumption_period_start:'2026-03-01T00:00:00Z',consumption_period_end:'2026-04-01T00:00:00Z'}})};
+      consumption_period_start:'2026-03-01T00:00:00Z',consumption_period_end:'2026-04-01T00:00:00Z',data_transfer_bytes:5000000,settings:{quota:{data_transfer_bytes:5000000000}}}})};
   });
   await u.refresh();
   assert.equal(neon.providerPressure(),'critical');
   assert.equal(u.describe('neon',info).computeState,'idle');
   assert.equal(neon.providerPressure(at),'unknown','a prior sample cannot release a quota hold');
   assert.equal(get(u.describe('neon',info),'compute').resetAt,Date.UTC(2026,3,1));
+  assert.equal(get(u.describe('neon',info),'transfer').limit,5000);
+  assert.equal(get(u.describe('neon',info),'transfer').limitSource,'provider');
   failed=true;at+=HOUR/4;await u.refresh();
   assert.equal(neon.providerPressure(),'unknown','failed refresh cannot authorize routing');
   assert(!JSON.stringify(u.describe('neon',info)).includes('neon-secret'));
@@ -272,4 +274,27 @@ test('cold recovery measurement snapshot uses existing allowlisted samples, neve
   assert.equal(stale.supabase.storage.fresh,false);
   assert.equal(stale.neon.compute.used,null,'expired period rejected');
   assert.equal(stale.d1.rows_read.fresh,false);
+});
+
+test('Neon partial current compute never implies full capacity; fresh transfer and project storage warnings count',async()=>{
+  let at=Date.parse('2026-03-02T12:00:00Z');
+  const end=Date.UTC(2026,3,1),env={DATABASE_URL:'postgresql://user:password@ep-safe-pooler.example.neon.tech/db',NEON_API_KEY:'fixture',NEON_PROJECT_ID:'project-one'};
+  const neon=store();
+  const u=usage(env,{neon},()=>at,async url=>({ok:true,json:async()=>url.endsWith('/endpoints')?{endpoints:[{project_id:'project-one',host:'ep-safe.example.neon.tech',current_state:'idle'}]}:
+    {project:{id:'project-one',compute_time_seconds:10*3600,consumption_period_start:'2026-03-01T00:00:00Z',consumption_period_end:'2026-04-01T00:00:00Z'}}}));
+  await u.refresh();
+  assert.equal(neon.providerPressure(),'unknown');
+  assert.equal(neon.providerCapacity().complete,false);
+  u.record('neon','transfer',4800,'provider',at-1,{scope:'project',resetAt:end});
+  assert.equal(neon.providerPressure(),'critical','same window earlier transfer remains relevant');
+  u.record('neon','transfer',5,'provider',at,{scope:'project',resetAt:end});
+  u.record('neon','storage',960,'provider',at,{scope:'project'});
+  assert.equal(neon.providerPressure(),'critical');
+  u.record('neon','storage',20,'provider',at,{scope:'project'});
+  assert.equal(neon.providerPressure(),'normal');
+  assert.equal(neon.providerCapacity().complete,true);
+  assert.equal(neon.providerCapacity().remainingFraction,.9);
+  u.record('neon','storage',20,'measured',at,{scope:'database'});
+  assert.equal(neon.providerPressure(),'unknown','single database cannot establish entire project storage reserve');
+  assert.equal(neon.providerCapacity().complete,false);
 });

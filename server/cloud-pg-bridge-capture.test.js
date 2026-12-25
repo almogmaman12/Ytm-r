@@ -76,3 +76,38 @@ test('named operations stay behind existing legacy router, no second write autho
   assert.equal(legacyNamed(router,track),api);assert.deepEqual(calls,[track]);
   assert.throws(()=>legacyNamed({}),/boundary required/);
 });
+
+test('automatic bounded preparation verifies real 18-table pair, never grants production eligibility',async t=>{
+  const f=await pair(t),{createMigrationPreparation}=require('./cloud-migration-preparation');
+  let at=100000,allowed=false,reads=0;
+  const service=createMigrationPreparation({db:f.db,loadLegacy:async()=>{reads++;return f.loadLegacy();},budget:()=>allowed,now:()=>at,interval:60000});
+  assert.equal((await service.prepare(f.legacy)).status,'waiting_for_verified_pair');
+  allowed=true;
+  assert.equal((await service.prepare({...f.legacy,ready:false})).status,'waiting_for_verified_pair');
+  assert.equal(reads,0,'no probe for dirty seal or unreserved capacity');
+  const r=await service.prepare(f.legacy);
+  assert.equal(r.status,'pair_verified');assert.equal(r.tables,18);assert.equal(r.productionEligible,false);
+  assert.equal(r.blockers.length,4);assert(!JSON.stringify(r).includes(f.legacy.digest));
+  const before=reads;assert.equal((await service.prepare(f.legacy)).status,'pair_verified');assert.equal(reads,before);
+  const later={...f.legacy,epoch:8};assert.equal(service.status(later).status,'pair_historical');
+  at+=60001;assert.equal(service.status(f.legacy).status,'pair_historical');
+  f.setLive(later);assert.equal((await service.prepare(f.legacy)).status,'pair_unconfirmed');
+  assert.equal(f.opens.size,0);assert.equal((await f.loadLegacy()).epoch,8,'never modifies authority');
+});
+
+test('relay schedules proof only following actual healthy legacy audit; no CAS and no client wake when inactive',async t=>{
+  const f=await pair(t),{router}=require('./cloud-router');
+  let at=100000,active=false,cas=0,pressure='unknown';
+  const w={init:f.loadLegacy,load:f.loadLegacy,cas:async()=>{cas++;throw Error('migration proof must not write authority');}};
+  const capacity={providerPressure:()=>pressure,manualPromotionReady:()=>pressure==='normal',info:()=>({pressure:'normal'})};
+  const r=router({db:f.db,witness:w,stores:{neon:capacity,supabase:capacity,d1:{witnessRowsReserveReady:()=>true}},now:()=>at,log:()=>{},isActive:()=>active,migrationPreflight:true});
+  await r.init();await r.tick(true);
+  assert.equal(r.status().migrationPreparation.status,'waiting_for_verified_pair');
+  active=true;at+=60000;await r.tick(true);
+  assert.equal(r.status().migrationPreparation.status,'waiting_for_verified_pair','unknown provider capacity must defer');
+  pressure='normal';at+=60000;await r.tick(true);
+  assert.equal(r.status().migrationPreparation.status,'pair_verified');
+  assert.equal(r.status().migrationPreparation.productionEligible,false);
+  assert.equal(r.status().replication.ready,true);assert.equal(cas,0);
+  pressure='unknown';assert.equal(r.status().migrationPreparation.status,'pair_historical');
+});

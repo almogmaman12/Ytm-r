@@ -1336,6 +1336,16 @@ function cloudDraw(root,status,data){
     note(body,'Automatic failover requires a verified, synchronized replica.');
   }
 
+  const preparation=data.migrationPreparation;
+  if(preparation&&preparation.productionEligible===false){
+    const statuses={waiting_for_verified_pair:'Waiting for verified database pair',pair_verified:'Read-only pair verified',pair_historical:'Historical pair verification',pair_unconfirmed:'Pair verification unconfirmed'};
+    if(Object.hasOwn(statuses,preparation.status)){
+      const panel=details(replicaSection,'migration-preparation',phoneT('Independent authority preparation'),phoneT(statuses[preparation.status]),false);
+      if(hasDate(preparation.checkedAt))row(panel,'Last checked',timestamp(preparation.checkedAt));
+      if(Number.isSafeInteger(preparation.tables)&&preparation.tables>0)row(panel,'Tables in scope',integerCount(preparation.tables));
+      note(panel,'Read-only preparation never authorizes a new writer. Remote qualification, independent journal, legacy retirement and backup verification are still required.');
+    }
+  }
 
   const outcome=data.promotionResult;
   renderPromotionOutcome(replicaSection,outcome);
@@ -1361,7 +1371,7 @@ function cloudDraw(root,status,data){
       source===replication?.source&&source===data.primary&&target===replication?.target&&
       validEpoch(promotion.epoch)&&validCursor(promotion.cursor)&&promotion.epoch===sequence(replication.epoch)&&promotion.cursor===sequence(replication.cursor);
     note(panel,'Only Neon and Supabase may be manually promoted; verified safety checks are required again at execution.');
-    note(panel,'Manual promotion is not a permanent pin. The existing automatic policy may return to healthy Neon after its five-minute safety window.');
+    note(panel,'Automatic failback requires materially greater verified capacity, in addition to ownership and cooldown checks.');
     if(verified){
       row(panel,'Replication epoch',promotion.epoch);
       row(panel,'Replication cursor',promotion.cursor);
@@ -1371,7 +1381,7 @@ function cloudDraw(root,status,data){
         if(Date.now()-now>30000||Date.now()<now){
           button.disabled=true;$('systemStatus').textContent=phoneT('Promotion status is stale. Refresh Cloud Manager first.');return;
         }
-        if(!confirm(phoneT('Switch the active PostgreSQL database to {target}? Writes may pause briefly. Safety checks will run again.').replace('{target}',target)+'\n\n'+phoneT('Manual promotion is not a permanent pin. The existing automatic policy may return to healthy Neon after its five-minute safety window.')))return;
+        if(!confirm(phoneT('Switch the active PostgreSQL database to {target}? Writes may pause briefly. Safety checks will run again.').replace('{target}',target)+'\n\n'+phoneT('Automatic failback requires materially greater verified capacity, in addition to ownership and cooldown checks.')))return;
         if(button.disabled||Date.now()-now>30000||!getToken()||!getCode()||systemTab!=='cloud'||opsData!==data||systemId){
           button.disabled=true;$('systemStatus').textContent=phoneT('Promotion status is stale. Refresh Cloud Manager first.');return;
         }
@@ -1496,6 +1506,11 @@ function cloudDraw(root,status,data){
     if(['idle','active'].includes(provider.computeState))row(body,'Compute state',label(provider.computeState));
     if(hasDate(provider.lastIdleAt))row(body,'Last observed idle',timestamp(provider.lastIdleAt));
     if(['normal','watch','critical','unknown'].includes(provider.providerPressure))row(body,'Provider quota pressure',label(provider.providerPressure));
+    if(provider.capacity&&typeof provider.capacity==='object'){
+      const fraction=provider.capacity.remainingFraction;
+      row(body,'Capacity for elective failover',provider.capacity.complete===true&&Number.isFinite(fraction)&&fraction>=0&&fraction<=1?
+        Math.round(fraction*100)+'%'+(provider.capacity.limitBasis==='provider'?'':' · '+phoneT('Reference estimate')):phoneT('Incomplete capacity evidence'));
+    }
     if(hasDate(provider.lastSuccessAt))row(body,'Last successful usage refresh',timestamp(provider.lastSuccessAt));
     if(hasDate(provider.nextRefreshAt))row(body,'Next usage check',timestamp(provider.nextRefreshAt));
     if(hasNumber(provider.latency))row(body,'Latency',duration(provider.latency));

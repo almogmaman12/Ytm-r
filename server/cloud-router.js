@@ -3,7 +3,7 @@ const {ledger,transition,NEXT}=require('./cloud-ledger');
 const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
-function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null}){
+function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null,requireCapacityRanking=false,migrationPreflight=false}){
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
   let witnessStatus='pending',databaseStatus='pending',failure=null,phase='starting';
@@ -87,6 +87,23 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     const hold=name==='Neon'?quotaHold():undefined;
     return hold===undefined||providerPressure(name,hold)==='normal';
   }
+  // The old default eagerly returned to Neon after five minutes, even
+  // when the current verified owner was healthy. Elective failback now
+  // requires complete fresh telemetry and materially more headroom.
+  function preferRecovered(target,current){
+    if(!canRouteTo(target))return false;
+    if(requireCapacityRanking&&providerPressure(target)!=='normal')return false;
+    const targetCapacity=stores[target.toLowerCase()]?.providerCapacity;
+    const currentCapacity=stores[current.toLowerCase()]?.providerCapacity;
+    // Legacy isolated router fixtures do not install the production usage
+    // manager. In production both functions are wired by cloud-usage.
+    if(!targetCapacity&&!currentCapacity)return !requireCapacityRanking;
+    if(typeof targetCapacity!=='function'||typeof currentCapacity!=='function')return false;
+    const a=targetCapacity(),b=currentCapacity();
+    return a?.complete===true&&b?.complete===true&&Number.isFinite(a.remainingFraction)&&
+      Number.isFinite(b.remainingFraction)&&a.remainingFraction>=.25&&a.remainingFraction<=1&&
+      b.remainingFraction>=0&&b.remainingFraction<=1&&a.remainingFraction-b.remainingFraction>=.20;
+  }
   function lastOwnershipTransfer(){return state?.history?.find(e=>['failover','failback'].includes(e.kind))?.at||0;}
   function manualPromotionStatus(){
     const source=state?.source,target=NEXT[source],epoch=state?String(state.epoch):null,cursor=state?.cursor||null;
@@ -100,9 +117,32 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     if(!healthySince||now()-healthySince<300000||last&&now()-last<300000)return {...result,reason:'cooldown'};
     return {...result,eligible:true,reason:'verified'};
   }
+  // Do not run a second scheduler or wake databases just for migration.
+  // Only spend the bounded read-only pair proof immediately following an
+  // ordinary healthy checkpoint, with real authenticated activity.
+  const migration=migrationPreflight?require('./cloud-migration-preparation').createMigrationPreparation({
+    db,loadLegacy:()=>witness.load(),now,budget:()=>coldVerified&&databaseStatus==='verified'&&
+      witnessStatus==='verified'&&state?.ready===true&&!reason&&isActive?.()===true&&
+      health.Neon==='connected'&&health.Supabase==='connected'&&
+      ['Neon','Supabase'].every(n=>pressure(n)==='normal'&&providerPressure(n)==='normal'&&
+        stores[n.toLowerCase()]?.manualPromotionReady?.()===true&&stores[n.toLowerCase()]?.deferOptional!==true)&&
+      stores.d1?.witnessRowsReserveReady?.()===true
+  }):null;
+  let lastPreparationReported=null;
+  async function prepareMigration(){
+    if(!migration)return true;
+    const r=await migration.prepare(state);
+    if(r.checkedAt&&r.checkedAt!==lastPreparationReported){
+      lastPreparationReported=r.checkedAt;log('Cloud migration preparation:',r.status,r.tables||0);
+    }
+    // A real witness read failure is authority uncertainty, distinct from
+    // an ordinary optional catalog/scan failure. Do not then elect.
+    if(witnessStatus!=='verified'){databaseStatus='uncertain';reason='verification_failed';return false;}
+    return true;
+  }
   function status(){
     const target=NEXT[state?.source],ready=!!state?.ready&&!reason&&!syncing&&witnessStatus==='verified'&&databaseStatus==='verified';
-    return {witness:witnessStatus,database:databaseStatus,phase,failure,manualPromotion:manualPromotionStatus(),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
+    return {witness:witnessStatus,database:databaseStatus,phase,failure,migrationPreparation:migration?.status(state),manualPromotion:manualPromotionStatus(),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
       replication:{source:state?.source,target,ready,reason,
         state:syncing?'syncing':reason||witnessStatus==='uncertain'||databaseStatus==='uncertain'?'blocked':ready?'ready':'dirty',
         epoch:state?.epoch,cursor:state?.cursor,verifiedAt:state?.verifiedAt,tables:state?.tables,
@@ -202,6 +242,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       try{await verify(q,prior);}catch(e){reason='verification_failed';throw e;}
       // A telemetry refresh can land during verification. Recheck before the CAS.
       if(why!=='source_unavailable'&&!canRouteTo(name))return;
+      if(why==='recovered'&&!preferRecovered(name,prior.source))return;
       if(why==='source_unavailable'&&stores[name.toLowerCase()]?.providerExhausted?.()===true)throw Error('Target quota exhausted');
       if(why==='owner_requested'&&(providerPressure(name)!=='normal'||stores[name.toLowerCase()]?.manualPromotionReady?.()!==true||stores.d1?.witnessReserveReady?.()!==true))return;
       if(why==='provider_quota'&&providerPressure(prior.source)!=='critical')return;
@@ -258,7 +299,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       const current=state;
       // Only identical sealed generations may serve reads outside the owner.
       const balance=statements.length===1&&!reason&&read&&/\bFROM\s+ytmr_[a-z0-9_]+_v[0-9]+\b/i.test(sql)&&!/(pg_|to_regclass|current_schema)/i.test(sql)&&current.ready&&!attempt&&health[NEXT[current.source]]==='connected'&&
-        canRouteTo(NEXT[current.source])&&(pressure(current.source)!=='normal'||(current.source==='Neon'&&now()-lastWork>=240000)||++reads%3===0);
+        canRouteTo(NEXT[current.source])&&(!requireCapacityRanking||NEXT[current.source]!=='Neon'||providerPressure('Neon')==='normal')&&(pressure(current.source)!=='normal'||(current.source==='Neon'&&now()-lastWork>=240000)||++reads%3===0);
       const name=balance?NEXT[current.source]:current.source;
       // Sparse, sealed reads can stay on the standby without extending the
       // Neon activity window. A failed standby check retries the owner.
@@ -431,6 +472,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           }
           health[name]=health[other]='connected';lastHealth=now();
           healthySince||=now();
+          if(!await prepareMigration())return;
         }
         let peerFailure;
         const [up,available]=copying?
@@ -449,16 +491,20 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           reason='replica_unavailable';databaseStatus='uncertain';return;
         }
         healthySince||=now();
-        if(!state.ready)await synchronize();
+        if(!state.ready){
+          await synchronize();
+          if(!await prepareMigration())return;
+        }
         else if(!copying&&(force||reason||databaseStatus!=='verified'||now()-Math.max(state.verifiedAt,lastAudit)>=1800000)){
           await audit();
           lastAudit=now();
           databaseStatus='verified';
+          if(!reason&&!await prepareMigration())return;
         }
         reason='';
         if(pressure(name)==='critical'&&canRouteTo(other)){
           await switchTo(other,name==='Neon'&&providerPressure(name)==='critical'?'provider_quota':'quota_pressure');
-        }else if(name==='Supabase'&&canRouteTo('Neon')&&now()-healthySince>=300000&&now()-lastOwnershipTransfer()>=300000){
+        }else if(name==='Supabase'&&preferRecovered('Neon',name)&&now()-healthySince>=300000&&now()-lastOwnershipTransfer()>=300000){
           await switchTo('Neon','recovered');
         }
         }catch(e){reason='verification_failed';databaseStatus='uncertain';throw e;}
@@ -590,7 +636,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
 function createRouter(env,stores,isActive){
   if(!env.DATABASE_URL||!env.SUPABASE_REPLICA_DATABASE_URL)return null;
   const observe=(name,ms)=>stores[name]?.observe?.(ms);
-  return router({stores,isActive,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
+  return router({stores,isActive,requireCapacityRanking:true,migrationPreflight:true,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
     Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe,stores[name.toLowerCase()],{existing:true})]))});
 }
 module.exports={router,createRouter};

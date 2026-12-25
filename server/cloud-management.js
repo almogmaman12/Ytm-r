@@ -37,7 +37,10 @@ function management(env,now,json,emit){
       ...(valid(limit)&&limit>0?{limit:limit/3600,limitSource:'provider'}:{}),
       ...period
     });
-    if(valid(p.data_transfer_bytes))emit('neon','transfer',p.data_transfer_bytes/1e6,'project',period);
+    const transferLimit=p.settings?.quota?.data_transfer_bytes;
+    if(valid(p.data_transfer_bytes))emit('neon','transfer',p.data_transfer_bytes/1e6,'project',{
+      ...period,...(valid(transferLimit)&&transferLimit>0?{limit:transferLimit/1e6,limitSource:'provider'}:{})
+    });
     return 'available';
   }
   async function redis(){
