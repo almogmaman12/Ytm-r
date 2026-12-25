@@ -7,6 +7,9 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
   let witnessStatus='pending',databaseStatus='pending',failure=null,phase='starting';
+  // A failed cold-start proof must not leave an internal query path usable.
+  // Set only after both legacy durable guards have been independently checked.
+  let coldVerified=false;
   const failureOrigins=new WeakMap();
   const codeOf=e=>/^[0-9A-Z]{5}$/.test(e?.code||'')?e.code:
     ['ECONNREFUSED','ETIMEDOUT','ECONNRESET','ENOTFOUND','WITNESS_INVALID','WITNESS_MISSING','PROVIDER_QUOTA_EXHAUSTED'].includes(e?.code)?e.code:
@@ -101,7 +104,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         lagMs:ready?0:pendingSince?Math.max(0,now()-pendingSince):null}};
   }
   async function init(){
-    databaseStatus='pending';phase='verifying_authority';
+    coldVerified=false;databaseStatus='pending';phase='verifying_authority';
     try{
       state=await witness.init();
       const prior=state,peer=NEXT[prior.source];
@@ -113,7 +116,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       await prepare(prior.source);
       await prepare(peer);
       const other=await atProvider(peer,'standby_guard',()=>db[peer].transaction(guard));
-      if(other.epoch>prior.epoch||other.phase==='active')throw Error('Conflicting database fence');
+      if(other.epoch>prior.epoch||!['standby','frozen'].includes(other.phase)||other.phase==='frozen'&&other.epoch===prior.epoch)throw Error('Conflicting database fence');
       await atProvider(prior.source,'source_guard',()=>db[prior.source].transaction(async q=>{
         const row=await guard(q);
         if(prior.ready){
@@ -130,7 +133,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         if(JSON.stringify(current)!==JSON.stringify(prior))throw Error('Startup witness changed');
       }));
       health[prior.source]=health[peer]='connected';
-      databaseStatus='verified';phase='ready';failure=null;
+      coldVerified=true;databaseStatus='verified';phase='ready';failure=null;
     }catch(e){databaseStatus='uncertain';phase='degraded';rememberFailure(e,'startup');throw e;}
     if(!state.ready)pendingSince=now();
   }
@@ -238,6 +241,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     });
   }
   async function execute(sql,params,batch=null){
+    if(!coldVerified)throw Error('Cold authority proof required');
     const statements=batch||[{sql,params}];
     const read=statements.every(item=>readOnly(item.sql));
     let sent=false;
@@ -333,7 +337,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     log('Cloud checkpoint verified:',state.epoch,state.tables,'incremental',stats.incremental,'full',stats.full);
   }
   async function tick(force=false){
-    if(syncing||!state||now()-lastSync<10000)return;
+    if(!coldVerified||syncing||!state||now()-lastSync<10000)return;
     if(!force){
       if(now()<nextRetry)return;
       // Ordinary persistent activity can otherwise reseal all tables every
@@ -496,7 +500,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // authority migration and its transaction/fence adapter are implemented.
   function named(track=(_batch,run)=>run()){
     return require('./cloud-named-dispatch').createNamedDispatch({
-      serialize:serial,select:()=>state?{provider:state.source,epoch:String(state.epoch)}:null,
+      serialize:serial,select:()=>coldVerified&&state?{provider:state.source,epoch:String(state.epoch)}:null,
       dispatch:async(lease,batch)=>{
         if(!['Neon','Supabase'].includes(lease.provider)||state?.source!==lease.provider||String(state.epoch)!==lease.epoch)throw Error('Named authority changed before dispatch');
         let invoked=false;

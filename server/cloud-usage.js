@@ -277,7 +277,32 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       referenceLimit:references.neon.compute[0],resetAt,at:m.at,
       exhausted:officialLimit!==null&&resetAt!==null&&m.used>=officialLimit};
   }
+  // Recovery diagnostics consume existing management samples only. This does
+  // not call describe(), which records local estimates and mutates budgets;
+  // nor does it query a sleeping provider. Fixed metric/provider names and
+  // scalar allowlisted fields are safe for private service logs.
+  function recoveryMeasurements(){
+    const at=now(),result={};
+    for(const [name,metrics] of Object.entries(references)){
+      result[name]={};
+      for(const [key,[referenceLimit,unit,period]] of Object.entries(metrics)){
+        let m=samples[name+'.'+key];
+        if(key==='storage'&&valid(stores[name]?.bytes)&&valid(stores[name]?.sizeAt)&&stores[name].sizeAt>(m?.at??0))
+          m={at:stores[name].sizeAt,used:stores[name].bytes/1e6,source:'measured',scope:'database'};
+        const supported=m&&currentSample(m,at,period)&&valid(m.used)&&
+          ['provider','measured'].includes(m.source)&&['account','project','database','relay'].includes(m.scope)&&
+          (m.source==='provider'||key==='storage');
+        const observed=supported&&m.at>0;
+        const limit=observed&&m.limitSource==='provider'&&valid(m.limit)&&m.limit>0?m.limit:null;
+        result[name][key]={used:observed?m.used:null,unit,scope:observed?m.scope:metricScope(name,key),
+          source:observed?m.source:'unknown',observedAt:observed?m.at:null,
+          fresh:!!observed&&at-m.at<2*HOUR,providerLimit:limit,referenceLimit,
+          ...(observed&&valid(m.resetAt)&&m.resetAt>at?{resetAt:m.resetAt}:{})};
+      }
+    }
+    return result;
+  }
   if(stores.neon)stores.neon.providerExhausted=()=>recoveryQuota()?.exhausted===true;
-  return {refresh,recoveryQuota,describe,record,importHistory,exportHistory:()=>samples,redisDatabaseId:()=>api.redisDatabaseId()};
+  return {refresh,recoveryQuota,recoveryMeasurements,describe,record,importHistory,exportHistory:()=>samples,redisDatabaseId:()=>api.redisDatabaseId()};
 }
 module.exports={usage,project,addPoint};

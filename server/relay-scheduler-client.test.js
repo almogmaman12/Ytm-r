@@ -91,3 +91,74 @@ test('adaptive operator telemetry is signed exactly; new estimates sanitized sep
   assert.equal(r.budget.estimatedShortfallHours,0);assert.equal(r.budget.observationFresh,true);assert(!Object.hasOwn(r.budget,'credential'));
   await c.configure({...defaults,override:'preserve'});assert.equal(calls,2);
 });
+
+test('concurrent scheduler reports cannot overwrite newer quota/schedule cache with late stale responses',async()=>{
+  const t=Date.parse('2027-01-02T08:00:00Z');let requests=[],respondOld,respondNew;
+  const old={settings:{...defaults,enabled:true},state:'active',history:[],budget:{estimatedAttemptHours:10,limitHours:220,resetAt:t+86400000,reserved:false}};
+  const newer={settings:{...defaults,enabled:false},state:'disabled',history:[],budget:{estimatedAttemptHours:10,limitHours:10,resetAt:t+86400000,reserved:true}};
+  const c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
+    const {action}=JSON.parse(req.body);requests.push(action);
+    if(action==='status')return new Promise(r=>{respondOld=()=>r(new Response(JSON.stringify(old)));});
+    if(action==='configure')return new Promise(r=>{respondNew=()=>r(new Response(JSON.stringify(newer)));});
+    throw Error('Unexpected activity');
+  },()=>t);
+  const initial=c.status(true);await new Promise(r=>setImmediate(r));const changed=c.configure({...defaults,enabled:false});
+  await new Promise(r=>setImmediate(r));
+  // Prior response stays serialized with the next signed operation. Under
+  // the old code the config request starts here, and a late status could
+  // overwrite its newer verified report.
+  assert.deepEqual(requests,['status']);respondOld();assert.equal((await initial).budget.limitHours,220);
+  await new Promise(r=>setImmediate(r));assert.deepEqual(requests,['status','configure']);respondNew();assert.equal((await changed).budget.limitHours,10);
+  const current=await c.status();assert.equal(current.budget.limitHours,10);assert.equal(current.settings.enabled,false);
+  c.activity();await new Promise(r=>setImmediate(r));assert.deepEqual(requests,['status','configure']);
+});
+
+test('nighttime authenticated traffic reconciles sleep with fewer status requests and sends suppression shortly before prewake',async()=>{
+  let at=Date.parse('2026-12-25T23:00:00Z'),wake=Date.parse('2026-12-26T07:55:00Z');
+  const calls=[],c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
+    calls.push({action:JSON.parse(req.body).action,at});
+    return new Response(JSON.stringify({settings:defaults,state:at<wake?'sleep':'active',nextWakeAt:wake,history:[]}));
+  },()=>at);
+  const tick=async()=>{c.activity();await new Promise(r=>setImmediate(r));};
+  await tick();
+  for(at+=300000;at<wake-300000;at+=300000)await tick();
+  assert.equal(calls.filter(x=>x.action==='activity').length,0);
+  assert(calls.length<40); // under one-third of former 5-minute action count
+  at=wake-300000;await tick();
+  assert.equal(calls.at(-1).action,'activity');
+  at=wake;await tick();
+  assert.equal(calls.at(-1).action,'activity');
+});
+test('blocked scheduler avoids activity notifications, resumes upon verified status, and does not alter controls',async()=>{
+  let at=Date.parse('2026-12-25T10:00:00Z'),state='workspace_paused';
+  const calls=[],c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
+    calls.push(JSON.parse(req.body).action);
+    return new Response(JSON.stringify({settings:defaults,state,history:[]}));
+  },()=>at);
+  const tick=async()=>{c.activity();await new Promise(r=>setImmediate(r));};
+  await tick();assert.deepEqual(calls,['status']);
+  at+=300000;await tick();assert.equal(calls.length,1);
+  at+=600000;state='budget_reserved';await tick();assert.deepEqual(calls,['status','status']);
+  at+=900000;state='active';await tick();assert.deepEqual(calls,['status','status','status','activity']);
+});
+
+test('queued suppression rechecks newer force-pause and sleep state before outgoing request, failure does not wedge controls',async()=>{
+  let at=Date.parse('2027-01-02T08:00:00Z'),next='workspace_paused',pending,failStatus=false;
+  const calls=[],report=state=>({settings:defaults,state,history:[],nextWakeAt:state==='sleep'?at+8*3600000:null});
+  const c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
+    const {action}=JSON.parse(req.body);calls.push(action);
+    if(action==='configure')return new Promise(resolve=>{pending=()=>resolve(new Response(JSON.stringify(report(next))));});
+    if(action==='status'&&failStatus)throw Error('synthetic unavailable');
+    if(action==='activity')throw Error('unexpected activity while blocked');
+    return new Response(JSON.stringify(report('active')));
+  },()=>at);
+  await c.status(true);
+  const saving=c.configure(defaults);await new Promise(r=>setImmediate(r));
+  c.activity();await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['status','configure']);
+  pending();await saving;await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['status','configure']);
+  assert.equal((await c.status()).state,'workspace_paused');
+  failStatus=true;at+=900000;
+  assert.equal((await c.status(true)).unavailable,true);
+  next='sleep';const sleeping=c.configure(defaults);await new Promise(r=>setImmediate(r));pending();assert.equal((await sleeping).state,'sleep');assert.equal((await c.status()).state,'sleep');
+  at+=300000;c.activity();await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['status','configure','status','configure']);
+});

@@ -81,9 +81,21 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
   return {name,transaction,init};
 }
 async function guard(q){
-  const [r]=await q('SELECT epoch::text,revision::text,phase,digest FROM ytmr_writer_guard WHERE id=1 FOR UPDATE');
+  const rows=await q('SELECT epoch::text,revision::text,phase,digest FROM ytmr_writer_guard WHERE id=1 FOR UPDATE');
+  const r=rows?.[0];
   if(!r)throw Error('Missing guard');
-  return {...r,epoch:Number(r.epoch)};
+  // Legacy witness epochs are JSON safe integers. Do not let NaN, rounded
+  // wide epochs, unknown phases, duplicate rows or malformed revision/digest
+  // become an implicitly fenced peer after a cold start.
+  const int=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(x);
+  const epoch=int(r.epoch)?Number(r.epoch):NaN;
+  const validDigest=typeof r.digest==='string'&&/^[a-f0-9]{64}$/.test(r.digest);
+  if(rows.length!==1||!Number.isSafeInteger(epoch)||epoch<0||!int(r.revision)||BigInt(r.revision)>9223372036854775807n||
+    !['active','standby','frozen','copying'].includes(r.phase)||
+    (epoch===0&&(r.phase!=='standby'||r.revision!=='0'||r.digest!==''))||
+    (epoch>0&&(r.phase==='active'||r.phase==='copying'?r.digest!==''&&!validDigest:!validDigest)))
+    throw Error('Conflicting database fence');
+  return {...r,epoch};
 }
 async function schemaOf(q){
   const tables=await q(`SELECT c.relname AS name,

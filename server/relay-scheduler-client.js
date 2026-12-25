@@ -51,7 +51,7 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
       try{const candidate=crypto.createPrivateKey({key:Buffer.from(raw,'hex'),format:'der',type:'pkcs8'});if(candidate.asymmetricKeyType==='ed25519')key=candidate;}catch{}
     }
   }else if(typeof env.YTM_SCHEDULER_HMAC_KEY==='string'&&/^[a-f0-9]{64}$/i.test(env.YTM_SCHEDULER_HMAC_KEY))key=Buffer.from(env.YTM_SCHEDULER_HMAC_KEY,'hex');
-  const configured=!!(url&&key);let cached,checkedAt=0,statusFlight=null,activityFlight=null,lastActivity=0;
+  const configured=!!(url&&key);let cached,checkedAt=0,statusFlight=null,activityFlight=null,lastActivity=0,requestTail=Promise.resolve();
   async function call(action,settings,budget){
     if(!configured)throw Error('Scheduler not configured');
     const body=JSON.stringify({action,...(settings?{settings}: {}),...(budget?{budget}: {})}),ts=String(now()),nonce=crypto.randomBytes(16).toString('hex');
@@ -63,16 +63,30 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
     const raw=await res.text();if(raw.length>16384)throw Error('Scheduler report too large');
     return JSON.parse(raw);
   }
+  // Cache reports in the same order as the signed control operations are
+  // issued. Otherwise a slow status/activity response can overwrite a newer
+  // confirmed budget change or schedule disable, even though the Worker state
+  // itself is serialized. Keep retries/timeouts local to each request; a
+  // failure must not block a subsequent control operation.
+  function orderedCall(action,settings,budget){
+    const task=requestTail.then(async()=>{
+      if(action==='activity'&&!usefulActivity(cached,now()))return cached;
+      const result=sanitized(await call(action,settings,budget));
+      cached=result;checkedAt=now();return result;
+    });
+    requestTail=task.catch(()=>{});
+    return task;
+  }
   async function status(force=false){
     if(!configured)return {configured:false};
     if(!force&&cached&&now()-checkedAt<60000)return cached;
     if(statusFlight)return statusFlight;
-    statusFlight=call('status').then(x=>{cached=sanitized(x);checkedAt=now();return cached;}).catch(()=>({configured:true,unavailable:true})).finally(()=>{statusFlight=null;});
+    statusFlight=orderedCall('status').catch(()=>({configured:true,unavailable:true})).finally(()=>{statusFlight=null;});
     return statusFlight;
   }
   async function configure(settings){
     const clean=cleanSettings(settings);
-    const result=sanitized(await call('configure',clean));cached=result;checkedAt=now();return result;
+    return orderedCall('configure',clean);
   }
   // Intentionally not wired to ordinary phone schedule controls. The trusted
   // operator supplies the observed workspace usage via a signed internal call.
@@ -97,24 +111,29 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
         budget.otherAllocation={observedAt:a.observedAt,otherUsedHours:a.otherUsedHours,remainingAllocatedHours:a.remainingAllocatedHours,basis:a.basis};
       }
     }
-    const result=sanitized(await call('budget_configure',null,budget));cached=result;checkedAt=now();return result;
+    return orderedCall('budget_configure',null,budget);
+  }
+  function usefulActivity(report,at){
+    if(report?.settings?.enabled!==true)return false;
+    if(['active','backoff'].includes(report.state))return true;
+    // One notice shortly before prewake allows the alarm to avoid a probe
+    // when the relay is already receiving authenticated client traffic.
+    return report.state==='sleep'&&Number.isSafeInteger(report.nextWakeAt)&&report.nextWakeAt-at<=300000;
   }
   function activity(){
-    // Only authenticated real socket activity calls this; no room/token or
-    // message data leaves the relay. At most one attempt in five minutes.
-    // A disabled scheduler may be enabled by the external operator. Check
-    // its status at most every 15 minutes of genuine activity, rather than
-    // caching a disabled value forever or continuing heartbeats after stop.
+    // Only authenticated real socket activity calls this; never initiate
+    // a periodic request on an idle relay. Live sockets are unchanged.
     const current=now();
-    if(!configured||activityFlight||lastActivity&&current-lastActivity<300000||
-      cached?.settings?.enabled===false&&current-checkedAt<900000)return;
+    if(!configured||activityFlight||lastActivity&&current-lastActivity<300000)return;
+    // A disabled, sleeping, or protected scheduler has no use for routine
+    // suppression notices. Reconcile its state occasionally on existing
+    // activity, because an operator may have changed the worker controls.
+    if(cached&&!usefulActivity(cached,current)&&current-checkedAt<900000)return;
     lastActivity=current;activityFlight=(async()=>{
-      if(!cached||cached.settings?.enabled===false){
-        const state=await status(true);if(state.settings?.enabled!==true)return;
+      if(!usefulActivity(cached,current)){
+        const state=await status(true);if(!usefulActivity(state,current))return;
       }
-      if(cached?.settings?.enabled===true){
-        cached=sanitized(await call('activity'));checkedAt=now();
-      }
+      await orderedCall('activity');
     })().catch(()=>{}).finally(()=>{activityFlight=null;});
   }
   return {configured,status,configure,configureBudget,activity};

@@ -44,5 +44,25 @@ export function createRecoveryController({coordinator,witness,adapters,measure,n
     const r=await coordinator.begin(selected.n,raw,()=>eligible(selected.m,selected.n,clock()));
     return report(r.status,r.reason||'selected_verified_candidate',r.status==='pending'?r.owner:null);
   }catch{return report('protected','recovery_unconfirmed');}}
-  return Object.freeze({tick(){if(!flight)flight=run().finally(()=>{flight=null;});return flight;},productionEligible:false});
+  // Pace repeated failed proof/candidate checks; no cached writer permission,
+  // automatic timer, alternate witness, or retry of a different proposal.
+  let failures=0,nextProbeAt=0;
+  const progress=new Set(['pending_recovered','pending','active','active_fixture_verified']);
+  async function paced(){
+    let t;
+    try{t=clock();}catch{return report('protected','clock_unavailable');}
+    if(t<nextProbeAt)return report('deferred','recovery_backoff');
+    const result=await run();
+    try{t=clock();}catch{return report('protected','clock_unavailable');}
+    // Explicit manual retirement is not provider failure; the next tick may
+    // observe a separately verified authorized transition immediately.
+    if(result.status==='protected'&&result.reason!=='explicit_retirement_required'){
+      failures=Math.min(failures+1,10);
+      nextProbeAt=t+Math.min(300000,1000*2**(failures-1));
+    }else if(progress.has(result.status)||result.reason==='cooldown'||result.reason==='explicit_retirement_required'){
+      failures=0;nextProbeAt=0;
+    }
+    return result;
+  }
+  return Object.freeze({tick(){if(!flight)flight=paced().finally(()=>{flight=null;});return flight;},productionEligible:false});
 }

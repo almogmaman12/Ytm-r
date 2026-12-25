@@ -1714,7 +1714,7 @@ if (require.main === module) {
     // Optional provider probe must never block startup or expose credentials.
     void cloudProbes.probe().then(result=>console.log('Optional cloud connectivity:',JSON.stringify(result.providers))).catch(()=>console.warn('Optional cloud connectivity unavailable'));
   }
-  let lastRecoveryQuotaAt=0,initFlight=false,retryTimer=null,lastDemandAt=0;
+  let lastRecoveryQuotaAt=0,lastRecoveryMeasurementsAt=0,initFlight=false,retryTimer=null,lastDemandAt=0;
   async function startWhenReady(attempt=0){
     if(shuttingDown||databaseReady||initFlight)return;
     if(Date.now()-lastDemandAt>900000){startup.idle();return;}
@@ -1732,6 +1732,14 @@ if (require.main === module) {
         const quota=cloudManager.recoveryQuota();
         if(quota&&quota.at!==lastRecoveryQuotaAt){lastRecoveryQuotaAt=quota.at;
           console.log('Cloud recovery verified quota:',quota.provider,quota.metric,'used CUh',quota.used,'provider limit CUh',quota.limit??'unknown','published reference CUh',quota.referenceLimit,'reset',quota.resetAt?new Date(quota.resetAt).toISOString():'unknown');}
+        // A bounded private operator snapshot of existing scalar telemetry.
+        // It does not perform additional provider calls or reveal identities.
+        const at=Date.now();
+        if(at-lastRecoveryMeasurementsAt>=3600000){
+          lastRecoveryMeasurementsAt=at;
+          const measurements=cloudManager.recoveryMeasurements();
+          console.log('Cloud recovery resource measurements:',JSON.stringify(measurements));
+        }
       }).catch(()=>{});
       retryTimer=setTimeout(()=>{retryTimer=null;if(!shuttingDown)void startWhenReady(attempt+1);},wait);
     }finally{initFlight=false;}

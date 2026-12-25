@@ -249,3 +249,27 @@ test('optional witness traffic requires fresh verified account row headroom',asy
   u.record('d1','rows_written',90000,'provider',at,{scope:'account'});assert.equal(stores.d1.witnessRowsReserveReady(),false);
   u.record('d1','rows_written',100,'provider',at,{scope:'account'});at+=3*HOUR;assert.equal(stores.d1.witnessRowsReserveReady(),false);
 });
+
+test('cold recovery measurement snapshot uses existing allowlisted samples, never queries providers or reports estimates as actual',()=>{
+  let at=Date.parse('2026-03-02T12:00:00Z');
+  const stores={neon:{...store(),computeHours:()=>4},supabase:{...store(),bytes:1000000,sizeAt:at},d1:store(),kv:store(),redis:store(),turso:store()};
+  const u=usage({},stores,()=>at,()=>assert.fail('measurement must not request provider'));
+  u.record('neon','compute',110.06,'provider',at,{scope:'project',secret:'never emit',resetAt:at+HOUR});
+  u.record('neon','transfer',100,'estimate',at,{scope:'project'});
+  u.record('d1','rows_read',2300,'provider',at,{scope:'account',limit:5000000,limitSource:'provider'});
+  u.record('kv','reads',0,'provider',at,{scope:'account'});
+  u.record('turso','rows_written',20,'provider',at,{scope:'database'});
+  u.record('redis','commands',567,'provider',at,{scope:'database'});
+  const m=u.recoveryMeasurements();
+  assert.deepEqual(Object.keys(m).sort(),['d1','kv','neon','redis','supabase','turso']);
+  assert.deepEqual(m.neon.compute,{used:110.06,unit:'CUh',scope:'project',source:'provider',observedAt:at,fresh:true,providerLimit:null,referenceLimit:100,resetAt:at+HOUR});
+  assert.equal(m.neon.transfer.used,null);assert.equal(m.neon.transfer.source,'unknown');
+  assert.equal(m.supabase.storage.used,1);assert.equal(m.supabase.storage.source,'measured');assert.equal(m.supabase.storage.scope,'database');
+  assert.equal(m.d1.rows_read.providerLimit,5000000);assert.equal(m.kv.reads.used,0);
+  assert.equal(m.turso.rows_written.scope,'database');assert.equal(m.redis.commands.used,567);
+  assert(!JSON.stringify(m).includes('never emit'));
+  at+=3*HOUR;const stale=u.recoveryMeasurements();
+  assert.equal(stale.supabase.storage.fresh,false);
+  assert.equal(stale.neon.compute.used,null,'expired period rejected');
+  assert.equal(stale.d1.rows_read.fresh,false);
+});

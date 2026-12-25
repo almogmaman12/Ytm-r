@@ -141,3 +141,37 @@ Official references:
 https://developers.cloudflare.com/d1/platform/limits/
 https://developers.cloudflare.com/workers/configuration/cron-triggers/
 https://developers.cloudflare.com/workers/platform/limits/
+
+## Alternative local-only HTTP qualification
+
+The two hosted dashboard-created annual triggers (Dec 25) initially displayed
+the correct UTC minute, but fresh dashboard readback later showed no configured
+trigger. Both disposable Worker/D1 pairs were removed; neither synthetic
+marker recorded an invocation. This is missing scheduling evidence, not a
+failure of the fencing runtime. Cloudflare documents propagation of cron
+changes and a lag in event history:
+https://developers.cloudflare.com/workers/configuration/cron-triggers/
+The supported schedules GET API requires the corresponding authorized scope:
+https://developers.cloudflare.com/api/workers/scripts/schedules/methods/get/
+
+`worker-http-local.mjs` is a LOCAL-ONLY test wrapper, not a production route,
+deployment target, scheduler, or general database interface. The dedicated
+local test verifies the exact existing fixture/schema hashes, fixed POST path,
+short target-minute window, ephemeral 256-bit challenge hash, DB identity,
+absence of body/query input, and existing atomic claim. All returned HTTP
+acknowledgements are deliberately non-evidentiary; only independent durable
+marker readback proves success. Wrong binding/marker, duplicate invocation,
+expired or malformed challenge leave the marker unchanged or fail closed.
+No API tokens, real nonce, account identifier, live database ID, user data,
+or remote configuration are included in these files.
+
+An owner-approved future hosted test could evaluate official remote
+development preview of only a fresh disposable DB, using scoped authentication,
+exact database and preview binding, zero production bindings/routes, fixed
+request budget and independently verified cleanup. However, the provider's
+documentation does not establish zero public preview reachability or automatic
+removal of every service resource for the exact account. Do not remotely
+deploy this local wrapper without a separately reviewed, explicitly approved
+hosted lifecycle and independently verified isolation/cleanup. Do not use
+a dashboard cookie or new permanent token. The fixture remains off in
+production, and local Workerd proof is not hosted qualification.

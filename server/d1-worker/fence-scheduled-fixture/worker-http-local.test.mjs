@@ -1,0 +1,42 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';import {fileURLToPath,pathToFileURL} from 'node:url';import {resolve,join,dirname} from 'node:path';
+import {createLocalFixture} from './worker-http-local.mjs';
+const here=dirname(fileURLToPath(import.meta.url)),server=resolve(join(here,'../..'));
+const req=createRequire(join(server,'relay-scheduler-worker/package.json'));
+const {Miniflare,convertV4MiniflareOptions}=await import(pathToFileURL(req.resolve('miniflare')).href);
+const atomic=req(join(server,'cloud-atomic.js')),hash=x=>createHash('sha256').update(x).digest('hex');
+const id='11111111-2222-4333-8444-555555555555',foreign='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const target=1760000040000,digest='5f2bb1e8b56d85d656c9fffeb35f3fbd2d2068d22acc356689a85b20ae590246';
+const stmt=(sql,...params)=>({sql,params});
+test('local authenticated synthetic fixture retains exact source, rejects invalid requests and proves atomic one-shot against actual local Workerd D1',async()=>{
+  const source=await readFile(join(here,'worker-dashboard.mjs')),schemaFile=await readFile(join(here,'dashboard-schema.sql')),schemaJson=await readFile(join(here,'dashboard-statements.json'));
+  assert.equal(hash(source),'76ae6169bc5ba7adef59b9d2e91ea46a722d37309af79eda1f77a106a71ba854');
+  assert.equal(hash(schemaFile),'a7e34e3b78a73d679d1c9335c0c8aab50d175c93dde61175a1395c853f87cc19');
+  assert.equal(hash(schemaJson),'9876e0bec6c6da8faba4db26ce9a5da3e20da7466240f20a934b585732ff91d8');
+  const schema=JSON.parse(schemaJson);
+  const mf=new Miniflare(convertV4MiniflareOptions({name:'ytmr-fence-http-local-only',modules:true,script:'export default {fetch(){return new Response(null,{status:404})}}',compatibilityDate:'2026-12-25',d1Databases:{CAPABILITY_DB:'local-fence-db',WRONG_DB:'local-wrong-fence-db'},telemetry:{enabled:false}}));
+  try{
+    const b=await mf.getD1Database('CAPABILITY_DB'),other=await mf.getD1Database('WRONG_DB');
+    const run=atomic.d1(b),wrong=atomic.d1(other);
+    const provision=async(r,dbId)=>{await r(schema.map(sql=>stmt(sql)));await r([stmt("INSERT INTO fence_capability_marker(id,purpose,database_id,target_minute,state) VALUES(1,'ytmr-d1-fence-capability-v1',?1,?2,'pending')",dbId,target)]);};
+    await provision(run,id);await provision(wrong,foreign);
+    const read=r=>r([stmt('SELECT * FROM fence_capability_marker')]).then(x=>x[0][0]);
+    let now=target;
+    const nonce='ab'.repeat(32),f=createLocalFixture(()=>now),env={CAPABILITY_DB:b,CAPABILITY_DB_ID:id,CAPABILITY_TARGET_MINUTE:String(target),CAPABILITY_AUTH_HASH:hash(nonce),CAPABILITY_SOURCE_HASH:hash(source)};
+    const request=(path='/fixture/run',method='POST',token=nonce,body)=>new Request('https://fixture.invalid'+path,{method,headers:{Authorization:'Bearer '+token},body});
+    for(const [r,e] of [[request('/bad'),env],[request('/fixture/run','GET'),env],[request('/fixture/run?wrong=true'),env],[request('/fixture/run','POST','cd'.repeat(32)),env],[request('/fixture/run','POST',nonce,'bad'),env],[request(),{...env,CAPABILITY_SOURCE_HASH:'0'.repeat(64)}],[request(),{...env,CAPABILITY_DB_ID:'wrong'}]])assert.equal((await f.fetch(r,e)).status,404);
+    now=target-1;assert.equal((await f.fetch(request(),env)).status,404);
+    now=target+60000;assert.equal((await f.fetch(request(),env)).status,404);
+    assert.equal((await read(run)).state,'pending');
+    now=target;assert.equal((await f.fetch(request(),{...env,CAPABILITY_DB:other})).status,204);
+    assert.equal((await read(wrong)).state,'pending');assert.equal((await read(run)).state,'pending');
+    await Promise.all([f.fetch(request(),env),f.fetch(request(),env)]);
+    const settled=await read(run);assert.equal(settled.state,'verified');assert.equal(settled.digest,digest);
+    for(const flag of ['activation','write','direct','rollback','stale','freeze','cleanup'])assert.equal(settled[flag+'_verified'],1,flag);
+    assert.equal((await f.fetch(request(),env)).status,204);
+    assert.deepEqual(await read(run),settled);
+    const [g,t,r,rows,trig]=await run([stmt("SELECT CAST(epoch AS TEXT) epoch,phase,CAST(revision AS TEXT) revision,digest FROM ytmr_portable_writer_guard_v1"),stmt("SELECT COUNT(*) n FROM ytmr_portable_writer_ticket_v1"),stmt("SELECT transfer_id FROM portable_election_fixture_receipt"),stmt("SELECT COUNT(*) n FROM ytmr_ops_prefs_v1"),stmt("SELECT COUNT(*) n FROM sqlite_schema WHERE type='trigger'")]);
+    assert.deepEqual(g,[{epoch:'9007199254740993',phase:'frozen',revision:'2',digest}]);assert.equal(t[0].n,0);assert.equal(r[0].transfer_id,settled.winner.repeat(64));assert.equal(rows[0].n,0);assert.equal(trig[0].n,54);
+  }finally{await mf.dispose();}
+});

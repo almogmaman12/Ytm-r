@@ -533,6 +533,6 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     monitor.inspect(providers,routing,shadowReport);
     return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing,shadowReport),shadow:shadowReport,providerValidation:{D1:{...d1Validation,...(d1ValidationFlight?{status:'running'}:{})},Turso:{...validationReport,...(validationFlight?{status:'running'}:{}),isolatedPreflight:{...isolatedPreflight,...(planFlight?{status:'running'}:{})},isolatedApplication:{...isolatedApplication,...(appFlight?{status:'running'}:{})}},Redis:{...redisValidation,...(redisValidationFlight?{status:'running'}:{})}}},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
-  return {layout,report,start,backup,runIsolatedTursoV2:()=>v2Admin.run(),refreshRecovery:()=>usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),prepare:()=>primary.init()};
+  return {layout,report,start,backup,runIsolatedTursoV2:()=>v2Admin.run(),refreshRecovery:()=>usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
 }
 module.exports={createManager,codec,snapshot,secondaryArchiveDue};

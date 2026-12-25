@@ -62,12 +62,18 @@ test('actual cold-start HTTP listener serves public shell while refusing protect
   const preload=path.join(dir,'fixture.cjs');
   const target=path.join(__dirname,'cloud-router.js');
   fs.writeFileSync(preload,`
-    let failure=null;
-    require(${JSON.stringify(target)}).createRouter=()=>({
-      init:async()=>{console.log('FIXTURE DB INIT');await new Promise(r=>setTimeout(r,650));failure={provider:'Neon',stage:'guard_open',code:'53000'};throw Error('synthetic resource failure');},
-      status:()=>({witness:'verified',database:'uncertain',failure}),
-      uncertain:()=>true,query:async()=>{throw Error('protected query must not run');},named:()=>new Proxy({}, {get:()=>async()=>{throw Error('protected operation must not run');}})
-    });
+    const mod=require(${JSON.stringify(target)});
+    mod.createRouter=()=>{
+      const observed={source:'Supabase',epoch:1530,ready:false,cursor:'3780',digest:'a'.repeat(64),verifiedAt:123,tables:18,history:[]};
+      const r=mod.router({stores:{},
+        witness:{init:async()=>structuredClone(observed),load:async()=>structuredClone(observed),
+          cas:async()=>{console.log('FIXTURE PROTECTED QUERY');throw Error('Unexpected CAS');}},
+        db:{Supabase:{init:async()=>{},transaction:async fn=>fn(async()=>[{epoch:'1530',revision:'3782',phase:'active',digest:''}])},
+          Neon:{init:async()=>{console.log('FIXTURE DB INIT');await new Promise(r=>setTimeout(r,650));throw Object.assign(Error('synthetic hidden newer guard'),{code:'53000'});},
+            transaction:async fn=>fn(async()=>[{epoch:'1531',revision:'3783',phase:'active',digest:''}])}}});
+      const deny=async()=>{console.log('FIXTURE PROTECTED QUERY');throw Error('Protected query must not run');};
+      return {...r,query:deny,batch:deny,named:()=>new Proxy({},{get:()=>deny})};
+    };
     const http=require('node:http'),listen=http.Server.prototype.listen;
     http.Server.prototype.listen=function(...args){this.once('listening',()=>console.log('FIXTURE PORT',this.address().port));return listen.apply(this,args);};
   `);
@@ -131,6 +137,8 @@ test('actual cold-start HTTP listener serves public shell while refusing protect
   phone.sock.send(JSON.stringify({type:'cmd',cmd:'pause'}));await awaitMessage(pc,m=>m.type==='cmd'&&m.cmd==='pause');
   assert.equal((await get('/healthz')).status,503);
   assert.equal((await get('/ai/v1/synthetic')).status,503);
+  assert.equal((await get('/companion-backup/v1')).status,503);
+  assert(!output.includes('FIXTURE PROTECTED QUERY'),'real router failure cannot reach protected data or write CAS');
 });
 
 test('explicit administrative Turso v2 flag is independent of readiness and ordinary liveness',async t=>{
@@ -166,5 +174,56 @@ test('explicit administrative Turso v2 flag is independent of readiness and ordi
     assert.equal(output.split('FIXTURE V2 ADMIN').length-1,flag==='1'?1:0);
     assert(!output.includes('FIXTURE DB INIT'),'opt-in admin and liveness do not run production database initialization');
     proc.kill();
+  }
+});
+
+test('identical reachable witness/owner observations cannot exclude a newer hidden peer after correlated restoration',async()=>{
+  const observed={source:'Supabase',epoch:1530,ready:false,cursor:'3780',digest:'a'.repeat(64),verifiedAt:123,tables:18,history:[]};
+  const owner={epoch:'1530',revision:'3782',phase:'active',digest:''};
+  function world(newer){
+    let hidden=true,cas=0,sourceReads=0,peerReads=0;const logs=[];
+    const peer={init:async()=>{if(hidden)throw Object.assign(Error('resource unavailable'),{code:'53000'});},transaction:async fn=>fn(async sql=>{
+      assert.match(sql,/SELECT epoch::text/);peerReads++;
+      return [newer?{epoch:'1531',revision:'3783',phase:'active',digest:''}:{epoch:'1529',revision:'3780',phase:'frozen',digest:observed.digest}];
+    })};
+    const supabase={init:async()=>{},transaction:async fn=>fn(async sql=>{assert.match(sql,/SELECT epoch::text/);sourceReads++;return [structuredClone(owner)];})};
+    const r=router({db:{Neon:peer,Supabase:supabase},witness:{init:async()=>structuredClone(observed),load:async()=>structuredClone(observed),cas:async()=>{cas++;throw Error('unexpected ownership mutation');}},stores:{},now:()=>1000,log:(...v)=>logs.push(v.join(' '))});
+    return {r,reveal:()=>{hidden=false;},counts:()=>({cas,sourceReads,peerReads}),logs};
+  }
+  const h1=world(false),h2=world(true);
+  for(const w of [h1,h2]){
+    await assert.rejects(w.r.init(),{code:'53000'});
+    assert.deepEqual(w.r.status().failure,{provider:'Neon',stage:'guard_open',code:'53000'});
+    assert(w.r.uncertain());
+    // A direct internal helper must also refuse before the cold proof, even
+    // if a future caller accidentally bypasses the HTTP readiness gate.
+    await assert.rejects(w.r.query('SELECT 1'),/Cold authority proof required/);
+    await assert.rejects(w.r.batch([{sql:'SELECT 1',params:[]}]),/Cold authority proof required/);
+    await w.r.tick(true);
+    assert.deepEqual(w.counts(),{cas:0,sourceReads:0,peerReads:0});
+  }
+  assert.deepEqual(h1.r.status(),h2.r.status());assert.deepEqual(h1.logs,h2.logs);
+  h1.reveal();await h1.r.init();assert.equal(h1.r.uncertain(),false);assert.equal(h1.r.status().primary,'Supabase');assert.equal(h1.counts().cas,0);
+  h2.reveal();await assert.rejects(h2.r.init(),/Conflicting database fence/);assert(h2.r.uncertain());assert.equal(h2.counts().cas,0);assert.equal(h2.counts().sourceReads,0);
+  await assert.rejects(h2.r.query('SELECT 1'),/Cold authority proof required/);
+});
+
+test('cold guard rejects malformed legacy epochs, revisions, phases or digest before trusting a fenced peer',async()=>{
+  const {guard}=require('./cloud-postgres');
+  const valid={epoch:'7',revision:'11',phase:'standby',digest:'a'.repeat(64)};
+  assert.deepEqual(await guard(async()=>[valid]),{...valid,epoch:7});
+  for(const patch of [{epoch:'NaN'},{epoch:'9007199254740993'},{revision:'1e3'},{revision:'-1'},{revision:'9223372036854775808'},{phase:'retired_unknown'},{digest:'broken'},{digest:''}]){
+    await assert.rejects(guard(async()=>[{...valid,...patch}]),/Conflicting database fence/);
+  }
+  await assert.rejects(guard(async()=>[valid,valid]),/Conflicting database fence/);
+  assert.equal((await guard(async()=>[{epoch:'0',revision:'0',phase:'standby',digest:''}])).epoch,0);
+  const seen={source:'Supabase',epoch:8,ready:false,cursor:'11',digest:valid.digest,verifiedAt:123,tables:18,history:[]};
+  for(const peerRow of [{...valid,phase:'copying'},{...valid,epoch:'8',phase:'frozen'}]){
+    let sourceCalls=0;
+    const r=router({db:{Neon:{init:async()=>{},transaction:async fn=>fn(async()=>[peerRow])},
+      Supabase:{init:async()=>{},transaction:async()=>{sourceCalls++;throw Error('unexpected source query');}}},
+      witness:{init:async()=>seen,load:async()=>seen,cas:async()=>assert.fail('unexpected CAS')},stores:{},log:()=>{}});
+    await assert.rejects(r.init(),/Conflicting database fence/);assert.equal(sourceCalls,0);
+    await assert.rejects(r.query('SELECT 1'),/Cold authority proof required/);
   }
 });
