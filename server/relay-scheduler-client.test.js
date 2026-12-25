@@ -47,3 +47,28 @@ test('asymmetric relay signing interoperates with public verification and malfor
     assert.equal(disabled.configured,false);assert.deepEqual(await disabled.status(),{configured:false});
   }
 });
+
+test('internal operator budget action signs exact supplied observation and sanitizes response',async()=>{
+  const t=Date.parse('2026-12-25T08:00:00Z'),evidence={month:'2026-12',limitHours:20,observedUsedHours:555.82,observedAt:t};
+  let calls=0;const c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
+    calls++;assert.deepEqual(JSON.parse(req.body),{action:'budget_configure',budget:evidence});
+    return new Response(JSON.stringify({settings:defaults,state:'active',history:[],budget:{estimatedAttemptHours:0.25,limitHours:20,resetAt:t+6*86400000,reserved:false,source:'operator_observed',observedWorkspaceUsedHours:555.82,observedWorkspaceLimitHours:750,observedAt:t,credential:'redact'}}));
+  },()=>t);
+  await assert.rejects(c.configureBudget({...evidence,extra:'invalid'}));assert.equal(calls,0);
+  await assert.rejects(c.configureBudget({...evidence,limitHours:20.1}));assert.equal(calls,0);
+  const result=await c.configureBudget(evidence);assert.equal(calls,1);assert.equal(result.budget.limitHours,20);assert.equal(result.budget.observedWorkspaceUsedHours,555.82);assert(!Object.hasOwn(result.budget,'credential'));
+});
+
+test('externally enabled and disabled schedules reconcile during genuine activity without idle polling',async()=>{
+  let at=Date.parse('2026-12-25T10:00:00Z'),enabled=false;
+  const calls=[],c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
+    calls.push(JSON.parse(req.body).action);
+    return new Response(JSON.stringify({settings:{...defaults,enabled},state:enabled?'active':'disabled',history:[]}));
+  },()=>at);
+  const tick=async()=>{c.activity();await new Promise(r=>setImmediate(r));};
+  await tick();assert.deepEqual(calls,['status']);
+  at+=300000;await tick();assert.deepEqual(calls,['status']);
+  enabled=true;at+=600000;await tick();assert.deepEqual(calls,['status','status','activity']);
+  enabled=false;at+=300000;await tick();assert.deepEqual(calls,['status','status','activity','activity']);
+  at+=300000;await tick();assert.equal(calls.length,4);
+});

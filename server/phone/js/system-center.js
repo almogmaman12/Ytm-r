@@ -1400,7 +1400,7 @@ function cloudDraw(root,status,data){
     note(schedulerSection,schedText('The external scheduler is not responding. Refresh to verify its settings before changing them.','מתזמן הענן אינו מגיב. רענן כדי לאמת את ההגדרות לפני שינוי.'));
   }else{
     const cfg=scheduler.settings;
-    const stateNames={disabled:['Disabled','כבוי'],sleep:['Scheduled sleep','שינה מתוזמנת'],active:['Active period','זמן פעילות'],backoff:['Waiting to retry','ממתין לניסיון נוסף'],budget_reserved:['Quota reserve','שמירה על מכסה'],unknown:['Unknown','לא ידוע']};
+    const stateNames={disabled:['Disabled','כבוי'],sleep:['Scheduled sleep','שינה מתוזמנת'],active:['Active period','זמן פעילות'],backoff:['Waiting to retry','ממתין לניסיון נוסף'],budget_reserved:['Quota reserve','שמירה על מכסה'],workspace_paused:['Workspace safety pause','השהיית בטיחות של סביבת העבודה'],unknown:['Unknown','לא ידוע']};
     const stateLabel=stateNames[scheduler.state]||stateNames.unknown;
     row(schedulerSection,schedText('Scheduler state','מצב המתזמן'),schedText(...stateLabel));
     row(schedulerSection,schedText('Next wake','התעוררות הבאה'),schedDate(scheduler.nextWakeAt));
@@ -1408,7 +1408,10 @@ function cloudDraw(root,status,data){
     row(schedulerSection,schedText('Last successful keep-alive','שמירת חיבור אחרונה'),schedDate(scheduler.lastKeepAliveAt));
     row(schedulerSection,schedText('Last genuine activity','פעילות אמיתית אחרונה'),schedDate(scheduler.lastActivityAt));
     row(schedulerSection,schedText('Estimated scheduled hours this month','שעות מתוזמנות משוערות בחודש'),Number.isFinite(scheduler.estimatedHoursMonthly)?scheduler.estimatedHoursMonthly.toFixed(1)+' h':schedText('Unknown','לא ידוע'));
-    if(scheduler.budget){row(schedulerSection,schedText('Conservative keep-alive budget used','תקציב שמירת חיבור שמרני שנוצל'),scheduler.budget.estimatedAttemptHours.toFixed(1)+' / '+scheduler.budget.limitHours+' h');row(schedulerSection,schedText('Budget resets','איפוס תקציב'),schedDate(scheduler.budget.resetAt));}
+    if(scheduler.budget){const b=scheduler.budget;row(schedulerSection,schedText('Conservative keep-alive budget used','תקציב שמירת חיבור שמרני שנוצל'),b.estimatedAttemptHours.toFixed(2)+' / '+b.limitHours+' h');row(schedulerSection,schedText('Budget resets','איפוס תקציב'),schedDate(b.resetAt));
+      if(b.source==='operator_observed'&&Number.isFinite(b.observedWorkspaceUsedHours)&&b.observedWorkspaceLimitHours===750){row(schedulerSection,schedText('Observed Render workspace usage','שימוש שנצפה בסביבת העבודה של Render'),b.observedWorkspaceUsedHours.toFixed(2)+' / '+b.observedWorkspaceLimitHours+' h');row(schedulerSection,schedText('Observed at (not live billing)','מועד תצפית (לא חיוב בזמן אמת)'),schedDate(b.observedAt));}
+      else note(schedulerSection,schedText('The cap is a conservative estimate; current Render workspace usage is unknown.','המכסה היא הערכה שמרנית; השימוש הנוכחי בסביבת העבודה של Render אינו ידוע.'));
+    }
     note(schedulerSection,schedText('Render Free has 750 shared workspace hours/month. This is a schedule estimate, not billed usage. Active sessions stay connected; databases are not initialized by liveness requests.','ל־Render Free יש 750 שעות משותפות בחודש. זו הערכת תזמון ולא שימוש מחויב. חיבורים פעילים נשארים פעילים; בדיקות זמינות אינן מאתחלות מסדי נתונים.'));
     const form=sysEl('div','scheduler-form');
     const toggle=(label,value)=>{const l=sysEl('label','scheduler-toggle'),i=sysEl('input');i.type='checkbox';i.checked=value===true;l.append(i,sysEl('span','',label));form.append(l);return i;};

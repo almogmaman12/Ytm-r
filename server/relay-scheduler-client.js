@@ -18,8 +18,11 @@ function sanitized(data){
   return {configured:true,settings:{...s,overrideUntil:safeTime(data.settings.overrideUntil)},
     nextWakeAt:safeTime(data.nextWakeAt),nextSleepAt:safeTime(data.nextSleepAt),lastKeepAliveAt:safeTime(data.lastKeepAliveAt),
     lastActivityAt:safeTime(data.lastActivityAt),estimatedHoursMonthly:typeof data.estimatedHoursMonthly==='number'&&Number.isFinite(data.estimatedHoursMonthly)&&data.estimatedHoursMonthly>=0&&data.estimatedHoursMonthly<=800?data.estimatedHoursMonthly:null,
-    budget:data.budget&&Number.isFinite(data.budget.estimatedAttemptHours)&&Number.isFinite(data.budget.limitHours)?{estimatedAttemptHours:Math.max(0,data.budget.estimatedAttemptHours),limitHours:Math.max(0,data.budget.limitHours),resetAt:safeTime(data.budget.resetAt),reserved:data.budget.reserved===true}:null,
-    state:['disabled','sleep','active','backoff','budget_reserved','unknown'].includes(data.state)?data.state:'unknown',
+    budget:data.budget&&Number.isFinite(data.budget.estimatedAttemptHours)&&Number.isFinite(data.budget.limitHours)?{estimatedAttemptHours:Math.max(0,data.budget.estimatedAttemptHours),limitHours:Math.max(0,data.budget.limitHours),resetAt:safeTime(data.budget.resetAt),reserved:data.budget.reserved===true,
+      source:['operator_observed','conservative_default'].includes(data.budget.source)?data.budget.source:'unknown',
+      observedWorkspaceUsedHours:Number.isFinite(data.budget.observedWorkspaceUsedHours)&&data.budget.observedWorkspaceUsedHours>=0&&data.budget.observedWorkspaceUsedHours<=750?data.budget.observedWorkspaceUsedHours:null,
+      observedWorkspaceLimitHours:data.budget.observedWorkspaceLimitHours===750?750:null,observedAt:safeTime(data.budget.observedAt)}:null,
+    state:['disabled','sleep','active','backoff','budget_reserved','workspace_paused','unknown'].includes(data.state)?data.state:'unknown',workspacePaused:data.workspacePaused===true,
     history:Array.isArray(data.history)?data.history.slice(0,20).map(x=>({at:safeTime(x?.at),status:['ok','failed','skipped','budget_reserved'].includes(x?.status)?x.status:'unknown'})).filter(x=>x.at!==null):[]};
 }
 function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
@@ -36,9 +39,9 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
     }
   }else if(typeof env.YTM_SCHEDULER_HMAC_KEY==='string'&&/^[a-f0-9]{64}$/i.test(env.YTM_SCHEDULER_HMAC_KEY))key=Buffer.from(env.YTM_SCHEDULER_HMAC_KEY,'hex');
   const configured=!!(url&&key);let cached,checkedAt=0,statusFlight=null,activityFlight=null,lastActivity=0;
-  async function call(action,settings){
+  async function call(action,settings,budget){
     if(!configured)throw Error('Scheduler not configured');
-    const body=JSON.stringify({action,...(settings?{settings}: {})}),ts=String(now()),nonce=crypto.randomBytes(16).toString('hex');
+    const body=JSON.stringify({action,...(settings?{settings}: {}),...(budget?{budget}: {})}),ts=String(now()),nonce=crypto.randomBytes(16).toString('hex');
     const hash=crypto.createHash('sha256').update(body).digest('hex');
     const input='ytmr-scheduler-v1\nPOST\n/internal/schedule\n'+ts+'\n'+nonce+'\n'+hash;
     const signature=edMode?crypto.sign(null,Buffer.from(input,'utf8'),key).toString('hex'):crypto.createHmac('sha256',key).update(input).digest('hex');
@@ -58,17 +61,34 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
     const clean=cleanSettings(settings);
     const result=sanitized(await call('configure',clean));cached=result;checkedAt=now();return result;
   }
+  // Intentionally not wired to ordinary phone schedule controls. The trusted
+  // operator supplies the observed workspace usage via a signed internal call.
+  async function configureBudget(input){
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==4||
+       !['month','limitHours','observedUsedHours','observedAt'].every(k=>Object.hasOwn(input,k))||
+       !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(input.month)||!Number.isFinite(input.limitHours)||input.limitHours<0||input.limitHours>650||
+       !Number.isInteger(input.limitHours*4)||!Number.isFinite(input.observedUsedHours)||input.observedUsedHours<0||input.observedUsedHours>750||
+       !Number.isSafeInteger(input.observedAt)||input.observedAt<0||input.observedAt>now())throw Error('Invalid scheduler budget');
+    const result=sanitized(await call('budget_configure',null,{month:input.month,limitHours:input.limitHours,observedUsedHours:input.observedUsedHours,observedAt:input.observedAt}));cached=result;checkedAt=now();return result;
+  }
   function activity(){
     // Only authenticated real socket activity calls this; no room/token or
-    // message data leaves the relay. One attempt in five minutes at most.
-    if(!configured||activityFlight||cached?.settings?.enabled===false||lastActivity&&now()-lastActivity<300000)return;
-    lastActivity=now();activityFlight=(async()=>{
-      // A disabled scheduler needs no heartbeat traffic after one verified
-      // control-plane read. Its explicit owner configuration refreshes cache.
-      if(!cached){const current=await status();if(current.settings?.enabled!==true)return;}
-      if(cached?.settings?.enabled===true)await call('activity');
+    // message data leaves the relay. At most one attempt in five minutes.
+    // A disabled scheduler may be enabled by the external operator. Check
+    // its status at most every 15 minutes of genuine activity, rather than
+    // caching a disabled value forever or continuing heartbeats after stop.
+    const current=now();
+    if(!configured||activityFlight||lastActivity&&current-lastActivity<300000||
+      cached?.settings?.enabled===false&&current-checkedAt<900000)return;
+    lastActivity=current;activityFlight=(async()=>{
+      if(!cached||cached.settings?.enabled===false){
+        const state=await status(true);if(state.settings?.enabled!==true)return;
+      }
+      if(cached?.settings?.enabled===true){
+        cached=sanitized(await call('activity'));checkedAt=now();
+      }
     })().catch(()=>{}).finally(()=>{activityFlight=null;});
   }
-  return {configured,status,configure,activity};
+  return {configured,status,configure,configureBudget,activity};
 }
 module.exports={client,cleanSettings,endpoint};

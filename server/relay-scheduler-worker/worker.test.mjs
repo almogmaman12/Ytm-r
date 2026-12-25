@@ -28,9 +28,10 @@ function fixture(time,results=[]){
     if(result==='network_error')throw Error('synthetic');
     return new Response(result==='ok'?'ok':'synthetic',{status:result==='ok'?200:503});
   }});
-  let scheduler=new Class(ctx,{SCHEDULER_HMAC_KEY:key});
+  const env={SCHEDULER_HMAC_KEY:key};
+  let scheduler=new Class(ctx,env);
   return {get state(){return state},get alarm(){return alarm},get calls(){return calls},get claims(){return claims},
-    get time(){return at},advance(ms){at+=ms},set(ms){at=ms},restart(){scheduler=new Class(ctx,{SCHEDULER_HMAC_KEY:key})},
+    get time(){return at},advance(ms){at+=ms},set(ms){at=ms},restart(){scheduler=new Class(ctx,env)},pause(){env.SCHEDULER_FORCE_PAUSE='1'},resume(){delete env.SCHEDULER_FORCE_PAUSE},
     alarmNow:()=>scheduler.alarm(),request:async (body,opt)=>scheduler.fetch(await signed(body,at,opt)),
     raw:r=>scheduler.fetch(r)};
 }
@@ -123,18 +124,18 @@ test('bounded failure retry, durable restart, sleep boundary never sends a new r
 test('conservative shared-workspace reserve survives restart/configuration and resets only at next UTC month',async()=>{
   const f=fixture(now('2026-12-25T07:55:00Z'));
   await f.request({action:'configure',settings:{...base(),alwaysAwake:true}});
-  f.state.budgetMonth='2026-12';f.state.budgetAttempts=2599;
+  f.state.budgetMonth='2026-12';f.state.budgetAttempts=879;
   await f.alarmNow();
   assert.equal(f.calls.length,1);
-  assert.equal(f.state.budgetAttempts,2600);
+  assert.equal(f.state.budgetAttempts,880);
   assert.equal(f.state.history[0].status,'budget_reserved');
   assert.equal(f.alarm,now('2027-01-01T00:00:00Z'));
   f.restart();
   const result=await f.request({action:'configure',settings:{...base(),alwaysAwake:true}});
   const status=await result.json();
   assert.equal(status.state,'budget_reserved');
-  assert.equal(status.budget.estimatedAttemptHours,650);
-  assert.equal(status.budget.attempts,2600);
+  assert.equal(status.budget.estimatedAttemptHours,220);
+  assert.equal(status.budget.attempts,880);
   await f.alarmNow();assert.equal(f.calls.length,1);assert.equal(f.alarm,now('2027-01-01T00:00:00Z'));
   f.set(f.alarm);await f.alarmNow();
   assert.equal(f.calls.length,2);assert.equal(f.state.budgetMonth,'2027-01');assert.equal(f.state.budgetAttempts,1);
@@ -144,4 +145,38 @@ test('unauthenticated public edge request does not invoke Durable Object',async(
   const {default:worker}=await import('./worker.mjs');let called=0;
   const response=await worker.fetch(new Request('https://scheduler.example/internal/schedule',{method:'POST',body:JSON.stringify({action:'status'})}),{SCHEDULER_HMAC_KEY:'a'.repeat(64),RELAY_SCHEDULER:{idFromName(){called++;throw Error('must not invoke');}}});
   assert.equal(response.status,401);assert.equal(called,0);
+});
+
+test('signed monthly absolute cap retains prior attempts, blocks cap bypass and resets only at next month',async()=>{
+  const f=fixture(now('2026-12-25T08:00:00Z'));
+  const evidence={month:'2026-12',limitHours:20,observedUsedHours:555.82,observedAt:f.time};
+  await f.request({action:'configure',settings:{...base(),alwaysAwake:true}});
+  f.state.budgetMonth='2026-12';f.state.budgetAttempts=1; // already counted before cap
+  const config=await f.request({action:'budget_configure',budget:evidence});assert.equal(config.status,200);
+  const report=await config.json();assert.equal(report.budget.estimatedAttemptHours,0.25);assert.equal(report.budget.limitHours,20);
+  assert.equal(report.budget.source,'operator_observed');assert.equal(report.budget.observedWorkspaceUsedHours,555.82);assert.equal(report.budget.observedAt,f.time);
+  const request=(budget)=>f.request({action:'budget_configure',budget});
+  assert.equal((await request({...evidence,limitHours:95})).status,400); // would violate reserve
+  assert.equal((await request({...evidence,limitHours:21})).status,400); // same observation cannot inflate cap
+  assert.equal((await request({...evidence,observedAt:f.time-1,limitHours:19})).status,400);
+  assert.equal((await request({...evidence,observedAt:f.time+1})).status,400);
+  assert.equal((await request({...evidence,observedUsedHours:751})).status,400);
+  assert.equal((await request({...evidence,month:'2027-01'})).status,400);
+  assert.equal((await request({...evidence,observedAt:f.time-86400001})).status,400);
+  assert.equal((await f.request({action:'configure',settings:{...base(),alwaysAwake:true},budget:{...evidence,limitHours:200}})).status,401);
+  f.state.budgetAttempts=79;await f.alarmNow();assert.equal(f.state.budgetAttempts,80);assert.equal(f.calls.length,1);
+  f.restart();const r=await f.request({action:'configure',settings:{...base(),alwaysAwake:true,override:'3h'}});const b=await r.json();assert.equal(b.state,'budget_reserved');assert.equal(b.budget.limitHours,20);assert.equal(b.budget.estimatedAttemptHours,20);
+  await f.alarmNow();assert.equal(f.calls.length,1);
+  f.set(now('2027-01-01T00:00:00Z'));await f.alarmNow();assert.equal(f.calls.length,2);assert.equal(f.state.budgetAttempts,1);
+  const fresh=await (await f.request({action:'status'})).json();assert.equal(fresh.budget.limitHours,220);assert.equal(fresh.budget.source,'conservative_default');assert.equal(fresh.budget.observedWorkspaceUsedHours,null);
+});
+
+test('workspace emergency pause is independent of enabled/override state and preserves authenticated control',async()=>{
+  const f=fixture(now('2026-12-25T08:00:00Z'));
+  await f.request({action:'configure',settings:{...base(),alwaysAwake:true}});
+  f.pause();await f.alarmNow();assert.equal(f.calls.length,0);assert.equal(f.alarm,undefined);
+  const report=await (await f.request({action:'status'})).json();assert.equal(report.state,'workspace_paused');assert.equal(report.settings.alwaysAwake,true);assert.equal(report.workspacePaused,true);assert.equal(report.nextCheckAt,null);
+  const r=await (await f.request({action:'configure',settings:{...base(),alwaysAwake:true,override:'3h'}})).json();assert.equal(r.state,'workspace_paused');assert.equal(f.alarm,undefined);assert.equal(f.state.settings.overrideUntil,f.time+3*HOUR);
+  f.restart();await f.alarmNow();assert.equal(f.calls.length,0);assert.equal(f.alarm,undefined);
+  f.resume();const resumed=await (await f.request({action:'status'})).json();assert.equal(resumed.state,'active');assert.equal(resumed.workspacePaused,false);assert(Number.isFinite(f.alarm));
 });

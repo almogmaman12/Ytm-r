@@ -5,12 +5,13 @@ const PATH='/internal/schedule',TARGET='https://ytm-r-1.onrender.com/livez';
 const CLOCK_SKEW=90_000,NONCE_TTL=5*MIN,MAX_NONCES=256,MAX_BODY=8192;
 // Conservative scheduler-only budget, not actual Render workspace usage.
 const ATTEMPT_HOURS=0.25,MAX_ATTEMPTS=2600,MAX_HOURS=MAX_ATTEMPTS*ATTEMPT_HOURS;
+const DEFAULT_CAP_HOURS=220,WORKSPACE_LIMIT_HOURS=750,RESERVE_HOURS=100,MAX_OBSERVATION_AGE=24*HOUR;
 const intervalCache=new Map();
 const FORMATTER=new Intl.DateTimeFormat('en-GB',{
   timeZone:'Asia/Jerusalem',hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',
   hour:'2-digit',minute:'2-digit'
 });
-const ACTIONS=new Set(['status','configure','activity']);
+const ACTIONS=new Set(['status','configure','activity','budget_configure']);
 const encoder=new TextEncoder();
 const asHex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
 const fromHex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
@@ -111,15 +112,34 @@ export function checkedSettings(input,now){
 }
 function freshState(){
   return {settings:structuredClone(DEFAULT_SETTINGS),nonces:{},lastActivityAt:0,lastKeepAliveAt:0,
-    nextAttemptAt:0,consecutiveFailures:0,history:[],budgetMonth:null,budgetAttempts:0};
+    nextAttemptAt:0,consecutiveFailures:0,history:[],budgetMonth:null,budgetAttempts:0,budgetPolicy:null};
+}
+// Operator-only, signed budget action. The reported workspace figure is an
+// explicit historical observation supplied by the trusted relay operator,
+// not live billing telemetry or measured scheduler usage.
+export function checkedBudget(input,now,previous){
+  if(!keys(input,['month','limitHours','observedUsedHours','observedAt'])||Object.keys(input).length!==4||
+     input.month!==new Date(now).toISOString().slice(0,7)||!Number.isFinite(input.limitHours)||input.limitHours<0||
+     input.limitHours>MAX_HOURS||!Number.isInteger(input.limitHours/ATTEMPT_HOURS)||
+     !Number.isFinite(input.observedUsedHours)||input.observedUsedHours<0||input.observedUsedHours>WORKSPACE_LIMIT_HOURS||
+     !Number.isSafeInteger(input.observedAt)||input.observedAt<0||input.observedAt>now||now-input.observedAt>MAX_OBSERVATION_AGE||
+     new Date(input.observedAt).toISOString().slice(0,7)!==input.month||
+     input.limitHours>Math.max(0,WORKSPACE_LIMIT_HOURS-RESERVE_HOURS-input.observedUsedHours))throw Error('Invalid budget evidence');
+  if(previous?.month===input.month&&(input.observedAt<previous.observedAt||input.observedAt===previous.observedAt&&(
+    input.observedUsedHours!==previous.observedUsedHours||input.limitHours>previous.limitHours)))throw Error('Stale budget evidence');
+  return {month:input.month,limitHours:input.limitHours,observedUsedHours:input.observedUsedHours,observedAt:input.observedAt};
 }
 function budget(state,now){
   const date=new Date(now),month=date.toISOString().slice(0,7),resetAt=Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,1);
   const attempts=state.budgetMonth===month&&Number.isSafeInteger(state.budgetAttempts)&&state.budgetAttempts>=0?
     Math.min(MAX_ATTEMPTS,state.budgetAttempts):0;
-  return {month,attempts,estimatedAttemptHours:attempts*ATTEMPT_HOURS,limitHours:MAX_HOURS,resetAt,
-    reserved:attempts>=MAX_ATTEMPTS,
-    note:'Conservative scheduler attempt estimate only; actual shared workspace usage is unknown'};
+  const policy=state.budgetPolicy?.month===month?state.budgetPolicy:null;
+  const limitHours=policy?policy.limitHours:DEFAULT_CAP_HOURS;
+  return {month,attempts,estimatedAttemptHours:attempts*ATTEMPT_HOURS,limitHours,resetAt,
+    reserved:attempts*ATTEMPT_HOURS+ATTEMPT_HOURS>limitHours,
+    source:policy?'operator_observed':'conservative_default',observedWorkspaceUsedHours:policy?.observedUsedHours??null,
+    observedWorkspaceLimitHours:policy?WORKSPACE_LIMIT_HOURS:null,observedAt:policy?.observedAt??null,
+    note:policy?'Historical operator workspace observation; scheduler attempts estimated separately':'Conservative scheduler attempt estimate only; actual shared workspace usage is unknown'};
 }
 function pingInterval(settings){return (settings.resourceSaving?12:10)*MIN;}
 export function scheduledState(settings,now){
@@ -166,10 +186,10 @@ export function estimatedHoursMonthly(settings,now){
   if(first!==null)total+=last-first;
   return Math.round(total/HOUR*100)/100;
 }
-function report(state,now){
+function report(state,now,forcePause=false){
   const plan=nextAction(state,now);
-  return {settings:state.settings,active:plan.active,state:!state.settings.enabled?'disabled':plan.budgetReserved?'budget_reserved':!plan.active?'sleep':state.consecutiveFailures?'backoff':'active',nextWakeAt:plan.nextWakeAt,nextSleepAt:plan.nextSleepAt,
-    nextCheckAt:plan.nextAt,lastKeepAliveAt:state.lastKeepAliveAt||null,lastActivityAt:state.lastActivityAt||null,
+  return {settings:state.settings,active:plan.active,state:!state.settings.enabled?'disabled':forcePause?'workspace_paused':plan.budgetReserved?'budget_reserved':!plan.active?'sleep':state.consecutiveFailures?'backoff':'active',nextWakeAt:plan.nextWakeAt,nextSleepAt:plan.nextSleepAt,
+    nextCheckAt:forcePause?null:plan.nextAt,workspacePaused:forcePause,lastKeepAliveAt:state.lastKeepAliveAt||null,lastActivityAt:state.lastActivityAt||null,
     estimatedHoursMonthly:estimatedHoursMonthly(state.settings,now),budget:budget(state,now),timeZone:'Asia/Jerusalem',history:state.history,
     estimateBasis:'nominal scheduled hours; excludes prewake, DST, idle grace and unscheduled use'};
 }
@@ -207,7 +227,8 @@ async function authenticate(request,env,now){
   const key=await keyFor(signer);
   if(!await crypto.subtle.verify(signer.algorithm,key,fromHex(sig),encoder.encode(await signatureInput(ts,nonce,bytes))))return null;
   let body;try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return null;}
-  if(!keys(body,['action','settings'])||!ACTIONS.has(body.action)||(body.action==='configure')!==Object.hasOwn(body,'settings'))return null;
+  if(!keys(body,['action','settings','budget'])||!ACTIONS.has(body.action)||
+    (body.action==='configure')!==Object.hasOwn(body,'settings')||(body.action==='budget_configure')!==Object.hasOwn(body,'budget'))return null;
   return {body,nonce};
 }
 function record(state,now,outcome){
@@ -244,7 +265,7 @@ export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImp
     async save(state,alarmAt){
       await this.ctx.storage.transaction(async tx=>{
         await tx.put('state',state);
-        if(Number.isFinite(alarmAt))await tx.setAlarm(Math.max(clock()+250,alarmAt));
+        if(this.env.SCHEDULER_FORCE_PAUSE!=='1'&&Number.isFinite(alarmAt))await tx.setAlarm(Math.max(clock()+250,alarmAt));
         else await tx.deleteAlarm();
       });
     }
@@ -267,16 +288,24 @@ export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImp
           catch{await this.save(state,nextAction(state,now).nextAt);return json({error:'invalid_settings'},400);}
           // A settings refresh or repeated save must not defeat a pending
           // network backoff or crash-safe preclaim. Preserve both.
+        }else if(auth.body.action==='budget_configure'){
+          try{state.budgetPolicy=checkedBudget(auth.body.budget,now,state.budgetPolicy);}
+          catch{await this.save(state,nextAction(state,now).nextAt);return json({error:'invalid_budget'},400);}
+          // This action changes only the current month's absolute attempt cap.
+          // Existing attempts, backoff and preclaim survive both configuration paths.
         }else if(auth.body.action==='activity'){
           state.lastActivityAt=now;state.consecutiveFailures=0;state.nextAttemptAt=0;
         }
         await this.save(state,nextAction(state,now).nextAt);
-        return json(report(state,now));
+        return json(report(state,now,this.env.SCHEDULER_FORCE_PAUSE==='1'));
       });
     }
     async alarm(){
       return this.serial(async()=>{
         const now=clock(),state=await this.load();
+        // The account operator can independently stop all network attempts
+        // without altering durable settings, budgets, or signed control access.
+        if(this.env.SCHEDULER_FORCE_PAUSE==='1'){await this.save(state,null);return;}
         // Removing the control secret must also disarm previously scheduled
         // requests. Restore the credential and use an authorized control call.
         const signer=configuredSigner(this.env);
