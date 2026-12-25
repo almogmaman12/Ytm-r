@@ -69,3 +69,8 @@ the nine services. Values persist and stale D1 writes fail. No raw SQL
 fallback is invoked by application services. The test fixture stages rows
 with isolated administrative controls; it is not a live replication API.
 This is not proof of remote provider authority or production readiness.
+
+The actual remote Turso SQL console data and constraint checks are described
+in [multi-cloud-turso-console-qualification.md](multi-cloud-turso-console-qualification.md).
+Dashboard batch behavior differed from the intended atomic Hrana API;
+qualification remains gated.

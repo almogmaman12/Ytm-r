@@ -25,7 +25,11 @@ function recoveryState(now=Date.now){
         Number.isFinite(quota?.used)&&Number.isFinite(quota?.referenceLimit)&&quota.used>=quota.referenceLimit&&quota.resetAt>now();
       if(aboveReference&&state==='resource_limited')state='quota_pressure';
       const cap=aboveReference?1800000:300000;
-      const backoff=Math.min(cap,5000*2**Math.min(Math.max(0,attempt),9));
+      const exponential=5000*2**Math.min(Math.max(0,attempt),9);
+      // Once the provider management sample confirms sustained resource
+      // pressure through the upcoming reset, don't make another rapid
+      // connection attempt merely because this relay process restarted.
+      const backoff=Math.min(cap,aboveReference?Math.max(300000,exponential):exponential);
       const delay=aboveReference?Math.min(backoff,Math.max(5000,quota.resetAt-now()+5000)):backoff;
       retryAt=now()+delay;
       return delay;

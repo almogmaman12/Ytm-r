@@ -19,6 +19,9 @@ test('bounded retries distinguish transport liveness from database readiness and
   assert.equal(r.failed(failure,100),300000);
   now+=150000;assert.equal(r.publicStatus(false,failure).retryAfterSeconds,150);
   const quota={provider:'Neon',used:110.06,referenceLimit:100,resetAt:now+86400000};
+  assert.equal(r.failed(failure,1,quota),300000,'verified pressure prevents a burst after restart');
+  assert.equal(r.failed(failure,1,{...quota,resetAt:now+12000}),17000,'retry promptly after known reset instead of five minutes');
+  assert.equal(r.failed(failure,1,{...quota,provider:'Supabase'}),10000,'unmatched quota cannot delay ordinary recovery');
   assert.equal(r.failed(failure,100,quota),1800000);assert.equal(r.publicStatus(false,failure,quota).state,'quota_pressure');
   r.ready();assert.equal(r.publicStatus(true,failure).state,'ready');
   assert.equal(r.publicStatus(false,failure).state,'resource_limited');
