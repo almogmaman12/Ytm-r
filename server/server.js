@@ -236,6 +236,7 @@ const databaseRouter=require('./cloud-router').createRouter(process.env,stores,h
 let databaseReady=!databaseRouter;
 const startup=require('./relay-recovery').recoveryState();
 const relayScheduler=require('./relay-scheduler-client').client();
+const degradedPlayback=require('./degraded-playback').createDegradedPlayback({ownerCode:accessCode,pcCode,proofOk,isBlocked,noteBadCode,onActivity:()=>{requestInitialization();relayScheduler.activity();},log:console.log});
 let requestInitialization=()=>{};
 function relayAvailability(){
   const routing=databaseRouter?.status();
@@ -585,7 +586,17 @@ server.on('upgrade', (req, socket, head) => {
     return rejectUpgrade(socket, 429, 'Too Many Requests');
   }
   requestInitialization();
-  if(!databaseReady||databaseRouter?.uncertain())return rejectUpgrade(socket,503,'Service Unavailable');
+  if(!databaseReady||databaseRouter?.uncertain()){
+    const coldFailure=!databaseReady&&databaseRouter?.status()?.failure;
+    const direct=(!url.searchParams.has('device')&&!url.searchParams.has('pair')&&url.searchParams.getAll('token').length===1&&
+      url.searchParams.getAll('role').length===1&&[...url.searchParams.keys()].every(k=>['role','token','recovery'].includes(k))&&
+      (role==='pc'?!url.searchParams.has('recovery'):url.searchParams.getAll('recovery').length===1&&url.searchParams.get('recovery')==='1'));
+    const ip=clientIp(req);
+    if(coldFailure&&direct&&wss.clients.size<MAX_CLIENTS&&degradedPlayback.canAccept(token,role,ip)){
+      return wss.handleUpgrade(req,socket,head,ws=>degradedPlayback.attach(ws,{token,role,ip}));
+    }
+    return rejectUpgrade(socket,503,'Service Unavailable');
+  }
   if (wss.clients.size >= MAX_CLIENTS) return rejectUpgrade(socket, 503, 'Service Unavailable');
 
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -1680,6 +1691,9 @@ if (require.main === module) {
     console.log('System Center 2.0 ready ('+ops.mode+').');
     console.log('System Center ready ('+(cloudQuery?'Neon':'memory')+').');
     console.log('Device activity history ready ('+activity.mode+').');
+    // Do not upgrade privilege of ephemeral sockets; clients reauthenticate
+    // against the normal recovered relay with fresh challenges.
+    degradedPlayback.closeAll();
     databaseReady=true;
     startup.ready();
     databaseRouter?.start();
@@ -1697,7 +1711,7 @@ if (require.main === module) {
       if(shuttingDown)return;
       if(!databaseRouter){console.error('Persistent database initialization failed');process.exit(1);}
       databaseReady=false;
-      const wait=startup.failed(databaseRouter.status(),attempt);
+      const wait=startup.failed(databaseRouter.status(),attempt,cloudManager.recoveryQuota());
       console.warn('Cloud startup blocked; safe retry in',wait,'ms');
       // Read only provider management telemetry, never optional SQL/replication
       // or any authority mutation while cold-start proof is absent.
@@ -1715,6 +1729,7 @@ if (require.main === module) {
   // their persistent authorization data has loaded.
   databaseReady=false;
   startup.idle();
+  if(databaseRouter)console.log('Protected playback fallback configured:',degradedPlayback.enabled());
   requestInitialization=()=>{
     if(shuttingDown||databaseReady)return;
     lastDemandAt=Date.now();

@@ -6,6 +6,7 @@ const relayCopy={
  starting:['Relay starting','The relay is starting. It will reconnect automatically.','השרת עולה','השרת עולה וינסה להתחבר מחדש אוטומטית.'],
  verifying_authority:['Verifying database authority','Checking which database may safely accept writes. No action is needed.','מאמת הרשאת מסד נתונים','נבדק איזה מסד רשאי לקבל כתיבות בבטחה. אין צורך בפעולה.'],
  provider_quota:['Cloud provider quota reached','Recovery will retry safely. Data protection remains active.','מכסת ספק ענן מוצתה','השחזור ינסה שוב בבטחה. ההגנה על הנתונים נשארת פעילה.'],
+ quota_pressure:['Cloud provider quota pressure','A provider refused resource access and verified usage exceeds the published free allowance. Safe retries are spaced out.','מגבלת מכסת ענן','ספק ענן חסם גישה למשאב והשימוש המאומת עולה על המכסה החינמית המפורסמת. הניסיונות הבטוחים מרווחים.'],
  resource_limited:['Cloud provider resource limit','A cloud provider refused a required operation. The specific limit has not been confirmed.','מגבלת משאבים בספק ענן','ספק ענן סירב לפעולה נדרשת. המגבלה המדויקת טרם אומתה.'],
  database_unavailable:['Database unavailable','The relay is online but the database is unavailable. Recovery will retry safely.','מסד הנתונים אינו זמין','השרת מקוון אך מסד הנתונים אינו זמין. השחזור ינסה שוב בבטחה.'],
  failover:['Safe failover in progress','The relay is verifying a safe database transition.','מעבר בטוח בין מסדים','השרת מאמת את בטיחות המעבר בין מסדי הנתונים.'],
@@ -31,9 +32,9 @@ async function probeAwake(){
   try{
     const r=await fetch('/relay-status.json',{cache:'no-store',credentials:'omit',signal:controller.signal});
     if(r.ok&&r.headers.get('content-type')?.includes('application/json')){
-      const data=await r.json();if(!['idle','starting','verifying_authority','provider_quota','resource_limited','database_unavailable','failover','degraded','ready'].includes(data.state))throw Error('invalid state');
+      const data=await r.json();if(!['idle','starting','verifying_authority','provider_quota','quota_pressure','resource_limited','database_unavailable','failover','degraded','ready'].includes(data.state))throw Error('invalid state');
       if(identity!==token||needCode||phonePaused||ws?.phoneAuthed)return;
-      relayStatus=data.state;relayProbeDelay=Math.max(5000,Math.min(120000,(Number.isFinite(data.retryAfterSeconds)?data.retryAfterSeconds:10)*1000));
+      relayStatus=data.state;relayProbeDelay=Math.max(5000,Math.min(300000,(Number.isFinite(data.retryAfterSeconds)?data.retryAfterSeconds:10)*1000));
       // Public HTTP readiness does not authenticate the client or justify
       // replacing an existing pending socket.
       if(data.state==='ready'&&(!ws||ws.readyState>1)){clearTimeout(retryTimer);retry=1000;connect();}
@@ -91,9 +92,9 @@ function setPc(online, wake, version, agoMs, why, helper, yt) {
   wasOnline = online;
   $('app').dataset.pc = online ? 'on' : 'off';
   $('app').dataset.wake = !online && (wake||chosenChromeProfile()) ? 'on' : 'off';
-  if (cameOnline) { scheduleAutoCheck(); cmd('block_list'); if(view==='library')loadLibrary(false); }
+  if (cameOnline&&!ws?.relayDegraded) { scheduleAutoCheck(); cmd('block_list'); if(view==='library')loadLibrary(false); }
   if (online) finishRefresh();
-  $('status').textContent = online ? 'PC connected' : helperOn ? 'Chrome connected · Player offline' : 'Playback disconnected';renderPlaybackIndicator();browseOnline();
+  $('status').textContent = ws?.relayDegraded?(phoneLocale==='he'?(online?'מצב ניגון מוגן · מחשב מחובר':'מצב ניגון מוגן · מחשב לא מחובר'):(online?'Protected playback · PC connected':'Protected playback · PC offline')):online ? 'PC connected' : helperOn ? 'Chrome connected · Player offline' : 'Playback disconnected';renderPlaybackIndicator();browseOnline();
   renderSeen();
   if (!last) {
     $('artist').textContent = online ? '' : 'Waiting for your PC. Check that YouTube Music is open in Chrome and the token matches.';
@@ -136,7 +137,7 @@ function connect() {
   if (ws && ws.readyState <= 1) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const dev = !getToken() && getDevice();
-  const sock = new WebSocket(`${proto}://${location.host}/ws?role=phone&${dev ? 'device=' + encodeURIComponent(dev) : 'token=' + encodeURIComponent(token)}`);
+  const sock = new WebSocket(`${proto}://${location.host}/ws?role=phone&${dev ? 'device=' + encodeURIComponent(dev) : 'token=' + encodeURIComponent(token)+'&recovery=1'}`);
   ws = sock;
   sock.phoneAuthed=false;sock.phoneStarted=Date.now();
   clearTimeout(phoneConnectTimer);
@@ -199,7 +200,7 @@ function connect() {
     else if(m.type==='calendar_access'){calendarAuth(m);}
     else if (m.type === 'calendar_push') $('calendarPushStatus').textContent = m.message;
     else if(m.type==='device_profile'){showPairedProfile(m.profile);toast('Your music permission profile changed.');}
-    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.directGuarded=m.guarded===true&&m.calendar===true&&!!getToken();sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);sendName();calendarAuth(m);notificationRoute();if($('app').dataset.pc==='on'){cmd('block_list');if(view==='library')loadLibrary(false);}checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
+    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.relayDegraded=m.degraded===true;sock.directGuarded=m.guarded===true&&m.calendar===true&&!!getToken();sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);if(sock.relayDegraded){calendarConnected=false;calendarAllowed=false;calendarKey='';$('calendarBtn').hidden=true;if($('calendarDlg').open)$('calendarDlg').close();toast(phoneLocale==='he'?'מצב חירום מוגן: ניגון בסיסי בלבד עד להתאוששות מסד הנתונים.':'Protected recovery: basic playback only until database recovery.');return;}sendName();calendarAuth(m);notificationRoute();if($('app').dataset.pc==='on'){cmd('block_list');if(view==='library')loadLibrary(false);}checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
@@ -227,7 +228,7 @@ function connect() {
     }
     if(phonePaused){retryTimer=setTimeout(connect,20000);return;}
     $('status').textContent = 'Reconnecting…';
-    if(navigator.onLine!==false){const recoveryDelay=['provider_quota','resource_limited','database_unavailable','degraded'].includes(relayStatus)?Math.max(retry,relayProbeDelay):retry;retryTimer = setTimeout(connect, Math.round(recoveryDelay*(.85+Math.random()*.3)));retry = Math.min(retry * 2, 15000);}
+    if(navigator.onLine!==false){const recoveryDelay=['provider_quota','quota_pressure','resource_limited','database_unavailable','degraded'].includes(relayStatus)?Math.max(retry,relayProbeDelay):retry;retryTimer = setTimeout(connect, Math.round(recoveryDelay*(.85+Math.random()*.3)));retry = Math.min(retry * 2, 15000);}
   };
   sock.onerror = () => { try { sock.close(); } catch {} };
 }

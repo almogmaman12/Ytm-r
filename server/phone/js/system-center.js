@@ -198,7 +198,7 @@ function connectionCheckNativeReceive(m){
 $('connectionCheckRun').onclick=connectionCheckStart;
 function systemDisconnected(){
   cloudAlertTarget=null;invalidateCloudPromotion();
-  clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;$('systemRefresh').disabled=false;$('systemResults').textContent='';$('systemStatus').textContent='Disconnected. Refresh after reconnecting.';
+  clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;$('systemRefresh').disabled=false;$('systemResults').textContent='';$('systemStatus').textContent=typeof ws!=='undefined'&&ws?.relayDegraded?(phoneLocale==='he'?'מצב חירום מוגן; נתוני הענן אינם זמינים עד להתאוששות.':'Protected recovery; cloud data unavailable until recovery.'):'Disconnected. Refresh after reconnecting.';
 }
 const systemTitles={native:'Windows status',overview:'Notifications',history:'Connection history',analytics:'Connection analytics',usage:'Database usage',optimization:'Neon optimization',cloud:'Cloud Manager',logs:'Live relay logs',security:'Security monitor',report:'Diagnostic report',updates:'App updates'};
 let cloudPromotionControl=null;

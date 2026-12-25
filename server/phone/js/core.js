@@ -73,6 +73,7 @@ function commandDisconnect(){
 }
 function cmd(c,value){
   if(phonePaused)return false;
+  if(ws?.relayDegraded&&!['get_state','play','pause','toggle','next','previous','volume','seek','skip'].includes(c)){toast(phoneLocale==='he'?'הפעולה זמינה רק לאחר התאוששות מסד הנתונים.':'Available after database recovery.');return false;}
   const track=!commandQuiet.has(c),helper=c==='open_site'||c==='open_music',trackKey=['seek','like','dislike','skip_ad'].includes(c)?phoneTrackKey():null,retry=()=>{if(trackKey!==null&&trackKey!==phoneTrackKey()){commandFailure(c,'expired',null);return;}cmd(c,value);};
   if(track&&!$('commandFeedback').hidden)commandClearFeedback();
   const ready=ws?.readyState===1&&ws.phoneAuthed&&navigator.onLine!==false&&ws.bufferedAmount<65536;

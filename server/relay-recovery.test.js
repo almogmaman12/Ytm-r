@@ -18,6 +18,8 @@ test('bounded retries distinguish transport liveness from database readiness and
   assert.equal(r.publicStatus(false,failure,{provider:'Supabase',exhausted:true}).state,'resource_limited');
   assert.equal(r.failed(failure,100),300000);
   now+=150000;assert.equal(r.publicStatus(false,failure).retryAfterSeconds,150);
+  const quota={provider:'Neon',used:110.06,referenceLimit:100,resetAt:now+86400000};
+  assert.equal(r.failed(failure,100,quota),1800000);assert.equal(r.publicStatus(false,failure,quota).state,'quota_pressure');
   r.ready();assert.equal(r.publicStatus(true,failure).state,'ready');
   assert.equal(r.publicStatus(false,failure).state,'resource_limited');
 });
@@ -67,7 +69,7 @@ test('actual cold-start HTTP listener serves public shell while refusing protect
     http.Server.prototype.listen=function(...args){this.once('listening',()=>console.log('FIXTURE PORT',this.address().port));return listen.apply(this,args);};
   `);
   const proc=cp.spawn(process.execPath,['--require',preload,path.join(__dirname,'server.js')],{cwd:dir,
-    env:{PATH:process.env.PATH||'',PORT:'0',ACCESS_CODE:'synthetic-test-only',DEVICES_FILE:path.join(dir,'devices.json'),CALENDAR_CACHE_FILE:path.join(dir,'calendar.json')},
+    env:{PATH:process.env.PATH||'',PORT:'0',ACCESS_CODE:'synthetic-test-only',PC_CODE:'synthetic-pc-only',DEVICES_FILE:path.join(dir,'devices.json'),CALENDAR_CACHE_FILE:path.join(dir,'calendar.json')},
     stdio:['ignore','pipe','pipe']});
   t.after(()=>{proc.kill();fs.rmSync(dir,{recursive:true,force:true});});
   let output='';
@@ -102,4 +104,26 @@ test('actual cold-start HTTP listener serves public shell while refusing protect
   assert.deepEqual(Object.keys(report).sort(),['retryAfterSeconds','state']);
   assert.equal((await get('/healthz')).status,503);
   assert.equal((await get('/livez')).status,200);
+  // A current direct owner and PC can separately authenticate the isolated
+  // live playback capability, while legacy, guest and protected HTTP routes
+  // still cannot access the database-dependent relay.
+  const crypto=require('node:crypto'),sockets=[];
+  t.after(()=>sockets.forEach(s=>s.terminate()));
+  const token='synthetic-token-01234567890';
+  async function connect(role,code){
+    const sock=new WebSocket('ws://127.0.0.1:'+port+'/ws?role='+role+'&token='+token+(role==='phone'?'&recovery=1':''));
+    const messages=[];sockets.push(sock);
+    sock.on('message',raw=>{const m=JSON.parse(String(raw));messages.push(m);if(m.type==='challenge')sock.send(JSON.stringify({type:'auth',proof:crypto.createHmac('sha256',code).update(token+'|'+role+'|'+m.nonce).digest('hex')}));});
+    return {sock,messages};
+  }
+  const pc=await connect('pc','synthetic-pc-only'),phone=await connect('phone','synthetic-test-only');
+  const awaitMessage=async(c,pred)=>{for(let i=0;i<100;i++){const m=c.messages.find(pred);if(m)return m;await new Promise(r=>setTimeout(r,15));}throw Error('No protected playback message');};
+  assert.equal((await awaitMessage(pc,m=>m.type==='authed')).degraded,true);
+  assert.equal((await awaitMessage(phone,m=>m.type==='authed')).degraded,true);
+  await awaitMessage(phone,m=>m.type==='pc_status'&&m.online);
+  pc.sock.send(JSON.stringify({type:'state',state:{title:'fixture',playing:true}}));
+  await awaitMessage(phone,m=>m.type==='state'&&m.state.title==='fixture');
+  phone.sock.send(JSON.stringify({type:'cmd',cmd:'pause'}));await awaitMessage(pc,m=>m.type==='cmd'&&m.cmd==='pause');
+  assert.equal((await get('/healthz')).status,503);
+  assert.equal((await get('/ai/v1/synthetic')).status,503);
 });

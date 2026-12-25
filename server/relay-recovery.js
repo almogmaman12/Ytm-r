@@ -16,9 +16,17 @@ function recoveryState(now=Date.now){
     verifying(){state='verifying_authority';retryAt=0;},
     initializing(){state='starting';retryAt=0;},
     ready(){state='ready';retryAt=0;},
-    failed(routing,attempt){
+    failed(routing,attempt,quota){
       state=classify(routing);
-      const delay=Math.min(300000,5000*2**Math.min(Math.max(0,attempt),6));
+      // An observed resource failure plus fresh management usage above the
+      // published plan reference justifies a slower retry, not a promotion
+      // or a claim that an unreported provider-specific quota is verified.
+      const aboveReference=resourceCodes.has(routing?.failure?.code)&&quota?.provider===routing?.failure?.provider&&
+        Number.isFinite(quota?.used)&&Number.isFinite(quota?.referenceLimit)&&quota.used>=quota.referenceLimit&&quota.resetAt>now();
+      if(aboveReference&&state==='resource_limited')state='quota_pressure';
+      const cap=aboveReference?1800000:300000;
+      const backoff=Math.min(cap,5000*2**Math.min(Math.max(0,attempt),9));
+      const delay=aboveReference?Math.min(backoff,Math.max(5000,quota.resetAt-now()+5000)):backoff;
       retryAt=now()+delay;
       return delay;
     },
@@ -26,7 +34,7 @@ function recoveryState(now=Date.now){
       let visible=routing?.phase==='failover'?'failover':ready?'ready':state==='ready'?classify(routing):state;
       if(!ready&&quota?.exhausted===true&&routing?.failure?.provider===quota.provider&&resourceCodes.has(routing.failure.code))visible='provider_quota';
       // Do not signal a login/session, database identity, or internal epoch.
-      return {state:visible,retryAfterSeconds:retryAt?Math.max(5,Math.min(300,Math.ceil((retryAt-now())/1000))):visible==='ready'?5:10};
+      return {state:visible,retryAfterSeconds:retryAt?Math.max(5,Math.min(1800,Math.ceil((retryAt-now())/1000))):visible==='ready'?5:10};
     }
   };
 }
