@@ -82,31 +82,13 @@ function schemaCheck(rows,provider){
   }
   if(seen.size!==definitions.size)throw Error('Schema mismatch');
 }
-function digestRows(results){
-  if(results.length!==names.length)throw Error('Incomplete snapshot');
-  let bytes=0,count=0;const digests={};
-  for(let i=0;i<names.length;i++){
-    const name=names[i],page=results[i];
-    // Bounded single-transaction fixture capture. A production implementation
-    // must separately validate scalable sealed paging/size budgets.
-    if(!Array.isArray(page)||page.length>=512)throw Error('Snapshot bound');
-    const seen=new Set(),rows=[];
-    for(const raw of page){
-      const row=canonicalRow(name,raw),encoded=JSON.stringify(row);
-      const id=JSON.stringify(Object.fromEntries(schemas[name].keys.map(k=>[k,row[k]])));
-      if(seen.has(id)||++count>8192||(bytes+=Buffer.byteLength(encoded))>16*1024*1024)throw Error('Snapshot bound');
-      seen.add(id);rows.push([id,hash(encoded)]);
-    }
-    rows.sort(([a],[b])=>a<b?-1:a>b?1:0);
-    digests[name]=hash(JSON.stringify(rows));
-  }
-  return hash(JSON.stringify([schemaVersion,digests]));
-}
 // Local SQLite adapter for isolated fixtures. It requires the caller to supply
 // a genuinely atomic transport. It cannot provision or connect to production.
 // No credentials, URLs or automatic schema/guard creation.
-function fixtureAdapter({provider,runAtomic}){
+function fixtureAdapter({provider,runAtomic,captureLimits={}}){
   if(!['d1','turso'].includes(provider)||typeof runAtomic!=='function')throw Error('Fixture transport required');
+  const {pageSize=128,maxPages=256,maxRows=32768,maxBytes=16*1024*1024,maxMs=30000,allowRead=()=>true,clock=()=>performance.now()}=captureLimits;
+  if([[pageSize,512],[maxPages,256],[maxRows,32768],[maxBytes,16*1024*1024],[maxMs,30000]].some(([n,max])=>!Number.isSafeInteger(n)||n<1||n>max)||typeof allowRead!=='function'||typeof clock!=='function')throw Error('Invalid isolated capture bounds');
   const run=async batch=>{
     const rows=await runAtomic(batch);
     if(!Array.isArray(rows)||rows.length!==batch.length||!rows.every(Array.isArray))throw Error('Atomic result unconfirmed');
@@ -126,24 +108,60 @@ function fixtureAdapter({provider,runAtomic}){
     return {guard:before,rows:rows.slice(3,-3)};
   }
   async function capture(){
-    // Every application table and the exact guard/DDL are read in one
-    // provider transaction, never a series of unguarded HTTP queries.
-    const rows=await run([guardQuery,ticketQuery,receiptQuery,
-      op("SELECT name,type,tbl_name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger') AND name NOT GLOB 'sqlite_*'"),
-      ...names.map(name=>statements(provider,name).page(null,512))]);
-    const guard=guardRow(rows[0],rows[1],rows[2]);schemaCheck(rows[3],provider);
-    const seal=checkpoint({epoch:guard.epoch,revision:guard.revision,digest:digestRows(rows.slice(4)),schema:schemaVersion,tables:names.length});
-    return {guard,seal};
+    // One guarded batch for the first page of all tables preserves the
+    // efficient small-snapshot path. Larger tables continue by canonical
+    // keyset; every atomic read must match the exact first guard/receipt.
+    const schemaQuery=op("SELECT name,type,tbl_name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger') AND name NOT GLOB 'sqlite_*'");
+    let pages=0,count=0,bytes=0,anchor=null,continued=false;
+    const digests={},started=clock();
+    const checkTime=()=>{const t=clock();if(!Number.isFinite(started)||!Number.isFinite(t)||t<started||t-started>maxMs)throw Error('Snapshot time bound');};
+    async function guardedRead(application){
+      checkTime();if(++pages>maxPages||allowRead()!==true)throw Error('Snapshot page budget');
+      const rows=await run([guardQuery,ticketQuery,receiptQuery,...application,guardQuery,ticketQuery,receiptQuery]);checkTime();
+      const before=guardRow(...rows.slice(0,3)),after=guardRow(...rows.slice(-3));
+      if(!equal(before,after)||anchor&&!equal(anchor,before))throw Error('Snapshot guard changed');
+      if(!anchor)anchor=before;
+      return rows.slice(3,-3);
+    }
+    const first=await guardedRead([schemaQuery,...names.map(n=>statements(provider,n).page(null,pageSize))]);
+    schemaCheck(first[0],provider);
+    for(let i=0;i<names.length;i++){
+      const name=names[i],table=statements(provider,name),keys=schemas[name].keys,seen=new Set(),records=[];
+      // All current keys have SQLite BINARY text ordering. Fail closed
+      // for new key types until their cursor semantics are explicitly verified.
+      if(keys.some(k=>!['text','uuid','date'].includes(schemas[name].columns[k])))throw Error('Unsupported snapshot cursor');
+      const compare=(a,b)=>{for(const k of keys){const d=Buffer.compare(Buffer.from(a[k],'utf8'),Buffer.from(b[k],'utf8'));if(d)return d;}return 0;};
+      let after=null,page=first[i+1];
+      for(;;){
+        if(!Array.isArray(page)||page.length>pageSize)throw Error('Snapshot page bound');
+        for(const raw of page){
+          const row=canonicalRow(name,raw),encoded=JSON.stringify(row),key=Object.fromEntries(keys.map(k=>[k,row[k]])),id=JSON.stringify(key);
+          if(after&&compare(after,key)>=0||seen.has(id))throw Error('Snapshot cursor mismatch');
+          if(++count>maxRows||(bytes+=Buffer.byteLength(encoded))>maxBytes)throw Error('Snapshot bound');
+          seen.add(id);records.push([id,hash(encoded)]);after=key;
+        }
+        if(page.length<pageSize)break;
+        continued=true;[page]=await guardedRead([table.page(after,pageSize)]);
+      }
+      // Preserve the historical canonical digest ordering, which is not
+      // SQLite UTF-8 key ordering for every Unicode string.
+      records.sort(([a],[b])=>a<b?-1:a>b?1:0);digests[name]=hash(JSON.stringify(records));
+    }
+    if(continued)schemaCheck((await guardedRead([schemaQuery]))[0],provider);
+    checkTime();
+    const seal=checkpoint({epoch:anchor.epoch,revision:anchor.revision,digest:hash(JSON.stringify([schemaVersion,digests])),schema:schemaVersion,tables:names.length});
+    return {guard:anchor,seal};
   }
-  async function verify(proof,phase){
+  async function verify(proof,phase,expectedReceipt){
     proof=checkpoint(proof);
     const actual=await capture();
-    if(!sameSeal(actual.guard,proof,phase)||!equal(actual.seal,proof))throw Error('Sealed data mismatch');
+    if(!sameSeal(actual.guard,proof,phase)||!equal(actual.seal,proof)||expectedReceipt!==undefined&&!equal(actual.guard.receipt,expectedReceipt))throw Error('Sealed data mismatch');
     return true;
   }
   async function freeze(expected){
     const {guard,seal}=expected;
     if(guard.phase!=='active'||guard.epoch!==seal.epoch||guard.revision!==seal.revision)throw Error('Freeze mismatch');
+    if(!equal(await inspect(),guard))throw Error('Freeze not confirmed');
     // While the digest was calculated, any newer fenced write increments
     // revision. The guarded CAS then matches zero rows instead of freezing
     // an older snapshot. NO publish before acknowledged readback.
@@ -151,7 +169,7 @@ function fixtureAdapter({provider,runAtomic}){
       WHERE id=1 AND phase='active' AND epoch=CAST(?2 AS INTEGER) AND revision=CAST(?3 AS INTEGER)
       AND digest=?4 AND NOT EXISTS(SELECT 1 FROM ${TICKET}) RETURNING phase`,[seal.digest,seal.epoch,seal.revision,guard.digest])]);
     if(rows.length!==1||rows[0].phase!=='frozen')throw Error('Freeze not confirmed');
-    await verify(seal,'frozen');
+    await verify(seal,'frozen',guard.receipt);
     return seal;
   }
   async function activate(proof,newEpoch,fromPhase,transfer){

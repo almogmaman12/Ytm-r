@@ -287,3 +287,47 @@ test('only exact D1 provider metadata is excluded, unknown objects and same name
   turso.exec('CREATE TABLE _cf_METADATA (\n        key INTEGER PRIMARY KEY,\n        value BLOB\n      )');
   await assert.rejects(f.adapters.Turso.capture(),/Schema mismatch/);
 });
+
+test('paginated canonical capture preserves historical digest beyond 512 rows and composite Unicode cursor order',async t=>{
+  const {schemas,schemaVersion,canonicalRow}=require('./cloud-portable'),{createHash}=require('node:crypto');
+  const hash=s=>createHash('sha256').update(s).digest('hex');
+  const f=await fixture(t),r=f.make();await r.boot();await r.promote('Turso');
+  const a=f.adapters.Turso,e=f.guard('Turso').epoch,table='ytmr_ops_prefs_v1',s=statements('turso',table);
+  const keys=Array.from({length:700},(_,i)=>'row'+String(i).padStart(4,'0')).concat(['\uE000','\u{10000}','a\u0301','á','שלום']);
+  for(let i=0;i<keys.length;i+=50)await a.write(e,keys.slice(i,i+50).map(scope=>s.upsert({scope,data:'{"n":9223372036854775807}'})));
+  const metric='ytmr_ops_metrics_v1',ms=statements('turso',metric);
+  for(let i=0;i<300;i+=50)await a.write(e,Array.from({length:50},(_,j)=>ms.upsert({boot:'boot-a',day:'day-a',name:'metric'+String(i+j).padStart(4,'0'),calls:'9223372036854775807',errors:'0',ms:'9007199254740993'})));
+  const expected={};
+  for(const name of Object.keys(schemas).sort()){
+    const values=name===table?f.dbs.Turso.prepare('SELECT scope,data FROM '+table).all():name===metric?f.dbs.Turso.prepare('SELECT boot,day,name,CAST(calls AS TEXT) AS calls,CAST(errors AS TEXT) AS errors,CAST(ms AS TEXT) AS ms FROM '+metric).all():[];
+    const rows=values.map(raw=>{const row=canonicalRow(name,raw);return [JSON.stringify(Object.fromEntries(schemas[name].keys.map(k=>[k,row[k]]))),hash(JSON.stringify(row))];}).sort(([a],[b])=>a<b?-1:a>b?1:0);
+    expected[name]=hash(JSON.stringify(rows));
+  }
+  const snap=await a.capture();assert.equal(snap.seal.digest,hash(JSON.stringify([schemaVersion,expected])));
+  assert.equal(snap.seal.revision,f.guard('Turso').revision);assert.equal((await a.freeze(snap)).digest,snap.seal.digest);
+});
+test('fenced writer between capture pages cannot produce a mixed-revision seal',async t=>{
+  const f=await fixture(t),r=f.make();await r.boot();await r.promote('Turso');const a=f.adapters.Turso,e=f.guard('Turso').epoch;
+  let pages=0;const wait=async batch=>{if(batch.some(x=>x.sql.includes('FROM "ytmr_ops_prefs_v1"')&&x.sql.includes('ORDER BY'))&&++pages===2){await a.write(e,[upsert('{"concurrent":true}')]);return;}f.hook.set('Turso',wait);};
+  const s=statements('turso','ytmr_ops_prefs_v1');for(let i=0;i<300;i+=50)await a.write(e,Array.from({length:50},(_,j)=>s.upsert({scope:'page'+String(i+j).padStart(4,'0'),data:'{}'})));
+  f.hook.set('Turso',wait);await assert.rejects(a.capture(),/Snapshot guard changed/);f.hook.delete('Turso');
+  assert.equal(f.row('Turso'),'{"concurrent":true}');assert.equal(f.guard('Turso').phase,'active');
+  const stable=await a.capture();assert.equal(stable.seal.revision,f.guard('Turso').revision);
+});
+test('capture request/time/row limits fail closed, exact receipt changes and reordered cursor rejected',async t=>{
+  const f=await fixture(t),r=f.make();await r.boot();await r.promote('Turso');
+  const db=f.dbs.Turso,e=f.guard('Turso').epoch,s=statements('turso','ytmr_ops_prefs_v1');
+  await f.adapters.Turso.write(e,[s.upsert({scope:'another',data:'{}'})]);
+  const raw=async batch=>{db.exec('BEGIN IMMEDIATE');try{const v=batch.map(x=>db.prepare(x.sql).all(...x.params));db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}};
+  for(const limits of [{maxPages:1,pageSize:1},{maxBytes:1},{maxRows:1},{allowRead:()=>false}]){
+    const a=fixtureAdapter({provider:'turso',runAtomic:raw,captureLimits:limits});await assert.rejects(a.capture(),/Snapshot/);
+  }
+  let calls=0;const changing=async batch=>{if(++calls===2)db.prepare('UPDATE '+RECEIPT+' SET transfer_id=?').run('f'.repeat(64));return raw(batch);};
+  const a=fixtureAdapter({provider:'turso',runAtomic:changing,captureLimits:{pageSize:1}});await assert.rejects(a.capture(),/Snapshot guard changed/);
+  let clock=0;const deadline=fixtureAdapter({provider:'turso',runAtomic:async b=>{const v=await raw(b);clock+=100;return v;},captureLimits:{clock:()=>clock,maxMs:50}});await assert.rejects(deadline.capture(),/Snapshot time bound/);
+  const reordered=fixtureAdapter({provider:'turso',runAtomic:async batch=>{
+    const rows=await raw(batch),i=batch.findIndex(x=>x.sql.includes('FROM "ytmr_ops_prefs_v1"')&&x.sql.includes('ORDER BY'));
+    if(i>=0)rows[i].reverse();return rows;
+  }});
+  await assert.rejects(reordered.capture(),/Snapshot cursor mismatch/);
+});
