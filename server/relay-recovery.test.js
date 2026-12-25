@@ -132,3 +132,39 @@ test('actual cold-start HTTP listener serves public shell while refusing protect
   assert.equal((await get('/healthz')).status,503);
   assert.equal((await get('/ai/v1/synthetic')).status,503);
 });
+
+test('explicit administrative Turso v2 flag is independent of readiness and ordinary liveness',async t=>{
+  const os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-v2-admin-http-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const preload=path.join(dir,'fixture.cjs');
+  fs.writeFileSync(preload,`
+    require(${JSON.stringify(path.join(__dirname,'cloud-router.js'))}).createRouter=()=>({
+      init:async()=>{console.log('FIXTURE DB INIT');throw Error('must not run');},status:()=>({database:'uncertain'}),uncertain:()=>true,
+      query:async()=>{throw Error('protected query');},named:()=>new Proxy({},{get:()=>async()=>{throw Error('protected operation');}})
+    });
+    require(${JSON.stringify(path.join(__dirname,'cloud-turso-v2-admin.js'))}).createTursoV2Admin=()=>({
+      run:async()=>{console.log('FIXTURE V2 ADMIN');return {status:'blocked',eligible:false};},active:()=>false
+    });
+    const http=require('node:http'),listen=http.Server.prototype.listen;
+    http.Server.prototype.listen=function(...args){this.once('listening',()=>console.log('FIXTURE PORT',this.address().port));return listen.apply(this,args);};
+  `);
+  for(const flag of ['0','1']){
+    const proc=cp.spawn(process.execPath,['--require',preload,path.join(__dirname,'server.js')],{cwd:dir,
+      env:{PATH:process.env.PATH||'',PORT:'0',ACCESS_CODE:'synthetic-test-only',PC_CODE:'synthetic-pc-only',CLOUD_TURSO_SYNTHETIC_V2_TEST:flag,DEVICES_FILE:path.join(dir,'devices.json'),CALENDAR_CACHE_FILE:path.join(dir,'calendar.json')},stdio:['ignore','pipe','pipe']});
+    t.after(()=>proc.kill());
+    let output='';
+    const port=await new Promise((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(Error('fixture not listening: '+output)),10000);
+      proc.stdout.on('data',buf=>{output+=buf;const m=output.match(/FIXTURE PORT (\d+)/);if(m){clearTimeout(timeout);resolve(Number(m[1]));}});
+      proc.stderr.on('data',buf=>{output+=buf;});
+      proc.once('exit',code=>{clearTimeout(timeout);reject(Error('fixture exited '+code));});
+    });
+    for(let i=0;i<3;i++)assert.equal((await fetch('http://127.0.0.1:'+port+'/livez')).status,200);
+    assert.equal((await fetch('http://127.0.0.1:'+port+'/healthz')).status,503);
+    await new Promise(r=>setTimeout(r,30));
+    assert.equal(output.split('FIXTURE V2 ADMIN').length-1,flag==='1'?1:0);
+    assert(!output.includes('FIXTURE DB INIT'),'opt-in admin and liveness do not run production database initialization');
+    proc.kill();
+  }
+});

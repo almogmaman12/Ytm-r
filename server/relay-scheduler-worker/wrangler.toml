@@ -14,3 +14,9 @@ class_name = "Scheduler"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Scheduler"]
+
+# Fixed alarm outcome messages only. No generated HTTP invocation metadata,
+# request headers/bodies, traces, exports, application data, or database work.
+[observability.logs]
+enabled = true
+invocation_logs = false

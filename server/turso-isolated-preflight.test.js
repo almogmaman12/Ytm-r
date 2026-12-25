@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {preflight,lifecycle,MAX_SIZE}=require('./turso-isolated-preflight');
+const {preflight,lifecycle,lifecycleV2,preflightV2,MAX_SIZE}=require('./turso-isolated-preflight');
 const org='fixture-org',platform='fixture-control-token',original='fixture-live';
 const liveHost=original+'-'+org+'.turso.io',liveId='11111111-1111-1111-1111-111111111111';
 const testId='22222222-2222-2222-2222-222222222222',groupId='33333333-3333-3333-3333-333333333333';
@@ -28,6 +28,7 @@ function fixture(options={}){
       assert.equal(init.headers.Authorization,'Bearer '+jwt);
       assert.equal(path,'/v2/pipeline');assert.equal(init.method,'POST');
       assert(exists);
+      if(options.dataPlane)return options.dataPlane(JSON.parse(init.body));
       return ok({results:[{type:'ok',response:{type:'batch',result:{rows:[]}}},{type:'ok',response:{type:'close'}}]});
     }
     assert.equal(u.origin,'https://api.turso.tech');
@@ -769,4 +770,67 @@ test('one bounded disposable configuration repair, fresh identity before and aft
     if(mode==='changed_persistent')assert.equal(f.calls.filter(([m])=>m==='DELETE').length,0);
     assert(!JSON.stringify(report).includes(platform));
   }
+});
+
+function combinedFixture(t){
+  const {DatabaseSync}=require('node:sqlite'),sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
+  let count=0;
+  const f=fixture({dataPlane:({requests})=>{
+    count++;assert(requests.length===2&&requests[0].type==='batch'&&requests[1].type==='close');
+    const batch=requests[0].batch;assert(batch.steps.length<=32);
+    const results=[],errors=[];
+    const okCondition=c=>!c?true:c.type==='not'?!okCondition(c.cond):!!results[c.step]&&!errors[c.step];
+    for(const {condition,stmt} of batch.steps){
+      if(!okCondition(condition)){results.push(null);errors.push(null);continue;}
+      try{
+        const q=sql.prepare(stmt.sql);q.setReadBigInts(true);
+        const args=(stmt.args||[]).map(arg=>arg.type==='integer'?BigInt(arg.value):arg.type==='null'?null:arg.value);
+        const cols=q.columns().map(({name})=>({name}));
+        const rows=q.all(...args).map(row=>cols.map(({name})=>{const v=row[name];return v===null?{type:'null'}:{type:typeof v==='bigint'?'integer':'text',value:String(v)};}));
+        results.push({cols,rows});errors.push(null);
+      }catch(e){results.push(null);errors.push({message:e.message});}
+    }
+    return ok({results:[{type:'ok',response:{type:'batch',result:{step_results:results,step_errors:errors}}},{type:'ok',response:{type:'close'}}]});
+  }});
+  return {...f,count:()=>count};
+}
+test('v2 lifecycle executes fixed 36 bounded application+fence batches with exact disposable cleanup, not v1 limit',async t=>{
+  const f=combinedFixture(t);
+  const denied=await lifecycleV2(env,{...f.testConfig,allowV2:false}).validate();
+  assert.equal(denied.reason,'creation_not_authorized');assert.equal(f.claims(),0);assert.equal(f.count(),0);
+  const runner=lifecycleV2(env,{...f.testConfig,allowV2:true,permitBatch:()=>true});
+  const r=await runner.validate();assert.equal(r.status,'verified');assert.equal(r.cleanup,'verified');
+  assert.equal(r.batches,36);assert.equal(r.appBatches,24);assert.equal(r.fenceBatches,12);assert.equal(r.tables,18);
+  assert(Object.values(r.fencing).every(Boolean));assert(Object.values(r.checks).every(Boolean));
+  assert.equal(f.count(),36);assert.equal(f.claims(),1);assert(!f.exists());assert.equal(r.eligible,false);
+  assert.deepEqual(await runner.validate(),r);assert.equal(f.count(),36);
+});
+
+test('composed v2 immutable proof and fixed lifecycle qualify only the isolated new synthetic candidate once',async t=>{
+  const {DatabaseSync}=require('node:sqlite'),{codec}=require('./cloud-manager');
+  const {createAppProof,TABLE}=require('./cloud-turso-app-proof');
+  const {createAppProofV2}=require('./cloud-turso-app-proof-v2');
+  const proofDb=new DatabaseSync(':memory:');t.after(()=>proofDb.close());
+  const run=async batch=>{proofDb.exec('BEGIN IMMEDIATE');try{const rows=batch.map(x=>proofDb.prepare(x.sql).all(...x.params));proofDb.exec('COMMIT');return rows;}catch(e){proofDb.exec('ROLLBACK');throw e;}};
+  const opts={run,scope:'a'.repeat(64),codec:codec(Buffer.alloc(32,5)),budget:()=>true,now:()=>at};
+  await createAppProof({...opts,makeLifecycle:claim=>({validate:async()=>{
+    assert(await claim({operation:'turso-isolated-validation',attemptId:'1'.repeat(32)}));
+    return {status:'blocked',reason:'test_database_configuration_unconfirmed',cleanup:'verified',batches:0,eligible:false};
+  }})}).check();
+  const originalProof=proofDb.prepare('SELECT * FROM '+TABLE).get(),f=combinedFixture(t);
+  const make=()=>createAppProofV2({...opts,allowV2:true,makeLifecycle:claimAttempt=>lifecycleV2(env,{...f.testConfig,claimAttempt,allowV2:true,permitBatch:()=>true})});
+  const result=await make().check();
+  assert.equal(result.status,'verified');assert.equal(result.cleanup,'verified');assert.equal(result.batches,36);assert.equal(result.eligible,false);
+  assert.equal(f.count(),36);assert(!f.exists());
+  assert.deepEqual(await make().check(),result);assert.equal(f.count(),36);
+  assert.deepEqual(proofDb.prepare('SELECT * FROM '+TABLE).get(),originalProof);
+});
+
+test('v2 row headroom remains reserved and per-batch meter denial stops data-plane work with exact cleanup',async t=>{
+  const near=fixture({handle:({u})=>u.pathname.endsWith('/usage')?ok({organization:{uuid:'44444444-4444-4444-4444-444444444444',usage:{rows_read:399950000,rows_written:3,databases:1,storage_bytes:4096,bytes_synced:0,groups:1,locations:1}}}):null});
+  assert.equal((await preflightV2(env,near.testConfig)).reason,'quota_reserved');
+  assert.equal(near.claims(),0);noMutations(near);
+  const f=combinedFixture(t);let permits=0;
+  const r=await lifecycleV2(env,{...f.testConfig,allowV2:true,permitBatch:()=>++permits<=3}).validate();
+  assert.equal(r.status,'blocked');assert.equal(r.cleanup,'verified');assert.equal(f.count(),3);assert.equal(f.claims(),1);assert(!f.exists());
 });

@@ -50,6 +50,7 @@ function secondaryArchiveDue({configured,primary,secondary,busy,now,lastAttempt,
 function createManager({notify=()=>{},databaseRouter,primary,query,probes,serviceHealth,optionalActivity=()=>true,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
   const secret=env.CLOUD_BACKUP_KEY||env.DATABASE_URL;
   const crypt=secret?codec(secret):null;
+  const v2Admin=require('./cloud-turso-v2-admin').createTursoV2Admin({env,store:stores.turso,crypt,now});
   const usage=require('./cloud-usage').usage(env,stores,now);
   const shadowEnabled=env.CLOUD_PORTABLE_SHADOW_TURSO==='1';
   const shadowBootstrap=shadowEnabled&&env.CLOUD_PORTABLE_SHADOW_BOOTSTRAP==='1';
@@ -111,7 +112,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     }catch{validationReport={status:'blocked',reason:'adapter_unavailable',eligible:false};}
   }
   function validateTurso(manual=false){
-    if(!capability||validationFlight||validationReport.cleanup==='unconfirmed'||validationReport.cleanup==='ownership_unconfirmed')return validationFlight;
+    if(v2Admin.active()||!capability||validationFlight||validationReport.cleanup==='unconfirmed'||validationReport.cleanup==='ownership_unconfirmed')return validationFlight;
     if(lastValidationAttempt!==null&&now()-lastValidationAttempt<3600000)return;
     if(!manual&&validationReport.checkedAt)return; // at most one real automatic run per start
     lastValidationAttempt=now();
@@ -147,6 +148,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       .finally(()=>{planFlight=null;});
   }
   function validateTursoApplication(){
+    if(v2Admin.active())return;
     if(!appProbeEnabled){
       if(!appProof||appFlight||lastAppAttempt!==null||validationReport.status!=='verified'||!tursoBudget(2,true))return;
       lastAppAttempt=now();
@@ -227,7 +229,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     return now()-quietSealSince>=120000;
   }
   async function maintainShadow(){
-    if(secondaryArchiveFlight||appFlight||backupFlight)return;
+    if(v2Admin.active()||secondaryArchiveFlight||appFlight||backupFlight)return;
     // Give a due archive one bounded attempt before another optional shadow
     // copy. Its hourly retry floor leaves the next cycle available to shadow.
     if(ensureSecondaryArchive())return;
@@ -363,7 +365,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   }
   function ensureSecondaryArchive(){
     if(!secondaryArchiveDue({configured:!!archiveCopier,primary:backupCopies.Supabase,secondary:backupCopies.Turso,
-      busy:!!(backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy),now:now(),lastAttempt:lastSecondaryArchive,
+      busy:!!(v2Admin.active()||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy),now:now(),lastAttempt:lastSecondaryArchive,
       budget:()=>tursoBudget(4,true)}))return;
     const slot=backupCopies.Supabase.slot;
     lastSecondaryArchive=now();
@@ -384,7 +386,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     return secondaryArchiveFlight;
   }
   function backup(manual=false){
-    if(backupStatus==='not_configured'||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy||now()-lastAttempt<1800000)return backupFlight;
+    if(v2Admin.active()||backupStatus==='not_configured'||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy||now()-lastAttempt<1800000)return backupFlight;
     if(!manual&&backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
     const usable=s=>s.configured&&!['budget_exhausted','cooldown'].includes(s.info().status);
     lastAttempt=now();
@@ -446,7 +448,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   }
   let lastCheck=-Infinity;
   async function verify(){
-    if(!crypt||now()-lastCheck<1800000)return;
+    if(v2Admin.active()||!crypt||now()-lastCheck<1800000)return;
     lastCheck=now();
     const id=digest('ytmr-replica-check-v1');
     const value=crypt.seal(crypto.randomBytes(32),id);
@@ -531,6 +533,6 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     monitor.inspect(providers,routing,shadowReport);
     return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing,shadowReport),shadow:shadowReport,providerValidation:{D1:{...d1Validation,...(d1ValidationFlight?{status:'running'}:{})},Turso:{...validationReport,...(validationFlight?{status:'running'}:{}),isolatedPreflight:{...isolatedPreflight,...(planFlight?{status:'running'}:{})},isolatedApplication:{...isolatedApplication,...(appFlight?{status:'running'}:{})}},Redis:{...redisValidation,...(redisValidationFlight?{status:'running'}:{})}}},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
-  return {layout,report,start,backup,refreshRecovery:()=>usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),prepare:()=>primary.init()};
+  return {layout,report,start,backup,runIsolatedTursoV2:()=>v2Admin.run(),refreshRecovery:()=>usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),prepare:()=>primary.init()};
 }
 module.exports={createManager,codec,snapshot,secondaryArchiveDue};

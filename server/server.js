@@ -1741,7 +1741,13 @@ if (require.main === module) {
     lastDemandAt=Date.now();
     if(!retryTimer&&!initFlight)void startWhenReady();
   };
-  server.listen(PORT,()=>console.log('YTM remote relay HTTP listening on :'+PORT));
+  server.listen(PORT,()=>{
+    console.log('YTM remote relay HTTP listening on :'+PORT);
+    // A one-time explicitly authorized administrative qualification is not a
+    // database startup dependency and is never initiated by /livez or user IO.
+    // The default path does not contact Turso at all. No timer or public route.
+    if(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1')void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
+  });
 }
 
 module.exports = { server, wss };

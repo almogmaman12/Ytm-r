@@ -178,7 +178,7 @@ function safeGroup(row){
   return {name:row.name,uuid:row.uuid,locations:[...row.locations].sort()};
 }
 const sameGroup=(a,b)=>!!a&&!!b&&a.name===b.name&&a.uuid===b.uuid&&JSON.stringify(a.locations)===JSON.stringify(b.locations);
-async function inspect(c,request,now){
+async function inspect(c,request,now,reserveRows=0){
   const report={status:'blocked',reason:'metadata_unconfirmed',plan:'unknown',overages:'unknown',
     visibleDatabases:null,usage:null,accountScopeVerified:false,liveGroupVerified:false,readyForIsolatedCheck:false,
     eligible:false,checkedAt:now()};
@@ -215,7 +215,7 @@ async function inspect(c,request,now){
   report.accountScopeVerified=true;
   // Keep 20% of every published allowance reserved; do not treat this sample
   // as a hard reservation or exact quota reset timestamp.
-  if(Object.entries(evidence.limits).some(([key,limit])=>usage[key]+(key==='databases'?1:key==='storage_bytes'?MAX_SIZE:0)>=limit*.8))
+  if(Object.entries(evidence.limits).some(([key,limit])=>usage[key]+(key==='databases'?1:key==='storage_bytes'?MAX_SIZE:['rows_read','rows_written'].includes(key)?reserveRows:0)>=limit*.8))
     return blocked('quota_reserved');
   const live=dbs.filter(db=>db.Hostname===c.live);
   if(live.length!==1)return blocked('live_database_unmatched');
@@ -295,6 +295,10 @@ async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now}={}){
   if(c.reason)return {status:'blocked',reason:c.reason,plan:'unknown',overages:'unknown',eligible:false,readyForIsolatedCheck:false};
   return (await inspect(c,client(c,fetchImpl),now)).report;
 }
+async function preflightV2(env,{fetchImpl=globalThis.fetch,now=Date.now}={}){
+  const c=config(env);if(c.reason)return {status:'blocked',reason:c.reason,eligible:false,readyForIsolatedCheck:false};
+  return (await inspect(c,client(c,fetchImpl),now,100000)).report;
+}
 function validToken(token,at){
   // The provider issues a database-scoped JWT at the specific database
   // endpoint. Verify expiration syntax and short lifetime before use; the
@@ -309,8 +313,8 @@ function validToken(token,at){
 // Construct once per worker; claimAttempt MUST be durable and one-shot across
 // restarts. The invoking service must authorize the action and control
 // deployment/signing separately. No management token reaches the test module.
-function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>randomBytes(16).toString('hex'),
-  claimAttempt=async()=>false,allowCreate=false,runSynthetic}={}){
+function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>randomBytes(16).toString('hex'),
+  claimAttempt=async()=>false,allowCreate=false,runSynthetic}={},batchLimit=MAX_BATCHES){
   const c=config(env);let flight=null,spent=false,report={status:'not_run',eligible:false};
   const status=()=>structuredClone(report);
   async function validate(){
@@ -321,7 +325,7 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
         report={status:'deferred',reason:'creation_not_authorized',eligible:false};return status();
       }
       if(c.reason){report={status:'blocked',reason:c.reason,plan:'unknown',overages:'unknown',eligible:false,readyForIsolatedCheck:false};return status();}
-      const request=client(c,fetchImpl),snapshot=await inspect(c,request,now);
+      const request=client(c,fetchImpl),snapshot=await inspect(c,request,now,batchLimit===36?100000:0);
       if(!snapshot.report.readyForIsolatedCheck){report=snapshot.report;return status();}
       const suffix=nonce();
       if(typeof suffix!=='string'||!/^[0-9a-f]{32}$/.test(suffix)){report={status:'blocked',reason:'invalid_nonce',eligible:false};return status();}
@@ -416,7 +420,7 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
         if(token.status!=='available'||!validToken(jwt,now())){reason='ephemeral_token_unconfirmed';return;}
         open=true;
         const sendBatch=batch=>{
-          if(!open||++batches>MAX_BATCHES||!batch||!Array.isArray(batch.steps)||batch.steps.length<1||batch.steps.length>32)
+          if(!open||++batches>batchLimit||!batch||!Array.isArray(batch.steps)||batch.steps.length<1||batch.steps.length>32)
             return Promise.reject(Error('Synthetic batch limit'));
           const payload=JSON.stringify({requests:[{type:'batch',batch},{type:'close'}]});
           if(Buffer.byteLength(payload)>MAX_BATCH_BYTES)return Promise.reject(Error('Synthetic batch limit'));
@@ -435,7 +439,7 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
         try{
           // Trusted, reviewed fixed synthetic test code only. Return a boolean
           // so neither exception text nor provider credentials enter reports.
-          reason=await runSynthetic({sendBatch})===true&&batches>0&&batches<=MAX_BATCHES?'':'synthetic_test_unconfirmed';
+          reason=await runSynthetic({sendBatch})===true&&batches>0&&batches<=batchLimit?'':'synthetic_test_unconfirmed';
         }catch{reason='synthetic_test_unconfirmed';}
       }finally{
         open=false;
@@ -475,4 +479,20 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
   }
   return {validate,status};
 }
-module.exports={preflight,lifecycle,references,MAX_BATCHES,MAX_SIZE};
+function lifecycle(env,options){return buildLifecycle(env,options,MAX_BATCHES);}
+// Not connected to the live cloud manager. A future explicitly authorized
+// v2 proof supplies its exact durable claim; this wrapper only runs the
+// fixed combined application+fence test in a newly verified disposable DB.
+function lifecycleV2(env,{fetchImpl,now,nonce,claimAttempt,allowV2=false,permitBatch}={}){
+  let proof=null;
+  const inner=buildLifecycle(env,{fetchImpl,now,nonce,claimAttempt,
+    allowCreate:allowV2===true&&typeof claimAttempt==='function'&&typeof permitBatch==='function',
+    runSynthetic:async({sendBatch})=>{
+      proof=await require('./cloud-turso-fence-smoke').runTursoCombinedSmoke({sendBatch:async batch=>{if(await permitBatch()!==true)throw Error('Synthetic v2 quota reserved');return sendBatch(batch);}});
+      return proof.status==='verified'&&proof.eligible===false&&proof.tables===18&&proof.batches===36;
+    }},36);
+  const joined=result=>result.status==='verified'&&result.cleanup==='verified'&&proof?
+    {...result,tables:proof.tables,appBatches:proof.appBatches,fenceBatches:proof.fenceBatches,checks:proof.checks,fencing:proof.fencing,steps:proof.steps,bytes:proof.bytes}:result;
+  return {validate:async()=>joined(await inner.validate()),status:()=>joined(inner.status())};
+}
+module.exports={preflight,preflightV2,lifecycle,lifecycleV2,references,MAX_BATCHES,MAX_SIZE};

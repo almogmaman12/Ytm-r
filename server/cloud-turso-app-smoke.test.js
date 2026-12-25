@@ -72,3 +72,29 @@ test('empty scope uses literal sqlite_ prefix, not SQL LIKE wildcard',async t=>{
   await assert.rejects(runTursoAppSmoke({sendBatch:f.sendBatch}),e=>e.code==='TURSO_APP_SMOKE_UNCONFIRMED'&&e.stage==='schema'&&e.batches===1);
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM sqlitex_unrelated').get().n,1);
 });
+
+test('combined isolated application plus fencing revalidates scope and exact wide-epoch rollback evidence',async t=>{
+  const f=fixture(t),{runTursoCombinedSmoke}=require('./cloud-turso-fence-smoke');
+  const result=await runTursoCombinedSmoke({sendBatch:f.sendBatch});
+  assert.equal(result.status,'verified');assert.equal(result.tables,18);assert.equal(result.batches,36);
+  assert.equal(result.appBatches,24);assert.equal(result.fenceBatches,12);assert.equal(result.eligible,false);
+  assert.equal(result.cleanup,undefined,'Only the lifecycle verifies disposable database cleanup');
+  assert(Object.values(result.checks).every(Boolean));assert(Object.values(result.fencing).every(Boolean));
+  for(const p of f.calls){assert(p.steps.length<=MAX_STEPS);assert(Buffer.byteLength(JSON.stringify(p))<=MAX_BYTES);}
+  t.diagnostic('Combined synthetic rehearsal: '+JSON.stringify({batches:result.batches,steps:result.steps,requestBytes:result.bytes}));
+});
+test('fence smoke rejects changed nonempty or unexpected scope before any fence is created',async t=>{
+  const f=fixture(t),{runTursoFenceSmoke}=require('./cloud-turso-fence-smoke');
+  await runTursoAppSmoke({sendBatch:f.sendBatch});
+  f.db.exec("INSERT INTO ytmr_migrations_v1(name) VALUES ('unexpected')");
+  await assert.rejects(runTursoFenceSmoke({sendBatch:f.sendBatch}),e=>e.code==='TURSO_FENCE_UNCONFIRMED'&&e.stage==='schema'&&e.batches===1);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='trigger'").get().n,0);
+  assert.equal(f.db.prepare("SELECT name FROM ytmr_migrations_v1").get().name,'unexpected');
+});
+test('fence rehearsal cannot certify an unrelated failure or missing rollback ACK',async t=>{
+  const {runTursoCombinedSmoke}=require('./cloud-turso-fence-smoke');
+  for(const fault of [(n,r)=>{if(n===30)r.step_errors[1]={message:'unrelated failure'};return r;},(n,r)=>{if(n===33)r.step_results[r.step_results.length-1]=null;return r;}]){
+    const f=fixture(t,{fault});await assert.rejects(runTursoCombinedSmoke({sendBatch:f.sendBatch}),e=>e.code==='TURSO_FENCE_UNCONFIRMED');
+    assert(f.calls.length<36);
+  }
+});
