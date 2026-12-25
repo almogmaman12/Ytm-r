@@ -213,9 +213,11 @@ export function wrapWitness({namespace,authorityStore,journalStore,verifyPending
     if(pair.journal.raw!==claimed.raw)throw Error('Pending claim changed');
     return applyClaim(pair);
   }
-  async function recoverPending(){
+  async function recoverPending({allowedTransitions}={}){
     const pair=await stable(),j=pair.journal.state;
     if(j.phase==='committed')return {status:'committed',productionEligible:false};
+    const {old,next}=checkTransition(j.committed.raw,j.proposal.raw,namespace);
+    if(allowedTransitions!==undefined&&(!Array.isArray(allowedTransitions)||!allowedTransitions.includes(old.phase+'>'+next.phase)))throw Error('Pending transition not authorized');
     if(pair.proposed){await finalise(pair);return {status:'confirmed',productionEligible:false};}
     // The verifier is a trusted coordinator dependency (not caller data).
     // It must revalidate exact migration/retirement, candidate seal, local
@@ -231,6 +233,6 @@ export function wrapWitness({namespace,authorityStore,journalStore,verifyPending
   }
   return Object.freeze({namespace,transport:contract,read:()=>serial(verifiedRead),
     cas:(before,after)=>serial(()=>cas(before,after)),
-    recoverPending:()=>serial(recoverPending),productionEligible:false});
+    recoverPending:options=>serial(()=>recoverPending(options)),productionEligible:false});
 }
 export const isolatedJournalTransportContract=contract;

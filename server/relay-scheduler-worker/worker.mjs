@@ -454,6 +454,14 @@ export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImp
         if(!signer){await this.save(state,null);return;}
         try{await keyFor(signer);}catch{await this.save(state,null);return;}
         applyOperatorBudgetEnv(state,this.env,now);
+        const observedPolicy=state.budgetPolicy;
+        // One coarse operator-budget acceptance event per durable observation,
+        // without aggregate usage, settings, headers, tokens or request data.
+        // Works even if a signed status applied the observation earlier.
+        if(observedPolicy?.channel==='worker_operator_env'&&Number.isSafeInteger(observedPolicy.observedAt)&&state.lastLoggedBudgetObservationAt!==observedPolicy.observedAt){
+          state.lastLoggedBudgetObservationAt=observedPolicy.observedAt;
+          try{logger('YTM scheduler budget observation',new Date(observedPolicy.observedAt).toISOString(),observedPolicy.allocationMode==='rolling_24h'?'rolling_24h':'full_or_manual');}catch{}
+        }
         const plan=this.plan(state,now);
         // The owner pause remains independent of all accepted budget updates.
         // A control-only alarm may re-observe a new runtime configuration.

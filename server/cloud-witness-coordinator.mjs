@@ -182,21 +182,24 @@ export function createCoordinator({namespace,witness,adapters,verifyRetirement,i
       return {status:out.state.phase,retirementProof:hash(r),productionEligible:false};
     }catch{return blocked('retirement_unverified');}
   }
-  async function begin(target){
+  async function begin(target,expectedRaw,stillEligible){
     try{
       let previous=await live(),s=previous.state;
+      if(expectedRaw!==undefined&&previous.raw!==expectedRaw)return blocked('authority_changed');
       if(!['retired_read_only','sealed'].includes(s.phase))return blocked('sealed_authority_required');
       await verifySealed(target,s.epoch,s.checkpoint,target===s.owner?'frozen':'standby',target===s.owner?s:null);
       await confirm(previous);
+      if(stillEligible!==undefined&&(typeof stillEligible!=='function'||stillEligible()!==true))return blocked('candidate_evidence_stale');
       const nonce=id();if(!hex(nonce))throw Error('Transfer nonce invalid');
       const t={id:nonce,from:s.owner,target,priorEpoch:s.epoch,checkpoint:structuredClone(s.checkpoint)};
       previous=await advance(previous,next(s,{phase:'pending',epoch:add(s.epoch),owner:target,transfer:t}));
       return {status:previous.state.phase,owner:target,epoch:previous.state.epoch,productionEligible:false};
     }catch{return blocked('transfer_unconfirmed');}
   }
-  async function resume(){
+  async function resume(expectedRaw){
     try{
       const previous=await live(),s=previous.state;
+      if(expectedRaw!==undefined&&previous.raw!==expectedRaw)return blocked('authority_changed');
       if(s.phase!=='pending')return blocked('pending_transfer_required');
       const a=provider(s.owner);let g=await a.inspect();
       if(g?.phase==='active'){
@@ -249,7 +252,7 @@ export function createCoordinator({namespace,witness,adapters,verifyRetirement,i
       return {status:out.state.phase,owner:s.owner,epoch:s.epoch,productionEligible:false};
     }catch{return blocked('seal_unconfirmed');}
   }
-  return Object.freeze({retire:()=>serial(retirement),begin:target=>serial(()=>begin(target)),resume:()=>serial(resume),
+  return Object.freeze({retire:()=>serial(retirement),begin:(target,expectedRaw,stillEligible)=>serial(()=>begin(target,expectedRaw,stillEligible)),resume:expectedRaw=>serial(()=>resume(expectedRaw)),inspectAuthority:()=>serial(async()=>structuredClone((await live()).state)),
     startup:()=>serial(startup),seal:()=>serial(seal),productionEligible:false});
 }
 export const isolatedTransportContract=required;

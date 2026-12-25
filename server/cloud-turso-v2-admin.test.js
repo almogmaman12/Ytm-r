@@ -57,3 +57,16 @@ test('new isolated proof metadata never expands or blocks exact application sche
   assert.equal(unknownShadowTable('ytmr_unrecognized_v2'),true);
   await assert.rejects(guarded.run([{sql:'SELECT 1 AS n',params:[]}]));
 });
+
+test('explicit stored evidence mode cannot create or modify a proof; logs only enum diagnostics',async()=>{
+  const f=fixture({env:{TURSO_DATABASE_URL:'libsql://synthetic.turso.io',CLOUD_TURSO_SYNTHETIC_V2_REPORT:'1'},
+    makeProof:o=>({check:()=>{assert.fail('test invoked from stored mode');},stored:async()=>{
+      assert.equal(o.allowV2,false);assert.equal(o.budget(9),false);
+      await assert.rejects(async()=>o.run([{sql:'UPDATE marker SET value=1'}]),/quota reserved/);
+      assert.throws(()=>o.makeLifecycle(()=>true),/stored evidence only/);
+      await o.run([{sql:'SELECT 1'}]);
+      return {status:'blocked',reason:'test_database_configuration_unconfirmed',cleanup:'verified',batches:0,candidateConfiguration:{endpointStatus:'available',sizeSyntax:'null',sizeWithinTestLimit:'unconfirmed',allowAttach:'absent',blockReads:'false',blockWrites:'false',deleteProtection:'false',raw:'not logged'}};
+    }})});
+  const result=await f.runner.run();assert.equal(result.candidateConfiguration.allowAttach,'absent');assert.equal(result.candidateConfiguration.sizeSyntax,'null');
+  assert.equal(result.cleanup,'verified');assert.equal(f.used(),1);assert(!JSON.stringify(f.logs).includes('not logged'));assert.equal(f.logs[0][0],'Turso isolated v2 stored evidence');
+});

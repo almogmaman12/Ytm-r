@@ -73,3 +73,12 @@ An operator who does not possess the relay signing credential can instead update
 When an elevated full-month adaptive observation passes 24 hours without fresh evidence, the effective cap falls back to the lower of its original configured cap and the conservative 220-hour monthly estimate. A stale rolling observation remains confined to its already-authorized short tranche (never resets upward to 220); possible additional uncovered other-service hours beyond the reserved horizon conservatively reduce that remaining allowance. Attempts already recorded remain counted; a schedule under that fallback can continue, while a schedule that has reached it protects remaining capacity until fresh evidence or the next month. The status exposes both the original configured cap and effective freshness-limited cap. A lower explicit manual cap, such as a December 20-hour cap, is unchanged. This does not imply actual live usage, and ordinary user traffic outside the scheduler remains unknown.
 
 Passive alarm evidence logs only a fixed liveness-completion label, UTC timestamp and coarse outcome after an actual scheduler request, plus a scheduled-sleep marker when an alarm observes the prior boundary within two minutes. No authorization requests, identities, URLs, tokens, headers or response bodies are logged by this feature. The marker is evidence of scheduler inactivity, **not** proof of Render compute suspension or an active user's disconnection.
+
+The deployed Worker enables custom Workers Logs only (generated invocation
+metadata and traces disabled). The provider's Free plan includes 0.5 GB
+observability ingestion/day and stops accepting additional data at the daily
+limit instead of billing Free accounts (https://developers.cloudflare.com/observability/pricing/).
+One fixed budget-observation event per durable observed timestamp is emitted on
+an alarm, containing only the timestamp and rolling/full selection mode, not
+usage totals, schedules or request contents. This can verify trusted config
+application without exposing a signing key or waking an application database.

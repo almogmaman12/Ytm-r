@@ -1214,15 +1214,22 @@ wss.on('connection', async (ws, info) => {
                 return send(ws,{type:msg.cmd,request,error:'Invalid notification preference.'});
               await ops.setPreference(token,{cloud:preferences});
             }
+            // Owner scheduler status is independently bounded and does
+            // not depend on optional provider diagnostic report success.
+            // Never widen the protected recovery/guest authorization path.
+            if(!schedulerResult&&calendarOwner()&&databaseReady&&!databaseRouter?.uncertain()&&relayScheduler.configured)
+              schedulerResult=await relayScheduler.status();
             try{
               data={...await cloudManager.report(action),scheduler:schedulerResult||await relayScheduler.status(),notifications:cloud.preferences(ops.preference(token).cloud),...(promotionResult?{promotionResult}:{})};
             }catch(error){
-              if(!promotionResult&&!schedulerResult)throw error;
-              // Do not lose an acknowledged promotion if optional monitoring
-              // fails after the authority CAS. A partial report grants no
-              // new action and requires a fresh refresh.
+              if(!promotionResult&&!schedulerResult?.configured)throw error;
+              // A partial report grants no promotion or database management.
+              // Independently verified scheduler settings can only be edited
+              // by the same authenticated, currently ready owner; all saves
+              // repeat the server-side permission and readiness checks.
               const routing=databaseRouter?.status();
-              data={primary:routing?.primary,replication:routing?.replication,promotionResult,scheduler:schedulerResult,reportUnavailable:true,partial:true,sampledAt:Date.now()};
+              const schedulerWritable=!!(schedulerResult?.settings&&!schedulerResult.unavailable&&calendarOwner()&&databaseReady&&!databaseRouter?.uncertain());
+              data={primary:routing?.primary,replication:routing?.replication,promotionResult,scheduler:schedulerResult,schedulerWritable,reportUnavailable:true,partial:true,sampledAt:Date.now()};
             }
           }
           else if(msg.cmd==='ops_mark_read')data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
@@ -1746,7 +1753,7 @@ if (require.main === module) {
     // A one-time explicitly authorized administrative qualification is not a
     // database startup dependency and is never initiated by /livez or user IO.
     // The default path does not contact Turso at all. No timer or public route.
-    if(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1')void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
+    if(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1'||process.env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1')void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
   });
 }
 

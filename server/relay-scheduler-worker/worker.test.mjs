@@ -384,3 +384,15 @@ test('paused scheduled wake rechecks control only; removing signer disarms exist
   f.removeSigner();f.restart();f.set(f.alarm);await f.alarmNow();
   assert.equal(f.alarm,undefined);assert.equal(f.calls.length,0);
 });
+
+test('operator observation emits only fixed passive alarm evidence once even after restart',async()=>{
+  const f=fixture(now('2027-01-01T08:00:00Z'));
+  await f.request({action:'configure',settings:base()});
+  const observedAt=f.time;
+  f.envBudget({month:'2027-01',limitHours:650,observedUsedHours:32,observedAt,otherActiveServices:1});
+  await f.request({action:'status'});assert.equal(f.logs.length,0);
+  await f.alarmNow();
+  assert.deepEqual(f.logs.filter(x=>x[0]==='YTM scheduler budget observation'),[['YTM scheduler budget observation',new Date(observedAt).toISOString(),'rolling_24h']]);
+  f.restart();f.advance(12*MIN);await f.alarmNow();
+  assert.equal(f.logs.filter(x=>x[0]==='YTM scheduler budget observation').length,1);
+});

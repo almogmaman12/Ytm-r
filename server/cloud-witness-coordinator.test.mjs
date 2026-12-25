@@ -263,3 +263,70 @@ test('durable pending proposals recover only with exact phase evidence after pre
   await failRecover(()=>c.seal(),v=>{f.turso.offline=v;},'sealed');
   assert.throws(()=>f.turso.write('21','late'),/fenced/);
 });
+
+async function recoveryFixture(t){
+  const {wrapWitness}=await import('./cloud-witness-journal.mjs');
+  const {createRecoveryController}=await import('./cloud-authority-recovery.mjs');
+  const f=fixture(t);Object.assign(f.adapters,{Neon:fixtureProvider(t,'Neon'),Supabase:fixtureProvider(t,'Supabase')});
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL)');
+  const original=f.witness.raw,state=f.witness.state;
+  const pointer={index:state.index,epoch:state.epoch,digest:createHash('sha256').update(original).digest('hex'),raw:original};
+  db.prepare('INSERT INTO journal VALUES(1,?)').run(JSON.stringify({version:1,namespace,sequence:'1',phase:'committed',committed:pointer,proposal:null}));
+  let offline=false,time=100000;
+  const authorityStore={namespace,transport,failureDomain:'fixture-authority',read:()=>f.witness.read(),cas:(a,b)=>f.witness.cas(a,b)};
+  const journalStore={namespace,transport,failureDomain:'fixture-journal',read:async()=>{if(offline)throw Error('journal offline');return db.prepare('SELECT raw FROM journal WHERE id=1').get().raw;},cas:async(a,b)=>{if(offline)throw Error('journal offline');return db.prepare('UPDATE journal SET raw=? WHERE id=1 AND raw=?').run(b,a).changes===1;}};
+  const makeW=()=>wrapWitness({namespace,authorityStore,journalStore,verifyPending:createPendingVerifier({namespace,adapters:f.adapters,verifyRetirement:f.verifyRetirement})});
+  const w=makeW(),c=f.make(w),overrides={};let hook=async()=>{};
+  const makeR=(coordinator=c,witness=w)=>createRecoveryController({coordinator,witness,adapters:f.adapters,now:()=>time,cooldownMs:1000,maxAgeMs:5000,measure:async n=>{await hook(n);return {provider:n,health:'healthy',quotaSource:'provider',quotaVerified:true,checkedAt:time,remainingFraction:.9,latencyMs:25,...overrides[n]};}});
+  return {f,w,c,r:makeR(),makeR,makeW,overrides,advance:(ms=1000)=>{time+=ms;},get time(){return time;},set offline(v){offline=v;},set hook(v){hook=v;},journal:()=>journalStore.read().then(JSON.parse)};
+}
+test('recovery controller never auto-retires; all four eligible providers can be selected and precisely resumed',async t=>{
+  for(const target of ['Neon','Supabase','Cloudflare D1','Turso']){
+    const x=await recoveryFixture(t);assert.equal((await x.r.tick()).status,'protected');assert.equal(x.f.legacyReads,0);assert.equal(x.f.witness.calls,0);
+    await x.c.retire();assert.equal((await x.r.tick()).reason,'cooldown');x.advance();
+    for(const n of Object.keys(x.f.adapters))if(n!==target)x.overrides[n]={health:'offline'};
+    assert.equal((await x.r.tick()).owner,target);assert.equal(x.f.witness.state.phase,'pending');assert.equal((await x.r.tick()).status,'active');
+    assert.equal(x.f.witness.state.owner,target);assert.equal(Object.values(x.f.adapters).filter(a=>a.guard.phase==='active').length,1);assert.equal((await x.journal()).committed.raw,x.f.witness.raw);
+  }
+});
+test('dirty owner unavailable remains protected; failback requires sealed source and exact staged checkpoint',async t=>{
+  const x=await recoveryFixture(t);await x.c.retire();x.advance();await x.r.tick();await x.r.tick();
+  const a=x.f.adapters.Neon,d=x.f.adapters['Cloudflare D1'];assert.equal(x.f.witness.state.owner,'Neon');a.write('21','dirty');a.offline=true;
+  const count=x.f.witness.calls;assert.equal((await x.r.tick()).status,'protected');assert.equal(x.f.witness.calls,count);assert.equal(d.activationCalls,0);
+  a.offline=false;assert.equal((await x.c.seal()).status,'sealed');let s=x.f.witness.state;
+  d.stage(s.epoch,s.checkpoint,a.rows);x.overrides.Neon={remainingFraction:.1};x.overrides.Supabase={quotaVerified:false};x.advance();
+  assert.equal((await x.r.tick()).owner,'Cloudflare D1');assert.equal((await x.r.tick()).status,'active');assert.throws(()=>a.write('21','stale'),/fenced/);
+  d.write('22','new');await x.c.seal();s=x.f.witness.state;a.stage(s.epoch,s.checkpoint,d.rows);x.overrides.Neon={};x.advance();
+  assert.equal((await x.r.tick()).owner,'Neon');assert.equal((await x.r.tick()).status,'active');assert.throws(()=>d.write('22','stale'),/fenced/);
+});
+test('fresh provider quota and exact complete seal mandatory; stale samples during scan excluded',async t=>{
+  const x=await recoveryFixture(t);await x.c.retire();x.advance();x.overrides.Neon={quotaSource:'estimate'};x.overrides.Supabase={remainingFraction:.1};x.overrides['Cloudflare D1']={checkedAt:x.time-6000};x.f.turso.corrupt();
+  const before=x.f.witness.calls;assert.equal((await x.r.tick()).reason,'no_verified_candidate');assert.equal(x.f.witness.calls,before);
+  x.overrides.Neon={};x.overrides.Supabase={health:'offline'};x.hook=async n=>{if(n==='Supabase')x.advance(6000);};
+  assert.equal((await x.r.tick()).reason,'no_verified_candidate');assert.equal(x.f.witness.calls,before);
+  x.hook=async()=>{};assert.equal((await x.r.tick()).owner,'Neon');assert.equal(x.f.witness.calls,before+1);
+});
+test('unconfirmed election recovers exact journal claim only; no alternate, including during provider or journal outage',async t=>{
+  const x=await recoveryFixture(t);await x.c.retire();x.advance();x.f.witness.fail();
+  const before=x.f.witness.calls;assert.equal((await x.r.tick()).status,'protected');assert.equal(x.f.witness.calls,before+1);
+  const pending=await x.journal();assert.equal(JSON.parse(pending.proposal.raw).owner,'Neon');
+  x.overrides.Neon={health:'offline'};x.f.adapters.Neon.offline=true;assert.equal((await x.r.tick()).status,'protected');assert.equal(x.f.witness.calls,before+1);
+  x.f.adapters.Neon.offline=false;x.offline=true;assert.equal((await x.r.tick()).status,'protected');assert.equal(x.f.witness.calls,before+1);
+  x.offline=false;x.f.witness.offline=true;assert.equal((await x.r.tick()).status,'protected');assert.equal(x.f.witness.calls,before+1);x.f.witness.offline=false;
+  assert.equal((await x.r.tick()).status,'pending_recovered');assert.equal(x.f.witness.state.owner,'Neon');
+  assert.equal((await x.r.tick()).status,'active');assert.equal(x.f.adapters.Supabase.activationCalls,0);
+});
+test('automatic recovery never commits unfinished manual legacy retirement or stale observed selection',async t=>{
+  const x=await recoveryFixture(t);x.f.witness.fail();assert.equal((await x.c.retire()).status,'protected');
+  const before=x.f.witness.calls,legacy=x.f.legacyReads;assert.equal((await x.r.tick()).status,'protected');assert.equal(x.f.witness.calls,before);assert.equal(x.f.legacyReads,legacy);
+  await x.w.recoverPending();x.advance();const prior=x.f.witness.raw;let raced=false;
+  x.hook=async n=>{if(n==='Supabase'&&!raced){raced=true;assert.equal((await x.f.make(x.makeW()).begin('Turso')).status,'pending');}};
+  const count=x.f.witness.calls;assert.equal((await x.r.tick()).reason,'authority_changed');assert.equal(x.f.witness.calls,count+1);assert.equal(x.f.witness.state.owner,'Turso');
+  assert.equal((await x.c.begin('Neon',prior)).reason,'authority_changed');assert.equal((await x.c.resume(prior)).reason,'authority_changed');assert.equal((await x.r.tick()).status,'active');
+});
+test('candidate evidence must still be current after the final complete seal check',async t=>{
+  const x=await recoveryFixture(t);await x.c.retire();x.advance();
+  const target=x.f.adapters.Neon,original=target.verifySeal;
+  let checks=0;target.verifySeal=async(...args)=>{const verified=await original(...args);if(++checks===2)x.advance(6000);return verified;};
+  const before=x.f.witness.calls;assert.equal((await x.r.tick()).reason,'candidate_evidence_stale');assert.equal(x.f.witness.calls,before);
+});

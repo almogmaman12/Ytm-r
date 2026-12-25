@@ -43,3 +43,9 @@ only a matching committed receipt. Independent restoration or absence of
 one store blocks the writer; a coordinated rollback of both stores across
 a cold restart cannot be detected by these assumptions. See
 [multi-cloud-high-water-journal.md](multi-cloud-high-water-journal.md).
+
+## Isolated automatic recovery policy
+
+The recovery controller selects from Neon, Supabase, D1 and Turso only when the exact current authority is already retired-read-only or sealed. It requires a healthy provider, fresh provider-reported verified quota, finite latency, reserved quota headroom, exact local guard and complete verified checkpoint. It ranks available capacity in coarse bands, then the preferred provider order. After selection, the coordinator verifies the exact authority bytes again and rechecks candidate observation freshness immediately before attempting the single authority CAS. A lost or uncertain CAS does not trigger an alternate election; the existing independent journal alone can recover its exact previously authorized non-retirement proposal. Active/dirty unavailable owners remain protected, and the controller cannot freeze an active owner or retire legacy authority itself. Failback requires an explicitly frozen, independently sealed current source and a fully staged target.
+
+Tests exercise all four names with separate isolated SQLite fixture providers, the exact journal, stale/unknown quota, corrupted/lagging replicas, a dirty inaccessible writer, journal and witness outage, an interrupted legacy retirement, competing authority changes, stale evidence during seal verification and the previous writer fence. The cooldown is initialized conservatively after controller construction, but production persistent failover cadence, real provider adapters, verified migration and independent disaster-domain qualification are not implied. All results remain production-ineligible.

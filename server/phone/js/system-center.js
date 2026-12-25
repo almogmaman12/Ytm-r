@@ -885,9 +885,9 @@ function cloudDraw(root,status,data){
 
   if(data.reportUnavailable===true){
     const panel=section('Cloud report unavailable');
-    if(!renderPromotionOutcome(panel,data.promotionResult))status.textContent=data.scheduler?.configured&&!data.scheduler?.unavailable?(phoneLocale==='he'?'לוח הזמנים נשמר ואומת; נתוני הענן אינם זמינים כרגע.':'Schedule saved and verified; cloud report unavailable.'):phoneT('Cloud report unavailable');
+    if(!renderPromotionOutcome(panel,data.promotionResult))status.textContent=data.scheduler?.configured&&!data.scheduler?.unavailable?(phoneLocale==='he'?'מצב המתזמן אומת; נתוני הענן אינם זמינים כרגע.':'Scheduler status verified; cloud report unavailable.'):phoneT('Cloud report unavailable');
     note(panel,'The full report is unavailable. Refresh Cloud Manager to verify the current database and synchronization before taking another action.');
-    if(data.scheduler?.configured)drawScheduler(true);
+    if(data.scheduler?.configured)drawScheduler(data.schedulerWritable!==true);
     return;
   }
 

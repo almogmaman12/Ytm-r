@@ -588,4 +588,5 @@ override.value='30m';toggle.checked=false;toggle.onchange();assert.equal(overrid
 button('Save schedule').onclick();assert.equal(sent.at(-1).value.scheduler.enabled,false);assert.equal(sent.at(-1).value.scheduler.override,null);
 receive({reportUnavailable:true,scheduler});
 assert.match(results.textContent,/Smart Relay Scheduler/);assert.equal(button('Save schedule').disabled,true);
+refresh.onclick();receive({reportUnavailable:true,scheduler,schedulerWritable:true});assert.equal(button('Save schedule').disabled,false);assert(!button('Promote Neon'));
 console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');

@@ -13,16 +13,20 @@ const reasons=new Set(['creation_not_authorized','v1_retry_not_qualified','previ
   'creation_denied','creation_conflict','creation_unconfirmed','metadata_stale','group_identity_changed',
   'created_identity_unconfirmed','created_inventory_unconfirmed','candidate_host_unconfirmed',
   'ephemeral_token_unconfirmed','synthetic_test_unconfirmed','synthetic_batch_unconfirmed','cleanup_unconfirmed',
-  'durable_attempt_unavailable','fencing_proof_unconfirmed','legacy_probe_enabled','quota_or_proof_store_unavailable','already_checked','disabled','free_plan_or_access_unconfirmed',
+  'durable_attempt_unavailable','fencing_proof_unconfirmed','legacy_probe_enabled','quota_or_proof_store_unavailable','already_checked','disabled','ambiguous_admin_mode','free_plan_or_access_unconfirmed',
   'free_plan_catalog_or_subscription_unconfirmed','inventory_or_usage_unconfirmed','invalid_inventory_or_usage',
   'partial_inventory','live_database_unmatched','existing_group_unconfirmed','metadata_unconfirmed','other_blocked']);
 const cleanupStates=new Set(['verified','unconfirmed','not_requested','absence_unconfirmed']);
+const fixed=(v,set)=>set.includes(v)?v:'unknown';
+function safeConfiguration(c){if(!c||typeof c!=='object')return null;const evidence={endpointStatus:fixed(c.endpointStatus,['available','denied','not_found','conflict','rate_limited','unknown']),sizeSyntax:fixed(c.sizeSyntax,['absent','null','units','bytes','numeric_bytes','invalid']),sizeWithinTestLimit:fixed(c.sizeWithinTestLimit,['unconfirmed','within','exceeds'])};
+  for(const k of ['allowAttach','blockReads','blockWrites','deleteProtection'])evidence[k]=fixed(c[k],['absent','false','true','null','invalid']);return evidence;
+}
 function safeReport(r){
   return {status:statuses.has(r?.status)?r.status:'blocked',reason:r?.reason?(reasons.has(r.reason)?r.reason:'other_blocked'):null,
     cleanup:cleanupStates.has(r?.cleanup)?r.cleanup:'not_requested',tables:Number.isSafeInteger(r?.tables)&&r.tables>=0&&r.tables<=18?r.tables:0,
     batches:Number.isSafeInteger(r?.batches)&&r.batches>=0&&r.batches<=36?r.batches:0,
     fenceVerified:r?.status==='verified'&&!!r?.fencing&&['staleRejected','unfencedRejected','rollbackVerified','singleWinner','ticketCleared'].every(k=>r.fencing[k]===true),
-    eligible:false};
+    ...(r?.candidateConfiguration?{candidateConfiguration:safeConfiguration(r.candidateConfiguration)}:{}),eligible:false};
 }
 function createTursoV2Admin({env=process.env,store,crypt,now=Date.now,
   makeAtomic=()=>require('./cloud-atomic').tursoHTTP(env,globalThis.fetch,{maxResponseBytes:256*1024}),metadata=()=>preflightV2(env,{now}),
@@ -39,10 +43,13 @@ function createTursoV2Admin({env=process.env,store,crypt,now=Date.now,
     if(flight)return flight;
     if(started)return Promise.resolve(result('deferred','already_checked'));
     started=true;
-    if(env.CLOUD_TURSO_SYNTHETIC_V2_TEST!=='1')return Promise.resolve(result('deferred','disabled'));
-    const finish=r=>{const report=safeReport(r);log('Turso isolated v2 qualification',JSON.stringify(report));return report;};
+    const testing=env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1',reading=env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1';
+    if(!testing&&!reading)return Promise.resolve(result('deferred','disabled'));
+    const finish=r=>{const report=safeReport(r);log(reading?'Turso isolated v2 stored evidence':'Turso isolated v2 qualification',JSON.stringify(report));return report;};
+    if(testing&&reading)return Promise.resolve(finish(result('blocked','ambiguous_admin_mode')));
+    const cap=reading?8:MAX_REQUESTS;
     if(env.CLOUD_TURSO_SYNTHETIC_TEST==='1')return Promise.resolve(finish(result('blocked','legacy_probe_enabled')));
-    if(!crypt||!env.TURSO_DATABASE_URL||!budget(MAX_REQUESTS,0))return Promise.resolve(finish(result('blocked','quota_or_proof_store_unavailable')));
+    if(!crypt||!env.TURSO_DATABASE_URL||!budget(cap,0))return Promise.resolve(finish(result('blocked','quota_or_proof_store_unavailable')));
     active=true;
     flight=(async()=>{
       let observed=0;
@@ -52,20 +59,21 @@ function createTursoV2Admin({env=process.env,store,crypt,now=Date.now,
         const m=await metadata();
         if(!m?.readyForIsolatedCheck||m.plan!=='free'||m.overages!=='disabled'||m.accountScopeVerified!==true||
           !Number.isSafeInteger(m.checkedAt)||now()<m.checkedAt||now()-m.checkedAt>60_000)return finish(result('blocked',m?.reason||'metadata_unconfirmed'));
-        if(!budget(MAX_REQUESTS,observed))return finish(result('deferred','quota_reserved'));
+        if(!budget(cap,observed))return finish(result('deferred','quota_reserved'));
         const atomic=makeAtomic();
-        const permitBatch=()=>{if(!budget(1,observed))return false;observed++;store.observe();return true;};
+        const available=count=>count<=cap-observed&&budget(count,observed);
+        const permitBatch=()=>{if(reading||!available(1))return false;observed++;store.observe();return true;};
         const proof=makeProof({
-          run:batch=>{if(!budget(1,observed))throw Error('proof quota reserved');observed++;return store.run(()=>atomic(batch));},
-          scope:createHash('sha256').update(env.TURSO_DATABASE_URL).digest('hex'),codec:crypt,now,allowV2:true,
-          budget:count=>budget(count,observed),
-          makeLifecycle:claimAttempt=>makeLifecycle(env,{now,claimAttempt:async claim=>{
+          run:batch=>{if(!available(1)||reading&&batch.some(x=>!/^SELECT\s/i.test(x.sql)))throw Error('proof quota reserved');observed++;return store.run(()=>atomic(batch));},
+          scope:createHash('sha256').update(env.TURSO_DATABASE_URL).digest('hex'),codec:crypt,now,allowV2:testing,
+          budget:available,
+          makeLifecycle:claimAttempt=>{if(reading)throw Error('stored evidence only');return makeLifecycle(env,{now,claimAttempt:async claim=>{
             // Full independent lifecycle preflight precedes this callback.
             // Reserve enough for all remaining fixed data and proof requests.
-            if(!budget(44,observed))return false;return claimAttempt(claim);
-          },allowV2:true,permitBatch})
+            if(!available(44))return false;return claimAttempt(claim);
+          },allowV2:true,permitBatch});}
         });
-        return finish(await proof.check());
+        return finish(await (reading?proof.stored():proof.check()));
       }catch{return finish(result('blocked','proof_unconfirmed'));}
     })().finally(()=>{active=false;flight=null;});
     return flight;
