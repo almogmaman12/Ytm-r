@@ -325,7 +325,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       if(r.epoch!==old.epoch||!['active','frozen'].includes(r.phase))throw Error('Source fenced');
       const evidence=await atProvider(target,'checkpoint_target',()=>db[target].transaction(async t=>{
         const other=await guard(t);
-        if(other.epoch>old.epoch||other.phase==='active')throw Error('Target is not fenced');
+        if(other.epoch>old.epoch||!['standby','frozen'].includes(other.phase)||other.phase==='frozen'&&other.epoch===old.epoch)throw Error('Target is not fenced');
         return copy(q,t,old.epoch,r.revision,target==='Supabase',stats);
       }));
       await q("UPDATE ytmr_writer_guard SET phase='frozen',digest=$1 WHERE id=1",[evidence.digest]);

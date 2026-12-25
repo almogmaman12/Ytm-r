@@ -570,6 +570,10 @@ assert.equal(descendants(results).filter(node=>node.tag==='details'&&node.scroll
 context.systemSelect('cloud');
 const scheduler={configured:true,state:'active',budget:{estimatedAttemptHours:10,limitHours:30,resetAt:Date.now()+86400000,source:'operator_adaptive',observedWorkspaceUsedHours:45,observedWorkspaceLimitHours:750,observedAt:Date.now()-3000,observationFresh:true,otherReserveHours:24,otherReserveBasis:'worst_case',plannedRemainingAttemptHours:465,remainingAttemptBudgetHours:20,estimatedShortfallHours:445,estimatedExhaustAt:Date.now()+3600000},settings:{enabled:true,alwaysAwake:false,resourceSaving:true,overrideUntil:Date.now()+60000,days:Array.from({length:7},()=>({enabled:true,start:'10:00',end:'01:00'}))},estimatedHoursMonthly:465,history:[]};
 receive({...report,scheduler});
+assert.match(results.textContent,/Scheduled sleep stops scheduler requests, not the relay itself.*heartbeats may keep Render awake/);
+hebrew.scheduler=scheduler;hebrewRoot.textContent='';
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,{...report,scheduler});',hebrew);
+assert.match(hebrewRoot.textContent,/שינה מתוזמנת מפסיקה את בקשות המתזמן.*להשאיר את Render ער/);
 let override=descendants(results).find(n=>n.tag==='select'&&n.children.some(o=>o.value==='preserve'));
 let toggle=descendants(results).find(n=>n.className==='scheduler-toggle').firstElementChild;
 let saveSchedule=button('Save schedule');

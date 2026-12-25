@@ -1430,6 +1430,7 @@ function cloudDraw(root,status,data){
 
     }
     note(schedulerSection,schedText('Render Free has 750 shared workspace hours/month. This is a schedule estimate, not billed usage. Active sessions stay connected; databases are not initialized by liveness requests.','ל־Render Free יש 750 שעות משותפות בחודש. זו הערכת תזמון ולא שימוש מחויב. חיבורים פעילים נשארים פעילים; בדיקות זמינות אינן מאתחלות מסדי נתונים.'));
+    note(schedulerSection,schedText('Scheduled sleep stops scheduler requests, not the relay itself. Background PC or browser heartbeats may keep Render awake; existing sessions are never forcibly disconnected.','שינה מתוזמנת מפסיקה את בקשות המתזמן, לא את השרת עצמו. אותות רקע מהמחשב או הדפדפן עשויים להשאיר את Render ער; חיבורים קיימים לא מנותקים בכוח.'));
     const form=sysEl('div','scheduler-form');
     const toggle=(label,value)=>{const l=sysEl('label','scheduler-toggle'),i=sysEl('input');i.type='checkbox';i.checked=value===true;l.append(i,sysEl('span','',label));form.append(l);return i;};
     const enabled=toggle(schedText('Enable Smart Relay Scheduler','הפעלת מתזמן שרת חכם'),cfg.enabled);

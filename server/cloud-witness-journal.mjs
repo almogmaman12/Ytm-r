@@ -126,6 +126,19 @@ function monotonic(old,next){
     if(next.committed.index===old.proposal.index&&!eq(next.committed,old.proposal))throw Error('Pending proposal readback changed');
   }
 }
+// Shared exact journal CAS validation for the isolated transport. A durable
+// journal can only preclaim the next exact proposal, then finalize that same
+// proposal. It does not independently elect or mutate application authority.
+export const validateJournalRecord=journalRecord;
+export function checkJournalCas(before,after,namespace){
+  const old=journalRecord(before,namespace),next=journalRecord(after,namespace);
+  if(next.sequence!==inc(old.sequence))throw Error('Journal sequence mismatch');
+  if(old.phase==='committed'){
+    if(next.phase!=='pending'||!eq(next.committed,old.committed)||next.proposal===null)throw Error('Exact journal preclaim required');
+  }else if(next.phase!=='committed'||!eq(next.committed,old.proposal)||next.proposal!==null)throw Error('Exact journal finalisation required');
+  monotonic(old,next);
+  return {old,next};
+}
 // Deliberately no helper for provisioning the journal. Production bootstrap
 // would require verified exact live authority and independently retired
 // legacy/migration state; fixtures provision the row outside this module.
@@ -155,7 +168,7 @@ export function wrapWitness({namespace,authorityStore,journalStore,verifyPending
   }
   async function journalCAS(previous,next){
     const encoded=JSON.stringify(next);
-    journalRecord(encoded,namespace);monotonic(previous.state,next);
+    checkJournalCas(previous.raw,encoded,namespace);
     try{await journalStore.cas(previous.raw,encoded);}catch{}
     const now=await journal();
     if(now.raw!==encoded)throw Error('Journal transition unconfirmed');

@@ -31,3 +31,20 @@ After exact read access returns, verify both guards and complete current
 canonical checkpoint before authorized migration. Independent journal and
 portable providers remain isolated until their actual hosted guarantees,
 complete data-plane fencing, reconciliation and retirement are verified.
+
+## Isolated authenticated independent-journal transport
+
+The local Workerd SQLite Durable Object fixture now has a fixed read/exact-CAS
+protocol with a dedicated synthetic signing root, purpose-separated HMAC
+request/response keys, canonical bounded bodies, persistent one-time nonces
+and clock windows. Shared `checkJournalCas` requires the exact adjacent
+preclaim/finalization sequence, immutable committed/proposed pointers and
+namespace. The DO checks marker and record, never provisions or resets
+storage; fixture initialization exists exclusively in the local test harness.
+Its default HTTP worker rejects every route. The local test composes the DO
+journal with a distinct persistent SQLite authority, races candidates, tests
+a lost-before-commit recovery, response tampering, and restarts both stores.
+This is a local contract proof, **not** evidence of independent hosted
+failure domains. No deployed Worker binds this class or imports its transport.
+Production activation requires authorized hosted proof and irreversible
+legacy retirement; correlated provider rollback remains outside this proof.

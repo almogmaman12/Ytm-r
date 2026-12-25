@@ -227,3 +227,19 @@ test('cold guard rejects malformed legacy epochs, revisions, phases or digest be
     await assert.rejects(r.query('SELECT 1'),/Cold authority proof required/);
   }
 });
+
+test('warm checkpoint never overwrites an unexpectedly copying or same-generation frozen standby',async()=>{
+  const prior={source:'Supabase',epoch:8,ready:false,cursor:'11',digest:'a'.repeat(64),verifiedAt:123,tables:18,history:[]};
+  for(const corrupted of [{epoch:'7',revision:'11',phase:'copying',digest:prior.digest},{epoch:'8',revision:'11',phase:'frozen',digest:prior.digest}]){
+    let target={epoch:'7',revision:'11',phase:'standby',digest:prior.digest},writes=0,cas=0;
+    const endpoint=row=>({init:async()=>{},transaction:async fn=>fn(async sql=>{
+      if(!/^SELECT epoch::text/.test(sql)){writes++;throw Error('unexpected mutation');}
+      return [row()];
+    })});
+    const r=router({db:{Neon:endpoint(()=>target),Supabase:endpoint(()=>({epoch:'8',revision:'12',phase:'active',digest:''}))},
+      witness:{init:async()=>structuredClone(prior),load:async()=>structuredClone(prior),cas:async()=>{cas++;throw Error('unexpected CAS');}},
+      stores:{},now:()=>100000,log:()=>{}});
+    await r.init();target=corrupted;
+    await r.tick(true);assert(r.uncertain());assert.equal(writes,0);assert.equal(cas,0);
+  }
+});
