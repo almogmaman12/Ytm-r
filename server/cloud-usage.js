@@ -269,10 +269,13 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     // Only fresh, matched, official project data and an explicit provider
     // limit count as evidence of an exhausted quota.
     const m=samples['neon.compute'];
-    if(!matched||diagnostics.neon!=='available'||!m||m.source!=='provider'||m.limitSource!=='provider'||
-      !valid(m.used)||!valid(m.limit)||m.limit<=0||now()-m.at>=2*HOUR||!currentSample(m,now(),'month')||
-      !valid(m.resetAt)||m.resetAt<=now())return null;
-    return {provider:'Neon',metric:'compute',used:m.used,limit:m.limit,resetAt:m.resetAt,at:m.at,exhausted:m.used>=m.limit};
+    if(!matched||diagnostics.neon!=='available'||!m||m.source!=='provider'||
+      !valid(m.used)||now()-m.at>=2*HOUR||!currentSample(m,now(),'month'))return null;
+    const officialLimit=m.limitSource==='provider'&&valid(m.limit)&&m.limit>0?m.limit:null;
+    const resetAt=valid(m.resetAt)&&m.resetAt>now()?m.resetAt:null;
+    return {provider:'Neon',metric:'compute',used:m.used,limit:officialLimit,
+      referenceLimit:references.neon.compute[0],resetAt,at:m.at,
+      exhausted:officialLimit!==null&&resetAt!==null&&m.used>=officialLimit};
   }
   if(stores.neon)stores.neon.providerExhausted=()=>recoveryQuota()?.exhausted===true;
   return {refresh,recoveryQuota,describe,record,importHistory,exportHistory:()=>samples,redisDatabaseId:()=>api.redisDatabaseId()};

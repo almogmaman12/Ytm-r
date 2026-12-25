@@ -12,6 +12,7 @@ function classify(routing){
 function recoveryState(now=Date.now){
   let state='starting',retryAt=0;
   return {
+    idle(){state='idle';retryAt=0;},
     verifying(){state='verifying_authority';retryAt=0;},
     initializing(){state='starting';retryAt=0;},
     ready(){state='ready';retryAt=0;},

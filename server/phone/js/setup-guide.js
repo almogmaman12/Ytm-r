@@ -47,7 +47,7 @@ $('setupGuideNext').onclick=()=>{const route=setupGuideRoutes[setupGuideMode()];
 $('setupGuideCopy').onclick=async()=>{try{await navigator.clipboard.writeText(location.origin);$('setupGuideRelayStatus').textContent=phoneT('Relay address copied.');}catch{$('setupGuideRelayStatus').textContent=phoneT('Copy the address shown above.');}};
 $('setupGuideCheck').onclick=async()=>{
   const generation=setupGuideGeneration;$('setupGuideCheck').disabled=true;$('setupGuideRelayStatus').textContent=phoneT('Checking…');
-  try{const response=await fetch('/healthz',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(!response.ok||(await response.text()).trim()!=='ok')throw Error('health');if(generation===setupGuideGeneration)$('setupGuideRelayStatus').textContent=phoneT('Relay responded. Authentication and PC connections are checked after pairing.');}
+  try{const response=await fetch('/livez',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(!response.ok||(await response.text()).trim()!=='ok')throw Error('health');if(generation===setupGuideGeneration)$('setupGuideRelayStatus').textContent=phoneT('Relay responded. Authentication and PC connections are checked after pairing.');}
   catch{if(generation===setupGuideGeneration)$('setupGuideRelayStatus').textContent=phoneT('Relay unavailable. Check your hosting service or try again.');}
   finally{if(generation===setupGuideGeneration)$('setupGuideCheck').disabled=false;}
 };

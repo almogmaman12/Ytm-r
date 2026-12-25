@@ -3,7 +3,7 @@ const {ledger,transition,NEXT}=require('./cloud-ledger');
 const {endpoint,poolFor,guard,verify,copy,originOf}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
-function router({witness:authority,db,stores,now=Date.now,log=console.log}){
+function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null}){
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
   let witnessStatus='pending',databaseStatus='pending',failure=null,phase='starting';
@@ -11,6 +11,16 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
   const codeOf=e=>/^[0-9A-Z]{5}$/.test(e?.code||'')?e.code:
     ['ECONNREFUSED','ETIMEDOUT','ECONNRESET','ENOTFOUND','WITNESS_INVALID','WITNESS_MISSING','PROVIDER_QUOTA_EXHAUSTED'].includes(e?.code)?e.code:
     e?.status===429?'RATE_LIMIT':['Conflicting database fence','Startup fence mismatch','Startup standby mismatch','Startup revision rollback','Startup witness changed','Witness rollback','Verification failed'].includes(e?.message)?'AUTHORITY_MISMATCH':'blocked';
+  function resourceKind(e){
+    if(!['53000','53100','53200','53300','53400'].includes(e?.code))return undefined;
+    const text=typeof e?.message==='string'?e.message.toLowerCase().slice(0,2048):'';
+    if(!/quota|limit|exhausted|exceeded/.test(text))return undefined;
+    if(/compute(?:[ -]time|[ -]hours?)?|cu[ -]hours?/.test(text))return 'compute_limit';
+    if(/transfer|egress|bandwidth/.test(text))return 'transfer_limit';
+    if(/storage|disk/.test(text))return 'storage_limit';
+    if(/connection/.test(text))return 'connection_limit';
+    return 'resource_limit';
+  }
   async function atProvider(provider,stage,fn){
     try{
       if(failure?.provider===provider&&['53000','53100','53200','53300','53400','RATE_LIMIT','PROVIDER_QUOTA_EXHAUSTED'].includes(failure.code)&&
@@ -19,13 +29,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
       return await fn();
     }
     catch(e){
-      if(e&&typeof e==='object'&&!failureOrigins.has(e))failureOrigins.set(e,{provider:originOf(e)||provider,stage,code:codeOf(e)});
+      if(e&&typeof e==='object'&&!failureOrigins.has(e))failureOrigins.set(e,{provider:originOf(e)||provider,stage,code:codeOf(e),...(resourceKind(e)?{resource:resourceKind(e)}:{})});
       throw e;
     }
   }
   function rememberFailure(e,stage){
     failure=(e&&typeof e==='object'&&failureOrigins.get(e))||{provider:'unknown',stage,code:codeOf(e)};
-    log('Cloud authority blocked:',failure.provider,failure.stage,failure.code);
+    log('Cloud authority blocked:',failure.provider,failure.stage,failure.code,...(failure.resource?[failure.resource]:[]));
   }
   async function witnessed(method,...args){
     try{
@@ -95,6 +105,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     try{
       state=await witness.init();
       const prior=state,peer=NEXT[prior.source];
+      log('Cloud startup witness verified:',prior.source,'epoch',prior.epoch,prior.ready?'sealed':'dirty','tables',prior.tables);
       // On a cold start there is no trusted in-memory high-water mark. Both
       // durable guards must be observable: either unreachable peer may hold
       // a generation newer than a restored witness. Do not bootstrap or
@@ -335,7 +346,8 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
       // A sealed, idle primary can scale to zero. Foreground requests still
       // check the witness and probe immediately on failure. Keep a shorter
       // recovery cadence while Supabase is serving writes.
-      const interval=state.source==='Supabase'?(canRouteTo('Neon')?300000:1800000):quiet?21600000:900000;
+      const idle=isActive&&!isActive();
+      const interval=idle?21600000:state.source==='Supabase'?(canRouteTo('Neon')?300000:1800000):quiet?21600000:900000;
       const redistribute=pressure(state.source)==='critical'&&canRouteTo(NEXT[state.source]);
       if(witnessStatus==='verified'&&databaseStatus==='verified'&&state.ready&&!reason&&!redistribute&&now()-lastHealth<interval)return;
     }
@@ -502,10 +514,10 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>execute(batch[0].sql,batch[0].params,batch));}};
 }
-function createRouter(env,stores){
+function createRouter(env,stores,isActive){
   if(!env.DATABASE_URL||!env.SUPABASE_REPLICA_DATABASE_URL)return null;
   const observe=(name,ms)=>stores[name]?.observe?.(ms);
-  return router({stores,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
+  return router({stores,isActive,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
     Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe,stores[name.toLowerCase()],{existing:true})]))});
 }
 module.exports={router,createRouter};

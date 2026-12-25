@@ -231,9 +231,12 @@ const pairCodes = new Map();      // code -> { token, exp }
 const devices = new Map();        // id -> { id, name, hash, token, created, lastSeen }
 const stores=require('./cloud-storage').storage(process.env,globalThis.fetch,Date.now);
 const cloudProbes=createCloudProbes(process.env,globalThis.fetch,stores);
-const databaseRouter=require('./cloud-router').createRouter(process.env,stores);
+const hasAuthenticatedClient=()=>[...wss.clients].some(c=>c.joined&&c.readyState===1);
+const databaseRouter=require('./cloud-router').createRouter(process.env,stores,hasAuthenticatedClient);
 let databaseReady=!databaseRouter;
 const startup=require('./relay-recovery').recoveryState();
+const relayScheduler=require('./relay-scheduler-client').client();
+let requestInitialization=()=>{};
 function relayAvailability(){
   const routing=databaseRouter?.status();
   return startup.publicStatus(databaseReady&&!databaseRouter?.uncertain(),routing,cloudManager.recoveryQuota());
@@ -261,7 +264,7 @@ const aiShares=createAiShares(cloudQuery,{operations:applicationOperations,isOnl
 }});
 const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure,applicationOperations);
 const cloudManager=require('./cloud-manager').createManager({
-  notify:ops.cloudAlert,stores,databaseRouter,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{operations:applicationOperations,leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
+  notify:ops.cloudAlert,stores,databaseRouter,optionalActivity:hasAuthenticatedClient,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{operations:applicationOperations,leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
 });
 const phoneLayout=cloudManager.layout;
 const listening=require('./listening-stats').createListeningStore(cloudQuery,Date.now,{operations:applicationOperations});
@@ -528,6 +531,11 @@ function handleHttp(req, res) {
 const server = http.createServer((req, res) => {
   try {
     if((!databaseReady||databaseRouter?.uncertain())&&(req.url.startsWith('/ai/v1/')||req.url==='/companion-backup/v1')){
+      const ai=/^\/ai\/v1\/[A-Za-z0-9_-]{43}(?:\?|$)/.test(req.url)&&['GET','HEAD'].includes(req.method);
+      const backup=req.url==='/companion-backup/v1'&&req.method==='POST'&&/^\d{13}$/.test(String(req.headers['x-ytmr-time']||''))&&
+        /^[a-f0-9]{32}$/.test(String(req.headers['x-ytmr-nonce']||''))&&/^[a-f0-9]{64}$/.test(String(req.headers['x-ytmr-proof']||''));
+      // Shape is not authorization; it only requests lazy database startup.
+      if((ai||backup)&&calendarSecure()&&!isBlocked(clientIp(req)))requestInitialization();
       return plain(res,503,'Temporarily unavailable',{'Cache-Control':'no-store','Retry-After':'30'});
     }
     if(req.url.startsWith('/ai/v1/')){if(!calendarSecure()){plain(res,404,'Not found');return;}void aiShares.handle(req,res);return;}
@@ -549,7 +557,6 @@ server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => {});
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { return rejectUpgrade(socket, 400, 'Bad Request'); }
-  if(!databaseReady||databaseRouter?.uncertain())return rejectUpgrade(socket,503,'Service Unavailable');
   if (url.pathname !== '/ws') return rejectUpgrade(socket, 404, 'Not Found');
 
   const token = url.searchParams.get('token') || '';
@@ -560,6 +567,8 @@ server.on('upgrade', (req, socket, head) => {
     // A new phone joining with a short code, or a paired phone using its device key.
     if (isBlocked(clientIp(req))) {ops.emit(null,'blocked_request');return rejectUpgrade(socket, 429, 'Too Many Requests');}
     if (!(pair ? /^[A-Z2-9]{8}$/.test(pair) : /^[0-9a-f]{16}\.[A-Za-z0-9_-]{20,64}$/.test(devKey))) return rejectUpgrade(socket, 400, 'Bad Request');
+    requestInitialization();
+    if(!databaseReady||databaseRouter?.uncertain())return rejectUpgrade(socket,503,'Service Unavailable');
     if (wss.clients.size >= MAX_CLIENTS) return rejectUpgrade(socket, 503, 'Service Unavailable');
     return wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit('connection', ws, { token: '', role, pair, devKey, ip: clientIp(req), device: deviceLabel(String(req.headers['user-agent'] || '')) });
@@ -575,6 +584,8 @@ server.on('upgrade', (req, socket, head) => {
     ops.emit(null,'blocked_request');    if (LOG_COMMANDS) console.log(`${new Date().toISOString()} [blocked] ${clientIp(req)} is blocked for too many wrong codes`);
     return rejectUpgrade(socket, 429, 'Too Many Requests');
   }
+  requestInitialization();
+  if(!databaseReady||databaseRouter?.uncertain())return rejectUpgrade(socket,503,'Service Unavailable');
   if (wss.clients.size >= MAX_CLIENTS) return rejectUpgrade(socket, 503, 'Service Unavailable');
 
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -647,7 +658,7 @@ wss.on('connection', async (ws, info) => {
 
   const room = getRoom(token);
   ws.isAlive = true;
-  ws.on('pong', () => { ws.isAlive = true;if(ws.joined&&ws.pingAt&&role!=='native'){ops.sample(token,role==='agent'?'helper':role,Date.now()-ws.pingAt);ws.pingAt=0;} });
+  ws.on('pong', () => { ws.isAlive = true;if(ws.joined&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)))relayScheduler.activity();if(ws.joined&&ws.pingAt&&role!=='native'){ops.sample(token,role==='agent'?'helper':role,Date.now()-ws.pingAt);ws.pingAt=0;} });
 
   let windowStart = Date.now();
   let count = 0;
@@ -669,7 +680,7 @@ wss.on('connection', async (ws, info) => {
     if(databaseRouter?.uncertain())return ws.close(1013,'authorization unavailable');
     authed = true;
     clearTimeout(authTimer);
-    ws.joined = true;
+    ws.joined = true;relayScheduler.activity();
     if (role === 'native') {
       if (room.native && room.native !== ws) { ws.close(4000, 'native already connected'); return; }
       room.native = ws; room.nativeState = null; room.nativePending = null;
@@ -737,6 +748,7 @@ wss.on('connection', async (ws, info) => {
 
     if(viaDevice&&!deviceActive(viaDevice)){if(devices.has(viaDevice.id))return pauseSocket(ws,room);return ws.close(4005,'removed');}
     if(ws.pauseNotified)return;
+    relayScheduler.activity();
     if(databaseRouter?.uncertain()&&!require('./cloud-resilience').emergencyAllowed(role,msg,{
       joined:ws.joined,paired:!!viaDevice,secure:calendarSecure(),pcOnline:room.pc?.readyState===1
     })){
@@ -1161,8 +1173,14 @@ wss.on('connection', async (ws, info) => {
         try{
           let data;
           if(msg.cmd==='ops_cloud'){
-            const {action,preferences,promotion}=msg.value||{};
-            let promotionResult;
+            const {action,preferences,promotion,scheduler:settings}=msg.value||{};
+            let promotionResult,schedulerResult;
+            if(action==='scheduler_configure'){
+              if(!calendarOwner()||databaseRouter?.uncertain()||!relayScheduler.configured)
+                return send(ws,{type:msg.cmd,request,error:'Scheduler configuration requires verified owner access and a deployed scheduler.'});
+              try{schedulerResult=await relayScheduler.configure(settings);}
+              catch{return send(ws,{type:msg.cmd,request,error:'Scheduler change was not confirmed. Refresh before retrying.'});}
+            }
             const cloud=require('./cloud-monitor');
             if(action==='shadow_initialize'&&(msg.value?.confirmation!==true||databaseRouter?.uncertain()))
               return send(ws,{type:msg.cmd,request,error:'Initialization requires owner confirmation and verified database access.'});
@@ -1180,14 +1198,14 @@ wss.on('connection', async (ws, info) => {
               await ops.setPreference(token,{cloud:preferences});
             }
             try{
-              data={...await cloudManager.report(action),notifications:cloud.preferences(ops.preference(token).cloud),...(promotionResult?{promotionResult}:{})};
+              data={...await cloudManager.report(action),scheduler:schedulerResult||await relayScheduler.status(),notifications:cloud.preferences(ops.preference(token).cloud),...(promotionResult?{promotionResult}:{})};
             }catch(error){
-              if(!promotionResult)throw error;
+              if(!promotionResult&&!schedulerResult)throw error;
               // Do not lose an acknowledged promotion if optional monitoring
               // fails after the authority CAS. A partial report grants no
               // new action and requires a fresh refresh.
               const routing=databaseRouter?.status();
-              data={primary:routing?.primary,replication:routing?.replication,promotionResult,reportUnavailable:true,partial:true,sampledAt:Date.now()};
+              data={primary:routing?.primary,replication:routing?.replication,promotionResult,scheduler:schedulerResult,reportUnavailable:true,partial:true,sampledAt:Date.now()};
             }
           }
           else if(msg.cmd==='ops_mark_read')data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
@@ -1669,8 +1687,11 @@ if (require.main === module) {
     // Optional provider probe must never block startup or expose credentials.
     void cloudProbes.probe().then(result=>console.log('Optional cloud connectivity:',JSON.stringify(result.providers))).catch(()=>console.warn('Optional cloud connectivity unavailable'));
   }
-  let lastRecoveryQuotaAt=0;
+  let lastRecoveryQuotaAt=0,initFlight=false,retryTimer=null,lastDemandAt=0;
   async function startWhenReady(attempt=0){
+    if(shuttingDown||databaseReady||initFlight)return;
+    if(Date.now()-lastDemandAt>900000){startup.idle();return;}
+    initFlight=true;
     try{await start();}
     catch(e){
       if(shuttingDown)return;
@@ -1683,18 +1704,23 @@ if (require.main === module) {
       void cloudManager.refreshRecovery().then(()=>{
         const quota=cloudManager.recoveryQuota();
         if(quota&&quota.at!==lastRecoveryQuotaAt){lastRecoveryQuotaAt=quota.at;
-          console.log('Cloud recovery verified quota:',quota.provider,quota.metric,'used CUh',quota.used,'limit CUh',quota.limit,'reset',new Date(quota.resetAt).toISOString());}
+          console.log('Cloud recovery verified quota:',quota.provider,quota.metric,'used CUh',quota.used,'provider limit CUh',quota.limit??'unknown','published reference CUh',quota.referenceLimit,'reset',quota.resetAt?new Date(quota.resetAt).toISOString():'unknown');}
       }).catch(()=>{});
-      setTimeout(()=>{if(!shuttingDown)void startWhenReady(attempt+1);},wait);
-    }
+      retryTimer=setTimeout(()=>{retryTimer=null;if(!shuttingDown)void startWhenReady(attempt+1);},wait);
+    }finally{initFlight=false;}
   }
   // Bind immediately. Static shell/status are accessible while all account
   // data and WebSocket upgrades remain fenced by verified database readiness.
   // Even legacy single-database installations may not accept sessions until
   // their persistent authorization data has loaded.
   databaseReady=false;
+  startup.idle();
+  requestInitialization=()=>{
+    if(shuttingDown||databaseReady)return;
+    lastDemandAt=Date.now();
+    if(!retryTimer&&!initFlight)void startWhenReady();
+  };
   server.listen(PORT,()=>console.log('YTM remote relay HTTP listening on :'+PORT));
-  void startWhenReady();
 }
 
 module.exports = { server, wss };

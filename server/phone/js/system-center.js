@@ -232,7 +232,7 @@ function systemRequest(live=false,action,preferences){
   clearTimeout(systemTimer);systemId=reqId();$('systemRefresh').disabled=true;
   $('systemStatus').textContent=phoneT(action==='promote'?'Checking promotion safety…':action==='preferences'?'Saving…':opsLive?'Refreshing live events…':'Loading…');
   if(!opsLive&&(systemTab!=='cloud'||!opsData))$('systemResults').textContent='';
-  const cloudParams=systemTab==='cloud'?{action,...(action==='preferences'?{preferences}:{}),...(action==='shadow_initialize'?{confirmation:preferences===true}:{}),...(action==='promote'?{promotion:preferences}:{})}:{};
+  const cloudParams=systemTab==='cloud'?{action,...(action==='preferences'?{preferences}:{}),...(action==='shadow_initialize'?{confirmation:preferences===true}:{}),...(action==='promote'?{promotion:preferences}:{}),...(action==='scheduler_configure'?{scheduler:preferences}:{})}:{};
   if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive,...cloudParams})){systemDisconnected();return;}
   systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent=phoneT(action==='promote'?'Promotion not confirmed. Refresh to verify the active database before trying again.':'No response. Try again.');},25000);
 }
@@ -885,7 +885,7 @@ function cloudDraw(root,status,data){
 
   if(data.reportUnavailable===true){
     const panel=section('Cloud report unavailable');
-    if(!renderPromotionOutcome(panel,data.promotionResult))status.textContent=phoneT('Cloud report unavailable');
+    if(!renderPromotionOutcome(panel,data.promotionResult))status.textContent=data.scheduler?.configured&&!data.scheduler?.unavailable?(phoneLocale==='he'?'לוח הזמנים נשמר ואומת; נתוני הענן אינם זמינים כרגע.':'Schedule saved and verified; cloud report unavailable.'):phoneT('Cloud report unavailable');
     note(panel,'The full report is unavailable. Refresh Cloud Manager to verify the current database and synchronization before taking another action.');
     return;
   }
@@ -1389,6 +1389,58 @@ function cloudDraw(root,status,data){
   if(!data.nextCheck||data.nextCheck<=Date.now())opsButton(replicaActions,'Verify replicas',()=>systemRequest(false,'verify'));
   else note(replicaActions,phoneT('Next replica check available')+' · '+timestamp(data.nextCheck));
   replicaSection.append(replicaActions);
+
+  const schedulerSection=section(phoneLocale==='he'?'לוח זמני שרת חכם':'Smart Relay Scheduler');
+  const scheduler=data.scheduler;
+  const schedText=(en,he)=>phoneLocale==='he'?he:en;
+  const schedDate=value=>Number.isFinite(value)&&value>0?new Intl.DateTimeFormat(phoneLocale==='he'?'he-IL':'en-GB',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'short'}).format(new Date(value)):schedText('Unknown','לא ידוע');
+  if(!scheduler?.configured){
+    note(schedulerSection,schedText('The external scheduler is not deployed or verified. Automatic keep-alive is disabled; normal app use still wakes the relay.','מתזמן הענן עדיין לא נפרס או אומת. שמירה אוטומטית על זמינות כבויה; שימוש רגיל עדיין מעיר את השרת.'));
+  }else if(scheduler.unavailable||!scheduler.settings){
+    note(schedulerSection,schedText('The external scheduler is not responding. Refresh to verify its settings before changing them.','מתזמן הענן אינו מגיב. רענן כדי לאמת את ההגדרות לפני שינוי.'));
+  }else{
+    const cfg=scheduler.settings;
+    const stateNames={disabled:['Disabled','כבוי'],sleep:['Scheduled sleep','שינה מתוזמנת'],active:['Active period','זמן פעילות'],backoff:['Waiting to retry','ממתין לניסיון נוסף'],budget_reserved:['Quota reserve','שמירה על מכסה'],unknown:['Unknown','לא ידוע']};
+    const stateLabel=stateNames[scheduler.state]||stateNames.unknown;
+    row(schedulerSection,schedText('Scheduler state','מצב המתזמן'),schedText(...stateLabel));
+    row(schedulerSection,schedText('Next wake','התעוררות הבאה'),schedDate(scheduler.nextWakeAt));
+    row(schedulerSection,schedText('Next sleep','שינה הבאה'),schedDate(scheduler.nextSleepAt));
+    row(schedulerSection,schedText('Last successful keep-alive','שמירת חיבור אחרונה'),schedDate(scheduler.lastKeepAliveAt));
+    row(schedulerSection,schedText('Last genuine activity','פעילות אמיתית אחרונה'),schedDate(scheduler.lastActivityAt));
+    row(schedulerSection,schedText('Estimated scheduled hours this month','שעות מתוזמנות משוערות בחודש'),Number.isFinite(scheduler.estimatedHoursMonthly)?scheduler.estimatedHoursMonthly.toFixed(1)+' h':schedText('Unknown','לא ידוע'));
+    if(scheduler.budget){row(schedulerSection,schedText('Conservative keep-alive budget used','תקציב שמירת חיבור שמרני שנוצל'),scheduler.budget.estimatedAttemptHours.toFixed(1)+' / '+scheduler.budget.limitHours+' h');row(schedulerSection,schedText('Budget resets','איפוס תקציב'),schedDate(scheduler.budget.resetAt));}
+    note(schedulerSection,schedText('Render Free has 750 shared workspace hours/month. This is a schedule estimate, not billed usage. Active sessions stay connected; databases are not initialized by liveness requests.','ל־Render Free יש 750 שעות משותפות בחודש. זו הערכת תזמון ולא שימוש מחויב. חיבורים פעילים נשארים פעילים; בדיקות זמינות אינן מאתחלות מסדי נתונים.'));
+    const form=sysEl('div','scheduler-form');
+    const toggle=(label,value)=>{const l=sysEl('label','scheduler-toggle'),i=sysEl('input');i.type='checkbox';i.checked=value===true;l.append(i,sysEl('span','',label));form.append(l);return i;};
+    const enabled=toggle(schedText('Enable Smart Relay Scheduler','הפעלת מתזמן שרת חכם'),cfg.enabled);
+    const always=toggle(schedText('Always awake (quota warning)','זמין תמיד (אזהרת מכסה)'),cfg.alwaysAwake);
+    const resourceSaving=toggle(schedText('Automatic resource saving','חיסכון אוטומטי במשאבים'),cfg.resourceSaving);
+    const daysEn=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'],daysHe=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'];
+    const inputs=cfg.days.map((day,index)=>{
+      const line=sysEl('div','scheduler-day'),name=sysEl('label','scheduler-day-label'),check=sysEl('input'),start=sysEl('input'),end=sysEl('input');
+      check.type='checkbox';check.checked=day.enabled;name.append(check,sysEl('span','',schedText(daysEn[index],daysHe[index])));start.type=end.type='time';start.value=day.start;end.value=day.end;
+      start.setAttribute('aria-label',schedText(daysEn[index]+' start',daysHe[index]+' התחלה'));end.setAttribute('aria-label',schedText(daysEn[index]+' end',daysHe[index]+' סיום'));
+      line.append(name,start,end);form.append(line);return {check,start,end};
+    });
+    const label=sysEl('label','scheduler-override',schedText('Temporary keep awake','שמירה זמנית על זמינות')),override=sysEl('select');
+    for(const [value,en,he] of [['','None / cancel temporary override','ללא / ביטול'],['30m','30 minutes','30 דקות'],['1h','1 hour','שעה'],['3h','3 hours','3 שעות'],['nextPeriod','Until next active period','עד לתקופת הפעילות הבאה']]){const option=sysEl('option','',schedText(en,he));option.value=value;override.append(option);}
+    label.append(override);form.append(label);
+    if(cfg.overrideUntil>now)note(form,schedText('Temporary keep awake until ','זמינות זמנית עד ')+schedDate(cfg.overrideUntil));
+    const actions=sysEl('div','ops-actions cloud-actions');
+    opsButton(actions,schedText('Save schedule','שמירת לוח זמנים'),()=>{
+      if(systemId||!getToken()||!getCode()||opsData!==data)return;
+      const days=inputs.map(x=>({enabled:x.check.checked,start:x.start.value,end:x.end.value}));
+      if(days.some(x=>!x.start||!x.end||x.start===x.end)){toast(schedText('Choose distinct start and end times.','בחר שעות התחלה וסיום שונות.'));return;}
+      if(always.checked&&!cfg.alwaysAwake&&!confirm(schedText('Always awake may use almost all shared monthly free hours. Continue?','זמינות רציפה עלולה לצרוך כמעט את כל השעות החינמיות בחודש. להמשיך?')))return;
+      systemRequest(false,'scheduler_configure',{enabled:enabled.checked,alwaysAwake:always.checked,resourceSaving:resourceSaving.checked,days,override:override.value||null});
+    });
+    form.append(actions);schedulerSection.append(form);
+    if(Array.isArray(scheduler.history)&&scheduler.history.length){
+      sysTitle(schedulerSection,schedText('Recent keep-alive history','היסטוריית שמירת חיבור'));
+      const captions={ok:['Successful','הצליח'],failed:['Failed','נכשל'],skipped:['Genuine activity','פעילות אמיתית'],budget_reserved:['Quota reserve','שמירת מכסה']};
+      for(const entry of scheduler.history.slice(0,10)){const x=captions[entry.status]||['Unknown','לא ידוע'];row(schedulerSection,schedText(...x),schedDate(entry.at));}
+    }
+  }
 
   const providersSection=section('Providers');
   if(!providers.length)note(providersSection,'Provider status is unavailable.');

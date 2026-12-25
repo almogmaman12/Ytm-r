@@ -47,7 +47,7 @@ function secondaryArchiveDue({configured,primary,secondary,busy,now,lastAttempt,
   return budget()===true;
 }
 
-function createManager({notify=()=>{},databaseRouter,primary,query,probes,serviceHealth,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
+function createManager({notify=()=>{},databaseRouter,primary,query,probes,serviceHealth,optionalActivity=()=>true,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
   const secret=env.CLOUD_BACKUP_KEY||env.DATABASE_URL;
   const crypt=secret?codec(secret):null;
   const usage=require('./cloud-usage').usage(env,stores,now);
@@ -482,7 +482,8 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       backupCopies.Supabase={status:'verified',at:latest.at,slot,lastVerifiedAt:latest.at,lastVerifiedSlot:slot};
       console.log('Encrypted cloud snapshot: verified Supabase readback');
     }).catch(()=>{/* A missing or invalid archive leaves the scheduled backup due. */}).finally(()=>{
-      void usage.refresh().then(()=>sample()).then(({providers})=>{
+      void usage.refresh(!optionalActivity()).then(()=>optionalActivity()?sample():null).then(result=>{
+        if(!result)return;const {providers}=result;
         // Capability audit only. Never log credentials, resource IDs, amounts or API payloads.
         console.log('Cloud usage sources:',JSON.stringify(providers.map(p=>[
           p.name,p.diagnostic,p.metrics.filter(m=>m.used!=null).map(m=>
@@ -490,13 +491,13 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
           p.computeState||'',!!p.lastIdleAt,p.metrics.some(m=>m.resetAt)
         ])));
       }).catch(()=>{});
-      setInterval(()=>void usage.refresh().then(()=>sample()).catch(()=>{}),60000).unref();
+      setInterval(()=>void usage.refresh(!optionalActivity()).then(()=>optionalActivity()?sample():null).catch(()=>{}),60000).unref();
     });
     setInterval(tick,60000).unref();
     setInterval(backup,3600000).unref();
     setInterval(()=>void maintainShadow(),3600000).unref();
     setTimeout(backup,30000).unref();
-    setTimeout(()=>void verify(),15000).unref();
+    setTimeout(()=>{if(optionalActivity())void verify();},15000).unref();
   }
   async function report(action){
     if(action==='sync')void Promise.resolve(databaseRouter?.tick(true)).then(()=>shadow.sync()).catch(()=>{});

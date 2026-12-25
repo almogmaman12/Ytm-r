@@ -345,3 +345,12 @@
   .cloud-toggle:last-child{border:0}
   .cloud-toggle input{inline-size:20px;block-size:20px;flex:none;accent-color:var(--accent)}
   @media(prefers-reduced-motion:reduce){.cloud-card-summary::after{transition:none}}
+
+/* Smart Relay Scheduler: compact, native time controls and RTL-safe rows. */
+.scheduler-form{display:grid;gap:10px;padding-block:8px}
+.scheduler-toggle,.scheduler-day-label{display:flex;align-items:center;gap:10px;min-height:34px}
+.scheduler-toggle input,.scheduler-day-label input{accent-color:var(--accent,#b8a5ff)}
+.scheduler-day{display:grid;grid-template-columns:minmax(48px,.6fr) minmax(0,1fr) minmax(0,1fr);gap:6px;align-items:center}
+.scheduler-day input[type=time],.scheduler-override select{min-width:0;width:100%;border-radius:10px;padding:7px;background:var(--panel,#202124);color:inherit;border:1px solid rgba(255,255,255,.14);font:inherit}
+.scheduler-day input[type=time]{direction:ltr}
+.scheduler-override{display:grid;gap:5px}

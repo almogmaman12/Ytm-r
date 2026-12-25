@@ -28,6 +28,12 @@ jobs:
       - name: Verify generated Basic extension
         run: node ../scripts/build-basic.js --check
       - run: npm test
+      - name: Bundle isolated scheduler Worker without deploying
+        working-directory: server/relay-scheduler-worker
+        run: |
+          npm ci
+          npm test
+          npx wrangler deploy --dry-run --outdir "${{ runner.temp }}/scheduler-worker"
       - name: Check mobile layouts in Chromium
         env:
           PHONE_SCREENSHOTS: phone-screenshots

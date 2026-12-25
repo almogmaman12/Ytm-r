@@ -2,6 +2,7 @@
 let downSince=0,wakeHidden=false,relayStatus='unknown',relayProbe=null,relayProbeAt=0,relayProbeDelay=5000;
 const relayCopy={
  sleeping:['Relay may be sleeping','The relay has not answered yet. Free hosting may need time to wake.','ייתכן שהשרת במצב שינה','השרת טרם הגיב. להתעוררות בשירות האחסון החינמי עשוי להידרש זמן.'],
+ idle:['Relay awake · database idle','The relay is ready to receive your connection. Database access starts only for actual use.','השרת זמין · מסד במנוחה','השרת מוכן לקבל את החיבור שלך. מסד הנתונים יופעל רק בעת שימוש.'],
  starting:['Relay starting','The relay is starting. It will reconnect automatically.','השרת עולה','השרת עולה וינסה להתחבר מחדש אוטומטית.'],
  verifying_authority:['Verifying database authority','Checking which database may safely accept writes. No action is needed.','מאמת הרשאת מסד נתונים','נבדק איזה מסד רשאי לקבל כתיבות בבטחה. אין צורך בפעולה.'],
  provider_quota:['Cloud provider quota reached','Recovery will retry safely. Data protection remains active.','מכסת ספק ענן מוצתה','השחזור ינסה שוב בבטחה. ההגנה על הנתונים נשארת פעילה.'],
@@ -30,7 +31,7 @@ async function probeAwake(){
   try{
     const r=await fetch('/relay-status.json',{cache:'no-store',credentials:'omit',signal:controller.signal});
     if(r.ok&&r.headers.get('content-type')?.includes('application/json')){
-      const data=await r.json();if(!['starting','verifying_authority','provider_quota','resource_limited','database_unavailable','failover','degraded','ready'].includes(data.state))throw Error('invalid state');
+      const data=await r.json();if(!['idle','starting','verifying_authority','provider_quota','resource_limited','database_unavailable','failover','degraded','ready'].includes(data.state))throw Error('invalid state');
       if(identity!==token||needCode||phonePaused||ws?.phoneAuthed)return;
       relayStatus=data.state;relayProbeDelay=Math.max(5000,Math.min(120000,(Number.isFinite(data.retryAfterSeconds)?data.retryAfterSeconds:10)*1000));
       // Public HTTP readiness does not authenticate the client or justify
@@ -226,7 +227,7 @@ function connect() {
     }
     if(phonePaused){retryTimer=setTimeout(connect,20000);return;}
     $('status').textContent = 'Reconnecting…';
-    if(navigator.onLine!==false){retryTimer = setTimeout(connect, Math.round(retry*(.85+Math.random()*.3)));retry = Math.min(retry * 2, 15000);}
+    if(navigator.onLine!==false){const recoveryDelay=['provider_quota','resource_limited','database_unavailable','degraded'].includes(relayStatus)?Math.max(retry,relayProbeDelay):retry;retryTimer = setTimeout(connect, Math.round(recoveryDelay*(.85+Math.random()*.3)));retry = Math.min(retry * 2, 15000);}
   };
   sock.onerror = () => { try { sock.close(); } catch {} };
 }

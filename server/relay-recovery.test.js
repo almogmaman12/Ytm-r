@@ -59,7 +59,7 @@ test('actual cold-start HTTP listener serves public shell while refusing protect
   fs.writeFileSync(preload,`
     let failure=null;
     require(${JSON.stringify(target)}).createRouter=()=>({
-      init:async()=>{await new Promise(r=>setTimeout(r,650));failure={provider:'Neon',stage:'guard_open',code:'53000'};throw Error('synthetic resource failure');},
+      init:async()=>{console.log('FIXTURE DB INIT');await new Promise(r=>setTimeout(r,650));failure={provider:'Neon',stage:'guard_open',code:'53000'};throw Error('synthetic resource failure');},
       status:()=>({witness:'verified',database:'uncertain',failure}),
       uncertain:()=>true,query:async()=>{throw Error('protected query must not run');},named:()=>new Proxy({}, {get:()=>async()=>{throw Error('protected operation must not run');}})
     });
@@ -81,8 +81,11 @@ test('actual cold-start HTTP listener serves public shell while refusing protect
   assert.equal((await get('/livez')).status,200);
   assert.equal((await get('/healthz')).status,503);
   assert.equal((await get('/')).status,200);
+  assert.equal((await (await get('/relay-status.json')).json()).state,'idle');
   assert.equal((await get('/ai/v1/synthetic')).status,503);
   assert.equal((await get('/companion-backup/v1')).status,503);
+  for(let i=0;i<3;i++)assert.equal((await get('/livez')).status,200);
+  assert(!output.includes('FIXTURE DB INIT'),'liveness and static shell do not initialize database');
   const WebSocket=require('ws');
   await new Promise((resolve,reject)=>{
     const sock=new WebSocket('ws://127.0.0.1:'+port+'/ws?role=phone&token=synthetic-token-01234567890');
