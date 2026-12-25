@@ -274,3 +274,16 @@ test('restored active local revision below exact checkpoint refuses named reads,
   await assert.rejects(router.verifyExistingSchema(),/Writer not confirmed/);
   assert.equal(f.row('Cloudflare D1'),old);
 });
+
+test('only exact D1 provider metadata is excluded, unknown objects and same name in Turso fail closed',async t=>{
+  const f=await fixture(t),d1=f.dbs['Cloudflare D1'],turso=f.dbs.Turso;
+  const expected=await f.adapters['Cloudflare D1'].capture();
+  d1.exec('CREATE TABLE _cf_METADATA (\n        key INTEGER PRIMARY KEY,\n        value BLOB\n      )');
+  assert.deepEqual(await f.adapters['Cloudflare D1'].capture(),expected);
+  d1.exec('CREATE TABLE _cf_unrecognized (id INTEGER PRIMARY KEY)');
+  await assert.rejects(f.adapters['Cloudflare D1'].capture(),/Schema mismatch/);
+  d1.exec('DROP TABLE _cf_unrecognized; DROP TABLE _cf_METADATA; CREATE TABLE _cf_METADATA (id INTEGER PRIMARY KEY)');
+  await assert.rejects(f.adapters['Cloudflare D1'].capture(),/Schema mismatch/);
+  turso.exec('CREATE TABLE _cf_METADATA (\n        key INTEGER PRIMARY KEY,\n        value BLOB\n      )');
+  await assert.rejects(f.adapters.Turso.capture(),/Schema mismatch/);
+});

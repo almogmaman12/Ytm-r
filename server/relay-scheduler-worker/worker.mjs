@@ -5,7 +5,9 @@ const PATH='/internal/schedule',TARGET='https://ytm-r-1.onrender.com/livez';
 const CLOCK_SKEW=90_000,NONCE_TTL=5*MIN,MAX_NONCES=256,MAX_BODY=8192;
 // Conservative scheduler-only budget, not actual Render workspace usage.
 const ATTEMPT_HOURS=0.25,MAX_ATTEMPTS=2600,MAX_HOURS=MAX_ATTEMPTS*ATTEMPT_HOURS;
-const DEFAULT_CAP_HOURS=220,WORKSPACE_LIMIT_HOURS=750,RESERVE_HOURS=100,MAX_OBSERVATION_AGE=24*HOUR;
+const DEFAULT_CAP_HOURS=220,WORKSPACE_LIMIT_HOURS=750,RESERVE_HOURS=100,MAX_OBSERVATION_AGE=24*HOUR,MAX_OTHER_SERVICES=32,MAX_ROLLING_ATTEMPT_HOURS=30;
+const floorQuarter=x=>Math.floor(Math.max(0,x)/ATTEMPT_HOURS)*ATTEMPT_HOURS;
+const ceilQuarter=x=>Math.ceil(Math.max(0,x)/ATTEMPT_HOURS)*ATTEMPT_HOURS;
 const intervalCache=new Map();
 const FORMATTER=new Intl.DateTimeFormat('en-GB',{
   timeZone:'Asia/Jerusalem',hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',
@@ -56,11 +58,11 @@ function instant(civilMS,end=false){
   if(!matches.length)throw Error('Unable to resolve local boundary');
   return end?matches.at(-1):matches[0];
 }
-function intervals(settings,now,lead=0){
-  const today=localDay(now),key=JSON.stringify([today,lead,settings.days]),windows=[];
+function intervals(settings,now,lead=0,daysAhead=9){
+  const today=localDay(now),key=JSON.stringify([today,lead,daysAhead,settings.days]),windows=[];
   const cached=intervalCache.get(key);
   if(cached)return cached.map(w=>({...w}));
-  for(let i=-2;i<9;i++){
+  for(let i=-2;i<daysAhead;i++){
     const day=today+i*DAY,slot=settings.days[new Date(day).getUTCDay()];
     if(!slot.enabled)continue;
     const s=mins(slot.start),e=mins(slot.end);
@@ -88,7 +90,7 @@ function withOverride(windows,settings,now){
   }
   return merged;
 }
-export function checkedSettings(input,now){
+export function checkedSettings(input,now,previous){
   const fields=['enabled','alwaysAwake','resourceSaving','days','override'];
   if(!keys(input,fields)||typeof input.enabled!=='boolean'||typeof input.alwaysAwake!=='boolean'||
       typeof input.resourceSaving!=='boolean'||!Array.isArray(input.days)||input.days.length!==7)throw Error('Invalid settings');
@@ -99,6 +101,13 @@ export function checkedSettings(input,now){
   });
   const settings={enabled:input.enabled,alwaysAwake:input.alwaysAwake,resourceSaving:input.resourceSaving,days,overrideUntil:null};
   if(input.override!==undefined&&input.override!==null){
+    if(input.override==='preserve'){
+      // Preserve only a finite previously persisted unexpired override, never
+      // extend it. Disabling the schedule clears it.
+      settings.overrideUntil=settings.enabled&&Number.isSafeInteger(previous?.overrideUntil)&&previous.overrideUntil>now?
+        previous.overrideUntil:null;
+      return settings;
+    }
     if(!settings.enabled)throw Error('Disabled override');
     const durations={'30m':30*MIN,'1h':HOUR,'3h':3*HOUR};
     if(typeof input.override==='string'&&Object.hasOwn(durations,input.override))settings.overrideUntil=now+durations[input.override];
@@ -112,34 +121,144 @@ export function checkedSettings(input,now){
 }
 function freshState(){
   return {settings:structuredClone(DEFAULT_SETTINGS),nonces:{},lastActivityAt:0,lastKeepAliveAt:0,
-    nextAttemptAt:0,consecutiveFailures:0,history:[],budgetMonth:null,budgetAttempts:0,budgetPolicy:null};
+    nextAttemptAt:0,consecutiveFailures:0,history:[],budgetMonth:null,budgetAttempts:0,budgetPolicy:null,operatorBudgetEnvApplied:null,lastPlannedSleepAt:null};
 }
 // Operator-only, signed budget action. The reported workspace figure is an
 // explicit historical observation supplied by the trusted relay operator,
 // not live billing telemetry or measured scheduler usage.
-export function checkedBudget(input,now,previous){
-  if(!keys(input,['month','limitHours','observedUsedHours','observedAt'])||Object.keys(input).length!==4||
+export function checkedBudget(input,now,previous,attemptHours=0){
+  const required=['month','limitHours','observedUsedHours','observedAt'];
+  const adaptive=!!input&&Object.hasOwn(input,'otherActiveServices');
+  const fields=[...required,...(adaptive?['otherActiveServices','otherAllocation']:[])];
+  if(!keys(input,fields)||!required.every(k=>Object.hasOwn(input,k))||
+     (!adaptive&&Object.keys(input).length!==4)||
      input.month!==new Date(now).toISOString().slice(0,7)||!Number.isFinite(input.limitHours)||input.limitHours<0||
      input.limitHours>MAX_HOURS||!Number.isInteger(input.limitHours/ATTEMPT_HOURS)||
      !Number.isFinite(input.observedUsedHours)||input.observedUsedHours<0||input.observedUsedHours>WORKSPACE_LIMIT_HOURS||
      !Number.isSafeInteger(input.observedAt)||input.observedAt<0||input.observedAt>now||now-input.observedAt>MAX_OBSERVATION_AGE||
-     new Date(input.observedAt).toISOString().slice(0,7)!==input.month||
-     input.limitHours>Math.max(0,WORKSPACE_LIMIT_HOURS-RESERVE_HOURS-input.observedUsedHours))throw Error('Invalid budget evidence');
-  if(previous?.month===input.month&&(input.observedAt<previous.observedAt||input.observedAt===previous.observedAt&&(
-    input.observedUsedHours!==previous.observedUsedHours||input.limitHours>previous.limitHours)))throw Error('Stale budget evidence');
-  return {month:input.month,limitHours:input.limitHours,observedUsedHours:input.observedUsedHours,observedAt:input.observedAt};
+     new Date(input.observedAt).toISOString().slice(0,7)!==input.month)throw Error('Invalid budget evidence');
+  const old=previous?.month===input.month?previous:null;
+  const repeated=old?.observedAt===input.observedAt;
+  if(old&&(input.observedAt<old.observedAt||input.observedUsedHours<old.observedUsedHours||
+      repeated&&(input.observedUsedHours!==old.observedUsedHours||input.limitHours>(old.operatorLimitHours??old.limitHours))))
+    throw Error('Stale budget evidence');
+  if(!adaptive){
+    // Legacy manually observed absolute cap remains valid and unchanged.
+    if(input.limitHours>Math.max(0,WORKSPACE_LIMIT_HOURS-RESERVE_HOURS-input.observedUsedHours)||
+       repeated&&input.limitHours>old.limitHours)throw Error('Invalid budget evidence');
+    return {month:input.month,limitHours:input.limitHours,observedUsedHours:input.observedUsedHours,observedAt:input.observedAt};
+  }
+  // Only a trusted signed operator observation with explicit knowledge of
+  // other running free services can request a calculated increase.
+  const n=input.otherActiveServices;
+  if(!Number.isSafeInteger(n)||n<0||n>MAX_OTHER_SERVICES||!Number.isFinite(attemptHours)||
+    attemptHours<0||attemptHours>MAX_HOURS||!Number.isInteger(attemptHours/ATTEMPT_HOURS))throw Error('Invalid service allocation');
+  const d=new Date(now),resetAt=Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1);
+  const remainingHours=(resetAt-now)/HOUR;
+  const uncoveredHours=ceilQuarter((now-input.observedAt)/HOUR*(n+1)); // target + other services, worst case during observation lag
+  const maxOtherReserve=ceilQuarter(n*remainingHours);
+  const freshHorizon=Math.min(resetAt,input.observedAt+MAX_OBSERVATION_AGE);
+  const freshHours=Math.max(0,(freshHorizon-now)/HOUR);
+  let allocationMode=n?'rolling_24h':'full_month',allocationHorizonAt=n?freshHorizon:resetAt;
+  let otherReserveHours=ceilQuarter(n*freshHours),otherReserveBasis=n?'worst_case':'none',otherUsedHours=null;
+  const allocation=input.otherAllocation;
+  if(allocation!==null&&allocation!==undefined){
+    if(!keys(allocation,['observedAt','otherUsedHours','remainingAllocatedHours','basis'])||Object.keys(allocation).length!==4||
+       allocation.observedAt!==input.observedAt||allocation.basis!=='verified_per_service'||
+       !Number.isFinite(allocation.otherUsedHours)||allocation.otherUsedHours<0||allocation.otherUsedHours>input.observedUsedHours||
+       !Number.isFinite(allocation.remainingAllocatedHours)||allocation.remainingAllocatedHours<0||
+       allocation.remainingAllocatedHours>maxOtherReserve||!Number.isInteger(allocation.remainingAllocatedHours/ATTEMPT_HOURS))
+      throw Error('Invalid verified per-service allocation');
+    // This is operator-attested bounded future allocation, NOT measured
+    // future usage. Its enforcement by other services is not guaranteed here.
+    otherReserveHours=allocation.remainingAllocatedHours;
+    otherReserveBasis='operator_verified_per_service_allocation';
+    otherUsedHours=allocation.otherUsedHours;
+    allocationMode='full_month';allocationHorizonAt=resetAt;
+  }
+  if(repeated&&(old.mode!=='adaptive'||n!==old.otherActiveServices||otherReserveBasis!==old.otherReserveBasis||
+    otherUsedHours!==old.otherUsedHours||otherReserveBasis==='operator_verified_per_service_allocation'&&otherReserveHours<old.otherReserveHours))throw Error('Stale service allocation');
+  let availableNewAttemptHours=floorQuarter(WORKSPACE_LIMIT_HOURS-RESERVE_HOURS-input.observedUsedHours-uncoveredHours-otherReserveHours);
+  if(allocationMode==='rolling_24h'){
+    // Unknown future service usage merits only a bounded short tranche,
+    // not a blanket full-month reservation or unlimited forecast. At the
+    // 12-min ordinary cadence 24 h corresponds to at most 30 estimated
+    // quarter-hour attempt-hours; failure retries are still charged.
+    availableNewAttemptHours=Math.min(availableNewAttemptHours,floorQuarter(MAX_ROLLING_ATTEMPT_HOURS*freshHours/24));
+  }
+  // The historical aggregate already covers pre-observation activity; do
+  // not double-charge old scheduler attempts. Uncovered lag reserve covers
+  // all active services between observation and acceptance. Preserve the
+  // durable absolute cap; repeated evidence cannot increase it.
+  let limitHours=Math.min(input.limitHours,MAX_HOURS,attemptHours+availableNewAttemptHours);
+  if(repeated)limitHours=Math.min(limitHours,old.limitHours);
+  // With no available new allocation, stop future attempts (do not reset the
+  // durable baseline/count). Operator cap and hard cap still dominate.
+  return {mode:'adaptive',month:input.month,limitHours,operatorLimitHours:input.limitHours,
+    observedUsedHours:input.observedUsedHours,observedAt:input.observedAt,acceptedAt:now,
+    anchorAttemptHours:attemptHours,otherActiveServices:n,otherReserveHours,otherReserveBasis,otherUsedHours,
+    uncoveredHours,availableNewAttemptHours,remainingHoursAtAcceptance:remainingHours,allocationMode,allocationHorizonAt};
 }
 function budget(state,now){
   const date=new Date(now),month=date.toISOString().slice(0,7),resetAt=Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,1);
   const attempts=state.budgetMonth===month&&Number.isSafeInteger(state.budgetAttempts)&&state.budgetAttempts>=0?
     Math.min(MAX_ATTEMPTS,state.budgetAttempts):0;
   const policy=state.budgetPolicy?.month===month?state.budgetPolicy:null;
-  const limitHours=policy?policy.limitHours:DEFAULT_CAP_HOURS;
-  return {month,attempts,estimatedAttemptHours:attempts*ATTEMPT_HOURS,limitHours,resetAt,
+  const configuredLimitHours=policy?policy.limitHours:DEFAULT_CAP_HOURS;
+  const adaptive=policy?.mode==='adaptive';
+  const observationFresh=policy?now-policy.observedAt<=MAX_OBSERVATION_AGE:null;
+  // An expired adaptive observation cannot indefinitely authorize an
+  // increase beyond the default conservative estimate. Preserve tighter
+  // historical operator caps and all counted attempts; don't pause if still
+  // within the fallback allowance. A new fresh trusted sample can resume.
+  let limitHours=configuredLimitHours;
+  if(adaptive&&!observationFresh){
+    if(policy.allocationMode==='rolling_24h'){
+      // Stay within exactly the authorized tranche, never reset upward to
+      // the generic 220. Past the reserved horizon, possible additional
+      // other-service activity consumes remaining short-tranche headroom.
+      const unreservedOther=ceilQuarter(policy.otherActiveServices*Math.max(0,now-policy.allocationHorizonAt)/HOUR);
+      limitHours=Math.min(limitHours,policy.anchorAttemptHours+Math.max(0,policy.availableNewAttemptHours-unreservedOther));
+    }else limitHours=Math.min(limitHours,DEFAULT_CAP_HOURS);
+  }
+  return {month,attempts,estimatedAttemptHours:attempts*ATTEMPT_HOURS,limitHours,configuredLimitHours,
+    freshnessLimited:limitHours<configuredLimitHours,resetAt,
     reserved:attempts*ATTEMPT_HOURS+ATTEMPT_HOURS>limitHours,
-    source:policy?'operator_observed':'conservative_default',observedWorkspaceUsedHours:policy?.observedUsedHours??null,
+    source:adaptive?'operator_adaptive':policy?'operator_observed':'conservative_default',observedWorkspaceUsedHours:policy?.observedUsedHours??null,
     observedWorkspaceLimitHours:policy?WORKSPACE_LIMIT_HOURS:null,observedAt:policy?.observedAt??null,
-    note:policy?'Historical operator workspace observation; scheduler attempts estimated separately':'Conservative scheduler attempt estimate only; actual shared workspace usage is unknown'};
+    observationFresh,observationChannel:policy?.channel==='worker_operator_env'?'worker_operator_env':policy?'signed_operator':null,
+    operatorLimitHours:adaptive?policy.operatorLimitHours:policy?.limitHours??null,
+    anchorAttemptHours:adaptive?policy.anchorAttemptHours:null,otherActiveServices:adaptive?policy.otherActiveServices:null,
+    otherReserveHours:adaptive?policy.otherReserveHours:null,otherReserveBasis:adaptive?policy.otherReserveBasis:null,
+    otherUsedHours:adaptive?policy.otherUsedHours:null,uncoveredHours:adaptive?policy.uncoveredHours:null,
+    availableNewAttemptHours:adaptive?policy.availableNewAttemptHours:null,
+    remainingHoursAtAcceptance:adaptive?policy.remainingHoursAtAcceptance:null,
+    allocationMode:adaptive?policy.allocationMode??null:null,allocationHorizonAt:adaptive?policy.allocationHorizonAt??null:null,
+    fullMonthFeasibility:adaptive&&policy.allocationMode==='rolling_24h'?'unknown_rolling_observation':'estimate_only',
+    note:adaptive?'Historical operator aggregate plus conservative scheduler-attempt and service-allocation estimates; not actual billing':
+      policy?'Historical operator workspace observation; scheduler attempts estimated separately':'Conservative scheduler attempt estimate only; actual shared workspace usage is unknown'};
+}
+// Cloudflare operator-managed configuration, not a public HTTP setting.
+// A bounded nonsecret exact observation is applied at most once; removed,
+// malformed, older, stale or conflicting environment values cannot reset or
+// weaken a durable budget. Existing signed operator route still works.
+function applyOperatorBudgetEnv(state,env,now){
+  const raw=env.SCHEDULER_OPERATOR_BUDGET_JSON;
+  if(typeof raw!=='string'||raw.length===0||raw.length>2048)return false;
+  let input,exact;
+  try{
+    input=JSON.parse(raw);
+    // Canonicalize known JSON value so whitespace/key-order changes do not
+    // count as a new observation; checkedBudget validates complete shape.
+    const sorted=value=>value&&typeof value==='object'&&!Array.isArray(value)?
+      Object.fromEntries(Object.keys(value).sort().map(k=>[k,sorted(value[k])])):value;
+    exact=JSON.stringify(sorted(input));
+    if(exact===state.operatorBudgetEnvApplied)return false;
+    const accepted=checkedBudget(input,now,state.budgetPolicy,budget(state,now).estimatedAttemptHours);
+    state.budgetPolicy={...accepted,channel:'worker_operator_env'};
+    state.operatorBudgetEnvApplied=exact;
+    return true;
+  }catch{return false;}
 }
 function pingInterval(settings){return (settings.resourceSaving?12:10)*MIN;}
 export function scheduledState(settings,now){
@@ -150,11 +269,16 @@ export function scheduledState(settings,now){
   const future=windows.find(w=>w.start>now);
   return {active:!!active,nextWakeAt:future?.start??null,nextSleepAt:active?.end??future?.end??null};
 }
-export function nextAction(state,now){
+export function nextAction(state,now,forcePause=false){
   const schedule=scheduledState(state.settings,now);
   const b=budget(state,now);
-  if(state.settings.enabled&&b.reserved&&(schedule.active||schedule.nextWakeAt!==null))
-    return {...schedule,budgetReserved:true,nextAt:b.resetAt,send:false};
+  // One control-only alarm while blocked. Never dispatch a relay request
+  // from the blocked branch; only observe trusted runtime settings again.
+  if(state.settings.enabled&&(schedule.active||schedule.nextWakeAt!==null)&&(forcePause||b.reserved)){
+    const boundaries=[now+HOUR,b.resetAt,schedule.nextWakeAt,b.allocationHorizonAt]
+      .filter(t=>Number.isFinite(t)&&t>now);
+    return {...schedule,budgetReserved:b.reserved,nextAt:Math.min(...boundaries),send:false};
+  }
   if(!schedule.active)return {...schedule,nextAt:schedule.nextWakeAt,send:false};
   const due=Math.max(state.lastActivityAt||0,state.lastKeepAliveAt||0)+pingInterval(state.settings);
   const planned=Math.max(due,state.nextAttemptAt||0);
@@ -186,11 +310,30 @@ export function estimatedHoursMonthly(settings,now){
   if(first!==null)total+=last-first;
   return Math.round(total/HOUR*100)/100;
 }
+export function budgetProjection(settings,now,b){
+  const remainingAttemptBudgetHours=Math.max(0,b.limitHours-b.estimatedAttemptHours);
+  let ranges=[];
+  if(settings.enabled){
+    ranges=settings.alwaysAwake?[{start:now,end:b.resetAt}]:withOverride(intervals(settings,now,LEAD,35),settings,now);
+    ranges=ranges.map(w=>({start:Math.max(now,w.start),end:Math.min(b.resetAt,w.end)})).filter(w=>w.end>w.start);
+  }
+  const interval=pingInterval(settings);
+  let count=0,remaining=Math.floor(remainingAttemptBudgetHours/ATTEMPT_HOURS),estimatedExhaustAt=null;
+  for(const w of ranges){
+    const attempts=Math.ceil((w.end-w.start)/interval);
+    count+=attempts;
+    if(estimatedExhaustAt===null&&remaining<attempts)estimatedExhaustAt=w.start+remaining*interval;
+    remaining=Math.max(0,remaining-attempts);
+  }
+  const plannedRemainingAttemptHours=count*ATTEMPT_HOURS;
+  return {remainingAttemptBudgetHours,plannedRemainingAttemptHours,
+    estimatedShortfallHours:Math.max(0,plannedRemainingAttemptHours-remainingAttemptBudgetHours),estimatedExhaustAt};
+}
 function report(state,now,forcePause=false){
-  const plan=nextAction(state,now);
+  const plan=nextAction(state,now,forcePause);
   return {settings:state.settings,active:plan.active,state:!state.settings.enabled?'disabled':forcePause?'workspace_paused':plan.budgetReserved?'budget_reserved':!plan.active?'sleep':state.consecutiveFailures?'backoff':'active',nextWakeAt:plan.nextWakeAt,nextSleepAt:plan.nextSleepAt,
-    nextCheckAt:forcePause?null:plan.nextAt,workspacePaused:forcePause,lastKeepAliveAt:state.lastKeepAliveAt||null,lastActivityAt:state.lastActivityAt||null,
-    estimatedHoursMonthly:estimatedHoursMonthly(state.settings,now),budget:budget(state,now),timeZone:'Asia/Jerusalem',history:state.history,
+    nextCheckAt:plan.nextAt,workspacePaused:forcePause,lastKeepAliveAt:state.lastKeepAliveAt||null,lastActivityAt:state.lastActivityAt||null,
+    estimatedHoursMonthly:estimatedHoursMonthly(state.settings,now),budget:{...budget(state,now),...budgetProjection(state.settings,now,budget(state,now))},timeZone:'Asia/Jerusalem',history:state.history,
     estimateBasis:'nominal scheduled hours; excludes prewake, DST, idle grace and unscheduled use'};
 }
 async function boundedBytes(request){
@@ -255,17 +398,18 @@ async function relayGet(fetchImpl){
 function exactRoute(request){
   try{const u=new URL(request.url);return request.method==='POST'&&u.pathname===PATH&&!u.search;}catch{return false;}
 }
-export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImpl=globalThis.fetch}={}){
+export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImpl=globalThis.fetch,logger=(...args)=>console.log(...args)}={}){
   return class Scheduler {
     constructor(ctx,env){this.ctx=ctx;this.env=env;this.tail=Promise.resolve();}
     serial(work){const next=this.tail.then(work,work);this.tail=next.catch(()=>{});return next;}
     async load(){return await this.ctx.storage.get('state')||freshState();}
+    plan(state,now){return nextAction(state,now,this.env.SCHEDULER_FORCE_PAUSE==='1');}
     // Atomically persist state and the sole durable alarm. Do not let a crash
     // between scheduling and recording cause a second in-flight attempt.
     async save(state,alarmAt){
       await this.ctx.storage.transaction(async tx=>{
         await tx.put('state',state);
-        if(this.env.SCHEDULER_FORCE_PAUSE!=='1'&&Number.isFinite(alarmAt))await tx.setAlarm(Math.max(clock()+250,alarmAt));
+        if(Number.isFinite(alarmAt))await tx.setAlarm(Math.max(clock()+250,alarmAt));
         else await tx.deleteAlarm();
       });
     }
@@ -283,35 +427,44 @@ export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImp
         if(Object.hasOwn(state.nonces,auth.nonce))return json({error:'replay'},409);
         if(Object.keys(state.nonces).length>=MAX_NONCES)return json({error:'rate_limited'},429);
         state.nonces[auth.nonce]=now+NONCE_TTL;
+        if(auth.body.action==='status')applyOperatorBudgetEnv(state,this.env,now);
         if(auth.body.action==='configure'){
-          try{state.settings=checkedSettings(auth.body.settings,now);}
-          catch{await this.save(state,nextAction(state,now).nextAt);return json({error:'invalid_settings'},400);}
+          try{state.settings=checkedSettings(auth.body.settings,now,state.settings);}
+          catch{await this.save(state,this.plan(state,now).nextAt);return json({error:'invalid_settings'},400);}
           // A settings refresh or repeated save must not defeat a pending
           // network backoff or crash-safe preclaim. Preserve both.
         }else if(auth.body.action==='budget_configure'){
-          try{state.budgetPolicy=checkedBudget(auth.body.budget,now,state.budgetPolicy);}
-          catch{await this.save(state,nextAction(state,now).nextAt);return json({error:'invalid_budget'},400);}
+          try{state.budgetPolicy=checkedBudget(auth.body.budget,now,state.budgetPolicy,budget(state,now).estimatedAttemptHours);}
+          catch{await this.save(state,this.plan(state,now).nextAt);return json({error:'invalid_budget'},400);}
           // This action changes only the current month's absolute attempt cap.
           // Existing attempts, backoff and preclaim survive both configuration paths.
         }else if(auth.body.action==='activity'){
           state.lastActivityAt=now;state.consecutiveFailures=0;state.nextAttemptAt=0;
         }
-        await this.save(state,nextAction(state,now).nextAt);
+        await this.save(state,this.plan(state,now).nextAt);
         return json(report(state,now,this.env.SCHEDULER_FORCE_PAUSE==='1'));
       });
     }
     async alarm(){
       return this.serial(async()=>{
         const now=clock(),state=await this.load();
-        // The account operator can independently stop all network attempts
-        // without altering durable settings, budgets, or signed control access.
-        if(this.env.SCHEDULER_FORCE_PAUSE==='1'){await this.save(state,null);return;}
         // Removing the control secret must also disarm previously scheduled
         // requests. Restore the credential and use an authorized control call.
         const signer=configuredSigner(this.env);
         if(!signer){await this.save(state,null);return;}
         try{await keyFor(signer);}catch{await this.save(state,null);return;}
-        const plan=nextAction(state,now);
+        applyOperatorBudgetEnv(state,this.env,now);
+        const plan=this.plan(state,now);
+        // The owner pause remains independent of all accepted budget updates.
+        // A control-only alarm may re-observe a new runtime configuration.
+        if(this.env.SCHEDULER_FORCE_PAUSE==='1'){await this.save(state,plan.nextAt);return;}
+        // Only an observed alarm near the prior scheduled boundary earns a
+        // sleep marker; no synthetic status/authorization traffic is logged.
+        if(!plan.active&&state.settings.enabled&&!state.settings.alwaysAwake&&
+          Number.isSafeInteger(state.lastPlannedSleepAt)&&now>=state.lastPlannedSleepAt&&now-state.lastPlannedSleepAt<=2*MIN){
+          try{logger('YTM scheduler scheduled_sleep',new Date(now).toISOString());}catch{}
+        }
+        state.lastPlannedSleepAt=plan.active?plan.nextSleepAt:null;
         if(!plan.send){
           if(plan.budgetReserved&&!state.history.some(event=>event.status==='budget_reserved'&&new Date(event.at).toISOString().slice(0,7)===budget(state,now).month))record(state,now,'budget_reserved');
           await this.save(state,plan.nextAt);return;
@@ -321,9 +474,12 @@ export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImp
         const usage=budget(state,now);
         state.budgetMonth=usage.month;state.budgetAttempts=usage.attempts+1;
         state.nextAttemptAt=now+pingInterval(state.settings);
-        await this.save(state,nextAction(state,now).nextAt);
+        await this.save(state,this.plan(state,now).nextAt);
         const result=await relayGet(fetchImpl),finished=clock();
         record(state,finished,result);
+        // Fixed timestamp/outcome only; no URLs, identities, secrets, body,
+        // provider diagnostics or authorization data.
+        try{logger('YTM scheduler liveness',new Date(finished).toISOString(),result);}catch{}
         if(result==='ok'){
           state.lastKeepAliveAt=finished;state.consecutiveFailures=0;state.nextAttemptAt=0;
         }else{
@@ -331,7 +487,7 @@ export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImp
           state.nextAttemptAt=finished+failureDelay(state.consecutiveFailures,random);
         }
         if(budget(state,finished).reserved)record(state,finished,'budget_reserved');
-        await this.save(state,nextAction(state,finished).nextAt);
+        await this.save(state,this.plan(state,finished).nextAt);
       });
     }
   };

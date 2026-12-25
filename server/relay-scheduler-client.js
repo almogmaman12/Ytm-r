@@ -1,11 +1,12 @@
 'use strict';
 const crypto=require('node:crypto');
 const safeTime=x=>Number.isSafeInteger(x)&&x>=0?x:null;
+const safeHours=(v,max=25_000)=>Number.isFinite(v)&&v>=0&&v<=max?v:null;
 const time=x=>typeof x==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(x);
 function cleanSettings(s){
   if(!s||typeof s!=='object'||typeof s.enabled!=='boolean'||typeof s.alwaysAwake!=='boolean'||typeof s.resourceSaving!=='boolean'||
      !Array.isArray(s.days)||s.days.length!==7||!s.days.every(d=>d&&typeof d.enabled==='boolean'&&time(d.start)&&time(d.end)&&d.start!==d.end)||
-     !(s.override===null||['30m','1h','3h','nextPeriod'].includes(s.override)))throw Error('Invalid scheduler settings');
+     !(s.override===null||['30m','1h','3h','nextPeriod','preserve'].includes(s.override)))throw Error('Invalid scheduler settings');
   return {enabled:s.enabled,alwaysAwake:s.alwaysAwake,resourceSaving:s.resourceSaving,days:s.days.map(d=>({enabled:d.enabled,start:d.start,end:d.end})),override:s.override};
 }
 function endpoint(raw){
@@ -16,10 +17,22 @@ function sanitized(data){
   if(!data||typeof data!=='object'||!data.settings)throw Error('Invalid scheduler report');
   const s=cleanSettings({...data.settings,override:data.settings.override??null});
   return {configured:true,settings:{...s,overrideUntil:safeTime(data.settings.overrideUntil)},
-    nextWakeAt:safeTime(data.nextWakeAt),nextSleepAt:safeTime(data.nextSleepAt),lastKeepAliveAt:safeTime(data.lastKeepAliveAt),
+    nextWakeAt:safeTime(data.nextWakeAt),nextSleepAt:safeTime(data.nextSleepAt),nextCheckAt:safeTime(data.nextCheckAt),lastKeepAliveAt:safeTime(data.lastKeepAliveAt),
     lastActivityAt:safeTime(data.lastActivityAt),estimatedHoursMonthly:typeof data.estimatedHoursMonthly==='number'&&Number.isFinite(data.estimatedHoursMonthly)&&data.estimatedHoursMonthly>=0&&data.estimatedHoursMonthly<=800?data.estimatedHoursMonthly:null,
     budget:data.budget&&Number.isFinite(data.budget.estimatedAttemptHours)&&Number.isFinite(data.budget.limitHours)?{estimatedAttemptHours:Math.max(0,data.budget.estimatedAttemptHours),limitHours:Math.max(0,data.budget.limitHours),resetAt:safeTime(data.budget.resetAt),reserved:data.budget.reserved===true,
-      source:['operator_observed','conservative_default'].includes(data.budget.source)?data.budget.source:'unknown',
+      source:['operator_observed','operator_adaptive','conservative_default'].includes(data.budget.source)?data.budget.source:'unknown',
+      observationFresh:typeof data.budget.observationFresh==='boolean'?data.budget.observationFresh:null,
+      observationChannel:['worker_operator_env','signed_operator'].includes(data.budget.observationChannel)?data.budget.observationChannel:null,
+      configuredLimitHours:safeHours(data.budget.configuredLimitHours,650),freshnessLimited:data.budget.freshnessLimited===true,
+      operatorLimitHours:safeHours(data.budget.operatorLimitHours,650),anchorAttemptHours:safeHours(data.budget.anchorAttemptHours,650),
+      otherActiveServices:Number.isSafeInteger(data.budget.otherActiveServices)&&data.budget.otherActiveServices>=0&&data.budget.otherActiveServices<=32?data.budget.otherActiveServices:null,
+      otherReserveHours:safeHours(data.budget.otherReserveHours),otherReserveBasis:['worst_case','operator_verified_per_service_allocation','none'].includes(data.budget.otherReserveBasis)?data.budget.otherReserveBasis:null,
+      otherUsedHours:safeHours(data.budget.otherUsedHours,750),uncoveredHours:safeHours(data.budget.uncoveredHours),
+      availableNewAttemptHours:safeHours(data.budget.availableNewAttemptHours,650),remainingHoursAtAcceptance:safeHours(data.budget.remainingHoursAtAcceptance,744),
+      plannedRemainingAttemptHours:safeHours(data.budget.plannedRemainingAttemptHours),remainingAttemptBudgetHours:safeHours(data.budget.remainingAttemptBudgetHours,650),
+      allocationMode:['rolling_24h','full_month'].includes(data.budget.allocationMode)?data.budget.allocationMode:null,allocationHorizonAt:safeTime(data.budget.allocationHorizonAt),
+      fullMonthFeasibility:['unknown_rolling_observation','estimate_only'].includes(data.budget.fullMonthFeasibility)?data.budget.fullMonthFeasibility:null,
+      estimatedShortfallHours:safeHours(data.budget.estimatedShortfallHours),estimatedExhaustAt:safeTime(data.budget.estimatedExhaustAt),
       observedWorkspaceUsedHours:Number.isFinite(data.budget.observedWorkspaceUsedHours)&&data.budget.observedWorkspaceUsedHours>=0&&data.budget.observedWorkspaceUsedHours<=750?data.budget.observedWorkspaceUsedHours:null,
       observedWorkspaceLimitHours:data.budget.observedWorkspaceLimitHours===750?750:null,observedAt:safeTime(data.budget.observedAt)}:null,
     state:['disabled','sleep','active','backoff','budget_reserved','workspace_paused','unknown'].includes(data.state)?data.state:'unknown',workspacePaused:data.workspacePaused===true,
@@ -64,12 +77,27 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
   // Intentionally not wired to ordinary phone schedule controls. The trusted
   // operator supplies the observed workspace usage via a signed internal call.
   async function configureBudget(input){
-    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==4||
-       !['month','limitHours','observedUsedHours','observedAt'].every(k=>Object.hasOwn(input,k))||
+    const fields=['month','limitHours','observedUsedHours','observedAt'];
+    if(!input||typeof input!=='object'||Array.isArray(input)||!fields.every(k=>Object.hasOwn(input,k)))throw Error('Invalid scheduler budget');
+    const adaptive=Object.hasOwn(input,'otherActiveServices');
+    if(Object.keys(input).some(k=>!fields.includes(k)&&!(adaptive&&['otherActiveServices','otherAllocation'].includes(k)))||
        !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(input.month)||!Number.isFinite(input.limitHours)||input.limitHours<0||input.limitHours>650||
        !Number.isInteger(input.limitHours*4)||!Number.isFinite(input.observedUsedHours)||input.observedUsedHours<0||input.observedUsedHours>750||
        !Number.isSafeInteger(input.observedAt)||input.observedAt<0||input.observedAt>now())throw Error('Invalid scheduler budget');
-    const result=sanitized(await call('budget_configure',null,{month:input.month,limitHours:input.limitHours,observedUsedHours:input.observedUsedHours,observedAt:input.observedAt}));cached=result;checkedAt=now();return result;
+    const budget={month:input.month,limitHours:input.limitHours,observedUsedHours:input.observedUsedHours,observedAt:input.observedAt};
+    if(adaptive){
+      if(!Number.isSafeInteger(input.otherActiveServices)||input.otherActiveServices<0||input.otherActiveServices>32)throw Error('Invalid scheduler service count');
+      budget.otherActiveServices=input.otherActiveServices;
+      if(input.otherAllocation!==undefined&&input.otherAllocation!==null){
+        const a=input.otherAllocation,keys=['observedAt','otherUsedHours','remainingAllocatedHours','basis'];
+        if(!a||typeof a!=='object'||Array.isArray(a)||Object.keys(a).length!==4||!keys.every(k=>Object.hasOwn(a,k))||
+           a.observedAt!==input.observedAt||a.basis!=='verified_per_service'||!Number.isFinite(a.otherUsedHours)||
+           a.otherUsedHours<0||a.otherUsedHours>input.observedUsedHours||!Number.isFinite(a.remainingAllocatedHours)||
+           a.remainingAllocatedHours<0||a.remainingAllocatedHours>25_000||!Number.isInteger(a.remainingAllocatedHours*4))throw Error('Invalid scheduler service allocation');
+        budget.otherAllocation={observedAt:a.observedAt,otherUsedHours:a.otherUsedHours,remainingAllocatedHours:a.remainingAllocatedHours,basis:a.basis};
+      }
+    }
+    const result=sanitized(await call('budget_configure',null,budget));cached=result;checkedAt=now();return result;
   }
   function activity(){
     // Only authenticated real socket activity calls this; no room/token or

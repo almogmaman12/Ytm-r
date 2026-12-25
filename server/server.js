@@ -486,12 +486,23 @@ function plain(res, code, text, extra) {
   res.end(text);
 }
 
+// Coarse in-process evidence for the scheduler. No IP, path parameters,
+// headers, room identifiers, storage, or database inspection. At most one
+// fixed diagnostic per 10 minutes regardless of public request volume.
+let lastLivenessLog=0;
 function handleHttp(req, res) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return plain(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
 
   const pathname = String(req.url || '/').split('?')[0];
   if(pathname==='/downloads/basic-extension.zip'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/zip','Content-Disposition':'attachment; filename="YTM-Remote-Basic.zip"','Cache-Control':'no-cache','Content-Length':BASIC_ZIP.length});return res.end(req.method==='HEAD'?undefined:BASIC_ZIP);}
-  if (pathname === '/livez') return plain(res,200,'ok',{'Cache-Control':'no-store'});
+  if (pathname === '/livez') {
+    const now=Date.now();
+    if(req.method==='GET'&&(lastLivenessLog===0||now-lastLivenessLog>=600000||now<lastLivenessLog)){
+      lastLivenessLog=now;
+      console.log('Relay liveness request served; no database operation');
+    }
+    return plain(res,200,'ok',{'Cache-Control':'no-store'});
+  }
   if (pathname === '/relay-status.json') {
     res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
     return res.end(req.method==='HEAD'?undefined:JSON.stringify(relayAvailability()));

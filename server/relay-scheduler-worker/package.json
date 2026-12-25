@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test worker.test.mjs worker-runtime.test.mjs",
+    "test": "node --test worker.test.mjs worker-runtime.test.mjs d1-fence-runtime.test.mjs witness-do-runtime.test.mjs",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

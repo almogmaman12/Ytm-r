@@ -53,3 +53,9 @@ fractional UTC lease was accepted, and the revoked device remained absent.
 The disposable database was then deleted by exact identity and original
 inventory verified (two existing databases unchanged). No provider tokens,
 production rows, or additional persistent resources were created.
+
+## Local Workerd primary-session integration
+
+The actual local Workerd D1 primary-session binding creates an internal `_cf_METADATA` table after first-primary session access. The isolated portable election refuses unknown schema objects, and now accepts only the observed exact provider-managed metadata definition in D1, plus the existing D1 internal `_cf_KV` table identity. Turso does not receive either exception; malformed metadata, unknown tables and lookalikes remain rejected. No production qualification is inferred.
+
+The full local Workerd test exercises repository migration, all 54 fence triggers, real atomic D1 session batches, wide epochs, stale/frozen/missing guards, rollback, uncertain acknowledgements and persistent runtime restart. A second workload uses all nine existing named services, populates 16 of the 18 tables through service calls, and fills the two remaining tables with guarded canonical synthetic fixtures. It verifies every table, exact canonical snapshot and readback after an actual local Workerd restart, no raw query fallback, cross-scope isolation, read-only named query revision and freeze rejection. This is local Workerd, not remote D1 or independent authority enablement.

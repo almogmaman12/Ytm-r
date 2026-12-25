@@ -566,4 +566,26 @@ refresh.onclick();
 receive(report);
 assert.equal(descendants(results).filter(node=>node.tag==='details'&&node.scrolled).length,0);
 
+// Verified scheduler settings are actionable only in a full owner report.
+context.systemSelect('cloud');
+const scheduler={configured:true,state:'active',budget:{estimatedAttemptHours:10,limitHours:30,resetAt:Date.now()+86400000,source:'operator_adaptive',observedWorkspaceUsedHours:45,observedWorkspaceLimitHours:750,observedAt:Date.now()-3000,observationFresh:true,otherReserveHours:24,otherReserveBasis:'worst_case',plannedRemainingAttemptHours:465,remainingAttemptBudgetHours:20,estimatedShortfallHours:445,estimatedExhaustAt:Date.now()+3600000},settings:{enabled:true,alwaysAwake:false,resourceSaving:true,overrideUntil:Date.now()+60000,days:Array.from({length:7},()=>({enabled:true,start:'10:00',end:'01:00'}))},estimatedHoursMonthly:465,history:[]};
+receive({...report,scheduler});
+let override=descendants(results).find(n=>n.tag==='select'&&n.children.some(o=>o.value==='preserve'));
+let toggle=descendants(results).find(n=>n.className==='scheduler-toggle').firstElementChild;
+let saveSchedule=button('Save schedule');
+assert.equal(override.value,'preserve');
+assert.equal(descendants(results).filter(n=>n.type==='time').length,14);
+assert.match(results.textContent,/window continues into the next day/);
+assert.match(results.textContent,/Observed Render workspace usage 45.00 \/ 750 h.*Reserved for other services \(estimate\) 24.00 h.*Estimated budget shortfall: 445.00 h/);
+saveSchedule.onclick();assert.equal(sent.at(-1).value.action,'scheduler_configure');assert.equal(sent.at(-1).value.scheduler.override,'preserve');assert.equal(saveSchedule.disabled,true);
+const oldSave=saveSchedule,request=sent.at(-1).value.request;
+context.opsReceive({type:'ops_cloud',request,error:'Scheduler change was not confirmed. Refresh before retrying.'});
+const beforeRetry=sent.length;oldSave.onclick();assert.equal(sent.length,beforeRetry,'Unconfirmed save cannot silently repeat');
+refresh.onclick();receive({...report,scheduler});
+override=descendants(results).find(n=>n.tag==='select'&&n.children.some(o=>o.value==='preserve'));
+toggle=descendants(results).find(n=>n.className==='scheduler-toggle').firstElementChild;
+override.value='30m';toggle.checked=false;toggle.onchange();assert.equal(override.disabled,true);
+button('Save schedule').onclick();assert.equal(sent.at(-1).value.scheduler.enabled,false);assert.equal(sent.at(-1).value.scheduler.override,null);
+receive({reportUnavailable:true,scheduler});
+assert.match(results.textContent,/Smart Relay Scheduler/);assert.equal(button('Save schedule').disabled,true);
 console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');

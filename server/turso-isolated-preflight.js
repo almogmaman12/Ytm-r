@@ -395,7 +395,21 @@ function lifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>random
         const cfg=await request('GET',path+'/configuration');
         candidateConfiguration=configurationEvidence(cfg);
         if(!safeTestConfiguration(candidateConfiguration)){
-          reason='test_database_configuration_unconfirmed';return;
+          reason='test_database_configuration_unconfirmed';
+          // Only an exact fresh disposable identity may receive the bounded
+          // documented configuration repair. Never alter access-blocking
+          // or delete-protection flags, or trust a PATCH response as readback.
+          if(candidateConfiguration.endpointStatus!=='available'||!['blockReads','blockWrites','deleteProtection'].every(k=>candidateConfiguration[k]==='false'))return;
+          const exactCandidate=async()=>{
+            const fresh=await request('GET',path),group=await request('GET','/groups/'+snapshot.live.group),inventory=await request('GET','/databases');
+            const raw=databaseList(inventory.body),dbs=Array.isArray(raw)&&raw.length===snapshot.dbs.length+1?raw.map(safeDb):[];
+            return fresh.status==='available'&&matchesNew(fresh.body?.database,expected)&&group.status==='available'&&sameGroup(safeGroup(group.body?.group),snapshot.group)&&inventory.status==='available'&&dbs.length===snapshot.dbs.length+1&&dbs.every(Boolean)&&new Set(dbs.map(x=>x.Name)).size===dbs.length&&new Set(dbs.map(x=>x.DbId)).size===dbs.length&&new Set(dbs.map(x=>x.Hostname)).size===dbs.length&&raw.some(row=>matchesNew(row,expected))&&snapshot.dbs.every(prior=>dbs.some(db=>fingerprint(db)===fingerprint(prior)));
+          };
+          if(!await exactCandidate())return;
+          const repaired=await request('PATCH',path+'/configuration',{size_limit:String(MAX_SIZE),allow_attach:false});
+          if(repaired.status!=='available'||!await exactCandidate())return;
+          candidateConfiguration=configurationEvidence(await request('GET',path+'/configuration'));
+          if(!safeTestConfiguration(candidateConfiguration))return;
         }
         const token=await request('POST',path+'/auth/tokens?expiration=5m&authorization=full-access');
         const jwt=token.body?.jwt;

@@ -727,3 +727,46 @@ test('candidate size cap accepts documented bounded byte/unit forms only and nev
     }
   }
 });
+
+test('one bounded disposable configuration repair, fresh identity before and after',async()=>{
+  const good={size_limit:String(MAX_SIZE),allow_attach:false,block_reads:false,block_writes:false,delete_protection:false};
+  for(const mode of ['safe','success','unsafe_readback','missing_readback','denied','ambiguous','changed_before','changed_after','changed_persistent','group_before','group_after','inventory_before','inventory_after','flags','initial_denied']){
+    let confGets=0,patches=0,lookup=0,groups=0,inventories=0;
+    const f=fixture({handle:({u,init,exists})=>{
+      const rel=u.pathname.slice(('/v1/organizations/'+org).length);
+      if(exists&&rel==='/databases/'+name&&init.method==='GET'){
+        lookup++;if(mode==='changed_before'&&lookup===2||mode==='changed_after'&&lookup===3||mode==='changed_persistent'&&lookup>=3)return ok({database:{...created,DbId:liveId}});
+      }
+      if(exists&&rel==='/groups/default'&&init.method==='GET'){
+        groups++;if(mode==='group_before'&&groups===2||mode==='group_after'&&groups===3)return ok({group:{name:'default',uuid:liveId,locations:['aws-us-east-1']}});
+      }
+      if(exists&&rel==='/databases'&&init.method==='GET'){
+        inventories++;if(mode==='inventory_before'&&inventories===2||mode==='inventory_after'&&inventories===3)return ok({databases:[db,created,{Name:'extra',DbId:groupId,Hostname:'extra-fixture.turso.io',group:'default'}]});
+      }
+      if(rel==='/databases/'+name+'/configuration'){
+        if(init.method==='PATCH'){
+          patches++;assert.deepEqual(JSON.parse(init.body),{size_limit:String(MAX_SIZE),allow_attach:false});
+          if(mode==='denied')return httpError(403);
+          if(mode==='ambiguous')throw Error(platform);
+          return ok(good);
+        }
+        confGets++;
+        if(mode==='safe')return ok(good);
+        if(mode==='initial_denied')return httpError(403);
+        if(mode==='flags')return ok({...good,allow_attach:true,block_writes:true});
+        if(confGets===1)return ok({...good,size_limit:'unlimited',allow_attach:undefined});
+        if(mode==='unsafe_readback')return ok({...good,allow_attach:undefined});
+        if(mode==='missing_readback')return httpError(404);
+        return ok(good);
+      }
+      if(rel==='/databases/'+original+'/configuration')assert.equal(init.method,'GET');
+    }});
+    const report=await lifecycle(env,f.testConfig).validate();
+    assert.equal(report.status,['safe','success'].includes(mode)?'verified':'blocked',mode);
+    assert.equal(patches,['safe','changed_before','group_before','inventory_before','flags','initial_denied'].includes(mode)?0:1,mode);
+    assert.equal(f.calls.filter(([m,,p])=>m==='POST'&&p.includes('/auth/tokens')).length,['safe','success'].includes(mode)?1:0,mode);
+    assert.equal(report.cleanup,mode==='changed_persistent'?'unconfirmed':'verified',mode);assert.equal(f.exists(),mode==='changed_persistent',mode);assert(!report.eligible);
+    if(mode==='changed_persistent')assert.equal(f.calls.filter(([m])=>m==='DELETE').length,0);
+    assert(!JSON.stringify(report).includes(platform));
+  }
+});

@@ -37,9 +37,9 @@ test('actual workerd verifies Ed25519, rejects legacy downgrade and tamper, reta
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const rawPublic=publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('hex');
   const legacy='b'.repeat(64),worker=join(dirname(fileURLToPath(import.meta.url)),'worker.mjs');
-  const start=(publicHex,pause='')=>new Miniflare(convertV4MiniflareOptions({name:'ytmr-fixture-ed25519',modules:true,scriptPath:worker,compatibilityDate:'2026-12-25',
+  const start=(publicHex,pause='',operatorBudget='')=>new Miniflare(convertV4MiniflareOptions({name:'ytmr-fixture-ed25519',modules:true,scriptPath:worker,compatibilityDate:'2026-12-25',
     durableObjects:{RELAY_SCHEDULER:{className:'Scheduler',useSQLite:true}},resourcePersistencePath:dir,
-    bindings:{SCHEDULER_ED25519_PUBLIC_KEY:publicHex,SCHEDULER_HMAC_KEY:legacy,SCHEDULER_FORCE_PAUSE:pause},telemetry:{enabled:false}}));
+    bindings:{SCHEDULER_ED25519_PUBLIC_KEY:publicHex,SCHEDULER_HMAC_KEY:legacy,SCHEDULER_FORCE_PAUSE:pause,SCHEDULER_OPERATOR_BUDGET_JSON:operatorBudget},telemetry:{enabled:false}}));
   let mf=start(rawPublic);
   const send=({body={action:'status'},nonce=randomBytes(16).toString('hex'),timestamp=String(Date.now()),hmac=false,tamper=false,badKey=false}={})=>{
     const raw=JSON.stringify(body),hash=createHash('sha256').update(raw).digest('hex');
@@ -62,6 +62,34 @@ test('actual workerd verifies Ed25519, rejects legacy downgrade and tamper, reta
     // Disabled scheduling remains disabled during a runtime pause; no alarm
     // or application database is exercised by any of this fixture's requests.
     assert.equal(report.state,'disabled');assert.equal(report.nextCheckAt,null);
+    const freshAt=Date.now();
+    const adaptive={month:new Date(freshAt).toISOString().slice(0,7),limitHours:20,observedUsedHours:556,observedAt:freshAt,
+      otherActiveServices:1,otherAllocation:{observedAt:freshAt,otherUsedHours:100,remainingAllocatedHours:0,basis:'verified_per_service'}};
+    const updated=await send({body:{action:'budget_configure',budget:adaptive}});assert.equal(updated.status,200);
+    const adaptiveReport=await updated.json();assert.equal(adaptiveReport.budget.source,'operator_adaptive');
+    assert.equal(adaptiveReport.budget.limitHours,20);assert.equal(adaptiveReport.budget.otherReserveHours,0);
+    assert.equal(adaptiveReport.state,'disabled');assert.equal(adaptiveReport.nextCheckAt,null);
+    await mf.dispose();mf=start(rawPublic,'1');
+    const adaptivePersisted=await (await send()).json();assert.equal(adaptivePersisted.budget.source,'operator_adaptive');
+    assert.equal(adaptivePersisted.budget.limitHours,20);assert.equal(adaptivePersisted.workspacePaused,true);
+    const envAt=Date.now(),envBudget={month:new Date(envAt).toISOString().slice(0,7),limitHours:20,observedUsedHours:556.25,observedAt:envAt,otherActiveServices:0};
+    await mf.dispose();mf=start(rawPublic,'1',JSON.stringify(envBudget));
+    const envReport=await (await send()).json();assert.equal(envReport.budget.observationChannel,'worker_operator_env');
+    assert.equal(envReport.budget.limitHours,20);assert.equal(envReport.budget.observedWorkspaceUsedHours,556.25);
+    assert.equal(envReport.workspacePaused,true);assert.equal(envReport.nextCheckAt,null);
+    await mf.dispose();mf=start(rawPublic,'1',JSON.stringify(envBudget,null,2));
+    const envPersisted=await (await send()).json();assert.equal(envPersisted.budget.observedAt,envAt);
+    assert.equal(envPersisted.budget.limitHours,20);assert.equal(envPersisted.lastKeepAliveAt,null);
+    // Real SQLite DO persists the paused enabled configuration and a
+    // finite control-check schedule across restart, with no liveness.
+    const on={enabled:true,alwaysAwake:true,resourceSaving:true,days:Array.from({length:7},()=>({enabled:true,start:'10:00',end:'01:00'})),override:null};
+    const paused=await (await send({body:{action:'configure',settings:on}})).json();
+    assert.equal(paused.state,'workspace_paused');assert(paused.nextCheckAt>Date.now());
+    assert(paused.nextCheckAt<=Date.now()+60*60_000);assert.equal(paused.lastKeepAliveAt,null);
+    await mf.dispose();mf=start(rawPublic,'1',JSON.stringify(envBudget));
+    const stillPaused=await (await send()).json();assert.equal(stillPaused.state,'workspace_paused');
+    assert(stillPaused.settings.enabled);assert(stillPaused.nextCheckAt>Date.now());
+    assert(stillPaused.nextCheckAt<=Date.now()+60*60_000);assert.equal(stillPaused.lastKeepAliveAt,null);
     await mf.dispose();mf=start('');
     assert.equal((await send({hmac:true})).status,401);
     assert.equal((await send()).status,401);

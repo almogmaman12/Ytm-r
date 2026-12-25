@@ -34,3 +34,7 @@ analytics for that temporary test database: 648 rows read, 70 rows written,
 122.88 KB storage, zero syncs. The original application's database stayed
 active with its previously observed counters unchanged; projected billing
 remained $0.00. No production rows were accessed.
+
+## Bounded candidate configuration correction
+
+The documented Turso Platform API configuration endpoint supports a maximum size and a deprecated attachment flag. The isolated preflight now permits one exact synthetic-candidate-only PATCH when the first configuration read is available, all access/delete-protection flags are explicitly false, and the candidate, group and full inventory still match the acknowledged creation. After an acknowledged repair it independently checks identity/inventory again and requires the exact original strict configuration readback before issuing a short-lived database-only token. No existing database gets a configuration change; missing, denied, ambiguous, inconsistent or unsafe evidence remains blocked. A persistent identity mismatch prevents deletion as well. The by-name management API is not transactional identity CAS; isolation depends on the new random name, fixed request and independent provider readbacks. This change is tested with synthetic management responses only, not a hosted run. Sources: https://docs.turso.tech/api-reference/databases/configuration and https://docs.turso.tech/api-reference/databases/update-configuration.

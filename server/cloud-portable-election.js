@@ -63,14 +63,24 @@ const expectedSchema=provider=>new Map([...migration(schemaVersion,provider),...
   const name=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? (?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);
   return [name[1]||name[2],sql.replace(' IF NOT EXISTS','')];
 }));
+// D1's provider-managed tables are not application or ownership data. An
+// actual local Workerd first-primary session creates this exact metadata table.
+// Never ignore unknown _cf_* objects or apply the exception to Turso.
+const D1_SESSION_METADATA_SQL='CREATE TABLE _cf_METADATA (\n        key INTEGER PRIMARY KEY,\n        value BLOB\n      )';
 function schemaCheck(rows,provider){
   const definitions=expectedSchema(provider);
-  if(!Array.isArray(rows)||rows.length!==definitions.size)throw Error('Schema mismatch');
-  const seen=new Set();
+  if(!Array.isArray(rows))throw Error('Schema mismatch');
+  const seen=new Set(),internal=new Set();
   for(const row of rows){
+    if(provider==='d1'&&row.type==='table'&&row.tbl_name===row.name&&
+      (row.name==='_cf_KV'||row.name==='_cf_METADATA'&&row.sql===D1_SESSION_METADATA_SQL)){
+      if(internal.has(row.name))throw Error('Schema mismatch');
+      internal.add(row.name);continue;
+    }
     if(seen.has(row.name)||definitions.get(row.name)!==row.sql)throw Error('Schema mismatch');
     seen.add(row.name);
   }
+  if(seen.size!==definitions.size)throw Error('Schema mismatch');
 }
 function digestRows(results){
   if(results.length!==names.length)throw Error('Incomplete snapshot');
@@ -119,7 +129,7 @@ function fixtureAdapter({provider,runAtomic}){
     // Every application table and the exact guard/DDL are read in one
     // provider transaction, never a series of unguarded HTTP queries.
     const rows=await run([guardQuery,ticketQuery,receiptQuery,
-      op("SELECT name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger') AND name NOT GLOB 'sqlite_*' AND name<>'_cf_KV'"),
+      op("SELECT name,type,tbl_name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger') AND name NOT GLOB 'sqlite_*'"),
       ...names.map(name=>statements(provider,name).page(null,512))]);
     const guard=guardRow(rows[0],rows[1],rows[2]);schemaCheck(rows[3],provider);
     const seal=checkpoint({epoch:guard.epoch,revision:guard.revision,digest:digestRows(rows.slice(4)),schema:schemaVersion,tables:names.length});

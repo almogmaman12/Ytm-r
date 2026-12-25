@@ -13,7 +13,7 @@ async function signed(body,time,{secret=key,nonce=(++n).toString(16).padStart(32
   return new Request(path,{method:'POST',body:bytes,headers:{'x-scheduler-timestamp':String(time),'x-scheduler-nonce':nonce,'x-scheduler-signature':signature}});
 }
 function fixture(time,results=[]){
-  let state,alarm,at=time,claims=0,calls=[];
+  let state,alarm,at=time,claims=0,calls=[],logs=[];
   const ctx={storage:{
     get:async key=>{assert.equal(key,'state');return state&&structuredClone(state);},
     transaction:async fn=>{
@@ -22,7 +22,7 @@ function fixture(time,results=[]){
       state=next;alarm=nextAlarm;claims++;
     }
   }};
-  const Class=createSchedulerClass({clock:()=>at,random:()=>0.5,fetchImpl:async (target,opts)=>{
+  const Class=createSchedulerClass({clock:()=>at,random:()=>0.5,logger:(...args)=>logs.push(args),fetchImpl:async (target,opts)=>{
     calls.push({target,opts});
     const result=results.shift()||'ok';
     if(result==='network_error')throw Error('synthetic');
@@ -30,8 +30,8 @@ function fixture(time,results=[]){
   }});
   const env={SCHEDULER_HMAC_KEY:key};
   let scheduler=new Class(ctx,env);
-  return {get state(){return state},get alarm(){return alarm},get calls(){return calls},get claims(){return claims},
-    get time(){return at},advance(ms){at+=ms},set(ms){at=ms},restart(){scheduler=new Class(ctx,env)},pause(){env.SCHEDULER_FORCE_PAUSE='1'},resume(){delete env.SCHEDULER_FORCE_PAUSE},
+  return {get state(){return state},get alarm(){return alarm},get calls(){return calls},get claims(){return claims},get logs(){return logs},
+    get time(){return at},advance(ms){at+=ms},set(ms){at=ms},restart(){scheduler=new Class(ctx,env)},pause(){env.SCHEDULER_FORCE_PAUSE='1'},resume(){delete env.SCHEDULER_FORCE_PAUSE},removeSigner(){delete env.SCHEDULER_HMAC_KEY},envBudget(value){if(value===undefined)delete env.SCHEDULER_OPERATOR_BUDGET_JSON;else env.SCHEDULER_OPERATOR_BUDGET_JSON=typeof value==='string'?value:JSON.stringify(value);},
     alarmNow:()=>scheduler.alarm(),request:async (body,opt)=>scheduler.fetch(await signed(body,at,opt)),
     raw:r=>scheduler.fetch(r)};
 }
@@ -129,15 +129,15 @@ test('conservative shared-workspace reserve survives restart/configuration and r
   assert.equal(f.calls.length,1);
   assert.equal(f.state.budgetAttempts,880);
   assert.equal(f.state.history[0].status,'budget_reserved');
-  assert.equal(f.alarm,now('2027-01-01T00:00:00Z'));
+  assert.equal(f.alarm,f.time+HOUR);
   f.restart();
   const result=await f.request({action:'configure',settings:{...base(),alwaysAwake:true}});
   const status=await result.json();
   assert.equal(status.state,'budget_reserved');
   assert.equal(status.budget.estimatedAttemptHours,220);
   assert.equal(status.budget.attempts,880);
-  await f.alarmNow();assert.equal(f.calls.length,1);assert.equal(f.alarm,now('2027-01-01T00:00:00Z'));
-  f.set(f.alarm);await f.alarmNow();
+  await f.alarmNow();assert.equal(f.calls.length,1);assert.equal(f.alarm,f.time+HOUR);
+  f.set(now('2027-01-01T00:00:00Z'));await f.alarmNow();
   assert.equal(f.calls.length,2);assert.equal(f.state.budgetMonth,'2027-01');assert.equal(f.state.budgetAttempts,1);
 });
 
@@ -174,9 +174,213 @@ test('signed monthly absolute cap retains prior attempts, blocks cap bypass and 
 test('workspace emergency pause is independent of enabled/override state and preserves authenticated control',async()=>{
   const f=fixture(now('2026-12-25T08:00:00Z'));
   await f.request({action:'configure',settings:{...base(),alwaysAwake:true}});
-  f.pause();await f.alarmNow();assert.equal(f.calls.length,0);assert.equal(f.alarm,undefined);
-  const report=await (await f.request({action:'status'})).json();assert.equal(report.state,'workspace_paused');assert.equal(report.settings.alwaysAwake,true);assert.equal(report.workspacePaused,true);assert.equal(report.nextCheckAt,null);
-  const r=await (await f.request({action:'configure',settings:{...base(),alwaysAwake:true,override:'3h'}})).json();assert.equal(r.state,'workspace_paused');assert.equal(f.alarm,undefined);assert.equal(f.state.settings.overrideUntil,f.time+3*HOUR);
-  f.restart();await f.alarmNow();assert.equal(f.calls.length,0);assert.equal(f.alarm,undefined);
-  f.resume();const resumed=await (await f.request({action:'status'})).json();assert.equal(resumed.state,'active');assert.equal(resumed.workspacePaused,false);assert(Number.isFinite(f.alarm));
+  f.pause();await f.alarmNow();assert.equal(f.calls.length,0);assert.equal(f.alarm,f.time+HOUR);
+  const report=await (await f.request({action:'status'})).json();assert.equal(report.state,'workspace_paused');assert.equal(report.settings.alwaysAwake,true);assert.equal(report.workspacePaused,true);assert.equal(report.nextCheckAt,f.time+HOUR);
+  const r=await (await f.request({action:'configure',settings:{...base(),alwaysAwake:true,override:'3h'}})).json();assert.equal(r.state,'workspace_paused');assert.equal(f.alarm,f.time+HOUR);assert.equal(f.state.settings.overrideUntil,f.time+3*HOUR);
+  f.restart();f.set(f.alarm);await f.alarmNow();assert.equal(f.calls.length,0);assert.equal(f.alarm,f.time+HOUR);
+  f.resume();f.restart();f.set(f.alarm);await f.alarmNow();assert.equal(f.calls.length,1);assert.equal(f.alarm,f.time+12*MIN);
+});
+
+test('January 31-day schedule: fresh aggregate with no other active services fits nominal conservative plan',async()=>{
+  const f=fixture(now('2027-01-01T00:00:00Z'));
+  await f.request({action:'configure',settings:base()});
+  let status=await (await f.request({action:'status'})).json();
+  assert.equal(status.budget.limitHours,220);
+  assert(status.budget.estimatedShortfallHours>300);
+  assert(status.budget.estimatedExhaustAt>f.time&&status.budget.estimatedExhaustAt<now('2027-01-15T00:00:00Z'));
+  const evidence={month:'2027-01',limitHours:650,observedUsedHours:0,observedAt:f.time,otherActiveServices:0};
+  status=await (await f.request({action:'budget_configure',budget:evidence})).json();
+  assert.equal(status.budget.source,'operator_adaptive');assert.equal(status.budget.limitHours,650);
+  assert.equal(status.budget.otherReserveHours,0);
+  assert.equal(status.budget.observationFresh,true);
+  assert.equal(status.budget.estimatedShortfallHours,0);
+  assert.equal(status.budget.estimatedExhaustAt,null);
+  assert.equal(status.estimatedHoursMonthly,465);
+  assert(status.budget.plannedRemainingAttemptHours>465&&status.budget.plannedRemainingAttemptHours<650);
+});
+test('unknown future other-service usage grants bounded rolling tranche; verified idle allocation can extend it with fresh evidence',async()=>{
+  const f=fixture(now('2027-01-01T08:00:00Z'));
+  await f.request({action:'configure',settings:base()});
+  const observation={month:'2027-01',limitHours:650,observedUsedHours:10,observedAt:f.time,otherActiveServices:1};
+  let report=await (await f.request({action:'budget_configure',budget:observation})).json();
+  assert.equal(report.state,'active');assert.equal(report.budget.limitHours,30);
+  assert.equal(report.budget.otherReserveBasis,'worst_case');assert.equal(report.budget.otherReserveHours,24);
+  assert.equal(report.budget.allocationMode,'rolling_24h');
+  assert.equal(report.budget.fullMonthFeasibility,'unknown_rolling_observation');
+  f.state.budgetMonth='2027-01';f.state.budgetAttempts=120;
+  report=await (await f.request({action:'status'})).json();assert.equal(report.state,'budget_reserved');
+  // Same timestamp cannot claim new narrower allocation or higher cap.
+  assert.equal((await f.request({action:'budget_configure',budget:{...observation,otherAllocation:{
+    observedAt:f.time,otherUsedHours:1,remainingAllocatedHours:20,basis:'verified_per_service'}}})).status,400);
+  f.advance(MIN);
+  const fresh={...observation,observedUsedHours:10.25,observedAt:f.time,otherAllocation:{
+    observedAt:f.time,otherUsedHours:1,remainingAllocatedHours:20,basis:'verified_per_service'}};
+  report=await (await f.request({action:'budget_configure',budget:fresh})).json();
+  assert.equal(report.state,'active');assert.equal(report.budget.otherReserveBasis,'operator_verified_per_service_allocation');
+  assert.equal(report.budget.otherReserveHours,20);assert.equal(report.budget.limitHours,649.75);
+  assert.equal(report.budget.estimatedShortfallHours,0);assert(Number.isFinite(f.alarm));
+  assert(f.alarm<now('2027-02-01T00:00:00Z'));
+  f.restart();assert.equal((await (await f.request({action:'status'})).json()).budget.limitHours,649.75);
+  f.set(now('2027-02-01T08:00:00Z'));
+  report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.source,'conservative_default');assert.equal(report.budget.limitHours,220);
+});
+test('adaptive historical aggregate does not double-charge prior attempts; stale and repeated evidence cannot inflate',async()=>{
+  const f=fixture(now('2027-01-15T09:00:00Z'));
+  await f.request({action:'configure',settings:base()});
+  f.state.budgetMonth='2027-01';f.state.budgetAttempts=800; // 200h conservative attempted occupancy
+  const observation={month:'2027-01',limitHours:650,observedUsedHours:300,observedAt:f.time-HOUR,otherActiveServices:0};
+  let report=await (await f.request({action:'budget_configure',budget:observation})).json();
+  assert.equal(report.budget.anchorAttemptHours,200);
+  assert.equal(report.budget.uncoveredHours,1);
+  assert.equal(report.budget.availableNewAttemptHours,349);
+  assert.equal(report.budget.limitHours,549); // 200 prior + 349 new, not 349 absolute
+  f.state.budgetAttempts=804;f.advance(MIN);
+  report=await (await f.request({action:'budget_configure',budget:observation})).json();
+  assert(report.budget.limitHours<=549);
+  assert.equal((await f.request({action:'budget_configure',budget:{...observation,observedAt:f.time,observedUsedHours:299}})).status,400);
+  assert.equal((await f.request({action:'budget_configure',budget:{...observation,observedAt:f.time,otherActiveServices:-1}})).status,400);
+  f.advance(24*HOUR);
+  report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.observationFresh,false);
+  assert(report.budget.limitHours<=549);
+  assert.equal((await f.request({action:'budget_configure',budget:observation})).status,400);
+});
+test('preserve an existing override across unrelated configuration, expire or disable without extending',async()=>{
+  const f=fixture(now('2027-01-10T08:00:00Z'));
+  let report=await (await f.request({action:'configure',settings:{...base(),override:'3h'}})).json();
+  const deadline=f.time+3*HOUR;assert.equal(report.settings.overrideUntil,deadline);
+  f.advance(HOUR);
+  report=await (await f.request({action:'configure',settings:{...base(),resourceSaving:false,override:'preserve'}})).json();
+  assert.equal(report.settings.overrideUntil,deadline);
+  f.set(deadline);
+  report=await (await f.request({action:'configure',settings:{...base(),override:'preserve'}})).json();
+  assert.equal(report.settings.overrideUntil,null);
+  await f.request({action:'configure',settings:{...base(),override:'1h'}});
+  report=await (await f.request({action:'configure',settings:{...base(),enabled:false,override:'preserve'}})).json();
+  assert.equal(report.settings.overrideUntil,null);assert.equal(report.state,'disabled');
+});
+
+test('trusted environment observation applied on signed status and alarms once; invalid/repeated/removal cannot inflate or clear cap',async()=>{
+  const f=fixture(now('2027-01-01T08:00:00Z'));
+  await f.request({action:'configure',settings:base()});
+  const low={month:'2027-01',limitHours:0,observedUsedHours:12,observedAt:f.time,otherActiveServices:1};
+  f.envBudget(low);
+  // No untrusted public request can apply environment settings by itself.
+  const unauthorized=await f.raw(new Request(url,{method:'POST',body:'{}'}));assert.equal(unauthorized.status,401);
+  assert.equal(f.state.budgetPolicy,null);
+  let report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.observationChannel,'worker_operator_env');assert.equal(report.budget.limitHours,0);
+  assert.equal(report.state,'budget_reserved');
+  const accepted=f.state.budgetPolicy.acceptedAt;
+  f.advance(MIN);f.envBudget(JSON.stringify(low,null,2));f.restart();
+  await f.request({action:'status'});assert.equal(f.state.budgetPolicy.acceptedAt,accepted);
+  f.envBudget('{invalid');await f.request({action:'status'});assert.equal(f.state.budgetPolicy.limitHours,0);
+  f.envBudget(undefined);await f.request({action:'status'});assert.equal(f.state.budgetPolicy.limitHours,0);
+  const fresh={...low,limitHours:650,observedAt:f.time,observedUsedHours:12.25,
+    otherAllocation:{observedAt:f.time,otherUsedHours:2,remainingAllocatedHours:20,basis:'verified_per_service'}};
+  f.envBudget(fresh);
+  f.pause();await f.alarmNow();assert.equal(f.calls.length,0);assert.equal(f.alarm,f.time+HOUR);
+  report=await (await f.request({action:'status'})).json();
+  assert.equal(report.workspacePaused,true);assert.equal(report.budget.limitHours,617.75);
+  f.resume();report=await (await f.request({action:'status'})).json();assert.equal(report.state,'active');
+  await f.alarmNow();assert.equal(f.calls.length,1);
+  // A new invalid or older env value cannot undo the new durable policy.
+  f.envBudget({...low,limitHours:650});await f.request({action:'status'});
+  assert.equal(f.state.budgetPolicy.limitHours,617.75);
+});
+test('stale adaptive increase drops to conservative fallback without pause until spent; fresh env resumes',async()=>{
+  const f=fixture(now('2027-01-01T08:00:00Z'));
+  await f.request({action:'configure',settings:base()});
+  f.envBudget({month:'2027-01',limitHours:650,observedUsedHours:10,observedAt:f.time,otherActiveServices:0});
+  let report=await (await f.request({action:'status'})).json();assert.equal(report.budget.limitHours,640);
+  f.advance(25*HOUR);
+  f.state.budgetMonth='2027-01';f.state.budgetAttempts=400;
+  report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.observationFresh,false);assert.equal(report.budget.freshnessLimited,true);
+  assert.equal(report.budget.configuredLimitHours,640);assert.equal(report.budget.limitHours,220);
+  assert.notEqual(report.state,'budget_reserved');
+  f.state.budgetAttempts=880;
+  await f.alarmNow();assert.equal(f.calls.length,0);
+  report=await (await f.request({action:'status'})).json();assert.equal(report.state,'budget_reserved');
+  f.envBudget({month:'2027-01',limitHours:650,observedUsedHours:200,observedAt:f.time,otherActiveServices:0});
+  report=await (await f.request({action:'status'})).json();
+  assert.equal(report.state,'active');assert.equal(report.budget.limitHours,650);
+  assert.equal(report.budget.estimatedAttemptHours,220);
+  assert.equal(report.budget.freshnessLimited,false);
+  await f.alarmNow();assert.equal(f.calls.length,1);
+});
+test('only actual alarm completion logs fixed outcome, and at most one scheduled sleep boundary marker',async()=>{
+  const f=fixture(now('2027-01-01T22:55:00Z'));
+  await f.request({action:'configure',settings:base()});
+  await f.request({action:'status'});assert.equal(f.logs.length,0);
+  await f.alarmNow();assert.deepEqual(f.logs,[['YTM scheduler liveness',new Date(f.time).toISOString(),'ok']]);
+  f.set(now('2027-01-01T23:00:00Z'));await f.alarmNow();await f.alarmNow();
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(f.logs.at(-1),['YTM scheduler scheduled_sleep',new Date(f.time).toISOString()]);
+  assert.equal(f.logs.filter(x=>x[0]==='YTM scheduler scheduled_sleep').length,1);
+});
+
+test('rolling unknown-other allocation advances only on fresh aggregate, stale cannot reset upward and constant consumption remains bounded',async()=>{
+  const f=fixture(now('2027-01-01T08:00:00Z'));
+  await f.request({action:'configure',settings:base()});
+  const obs=()=>({month:'2027-01',limitHours:650,observedUsedHours:100,observedAt:f.time,otherActiveServices:1});
+  f.envBudget(obs());
+  let report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.limitHours,30);assert.equal(report.budget.allocationHorizonAt,f.time+24*HOUR);
+  f.state.budgetMonth='2027-01';f.state.budgetAttempts=120; // entire first tranche
+  await f.alarmNow();assert.equal(f.calls.length,0);
+  f.advance(24*HOUR);f.envBudget({...obs(),observedUsedHours:139}); // verified combined use, includes other service's 24h
+  report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.anchorAttemptHours,30);assert.equal(report.budget.limitHours,60);
+  assert.equal(report.budget.allocationMode,'rolling_24h');assert.equal(report.state,'active');
+  f.state.budgetAttempts=220; // 55h total, below current tranche limit60
+  f.advance(25*HOUR);
+  report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.observationFresh,false);assert.equal(report.budget.configuredLimitHours,60);
+  assert.equal(report.budget.limitHours,59);assert.notEqual(report.state,'budget_reserved');
+  f.advance(4*HOUR); // five unreserved hours consume remaining headroom
+  report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.limitHours,55);assert.equal(report.state,'budget_reserved');
+  await f.alarmNow();assert.equal(f.calls.length,0);
+});
+test('late-month rolling allowance respects aggregate emergency reserve and remaining UTC horizon',async()=>{
+  const f=fixture(now('2027-01-31T22:00:00Z'));
+  await f.request({action:'configure',settings:{...base(),alwaysAwake:true}});
+  f.state.budgetMonth='2027-01';f.state.budgetAttempts=1600;
+  f.envBudget({month:'2027-01',limitHours:650,observedUsedHours:640,observedAt:f.time,otherActiveServices:1});
+  let report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.otherReserveHours,2);assert.equal(report.budget.availableNewAttemptHours,2.5);
+  assert.equal(report.budget.limitHours,402.5);assert.equal(report.budget.allocationHorizonAt,now('2027-02-01T00:00:00Z'));
+  f.advance(MIN);
+  f.envBudget({month:'2027-01',limitHours:650,observedUsedHours:649,observedAt:f.time,otherActiveServices:1});
+  report=await (await f.request({action:'status'})).json();
+  assert.equal(report.budget.availableNewAttemptHours,0);
+  assert.equal(report.budget.limitHours,400);assert.equal(report.state,'budget_reserved');await f.alarmNow();assert.equal(f.calls.length,0);
+});
+
+test('reserved control-only alarms resume autonomously after a trusted environment update',async()=>{
+  const f=fixture(now('2027-01-01T07:40:00Z'));
+  await f.request({action:'configure',settings:base()});
+  const observation={month:'2027-01',limitHours:0,observedUsedHours:10,observedAt:f.time,otherActiveServices:1};
+  f.envBudget(observation);
+  await f.alarmNow();assert.equal(f.calls.length,0);
+  // Planned wake takes precedence over the hourly check.
+  assert.equal(f.alarm,now('2027-01-01T07:55:00Z'));
+  f.set(f.alarm);f.restart();await f.alarmNow();assert.equal(f.calls.length,0);
+  assert.equal(f.alarm,f.time+HOUR);
+  f.envBudget({...observation,observedAt:f.time+MIN,observedUsedHours:10.25,limitHours:650});
+  f.restart();f.set(f.alarm);await f.alarmNow();assert.equal(f.calls.length,1);
+  assert.equal(f.state.budgetPolicy.channel,'worker_operator_env');
+  assert.equal(f.alarm,f.time+12*MIN);
+});
+test('paused scheduled wake rechecks control only; removing signer disarms existing alarm',async()=>{
+  const f=fixture(now('2027-01-01T07:40:00Z'));
+  await f.request({action:'configure',settings:base()});
+  f.pause();await f.alarmNow();assert.equal(f.calls.length,0);
+  assert.equal(f.alarm,now('2027-01-01T07:55:00Z'));
+  f.set(f.alarm);f.restart();await f.alarmNow();assert.equal(f.calls.length,0);
+  assert.equal(f.alarm,f.time+HOUR);
+  f.removeSigner();f.restart();f.set(f.alarm);await f.alarmNow();
+  assert.equal(f.alarm,undefined);assert.equal(f.calls.length,0);
 });

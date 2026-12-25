@@ -90,6 +90,8 @@ test('actual cold-start HTTP listener serves public shell while refusing protect
   assert.equal((await get('/ai/v1/synthetic')).status,503);
   assert.equal((await get('/companion-backup/v1')).status,503);
   for(let i=0;i<3;i++)assert.equal((await get('/livez')).status,200);
+  await new Promise(r=>setTimeout(r,30));
+  assert.equal(output.split('Relay liveness request served; no database operation').length-1,1,'Repeated liveness requests are rate-limited to one coarse log');
   assert(!output.includes('FIXTURE DB INIT'),'liveness and static shell do not initialize database');
   const WebSocket=require('ws');
   await new Promise((resolve,reject)=>{

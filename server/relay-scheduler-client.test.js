@@ -72,3 +72,22 @@ test('externally enabled and disabled schedules reconcile during genuine activit
   enabled=false;at+=300000;await tick();assert.deepEqual(calls,['status','status','activity','activity']);
   at+=300000;await tick();assert.equal(calls.length,4);
 });
+
+test('adaptive operator telemetry is signed exactly; new estimates sanitized separately; preserve override accepted',async()=>{
+  const t=Date.parse('2027-01-02T08:00:00Z'),evidence={month:'2027-01',limitHours:650,observedUsedHours:12,observedAt:t,otherActiveServices:1,
+    otherAllocation:{observedAt:t,otherUsedHours:4,remainingAllocatedHours:20,basis:'verified_per_service'}};
+  let calls=0;const c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
+    calls++;const payload=JSON.parse(req.body);
+    if(payload.action==='budget_configure')assert.deepEqual(payload.budget,evidence);
+    else assert.equal(payload.settings.override,'preserve');
+    return new Response(JSON.stringify({settings:defaults,state:'active',history:[],budget:{estimatedAttemptHours:12,limitHours:650,resetAt:t+29*86400000,
+      reserved:false,source:'operator_adaptive',observationFresh:true,operatorLimitHours:650,anchorAttemptHours:12,
+      otherActiveServices:1,otherReserveHours:20,otherReserveBasis:'operator_verified_per_service_allocation',otherUsedHours:4,
+      uncoveredHours:0,availableNewAttemptHours:618,remainingHoursAtAcceptance:720,plannedRemainingAttemptHours:500,remainingAttemptBudgetHours:638,
+      estimatedShortfallHours:0,estimatedExhaustAt:null,observedWorkspaceUsedHours:12,observedWorkspaceLimitHours:750,observedAt:t,credential:'secret'}}));
+  },()=>t);
+  await assert.rejects(c.configureBudget({...evidence,otherActiveServices:'1'}));assert.equal(calls,0);
+  const r=await c.configureBudget(evidence);assert.equal(r.budget.source,'operator_adaptive');assert.equal(r.budget.otherReserveHours,20);
+  assert.equal(r.budget.estimatedShortfallHours,0);assert.equal(r.budget.observationFresh,true);assert(!Object.hasOwn(r.budget,'credential'));
+  await c.configure({...defaults,override:'preserve'});assert.equal(calls,2);
+});
