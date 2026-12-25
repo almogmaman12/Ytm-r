@@ -74,3 +74,16 @@ Official references:
 - [D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
 - [D1 pricing and account-wide quota behavior](https://developers.cloudflare.com/d1/platform/pricing/)
 - [Free quota enforcement](https://developers.cloudflare.com/changelog/post/2026-09-01-d1-free-tier-limit-enforcement/)
+
+### Local restart reconciliation (not a provider activation)
+
+The optional SQLite fixture store exposes a bounded inventory of only
+`dispatching` and `uncertain` IDs. The core `reconcileUncertain()` coalesces
+concurrent sweeps, validates the entire inventory (maximum 128 unique valid
+IDs), then uses the ordinary fresh owner authorization and exact authoritative
+receipt readback for each ID. The result contains counts only; rows with invalid
+ciphertext or missing/mismatched proof remain unresolved. The sweep never
+dispatches, retries, acknowledges or deletes an operation. No remote adapter
+exposes this inventory and no production route or timer is added. A persistent
+SQLite reopen test verifies receipt recovery after a lost acknowledgment;
+this is not hosted-provider durability evidence.

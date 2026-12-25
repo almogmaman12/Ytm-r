@@ -153,6 +153,34 @@ function createCloudOutbox({enabled=false,store,key,authorize,applyLayoutOnce,lo
     }catch{return {status:'uncertain'};}
   }
 
+  // The optional local-store restart sweep discovers only already-claimed
+  // operations. It never dispatches, retries, deletes or acknowledges them.
+  // No provider candidate gets a listing or activation mechanism from this.
+  let sweepFlight;
+  function reconcileUncertain(){
+    if(sweepFlight)return sweepFlight;
+    sweepFlight=(async()=>{
+      if(typeof store.listUncertainIds!=='function')throw error('unavailable');
+      const ids=await store.listUncertainIds();
+      if(!Array.isArray(ids)||ids.length>CAPACITY||ids.some(id=>!validId(id))||
+        new Set(ids).size!==ids.length)throw error('invalid_record');
+      const summary={scanned:ids.length,confirmed:0,deferred:0,uncertain:0,invalid:0};
+      for(const id of ids){
+        try{
+          const {status}=await reconcile(id);
+          if(RECEIPT_OUTCOMES.has(status))summary.confirmed++;
+          else if(['deferred','missing','queued'].includes(status))summary.deferred++;
+          else summary.uncertain++;
+        }catch(e){
+          if(e?.code==='invalid_record')summary.invalid++;
+          else summary.uncertain++;
+        }
+      }
+      return summary;
+    })().finally(()=>{sweepFlight=null;});
+    return sweepFlight;
+  }
+
   // Explicit owner acknowledgement frees unresolved capacity ONLY when an
   // independently verified authoritative terminal receipt survives. No send,
   // retry or deletion of a possibly committed operation occurs.
@@ -171,7 +199,7 @@ function createCloudOutbox({enabled=false,store,key,authorize,applyLayoutOnce,lo
     }catch{return {status:'uncertain'};}
   }
 
-  return {enabled:true,enqueue,replay,reconcile,acknowledgeResolved};
+  return {enabled:true,enqueue,replay,reconcile,acknowledgeResolved,reconcileUncertain};
 }
 
 const OUTBOX_SCHEMA=`CREATE TABLE ytmr_outbox_v1 (
@@ -195,6 +223,7 @@ function sqliteOutboxStore(db,{persistentVolume=false}={}){
   const get=db.prepare('SELECT id,expires_at AS expiresAt,ciphertext,status FROM ytmr_outbox_v1 WHERE id=?');
   const prune=db.prepare("DELETE FROM ytmr_outbox_v1 WHERE expires_at<=? AND status='applied'");
   const count=db.prepare('SELECT count(*) AS total FROM ytmr_outbox_v1');
+  const uncertainIds=db.prepare("SELECT id FROM ytmr_outbox_v1 WHERE status IN ('dispatching','uncertain') ORDER BY id LIMIT 129");
   const insert=db.prepare("INSERT INTO ytmr_outbox_v1 VALUES (?,?,?,'queued')");
   const claim=db.prepare("UPDATE ytmr_outbox_v1 SET status='dispatching' WHERE id=? AND status='queued' AND expires_at>? AND ciphertext=?");
   const revoke=db.prepare("UPDATE ytmr_outbox_v1 SET status='revoked' WHERE id=? AND status='queued' AND ciphertext=?");
@@ -226,6 +255,11 @@ function sqliteOutboxStore(db,{persistentVolume=false}={}){
   return {
     durable:true,
     get:async id=>get.get(id),
+    listUncertainIds:async()=>{
+      const ids=uncertainIds.all().map(row=>row.id);
+      if(ids.length>CAPACITY||ids.some(id=>!validId(id))||new Set(ids).size!==ids.length)throw error('invalid_record');
+      return ids;
+    },
     putIfAbsent,
     claim:async(id,at,ciphertext)=>claim.run(id,at,ciphertext).changes===1,
     revoke:async(id,ciphertext)=>revoke.run(id,ciphertext).changes===1,

@@ -298,3 +298,57 @@ test('owner may acknowledge only a matching verified nonapplied receipt, freeing
   assert.equal(await store.get(cmd.operationId),undefined);
   assert.equal((await queue.enqueue(cmd,principal,unsent)).status,'conflict');
 });
+
+test('bounded restart sweep reconciles independently verified durable receipts without redispatch or disclosure',async t=>{
+  const {db,store,connect,options}=fixture(t);let sends=0;
+  db.exec('CREATE TABLE synthetic_receipts(id TEXT PRIMARY KEY,payload TEXT NOT NULL)');
+  const other={scope:'c'.repeat(64),owner:'d'.repeat(64)};
+  const [applied,unknown,foreign,corrupt,queued]=Array.from({length:5},()=>example());
+  const q=createCloudOutbox({...options,applyLayoutOnce:async op=>{
+    sends++;
+    if([applied.operationId,foreign.operationId].includes(op.operationId)){
+      db.prepare('INSERT INTO synthetic_receipts VALUES (?,?)').run(op.operationId,JSON.stringify(receipt(op)));
+    }
+    throw Error('application outcome uncertain');
+  }});
+  for(const input of [applied,unknown,corrupt,queued])await q.enqueue(input,principal,unsent);
+  await q.enqueue(foreign,other,unsent);
+  for(const input of [applied,unknown,foreign,corrupt])assert.equal((await q.replay(input.operationId)).status,'uncertain');
+  db.prepare('UPDATE ytmr_outbox_v1 SET ciphertext=? WHERE id=?').run('tampered',corrupt.operationId);
+  db.close();
+  const reopenedDb=connect();
+  const reopened=sqliteOutboxStore(reopenedDb,{persistentVolume:true});
+  let authorizations=0,lookups=0,lists=0;
+  const recovered=createCloudOutbox({...options,store:{...reopened,listUncertainIds:async()=>{lists++;return reopened.listUncertainIds();}},
+    authorize:async(p,phase)=>{assert.equal(phase,'reconcile');authorizations++;return p.owner===principal.owner;},
+    lookupReceipt:async op=>{lookups++;return JSON.parse(reopenedDb.prepare('SELECT payload FROM synthetic_receipts WHERE id=?').get(op.operationId)?.payload||'null');},
+    applyLayoutOnce:async()=>assert.fail('sweep must never dispatch')});
+  const first=recovered.reconcileUncertain(),second=recovered.reconcileUncertain();assert.equal(first,second);
+  const result=await first;
+  assert.deepEqual(result,{scanned:4,confirmed:1,deferred:1,uncertain:1,invalid:1});
+  assert.equal(lists,1);assert.equal(authorizations,3);assert.equal(lookups,2);assert.equal(sends,4);
+  assert.equal((await reopened.get(applied.operationId)).status,'applied');
+  assert.equal((await reopened.get(unknown.operationId)).status,'uncertain');
+  assert.equal((await reopened.get(foreign.operationId)).status,'uncertain');
+  assert.equal((await reopened.get(corrupt.operationId)).status,'uncertain');
+  assert.equal((await reopened.get(queued.operationId)).status,'queued');
+  assert(!JSON.stringify(result).includes(applied.operationId));assert(!JSON.stringify(result).includes(principal.owner));
+  assert.deepEqual(await recovered.reconcileUncertain(),{scanned:3,confirmed:0,deferred:1,uncertain:1,invalid:1});
+});
+
+test('bounded restart sweep rejects unavailable, over-capacity, duplicate, malformed inventories before processing',async t=>{
+  const {options,store}=fixture(t);const id=randomUUID();const bad=()=>assert.fail('must not process malformed inventory');
+  for(const list of [undefined,async()=>null,async()=>[id,id],async()=>['bad-uuid'],async()=>Array.from({length:129},()=>randomUUID()),async()=>{throw Error('store offline');}]){
+    const q=createCloudOutbox({...options,store:{...store,listUncertainIds:list},authorize:bad,lookupReceipt:bad,applyLayoutOnce:bad});
+    await assert.rejects(q.reconcileUncertain());
+  }
+  const empty=createCloudOutbox({...options,store:{...store,listUncertainIds:async()=>[]},applyLayoutOnce:bad});
+  assert.deepEqual(await empty.reconcileUncertain(),{scanned:0,confirmed:0,deferred:0,uncertain:0,invalid:0});
+});
+
+test('persistent SQLite uncertain enumeration refuses overflow and excludes non-uncertain states',async t=>{
+  const {db,store}=fixture(t);const insert=db.prepare('INSERT INTO ytmr_outbox_v1 VALUES (?,?,?,?)');
+  insert.run(randomUUID(),1,'x','queued');assert.deepEqual(await store.listUncertainIds(),[]);
+  for(let i=0;i<129;i++)insert.run(randomUUID(),1,'x','uncertain');
+  await assert.rejects(store.listUncertainIds(),{code:'invalid_record'});
+});
