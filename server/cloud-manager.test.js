@@ -222,3 +222,21 @@ test('independent encrypted archive is not starved by an unverified/blocked shad
   assert.equal(secondaryArchiveDue({...base,lastAttempt:at-3600000}),true);
   assert.equal(secondaryArchiveDue({...base,secondary:{status:'verified',format:'v2',slot:'1',sourceAt:primary.at-1,lastVerifiedAt:at-1000}}),true);
 });
+
+test('warm replica outage and uncertain authority defer optional backups without erasing previous status',async()=>{
+  let time=100000000,reason='',uncertain=false,queries=0,writes=0;
+  const now=()=>time;
+  const stores=storage({SUPABASE_BACKUP_DATABASE_URL:'configured'},null,now);
+  stores.supabase.save=async()=>{writes++;};
+  const databaseRouter={uncertain:()=>uncertain,status:()=>({primary:'Supabase',health:{Neon:'unavailable',Supabase:'connected'},replication:{reason,ready:!reason&&!uncertain}})};
+  const m=createManager({env:{DATABASE_URL:'fixture'},stores,now,databaseRouter,
+    query:async sql=>{queries++;return sql.includes('pg_tables')?[{tablename:'ytmr_test_v1'}]:[{payload:'{"ytmr_test_v1":[{"id":"one"}]}'}];},
+    probes:{probe:async()=>({providers:{}})}});
+  await m.backup();assert.equal(writes,1);assert.equal(queries,2);
+  time+=86400000;reason='replica_unavailable';
+  await m.backup(true);assert.equal(writes,1);assert.equal(queries,2);
+  assert.equal((await m.report()).backupStatus,'verified');
+  reason='verification_failed';uncertain=true;
+  await m.backup(true);assert.equal(writes,1);assert.equal(queries,2);
+  assert.equal((await m.report()).backupStatus,'verified');
+});

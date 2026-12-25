@@ -2,7 +2,8 @@
 const {Pool}=require('pg');
 const {connection}=require('./supabase-postgres');
 const crypto=require('node:crypto');
-const origins=new WeakMap();
+const origins=new WeakMap(),beforeCallback=new WeakSet();
+const failedBeforeCallback=e=>!!e&&typeof e==='object'&&beforeCallback.has(e);
 function originOf(error){return error&&typeof error==='object'?origins.get(error):undefined;}
 function markOrigin(error,name){if(error&&typeof error==='object'&&!origins.has(error))origins.set(error,name);}
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
@@ -31,7 +32,7 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
   const schema=name==='Neon'?'public':'ytmr_live';
   async function transaction(fn){
     const start=Date.now();
-    let c,failed=false;
+    let c,failed=false,entered=false;
     try{
       c=await pool.connect();
       await c.query("BEGIN; SET LOCAL search_path="+schema+"; SET LOCAL timezone='UTC'; SET LOCAL lock_timeout='6s'; SET LOCAL statement_timeout='12s'; SET LOCAL idle_in_transaction_session_timeout='25s'");
@@ -39,6 +40,7 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
         try{return (await c.query(sql,p)).rows;}
         catch(e){markOrigin(e,name);throw e;}
       };
+      entered=true;
       const result=await fn(rows,c);
       await c.query('COMMIT');
       // Sample only on an already active connection, outside the committed
@@ -54,6 +56,9 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
       return result;
     }catch(e){
       markOrigin(e,name);failed=true;
+      if(e&&typeof e==='object'&&originOf(e)===name){
+        if(entered)beforeCallback.delete(e);else beforeCallback.add(e);
+      }
       if(c)await c.query('ROLLBACK').catch(()=>{});
       throw e;
     }finally{
@@ -261,4 +266,4 @@ async function copy(source,target,epoch,revision,allowCreate,stats={}){
   await target("UPDATE ytmr_writer_guard SET phase='standby',epoch=$1,revision=$2,digest=$3 WHERE id=1",[epoch,revision,digest]);
   return {digest,tables:tables.length,cursor:revision};
 }
-module.exports={originOf,poolFor,endpoint,guard,schemaOf,install,copy,verify};
+module.exports={originOf,failedBeforeCallback,poolFor,endpoint,guard,schemaOf,install,copy,verify};

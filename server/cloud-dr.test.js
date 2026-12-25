@@ -275,3 +275,64 @@ test('two PostgreSQL databases, failover, failback, stale writers and quota pres
   }
   assert.equal(combinations,64);
 });
+
+test('warm owner with verified exhausted peer: no checkpoint, no cold bypass, monotonic revision',async t=>{
+  const db={},engines={};let at=Date.parse('2026-12-25T00:00:00Z'),state=initial(),neonQuota=false,reportedQuota=false,neonConnections=0,casCalls=0;
+  const witness={init:async()=>structuredClone(state),load:async()=>structuredClone(state),
+    async cas(a,b){assert.deepEqual(a,state);casCalls++;state=structuredClone(b);return structuredClone(state);}};
+  const stores={neon:budget('Neon','writer',500,true,()=>at),supabase:budget('Supabase','copy',500,true,()=>at)};
+  stores.neon.providerExhausted=()=>reportedQuota;
+  for(const name of ['Neon','Supabase']){
+    const pg=engines[name]=new PGlite();t.after(()=>pg.close());
+    await pg.exec('CREATE SCHEMA ytmr_live');
+    db[name]=endpoint(name,{async connect(){
+      if(name==='Neon'){neonConnections++;if(neonQuota)throw Object.assign(Error('synthetic quota'),{code:'53000'});}
+      return {release(){},async query(sql,p){if(typeof sql==='object')return pg.query(sql.text,sql.values);if(sql.startsWith('BEGIN;'))return pg.exec(sql);return pg.query(sql,p);}};
+    }},()=>{});
+  }
+  const make=()=>router({db,witness,stores,now:()=>at,log:()=>{}});
+  const warm=make();await warm.init();
+  await warm.query("CREATE TABLE ytmr_docs_v1(id text PRIMARY KEY, n int NOT NULL)");
+  await warm.query("INSERT INTO ytmr_docs_v1 VALUES ('test',1)");
+  await warm.tick(true);assert.equal(state.ready,true);
+  for(let i=0;i<500;i++)stores.neon.observe(1);
+  at+=61000;await warm.tick(true);
+  assert.equal(state.source,'Supabase');
+  await warm.query("UPDATE ytmr_docs_v1 SET n=2 WHERE id='test'");
+  const prior=structuredClone(state),connections=neonConnections,cases=casCalls;
+  neonQuota=true;at+=61000;await warm.tick(true);
+  assert.equal(warm.status().database,'verified');assert.equal(warm.status().replication.reason,'replica_unavailable');
+  assert.equal(warm.status().replication.ready,false);assert.deepEqual(state,prior);
+  assert.equal(neonConnections,connections+1,'one real pre-callback failure, no copy');
+  assert.equal(casCalls,cases);
+  reportedQuota=true;at+=61000;await warm.tick(true);
+  assert.equal(neonConnections,connections+1,'verified quota avoids further standby connections');
+  assert.equal(warm.status().database,'verified');assert.deepEqual(state,prior);
+  await warm.query("UPDATE ytmr_docs_v1 SET n=3 WHERE id='test'");
+  assert.deepEqual(await warm.query("SELECT n::text AS n FROM ytmr_docs_v1"),[{n:'3'}]);
+  assert.equal(await warm.portableSnapshot(async()=>42),null);
+  assert.equal(await warm.standbySnapshot(async()=>42),null);
+  const cold=make();await assert.rejects(cold.init(),{code:'53000'});
+  assert(cold.uncertain());await assert.rejects(cold.query('SELECT 1'),/Cold authority proof/);
+  // A synthetic privileged rollback is intentionally outside application APIs.
+  await engines.Supabase.exec("UPDATE ytmr_live.ytmr_writer_guard SET revision=revision-1");
+  at+=61000;await warm.tick(true);
+  assert.equal(warm.status().database,'uncertain');
+  assert.equal(warm.status().replication.reason,'verification_failed');
+  assert.equal(casCalls,cases);assert.deepEqual(state,prior);
+  // Restore only the synthetic guard fixture, then exercise an actual
+  // committed target copy with a lost response. 53000 must NOT be enough.
+  await engines.Supabase.exec("UPDATE ytmr_live.ytmr_writer_guard SET revision=revision+1");
+  reportedQuota=false;neonQuota=false;at+=61000;await warm.tick(true);
+  assert.equal(state.ready,true);assert.equal(warm.status().database,'verified');
+  await warm.query("UPDATE ytmr_docs_v1 SET n=4 WHERE id='test'");
+  const dirty=structuredClone(state),beforeCas=casCalls;
+  const transaction=db.Neon.transaction;
+  db.Neon.transaction=async fn=>{await transaction(fn);db.Neon.transaction=transaction;throw Object.assign(Error('synthetic lost commit acknowledgement'),{code:'53000'});};
+  at+=61000;await warm.tick(true);
+  assert.equal(warm.status().database,'uncertain');assert.equal(warm.status().replication.reason,'verification_failed');
+  assert.deepEqual(state,dirty);assert.equal(casCalls,beforeCas);
+  at+=61000;await warm.tick(true);
+  assert.equal(state.ready,true);assert.equal(warm.status().database,'verified');
+  assert.deepEqual(await warm.query("SELECT n::text AS n FROM ytmr_docs_v1"),[{n:'4'}]);
+});

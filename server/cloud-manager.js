@@ -228,7 +228,9 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     if(key!==quietSealKey||quietSealSince===null){quietSealKey=key;quietSealSince=now();return false;}
     return now()-quietSealSince>=120000;
   }
+  const deferReplicaWork=()=>databaseRouter?.uncertain?.()===true||databaseRouter?.status()?.replication?.reason==='replica_unavailable';
   async function maintainShadow(){
+    if(deferReplicaWork())return;
     if(v2Admin.active()||secondaryArchiveFlight||appFlight||backupFlight)return;
     // Give a due archive one bounded attempt before another optional shadow
     // copy. Its hourly retry floor leaves the next cycle available to shadow.
@@ -256,7 +258,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     return p.finally(()=>{if(locks.get(room)===p)locks.delete(room);});
   }
   async function replicate(room,r){
-    if(r.busy||records.get(room)!==r)return;
+    if(deferReplicaWork()||r.busy||records.get(room)!==r)return;
     r.busy=true;
     await Promise.all([...r.pending].map(async store=>{
       if(store.deferOptional||store.info().pressure==='critical')return;
@@ -364,6 +366,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       parts:result.parts,requests:result.calls,archiveBytes:result.bytes,deduplicated:result.deduplicated===true};
   }
   function ensureSecondaryArchive(){
+    if(deferReplicaWork())return false;
     if(!secondaryArchiveDue({configured:!!archiveCopier,primary:backupCopies.Supabase,secondary:backupCopies.Turso,
       busy:!!(v2Admin.active()||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy),now:now(),lastAttempt:lastSecondaryArchive,
       budget:()=>tursoBudget(4,true)}))return;
@@ -386,6 +389,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     return secondaryArchiveFlight;
   }
   function backup(manual=false){
+    if(deferReplicaWork())return backupFlight;
     if(v2Admin.active()||backupStatus==='not_configured'||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy||now()-lastAttempt<1800000)return backupFlight;
     if(!manual&&backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
     const usable=s=>s.configured&&!['budget_exhausted','cooldown'].includes(s.info().status);
@@ -395,18 +399,22 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       monitor.backup(backupStatus,'');
       return;
     }
+    const previousBackupStatus=backupStatus;
     backupStatus='running';
-    let stage='snapshot';
+    let stage='snapshot',deferred=false;
     backupFlight=(async()=>{
       const attemptedAt=now(),slot=String(Math.floor(attemptedAt/86400000)%7);
       const path='snapshot-'+slot+'.gz.enc';
       const standby=await databaseRouter?.standbySnapshot?.(snapshot).catch(()=>null);
+      if(deferReplicaWork()){deferred=true;backupStatus=previousBackupStatus;return;}
       const bytes=standby||await snapshot(query);
+      if(deferReplicaWork()){deferred=true;backupStatus=previousBackupStatus;return;}
       stage='encryption';
       const value=crypt.seal(bytes,path);
       // Check recoverability before a rotating slot can be overwritten.
       stage='restore';
       await recover(crypt,path,value);
+      if(deferReplicaWork()){deferred=true;backupStatus=previousBackupStatus;return;}
       stage='supabase_upload';
       const copy=async(name,write)=>{
         try{
@@ -431,7 +439,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
         tursoInfo.limit-tursoInfo.used>=3*chunks+5+reserve;
       stage='turso_upload';
       let secondaryOK=false;
-      if(usable(stores.turso)&&(!primaryOK||extraCapacity)){
+      if(!deferReplicaWork()&&usable(stores.turso)&&(!primaryOK||extraCapacity)){
         // A verified primary archive schedules v2 via ensureSecondaryArchive
         // after the shadow and isolated probe are idle. Avoid competing
         // reserve consumption during an ordinary backup. Preserve the
@@ -443,12 +451,12 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       // A secondary failure does not erase a successful verified primary copy.
       // Its separate status remains visible, including older verified copies.
       backupAt=now();backupStatus='verified';
-    })().catch(e=>{backupStatus='failed';console.warn('Encrypted cloud snapshot stage:',stage,['Snapshot size','Missing schema','Archive mismatch','Manifest mismatch','Archive limit','Neon database request failed'].includes(e.message)?e.message:'unavailable');}).finally(()=>{monitor.backup(backupStatus,backupStatus==='verified'?backupTarget:'');console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);backupFlight=null;});
+    })().catch(e=>{backupStatus='failed';console.warn('Encrypted cloud snapshot stage:',stage,['Snapshot size','Missing schema','Archive mismatch','Manifest mismatch','Archive limit','Neon database request failed'].includes(e.message)?e.message:'unavailable');}).finally(()=>{if(!deferred){monitor.backup(backupStatus,backupStatus==='verified'?backupTarget:'');console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);}backupFlight=null;});
     return backupFlight;
   }
   let lastCheck=-Infinity;
   async function verify(){
-    if(v2Admin.active()||!crypt||now()-lastCheck<1800000)return;
+    if(deferReplicaWork()||v2Admin.active()||!crypt||now()-lastCheck<1800000)return;
     lastCheck=now();
     const id=digest('ytmr-replica-check-v1');
     const value=crypt.seal(crypto.randomBytes(32),id);
@@ -502,9 +510,9 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     setTimeout(()=>{if(optionalActivity())void verify();},15000).unref();
   }
   async function report(action){
-    if(action==='sync')void Promise.resolve(databaseRouter?.tick(true)).then(()=>shadow.sync()).catch(()=>{});
-    if(action==='shadow_initialize'&&!databaseRouter?.uncertain())void shadow.initialize();
-    if(action==='verify'){void verify();void validateTurso(true);void validateRedis(true);void validateD1([],true);void validateTursoPlan(true);}
+    if(action==='sync')void Promise.resolve(databaseRouter?.tick(true)).then(()=>deferReplicaWork()?null:shadow.sync()).catch(()=>{});
+    if(action==='shadow_initialize'&&!deferReplicaWork()&&!databaseRouter?.uncertain())void shadow.initialize();
+    if(action==='verify'&&!deferReplicaWork()){void verify();void validateTurso(true);void validateRedis(true);void validateD1([],true);void validateTursoPlan(true);}
     if(action==='backup')void backup(true);
     if(action==='verify')void usage.refresh().catch(()=>{});
     return sample();
@@ -525,7 +533,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     });
     // Provider pressure is refreshed by describe() first. No requests are
     // sent when the observed budget is unknown or reserved.
-    if(query){void validateTurso();void validateRedis();void validateTursoPlan();void ensureSecondaryArchive();if(validationReport.status==='verified')void maintainShadow();void validateTursoApplication();void validateD1(providers.find(p=>p.name==='Cloudflare D1')?.metrics||[]);}
+    if(query&&!deferReplicaWork()){void validateTurso();void validateRedis();void validateTursoPlan();void ensureSecondaryArchive();if(validationReport.status==='verified')void maintainShadow();void validateTursoApplication();void validateD1(providers.find(p=>p.name==='Cloudflare D1')?.metrics||[]);}
     const shadowReport={...shadow.status(),automaticBootstrap:shadowBootstrap};
     const liveCheckpoint=routing?.replication;
     if(shadowReport.checkpoint)shadowReport.stale=shadowReport.sourceAdvanced||!liveCheckpoint?.ready||String(liveCheckpoint.epoch)!==shadowReport.checkpoint.epoch||String(liveCheckpoint.cursor)!==shadowReport.checkpoint.cursor;

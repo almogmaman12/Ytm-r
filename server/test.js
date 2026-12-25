@@ -53,12 +53,10 @@ let port;
 
   // Valid command is forwarded
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'next' }));
-  await wait(100);
-  assert(pc.msgs.some((m) => m.cmd === 'next'), 'next forwarded');
+  await waitForMessage(pc,m=>m.cmd==='next','next forwarded');
 
   phone.send(JSON.stringify({type:'cmd',cmd:'next',receipt:'delivery1',expiresAt:Date.now()+10000}));
-  await wait(80);
-  const delivered=pc.msgs.find(m=>m.cmd==='next'&&m.receipt);
+  const delivered=await waitForMessage(pc,m=>m.cmd==='next'&&m.receipt,'tracked command forwarded');
   assert(delivered,'tracked command forwarded');
   phone.send(JSON.stringify({type:'command_receipt',id:delivered.receipt}));
   await wait(30);

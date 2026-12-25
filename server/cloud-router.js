@@ -1,6 +1,6 @@
 'use strict';
 const {ledger,transition,NEXT}=require('./cloud-ledger');
-const {endpoint,poolFor,guard,verify,copy,originOf}=require('./cloud-postgres');
+const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
 function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null}){
@@ -10,10 +10,15 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // A failed cold-start proof must not leave an internal query path usable.
   // Set only after both legacy durable guards have been independently checked.
   let coldVerified=false;
+  // Only acknowledged source observations advance this process-local floor.
+  // It is deliberately not a substitute for cold proof or an external journal.
+  let revisionFloor=0n;
+  const checkFloor=row=>{if(BigInt(row.revision)<revisionFloor)throw Error('Observed revision rollback');};
+  const observeRevision=revision=>{const n=BigInt(revision);if(n>revisionFloor)revisionFloor=n;};
   const failureOrigins=new WeakMap();
   const codeOf=e=>/^[0-9A-Z]{5}$/.test(e?.code||'')?e.code:
     ['ECONNREFUSED','ETIMEDOUT','ECONNRESET','ENOTFOUND','WITNESS_INVALID','WITNESS_MISSING','PROVIDER_QUOTA_EXHAUSTED'].includes(e?.code)?e.code:
-    e?.status===429?'RATE_LIMIT':['Conflicting database fence','Startup fence mismatch','Startup standby mismatch','Startup revision rollback','Startup witness changed','Witness rollback','Verification failed'].includes(e?.message)?'AUTHORITY_MISMATCH':'blocked';
+    e?.status===429?'RATE_LIMIT':['Conflicting database fence','Startup fence mismatch','Startup standby mismatch','Startup revision rollback','Observed revision rollback','Startup witness changed','Witness rollback','Verification failed'].includes(e?.message)?'AUTHORITY_MISMATCH':'blocked';
   function resourceKind(e){
     if(!['53000','53100','53200','53300','53400'].includes(e?.code))return undefined;
     const text=typeof e?.message==='string'?e.message.toLowerCase().slice(0,2048):'';
@@ -117,8 +122,8 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       await prepare(peer);
       const other=await atProvider(peer,'standby_guard',()=>db[peer].transaction(guard));
       if(other.epoch>prior.epoch||!['standby','frozen'].includes(other.phase)||other.phase==='frozen'&&other.epoch===prior.epoch)throw Error('Conflicting database fence');
-      await atProvider(prior.source,'source_guard',()=>db[prior.source].transaction(async q=>{
-        const row=await guard(q);
+      const sourceRevision=await atProvider(prior.source,'source_guard',()=>db[prior.source].transaction(async q=>{
+        const row=await guard(q);checkFloor(row);
         if(prior.ready){
           if(!matches(row,prior)||row.phase!=='frozen')throw Error('Startup fence mismatch');
           if(!matches(other,prior)||other.phase!=='standby')throw Error('Startup standby mismatch');
@@ -131,7 +136,9 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         }
         const current=await witness.load();
         if(JSON.stringify(current)!==JSON.stringify(prior))throw Error('Startup witness changed');
+        return row.revision;
       }));
+      observeRevision(sourceRevision);
       health[prior.source]=health[peer]='connected';
       coldVerified=true;databaseStatus='verified';phase='ready';failure=null;
     }catch(e){databaseStatus='uncertain';phase='degraded';rememberFailure(e,'startup');throw e;}
@@ -152,6 +159,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     return db[name].transaction(async q=>{
       const row=await guard(q);
       if(!matches(row,prior)||row.phase!==phase)throw Error('Stale generation');
+      checkFloor(row);
       await verify(q,prior);
     });
   }
@@ -190,6 +198,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     await atProvider(name,'failover_target',()=>db[name].transaction(async q=>{
       const row=await guard(q);
       if(!matches(row,prior)||row.phase!=='standby')throw Error('Standby mismatch');
+      checkFloor(row);
       try{await verify(q,prior);}catch(e){reason='verification_failed';throw e;}
       // A telemetry refresh can land during verification. Recheck before the CAS.
       if(why!=='source_unavailable'&&!canRouteTo(name))return;
@@ -256,8 +265,10 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       if(name==='Neon')lastWork=now();
       try{
         await prepare(name);
+        let committedRevision;
         const rows=await db[name].transaction(async(q,c)=>{
           const row=await guard(q);
+          checkFloor(row);
           if(current.ready){
             if(!matches(row,current)||row.phase!==(balance?'standby':'frozen'))throw Error('Fenced');
             if(read){
@@ -289,9 +300,12 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
             const result=await c.query({text:item.sql,values:item.params,types:rawTypes});
             results.push(result.rows);
           }
+          const observed=read?row:await guard(q);
+          checkFloor(observed);committedRevision=observed.revision;
           health[name]='connected';
           return batch?results:results[0];
         });
+        observeRevision(committedRevision);
         databaseStatus='verified';
         return rows;
       }catch(e){
@@ -308,33 +322,72 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       }
     }
   }
-  async function probe(name){
+  const unavailableCode=e=>['53000','53100','53200','53300','53400','ECONNREFUSED','ECONNRESET','ETIMEDOUT','ENOTFOUND','RATE_LIMIT','PROVIDER_QUOTA_EXHAUSTED'].includes(codeOf(e));
+  const preMutationCheckpointFailures=new WeakSet();
+  async function probe(name,recordFailure=()=>{}){
     try{
       await prepare(name);
       await db[name].transaction(async q=>{await q('SELECT 1');});
       health[name]='connected';return true;
-    }catch{health[name]='unavailable';return false;}
+    }catch(e){recordFailure(e);health[name]='unavailable';return false;}
   }
   async function synchronize(){
     const old=state,source=old.source,target=NEXT[source];
     await prepare(target);
     const stats={};
     const proof=await atProvider(source,'checkpoint_source',()=>db[source].transaction(async q=>{
-      let r=await guard(q);
-      if(r.epoch===old.epoch-1){await activate(q,r,old);r=await guard(q);}
+      let r=await guard(q),activation=false;
+      if(r.epoch===old.epoch-1){activation=true;await activate(q,r,old);r=await guard(q);}
       if(r.epoch!==old.epoch||!['active','frozen'].includes(r.phase))throw Error('Source fenced');
-      const evidence=await atProvider(target,'checkpoint_target',()=>db[target].transaction(async t=>{
+      checkFloor(r);
+      let evidence;
+      try{evidence=await atProvider(target,'checkpoint_target',()=>db[target].transaction(async t=>{
         const other=await guard(t);
         if(other.epoch>old.epoch||!['standby','frozen'].includes(other.phase)||other.phase==='frozen'&&other.epoch===old.epoch)throw Error('Target is not fenced');
         return copy(q,t,old.epoch,r.revision,target==='Supabase',stats);
-      }));
+      }));}catch(e){
+        // A failed target connection/BEGIN hasn't reached the copy callback.
+        // Never retain after target copy/commit or local source activation.
+        preMutationCheckpointFailures.delete(e);
+        if(!activation&&failedBeforeCallback(e)&&unavailableCode(e)&&originOf(e)===target)
+          preMutationCheckpointFailures.add(e);
+        throw e;
+      }
       await q("UPDATE ytmr_writer_guard SET phase='frozen',digest=$1 WHERE id=1",[evidence.digest]);
       return evidence;
     }));
     // Both PostgreSQL commits must be acknowledged before readiness is published.
     state=await witness.cas(old,{...old,...proof,ready:true,verifiedAt:now()});
+    observeRevision(proof.cursor);
     pendingSince=0;reason='';databaseStatus='verified';
     log('Cloud checkpoint verified:',state.epoch,state.tables,'incremental',stats.incremental,'full',stats.full);
+  }
+  // A previously verified running relay need not attempt a checkpoint into a
+  // standby with *verified* exhausted quota. No target transaction, copy,
+  // CAS, activation or promotion is attempted by this path. Confirm the
+  // exact unchanged witness and currently locked owner (including every
+  // acknowledged local revision); do not reopen an uncertain or cold relay.
+  async function retainWarmOwner(previous,code='PROVIDER_QUOTA_EXHAUSTED'){
+    if(!coldVerified||databaseStatus!=='verified'||(reason&&reason!=='replica_unavailable')||
+      JSON.stringify(previous)!==JSON.stringify(state))return false;
+    const unchanged=live=>JSON.stringify(live)===JSON.stringify(previous);
+    const revision=await atProvider(previous.source,'warm_owner_guard',()=>db[previous.source].transaction(async q=>{
+      if(!unchanged(await witness.load()))throw Error('Startup witness changed');
+      const row=await guard(q);checkFloor(row);
+      if(previous.ready){
+        if(row.phase!=='frozen'||!matches(row,previous))throw Error('Conflicting database fence');
+        await verify(q,previous);
+      }else if(row.phase!=='active'||row.epoch!==previous.epoch||BigInt(row.revision)<BigInt(previous.cursor)){
+        throw Error('Conflicting database fence');
+      }
+      if(!unchanged(await witness.load()))throw Error('Startup witness changed');
+      return row.revision;
+    }));
+    observeRevision(revision);
+    health[previous.source]='connected';health[NEXT[previous.source]]='unavailable';
+    healthySince=0;reason='replica_unavailable';lastHealth=now();
+    failure={provider:NEXT[previous.source],stage:'checkpoint_deferred',code};
+    return true;
   }
   async function tick(force=false){
     if(!coldVerified||syncing||!state||now()-lastSync<10000)return;
@@ -358,19 +411,30 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     syncing=true;lastSync=now();
     try{
       await serial(async()=>{
+        try{
         const previous=state;state=await witness.load();
         if(previous?.source!==state.source)healthySince=0;
         const name=state.source,other=NEXT[name];
+        if(stores[other.toLowerCase()]?.providerExhausted?.()===true&&databaseStatus==='verified'&&
+          (!reason||reason==='replica_unavailable')){
+          if(await retainWarmOwner(previous))return;
+          databaseStatus='uncertain';reason='verification_failed';return;
+        }
         // A normal checkpoint already contacts both databases. Only probe
         // separately for scheduled health checks or to diagnose a failure.
         const copying=!state.ready&&!reason;
         if(copying){
-          await synchronize();
+          try{await synchronize();}
+          catch(e){
+            if(preMutationCheckpointFailures.delete(e)&&await retainWarmOwner(previous,codeOf(e)))return;
+            throw e;
+          }
           health[name]=health[other]='connected';lastHealth=now();
           healthySince||=now();
         }
+        let peerFailure;
         const [up,available]=copying?
-          [true,true]:await Promise.all([probe(name),probe(other)]);
+          [true,true]:await Promise.all([probe(name),probe(other,e=>{peerFailure=e;})]);
         lastHealth=now();
         if(!up){
           databaseStatus='uncertain';healthySince=0;
@@ -379,7 +443,11 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           return;
         }
 
-        if(!available){healthySince=0;reason='replica_unavailable';return;}
+        if(!available){
+          healthySince=0;
+          if(unavailableCode(peerFailure)&&await retainWarmOwner(previous,codeOf(peerFailure)))return;
+          reason='replica_unavailable';databaseStatus='uncertain';return;
+        }
         healthySince||=now();
         if(!state.ready)await synchronize();
         else if(!copying&&(force||reason||databaseStatus!=='verified'||now()-Math.max(state.verifiedAt,lastAudit)>=1800000)){
@@ -393,6 +461,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         }else if(name==='Supabase'&&canRouteTo('Neon')&&now()-healthySince>=300000&&now()-lastOwnershipTransfer()>=300000){
           await switchTo('Neon','recovered');
         }
+        }catch(e){reason='verification_failed';databaseStatus='uncertain';throw e;}
       });
     }catch(e){
       reason='verification_failed';databaseStatus='uncertain';rememberFailure(e,'checkpoint');
