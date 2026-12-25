@@ -19,7 +19,7 @@ async function fixture(name,t){
     if(pg)return db.transaction(async tx=>{const rows=[];for(const {sql,params} of batch)rows.push((await tx.query(sql,params)).rows);return rows;});
     db.exec('BEGIN IMMEDIATE');try{const rows=batch.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');return rows;}catch(e){db.exec('ROLLBACK');throw e;}
   };
-  await run(pg?postgresRecoveryMigration():migration());
+  await run(pg?postgresRecoveryMigration():migration(undefined,provider));
   for(const [table,definition] of Object.entries(schemas)){
     const row=Object.fromEntries(Object.entries(definition.columns).map(([column,type])=>
       [column,column==='slot'?1:fixtures[type.replace(/\?$/,'')]]));

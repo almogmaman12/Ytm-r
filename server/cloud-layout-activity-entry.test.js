@@ -7,7 +7,7 @@ const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome'
 for(const name of ['Neon','Supabase','Cloudflare D1','Turso'])test('actual activity and layouts '+name,async t=>{
   const pg=['Neon','Supabase'].includes(name),db=pg?new PGlite():new DatabaseSync(':memory:');
   t.after(()=>db.close());
-  if(!pg)for(const {sql} of migration())db.exec(sql);
+  if(!pg)for(const {sql} of migration(undefined,name==='Cloudflare D1'?'d1':'turso'))db.exec(sql);
   const raw=async(sql,params)=>{assert(pg,'Unexpected raw query');return (await db.query(sql,params)).rows;};
   const execute=async batch=>{
     if(pg)return db.transaction(async tx=>{const results=[];for(const {sql,params} of batch)results.push((await tx.query(sql,params)).rows);return results;});

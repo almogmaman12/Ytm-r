@@ -11,7 +11,7 @@ async function fixture(t,{initialEpoch=epoch}={}){
   const dbs={},adapters={},offline=new Set(),lost=new Map(),hook=new Map();
   for(const name of providers){
     const db=dbs[name]=new DatabaseSync(':memory:');t.after(()=>db.close());
-    for(const {sql} of migration())db.exec(sql);
+    for(const {sql} of migration(undefined,name==='Turso'?'turso':'d1'))db.exec(sql);
     db.prepare('INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES (?,?)').run(scope,'{"old":true}');
     for(const {sql} of [...fenceMigration(),...receiptMigration()])db.exec(sql);
     db.prepare('UPDATE '+GUARD+' SET epoch=CAST(? AS INTEGER),revision=10,phase=?').run(initialEpoch,name==='Neon'?'frozen':'standby');

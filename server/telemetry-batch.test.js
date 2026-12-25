@@ -84,7 +84,7 @@ for(const provider of ['Neon','Supabase','Cloudflare D1','Turso'])test(provider+
     });
   }else{
     db=new DatabaseSync(':memory:');t.after(()=>db.close());
-    initialize=async()=>{for(const {sql} of migration())db.exec(sql);};
+    initialize=async()=>{for(const {sql} of migration(undefined,provider==='Cloudflare D1'?'d1':'turso'))db.exec(sql);};
     run=async batch=>{
       db.exec('BEGIN');try{
         const out=batch.map(({sql,params})=>db.prepare(sql).all(...params));

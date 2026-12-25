@@ -18,7 +18,7 @@ const cover='https://lh3.googleusercontent.com/sample-art=w120-h120';
 function sqlite(t,provider){
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
   let initialized=0;
-  const initialize=async()=>{initialized++;for(const {sql} of migration())db.exec(sql);};
+  const initialize=async()=>{initialized++;for(const {sql} of migration(undefined,provider==='Cloudflare D1'?'d1':'turso'))db.exec(sql);};
   if(provider==='Cloudflare D1'){
     return {initialize,getInitializations:()=>initialized,run:atomic.d1({withSession(mode){
       assert.equal(mode,'first-primary');

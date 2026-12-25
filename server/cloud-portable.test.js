@@ -81,7 +81,7 @@ test('SQLite schema and row operations round-trip on both adapter paths', {skip:
   for(const provider of ['d1','turso']){
     const db=new DatabaseSync(':memory:');
     try{
-      for(let pass=0;pass<2;pass++) for(const st of migration(schemaVersion)) run(db,st);
+      for(let pass=0;pass<2;pass++) for(const st of migration(schemaVersion,provider)) run(db,st);
       for(const name of Object.keys(schemas)){
         const row=sample(name),key=keyOf(name,row),adapter=statements(provider,name);
         run(db,adapter.upsert(row));
@@ -100,7 +100,7 @@ test('SQLite schema and row operations round-trip on both adapter paths', {skip:
 test('SQLite preserves numeric sort, validates dates and enforces share revocation constraints', {skip:!DatabaseSync},()=>{
   const db=new DatabaseSync(':memory:');
   try{
-    for(const st of migration()) run(db,st);
+    for(const st of migration(schemaVersion,'d1')) run(db,st);
     const shares='ytmr_ai_shares_v1',adapter=statements('d1',shares);
     run(db,adapter.upsert(sample(shares,{id:'document-a',secret_hash:'hash-a',slot:1})));
     assert.throws(()=>run(db,adapter.upsert(sample(shares,{id:'document-b',secret_hash:'hash-b',slot:1}))),/UNIQUE/);
@@ -160,4 +160,26 @@ test('canonical JSON is lossless, independent of key order, numeric spelling and
   for(const invalid of ['{"a":1,"a":2}','"\\u0000"','"\\ud800"','[1,]','{"a":1,}','1e9999999','['.repeat(130)+'0'+']'.repeat(130)]){
     assert.throws(()=>canonicalJson(invalid),/Invalid portable column/);
   }
+});
+
+test('D1 timestamp checks fit hosted GLOB limit and preserve Turso physical DDL',()=>{
+  const d1=migration(schemaVersion,'d1'),turso=migration(schemaVersion,'turso');
+  assert.deepEqual(migration(schemaVersion),turso,'existing Turso physical schema stays byte-for-byte');
+  const patterns=d1.flatMap(({sql})=>[...sql.matchAll(/GLOB '([^']+)'/g)].map(m=>m[1]));
+  assert(patterns.length>0);
+  assert(patterns.every(pattern=>pattern.length<=50),'D1 schema does not rely on long GLOB patterns');
+  assert(turso.some(({sql})=>[...sql.matchAll(/GLOB '([^']+)'/g)].some(m=>m[1].length>50)));
+  const db=new DatabaseSync(':memory:');
+  try{
+    for(const st of d1)run(db,st);
+    // Use actual SQLite check constraints directly, not application-level validators.
+    const table=Object.keys(schemas).find(name=>Object.values(schemas[name].columns).some(x=>x.replace(/\?$/,'')==='timestamp'));
+    const def=schemas[table],timeCol=Object.keys(def.columns).find(name=>def.columns[name].replace(/\?$/,'')==='timestamp');
+    const valid=sample(table);valid[timeCol]='2026-12-24T23:59:59.123456Z';
+    run(db,statements('d1',table).upsert(valid));
+    const query=`UPDATE "${table}" SET "${timeCol}"=?`;
+    for(const bad of ['2026-12-24T24:00:00.000000Z','2026-12-24T12:60:00.123456Z','2026-12-24T12:34:60.123456Z',
+      '2026-02-30T12:34:56.123456Z','2026-12-24T12:34:56.12345Z','2026-12-24T12:34:56.123456Zx','2026-12-24 12:34:56.123456Z'])
+      assert.throws(()=>db.prepare(query).run(bad),/CHECK/);
+  }finally{db.close();}
 });

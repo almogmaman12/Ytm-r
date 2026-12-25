@@ -23,3 +23,23 @@ The witness/adapter transport marker explicitly assumes strong primary-confirmed
 Run node --test coordinator.test.mjs (Node 24). Tests use actual local in-memory SQLite CAS and transaction-enforced provider fixtures with 18 synthetic records and content hashes. They exercise missing witness, invalid/partial retirement, unreachable old legacy providers after full retirement, concurrent competing transfer, lost/failing witness CAS and activation ACK, dirty writer outage, stale/corrupt target rejection, lost freeze ACK, old writer fencing, forged activation receipt, witness outage, observed rollback, and alternate namespace/unqualified contract rejection.
 
 Not yet qualified: provider nonrollback durability, provider application query/transaction compatibility, real retirement proof issuance, exact deployed migration transport, direct production integration, arbitrary witness/local state restoration, or live provider failure recovery. Maintain the existing protected behavior until those are independently verified. No production promotion is authorized.
+
+## Schema and retirement bridge follow-up
+
+The isolated coordinator and its mandatory independent high-water journal
+accept only the exact current canonical schema version and number of tables.
+Cold sealed metadata is explicitly report-only, not verified read or write
+authority. Both bind the exact retired witness body digest as well as the
+legacy and migration witness digests. A fixture-only derivation on the
+existing v2 retirement implementation reads the exact final v2 row and both
+locked, independently validated PostgreSQL floors. It returns a candidate
+for a single same-row fixture CAS and no production activation API.
+SHA-256 evidence binds bytes, but is not a signature or authorization:
+the underlying transports/authority and retirement verifier must be trusted.
+
+The independent high-water journal is not a second source of authority.
+It preclaims the exact next state before the one witness CAS and accepts
+only a matching committed receipt. Independent restoration or absence of
+one store blocks the writer; a coordinated rollback of both stores across
+a cold restart cannot be detected by these assumptions. See
+[multi-cloud-high-water-journal.md](multi-cloud-high-water-journal.md).

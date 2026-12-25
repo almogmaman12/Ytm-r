@@ -84,7 +84,7 @@ async function verifySchema(adapter,budget) {
   }else if(['d1','turso'].includes(adapter.provider)){
     const [rows]=await adapter.run([sql("SELECT name,tbl_name,type,sql FROM sqlite_schema WHERE lower(name) GLOB 'ytmr_*' AND type IN ('table','index')")]);
     if(!Array.isArray(rows)||rows.length>1000)throw Error('Invalid portable schema');
-    for(const {sql:ddl} of migration()){
+    for(const {sql:ddl} of migration(schemaVersion,adapter.provider)){
       const name=/^CREATE (?:TABLE|INDEX) IF NOT EXISTS "([^"]+)"/.exec(ddl)?.[1];
       const matches=rows.filter(row=>row.name===name);
       if(matches.length!==1||matches[0].sql!==ddl.replace(' IF NOT EXISTS',''))throw Error('Invalid portable schema');

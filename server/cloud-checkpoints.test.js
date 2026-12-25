@@ -29,7 +29,7 @@ function backend(t,provider,{marker=true}={}){
   adapter.remove=(name,id)=>adapter.run([statements(provider,name).remove(id)]);
   adapter.get=async(name,id)=>(await adapter.run([statements(provider,name).read(id)]))[0][0];
   adapter.query=async(sql,params=[])=>(await adapter.run([{sql,params}]))[0];
-  for(const {sql} of migration())db.exec(sql);
+  for(const {sql} of migration(undefined,provider))db.exec(sql);
   if(marker){
     for(const {sql} of provision())db.exec(sql);
   }

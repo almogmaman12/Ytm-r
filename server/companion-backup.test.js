@@ -67,7 +67,7 @@ async function fixture(provider,t){
     }catch(e){db.exec('ROLLBACK');throw e;}
   };
   const ops=operations(provider,run);
-  const options={schemaInitializer:()=>run(migration())};
+  const options={schemaInitializer:()=>run(migration(undefined,provider==='Cloudflare D1'?'d1':'turso'))};
   const query=()=>{throw Error('PostgreSQL query reached SQLite service');};
   return {ops,query,options};
 }

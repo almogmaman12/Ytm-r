@@ -2,6 +2,8 @@
 // ISOLATED continuation of the read-only v2 witness experiment. No provider
 // clients, credentials, production routing, writer/election or rollback API.
 const {parseMigrationWitness}=require('./cloud-witness-migration');
+const {createHash}=require('node:crypto');
+const sha=value=>createHash('sha256').update(value,'utf8').digest('hex');
 const {guardedShape}=require('./cloud-pg-bridge-capture');
 const {verify}=require('./cloud-postgres');
 const {inventory}=require('./cloud-checkpoints');
@@ -30,10 +32,13 @@ function classify(row,name,s){
   if(row.epoch===s.state.epoch&&row.phase==='retired_v2:'+s.state.migrationId)return 'retired';
   throw Error('Retirement guard changed');
 }
-function createWitnessRetirement({witness,db,budget=()=>true}={}){
+function createWitnessRetirement({witness,db,budget=()=>true,fixtureNamespace}={}){
   if(typeof witness?.loadRaw!=='function'||typeof witness?.casRaw!=='function'||
      !names.every(name=>typeof db?.[name]?.transaction==='function')||typeof budget!=='function')
     throw Error('Isolated retirement dependencies required');
+  const fixture=typeof fixtureNamespace==='string'&&/^[a-f0-9]{64}$/.test(fixtureNamespace)&&
+    witness.namespace===fixtureNamespace&&witness.transport==='isolated-strong-cas-durable-no-restore';
+  if(fixtureNamespace!==undefined&&!fixture)throw Error('Isolated retirement bridge fixture required');
   let known=null,tail=Promise.resolve();
   function serial(fn){const p=tail.then(fn);tail=p.catch(()=>{});return p;}
   async function load(){
@@ -134,7 +139,35 @@ function createWitnessRetirement({witness,db,budget=()=>true}={}){
       return report(s,await observed(s));
     }catch{return {status:attempted?'unconfirmed':'blocked',reason:attempted?'retirement_unconfirmed':'verification_required',eligible:false};}
   }
+  // Read-only derivation for the isolated v3 coordinator. The only
+  // input is our already verified exact same-row v2 state and both locked
+  // provider checks; callers cannot supply a trusted proof or floor.
+  async function deriveV3Fixture(){
+    if(!fixture)throw Error('Isolated retirement bridge fixture required');
+    const s=await load();
+    if(s.raw!==s.final||s.state.mode!=='retired_read_only')throw Error('Final retirement receipt required');
+    const candidate=await pair(s,async local=>{
+      if(names.some(name=>local[name].status!=='retired'))throw Error('Retirement proof incomplete');
+      const checkpoint={revision:s.proof.revision,digest:s.proof.digest,schema:s.proof.schema,tables:s.proof.tables};
+      const legacy={migrationId:s.state.migrationId,witnessDigest:sha(s.state.legacyBody),
+        migrationWitnessDigest:sha(s.initial),retiredWitnessDigest:sha(s.final),source:s.prior.source,epoch:String(s.prior.epoch),checkpoint};
+      const floors=Object.fromEntries(names.map(name=>[name,{
+        epoch:local[name].row.epoch,phase:local[name].row.phase,checkpointDigest:checkpoint.digest,
+        proofDigest:sha(JSON.stringify({namespace:fixtureNamespace,provider:name,retiredWitnessDigest:legacy.retiredWitnessDigest,native:local[name].row,canonical:checkpoint}))
+      }]));
+      const retirement={namespace:fixtureNamespace,migrationId:legacy.migrationId,legacyWitnessDigest:legacy.witnessDigest,
+        migrationWitnessDigest:legacy.migrationWitnessDigest,retiredWitnessDigest:legacy.retiredWitnessDigest,
+        legacySource:legacy.source,legacyEpoch:legacy.epoch,retiredEpoch:s.state.epoch,checkpoint,floors};
+      await confirm(s);
+      return {version:3,namespace:fixtureNamespace,index:'1',phase:'retired_read_only',epoch:s.state.epoch,owner:null,legacy,retirement,checkpoint,transfer:null};
+    });
+    await confirm(s);
+    // No CAS here: the test fixture installs the exact same-row body only
+    // with its separate isolated transport. No production activation API.
+    return Object.freeze({before:s.raw,after:JSON.stringify(candidate),productionEligible:false});
+  }
   // No writer activation, election, automatic reconcile or restoration API.
-  return Object.freeze({inspect:()=>serial(inspect),advance:i=>serial(()=>advance(i)),eligible:false});
+  return Object.freeze({inspect:()=>serial(inspect),advance:i=>serial(()=>advance(i)),eligible:false,
+    ...(fixture?{deriveV3Fixture:()=>serial(deriveV3Fixture)}:{})});
 }
 module.exports={createWitnessRetirement};

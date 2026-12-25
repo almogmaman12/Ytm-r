@@ -105,7 +105,8 @@ let port;
   // Search: query trimmed and forwarded; empty query dropped
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'search', value: '  daft punk  ' }));
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'search', value: '   ' }));
-  await wait(100);
+  await waitForMessage(pc,m=>m.cmd==='search'&&m.value==='daft punk','trimmed search');
+  await wait(100); // check that invalid input did not produce a second delivery
   const searches = pc.msgs.filter((m) => m.cmd === 'search');
   assert.strictEqual(searches.length, 1, 'only the non-empty search forwarded');
   assert.strictEqual(searches[0].value, 'daft punk', 'query trimmed');
@@ -113,6 +114,7 @@ let port;
   // play_video: only valid 11-char ids pass
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'play_video', value: '../../etc' }));
   phone.send(JSON.stringify({ type: 'cmd', cmd: 'play_video', value: 'dQw4w9WgXcQ' }));
+  await waitForMessage(pc,m=>m.cmd==='play_video'&&m.value==='dQw4w9WgXcQ','valid video command');
   await wait(100);
   const plays = pc.msgs.filter((m) => m.cmd === 'play_video');
   assert.strictEqual(plays.length, 1, 'invalid video id dropped');

@@ -11,7 +11,7 @@ const marker='ytmr_shadow_checkpoint';
 const query=(sql,params=[])=>({sql,params});
 const schemaSQL="SELECT type,name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger','view') ORDER BY name";
 const normalizeDefinition=s=>typeof s==='string'?s.replace(/^CREATE (TABLE|INDEX) IF NOT EXISTS /,'CREATE $1 '):s;
-const expectedDefinitions=new Map(migration().map(op=>{
+const expectedDefinitions=provider=>new Map(migration(schemaVersion,provider).map(op=>{
   const name=/^CREATE (?:TABLE|INDEX) IF NOT EXISTS "([a-z0-9_]+)"/.exec(op.sql)?.[1];
   if(!name)throw Error('Invalid portable migration');
   return [name,normalizeDefinition(op.sql)];
@@ -23,13 +23,13 @@ async function schemaState(target){
   const [rows]=await target.run([query(schemaSQL)]);
   if(!Array.isArray(rows))throw Error('Invalid shadow schema');
   if(rows.some(r=>r.type==='table'&&unknownShadowTable(r.name)))throw Error('Shadow schema mismatch');
-  const own=rows.filter(r=>expectedNames.has(r.name));
+  const own=rows.filter(r=>expectedNames.has(r.name)),definitions=expectedDefinitions(target.provider);
   const markerRow=rows.find(r=>r.type==='table'&&r.name===marker);
   const marked=!!markerRow;
   if(!marked&&!own.length)return 'empty';
   // Never repair or overwrite unknown schemas on a live provider. Unrelated
   // tables (e.g. existing Turso backup storage) are left entirely untouched.
-  if(!marked||normalizeDefinition(markerRow.sql)!==normalizeDefinition(provision()[0].sql)||own.length!==expectedNames.size||own.some(r=>normalizeDefinition(r.sql)!==expectedDefinitions.get(r.name)))throw Error('Shadow schema mismatch');
+  if(!marked||normalizeDefinition(markerRow.sql)!==normalizeDefinition(provision()[0].sql)||own.length!==expectedNames.size||own.some(r=>normalizeDefinition(r.sql)!==definitions.get(r.name)))throw Error('Shadow schema mismatch');
   // Unexpected triggers on the portable tables can change copied data.
   const [triggers]=await target.run([query("SELECT name,tbl_name FROM sqlite_schema WHERE type='trigger'")]);
   if(!Array.isArray(triggers)||triggers.some(r=>expectedNames.has(r.tbl_name)||r.tbl_name===marker))throw Error('Shadow trigger mismatch');
@@ -47,7 +47,7 @@ async function provisionEmpty(target){
   const gate=query(`INSERT INTO ${marker}(id,token,manifest) VALUES (1,
     CASE WHEN EXISTS(SELECT 1 FROM sqlite_schema WHERE name IN (${names.map((_,i)=>'?'+(i+1)).join(',')}))
       THEN NULL ELSE 'new' END,'{}')`,names);
-  await target.run([create,gate,...migration()]);
+  await target.run([create,gate,...migration(schemaVersion,target.provider)]);
   if(await schemaState(target)!=='ready')throw Error('Shadow provisioning unverified');
 }
 

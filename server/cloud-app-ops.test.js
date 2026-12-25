@@ -62,7 +62,7 @@ async function openProvider(provider,t) {
       throw error;
     }
   };
-  await run(migration());
+  await run(migration(undefined,provider));
   return run;
 }
 

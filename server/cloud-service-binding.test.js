@@ -33,7 +33,7 @@ async function fixture(name,t){
     db.exec('BEGIN IMMEDIATE');try{const rows=batch.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');return rows;}
     catch(e){db.exec('ROLLBACK');throw e;}
   };
-  await run(pg?postgresRecoveryMigration():migration());
+  await run(pg?postgresRecoveryMigration():migration(undefined,name==='Cloudflare D1'?'d1':'turso'));
   let raw=0,checks=0,rejectSchema=false;
   const named=operations(name,run);
   const config={operations:named,pcCode:()=>secret,calendarSecure:()=>true,leases:true,isOnline:()=>true,

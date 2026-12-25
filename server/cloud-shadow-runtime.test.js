@@ -173,3 +173,19 @@ test('shadow busy flag covers the first schema read before the phase changes',as
   const runtime=createShadowRuntime({enabled:true,target:slow,router:{portableSnapshot:async()=>null,confirmSeal:async()=>false},budget:()=>true});
   const work=runtime.tick();await reached;assert.equal(runtime.status().busy,true);release();await work;assert.equal(runtime.status().busy,false);
 });
+
+test('D1 provisioning requires its short-pattern physical schema; old DDL is never rewritten',async t=>{
+  const d1=sqlite(t,'d1');
+  assert.equal(await schemaState(d1.adapter),'empty');
+  await provisionEmpty(d1.adapter);
+  assert.equal(await schemaState(d1.adapter),'ready');
+  const before=(await inventory(d1.adapter)).digest;
+  // Legacy exact Turso DDL is not a valid hosted D1 layout. Refuse rather
+  // than rebuilding a nonempty database or silently changing constraints.
+  const old=sqlite(t,'d1');
+  await old.adapter.run(migration());
+  await old.adapter.run(require('./cloud-checkpoints').provision());
+  await assert.rejects(schemaState(old.adapter),/Shadow schema mismatch/);
+  await assert.rejects(provisionEmpty(old.adapter),/Shadow schema mismatch/);
+  assert.equal((await inventory(d1.adapter)).digest,before);
+});

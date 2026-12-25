@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {createCoordinator,isolatedTransportContract as transport} from './cloud-witness-coordinator.mjs';
 
-const namespace='a'.repeat(64),migrationId='b'.repeat(64),legacyDigest='c'.repeat(64),migrationDigest='d'.repeat(64);
+const namespace='a'.repeat(64),migrationId='b'.repeat(64),legacyDigest='c'.repeat(64),migrationDigest='d'.repeat(64),retirementDigest='e'.repeat(64);
 const legacyEpoch='19',retiredEpoch='20',data=Array.from({length:18},(_,i)=>['fictional-table-'+String(i).padStart(2,'0'),'value-'+i]);
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const cp={revision:'100',digest:hash(data),schema:1,tables:18};
@@ -12,7 +12,7 @@ function initial(){
   // This is an isolated fixture preprovisioning the same-row migration. The
   // coordinator has no such API and refuses a missing row.
   return {version:3,namespace,index:'1',phase:'migration_read_only',epoch:retiredEpoch,owner:null,
-    legacy:{migrationId,witnessDigest:legacyDigest,migrationWitnessDigest:migrationDigest,source:'Supabase',epoch:legacyEpoch,checkpoint:cp},
+    legacy:{migrationId,witnessDigest:legacyDigest,migrationWitnessDigest:migrationDigest,retiredWitnessDigest:retirementDigest,source:'Supabase',epoch:legacyEpoch,checkpoint:cp},
     retirement:null,checkpoint:cp,transfer:null};
 }
 function fixtureWitness(t){
@@ -105,7 +105,7 @@ function fixture(t){
     assert.equal(state.phase,'migration_read_only');
     const makeFloor=name=>({epoch:wrongFloor&&name==='Neon'?'19':retiredEpoch,phase:'retired_v2:'+migrationId,
       checkpointDigest:cp.digest,proofDigest:hash([name,'fixture retired'])});
-    return {namespace,migrationId,legacyWitnessDigest:legacyDigest,migrationWitnessDigest:migrationDigest,legacySource:'Supabase',legacyEpoch,retiredEpoch,
+    return {namespace,migrationId,legacyWitnessDigest:legacyDigest,migrationWitnessDigest:migrationDigest,retiredWitnessDigest:retirementDigest,legacySource:'Supabase',legacyEpoch,retiredEpoch,
       checkpoint:cp,floors:{Neon:makeFloor('Neon'),Supabase:makeFloor('Supabase')}};
   };
   return {witness,d1,turso,adapters,make:(w=witness)=>createCoordinator({namespace,witness:w,adapters,verifyRetirement,id:()=>String(++nonce).padStart(64,'0')}),
@@ -190,4 +190,46 @@ test('unqualified witness contract and alternate namespace rejected before any u
   const f=fixture(t);
   assert.throws(()=>f.make({...f.witness,transport:'unknown'}),/dependencies/);
   assert.throws(()=>f.make({...f.witness,namespace:'9'.repeat(64)}),/dependencies/);
+});
+
+test('unknown schema is rejected and cold sealed metadata is report-only',async t=>{
+  const f=fixture(t),c=f.make();
+  let row=f.witness.state;
+  f.witness.restore(JSON.stringify({...row,checkpoint:{...row.checkpoint,schema:2},legacy:{...row.legacy,checkpoint:{...row.legacy.checkpoint,schema:2}}}));
+  assert.equal((await c.startup()).status,'protected');
+  assert.equal(f.witness.calls,0);
+  f.witness.restore(JSON.stringify(row));
+  const clean=f.make();
+  await clean.retire();await clean.begin('Turso');await clean.resume();assert.equal((await clean.seal()).status,'sealed');
+  f.turso.offline=true;
+  const report=await f.make().startup();
+  assert.equal(report.status,'sealed_report_only');
+  assert.equal(report.productionEligible,false);
+});
+
+test('real isolated coordinator uses mandatory independent journal through retirement, activation and seal',async t=>{
+  const {wrapWitness}=await import('./cloud-witness-journal.mjs');
+  const f=fixture(t),original=f.witness.raw,state=f.witness.state;
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  db.exec('CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL)');
+  const pointer={index:state.index,epoch:state.epoch,digest:createHash('sha256').update(original).digest('hex'),raw:original};
+  db.prepare('INSERT INTO journal VALUES(1,?)').run(JSON.stringify({version:1,namespace,sequence:'1',phase:'committed',committed:pointer,proposal:null}));
+  const authorityStore={namespace,transport,failureDomain:'fixture-authority',read:()=>f.witness.read(),cas:(a,b)=>f.witness.cas(a,b)};
+  const journalStore={namespace,transport,failureDomain:'fixture-journal',read:async()=>db.prepare('SELECT raw FROM journal WHERE id=1').get().raw,
+    cas:async(a,b)=>db.prepare('UPDATE journal SET raw=? WHERE id=1 AND raw=?').run(b,a).changes===1};
+  const wrapper=()=>wrapWitness({namespace,authorityStore,journalStore,verifyPending:async()=>false});
+  const c=f.make(wrapper());
+  assert.equal((await c.retire()).status,'retired_read_only');
+  assert.equal((await c.begin('Turso')).status,'pending');
+  assert.equal((await c.resume()).status,'active');
+  f.turso.write('21','new-fixture');
+  assert.equal((await c.seal()).status,'sealed');
+  assert.equal(JSON.parse(await journalStore.read()).committed.raw,f.witness.raw);
+  const sealed=f.witness.raw;
+  f.witness.restore(original);
+  assert.equal((await f.make(wrapper()).startup()).status,'protected');
+  assert.equal((await f.make(wrapper()).begin('Cloudflare D1')).status,'protected');
+  f.witness.restore(sealed);
+  assert.equal((await f.make(wrapper()).startup()).status,'sealed_report_only');
+  assert.throws(()=>f.turso.write('21','late-old-writer'),/fenced/);
 });

@@ -38,7 +38,7 @@ for(const mode of ['legacy','postgres','d1','turso'])test('AI links exercise rea
     return namedOperations.confirmShareAccess(id,hash,access,expected);
   }}:null;
   const schemaInitializer=sqlite?async()=>{
-    await run(require('./cloud-portable').migration());
+    await run(require('./cloud-portable').migration(undefined,mode));
     await require('./cloud-checkpoints').inventory({provider:mode,run});
   }:null;
   let online=true,time=Date.parse('2026-12-21T06:00:00Z');

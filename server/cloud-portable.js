@@ -221,7 +221,7 @@ function canonicalKey(name,key) {
   const table=definition(name);
   return canonicalFields(table,table.keys,key);
 }
-function sqliteColumn(name,type,defaults) {
+function sqliteColumn(name,type,defaults,provider) {
   const field=quoted(name),base=typeOf(type);
   const integral=base.startsWith('int');
   const checks=[`typeof(${field})='${integral?'integer':'text'}'`];
@@ -233,7 +233,11 @@ function sqliteColumn(name,type,defaults) {
     const calendar=`substr(${field},1,10)`;
     const clock=`substr(${field},11)`;
     checks.push(`date(${calendar},'+0 days') IS ${calendar} AND substr(${field},1,4)<>'0000'`);
-    checks.push(`${clock} GLOB 'T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z' AND substr(${field},12,2)<='23'`);
+    // Cloudflare D1 enforces a smaller LIKE/GLOB pattern limit than
+    // upstream SQLite/libSQL. Split the exact same timestamp grammar into
+    // two short anchored patterns; preserve every date/time constraint.
+    if(provider==='d1')checks.push(`length(${field})=27 AND substr(${field},11,9) GLOB 'T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]' AND substr(${field},20) GLOB '.[0-9][0-9][0-9][0-9][0-9][0-9]Z' AND substr(${field},12,2)<='23'`);
+    else checks.push(`${clock} GLOB 'T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z' AND substr(${field},12,2)<='23'`);
   }
   if(base==='bytea') checks.push(`length(${field}) % 2=0 AND ${field} NOT GLOB '*[^0-9a-f]*'`);
   if(base==='uuid') checks.push(`length(${field})=36 AND length(replace(${field},'-',''))=32 AND replace(${field},'-','') NOT GLOB '*[^0-9a-f]*' AND substr(${field},9,1)='-' AND substr(${field},14,1)='-' AND substr(${field},19,1)='-' AND substr(${field},24,1)='-'`);
@@ -245,10 +249,11 @@ function sqliteColumn(name,type,defaults) {
 // These statements are idempotent for a fresh portable replica. The caller
 // owns the migration transaction and must verify its schema/checkpoint before
 // applying data. The current production PostgreSQL schemas stay authoritative.
-function migration(version=schemaVersion) {
+function migration(version=schemaVersion,provider='turso') {
   if(version!==schemaVersion) throw Error('Unknown portable schema version');
+  if(!['d1','turso'].includes(provider))throw Error('Unknown portable schema dialect');
   return Object.entries(schemas).flatMap(([name,table])=>{
-    const columns=Object.entries(table.columns).map(([field,type])=>sqliteColumn(field,type,table.defaults||{}));
+    const columns=Object.entries(table.columns).map(([field,type])=>sqliteColumn(field,type,table.defaults||{},provider));
     const primary='PRIMARY KEY('+table.keys.map(quoted).join(',')+')';
     const unique=(table.unique||[]).map(fields=>'UNIQUE('+fields.map(quoted).join(',')+')');
     const checks=(table.checks||[]).map(check=>'CHECK('+check+')');

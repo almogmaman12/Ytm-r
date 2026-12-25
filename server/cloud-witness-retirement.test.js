@@ -177,3 +177,27 @@ test('changed guard executable, owner/search path or guard relation definition b
   assert.deepEqual(await f.rows('Neon'),[{id:'fictional'}]);
   assert.deepEqual(await f.rows('Supabase'),[{id:'fictional'}]);
 });
+test('exact v2 retirement derives v3 fixture on the same row only after both verified floors',async t=>{
+  const f=await fixture(t),{createCoordinator,isolatedTransportContract:transport}=await import('./cloud-witness-coordinator.mjs');
+  const namespace='d'.repeat(64);
+  const w={...f.witness,namespace,transport};
+  assert.throws(()=>createWitnessRetirement({witness:f.witness,db:f.db,fixtureNamespace:namespace}),/fixture required/);
+  const derive=()=>createWitnessRetirement({witness:w,db:f.db,fixtureNamespace:namespace});
+  await assert.rejects(derive().deriveV3Fixture(),/Final retirement receipt required/);
+  f.fault.Supabase='before';assert.equal((await f.bridge.advance(f.confirmation)).status,'unconfirmed');
+  await assert.rejects(derive().deriveV3Fixture(),/Final retirement receipt required/);
+  assert.equal((await f.fresh().advance(f.confirmation)).status,'retired_read_only');
+  f.offline.add('Neon');await assert.rejects(derive().deriveV3Fixture(),/offline/);f.offline.clear();
+  const proof=await derive().deriveV3Fixture(),{createHash}=require('node:crypto'),sha=v=>createHash('sha256').update(v).digest('hex'),v3=JSON.parse(proof.after);
+  assert.equal(proof.productionEligible,false);assert.equal(v3.legacy.witnessDigest,sha(JSON.stringify(f.legacy)));
+  assert.equal(v3.legacy.migrationWitnessDigest,sha(f.migrationRaw));assert.equal(v3.legacy.retiredWitnessDigest,sha(proof.before));
+  assert.equal(v3.retirement.retiredWitnessDigest,v3.legacy.retiredWitnessDigest);
+  assert.equal(await f.witness.loadRaw(),proof.before,'derivation is read-only');
+  // Exact same disposable row, with no alternate authority namespace. This
+  // fixture transition is not an exported production writer or migration.
+  assert.equal(f.wdb.prepare('UPDATE ytmr_writer_v1 SET body=? WHERE id=1 AND body=?').run(proof.after,proof.before).changes,1);
+  f.offline.add('Neon');f.offline.add('Supabase');
+  const c=createCoordinator({namespace,witness:{namespace,transport,read:f.witness.loadRaw,cas:async()=>{throw Error('no fixture activation');}},adapters:{},verifyRetirement:async()=>{throw Error('not re-run after exact receipt');}});
+  assert.equal((await c.startup()).status,'retired_read_only');
+  assert.equal((await c.begin('Turso')).status,'protected');
+});

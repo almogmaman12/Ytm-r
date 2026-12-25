@@ -1,6 +1,9 @@
 // Isolated protocol experiment ONLY. Never use this module to initialize a
 // missing production witness or create a second authority namespace.
 import {createHash,randomBytes} from 'node:crypto';
+import portable from './cloud-portable.js';
+const {schemaVersion,schemas}=portable;
+const TABLES=Object.keys(schemas).length;
 const MAX=9223372036854775807n;
 const LEGACY=['Neon','Supabase'];
 const NAMES=['Neon','Supabase','Cloudflare D1','Turso'];
@@ -14,12 +17,12 @@ const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const cpFields=['revision','digest','schema','tables'];
 function checkpoint(p){
-  if(!exact(p,cpFields)||!int(p.revision)||!hex(p.digest)||!Number.isSafeInteger(p.schema)||p.schema<1||p.tables!==18)throw Error('Checkpoint invalid');
+  if(!exact(p,cpFields)||!int(p.revision)||!hex(p.digest)||p.schema!==schemaVersion||p.tables!==TABLES)throw Error('Checkpoint invalid');
   return p;
 }
 function receipt(r,namespace,legacy){
-  if(!exact(r,['namespace','migrationId','legacyWitnessDigest','migrationWitnessDigest','legacySource','legacyEpoch','retiredEpoch','checkpoint','floors'])||
-      r.namespace!==namespace||r.migrationId!==legacy.migrationId||r.legacyWitnessDigest!==legacy.witnessDigest||r.migrationWitnessDigest!==legacy.migrationWitnessDigest||
+  if(!exact(r,['namespace','migrationId','legacyWitnessDigest','migrationWitnessDigest','retiredWitnessDigest','legacySource','legacyEpoch','retiredEpoch','checkpoint','floors'])||
+      r.namespace!==namespace||r.migrationId!==legacy.migrationId||r.legacyWitnessDigest!==legacy.witnessDigest||r.migrationWitnessDigest!==legacy.migrationWitnessDigest||r.retiredWitnessDigest!==legacy.retiredWitnessDigest||
       r.legacySource!==legacy.source||r.legacyEpoch!==legacy.epoch||r.retiredEpoch!==add(legacy.epoch)||
       !eq(checkpoint(r.checkpoint),legacy.checkpoint)||!exact(r.floors,LEGACY))throw Error('Retirement receipt mismatch');
   for(const name of LEGACY){
@@ -37,8 +40,8 @@ function parse(raw,namespace){
       s.version!==3||s.namespace!==namespace||!int(s.index)||!int(s.epoch)||s.epoch==='0'||!PHASES.includes(s.phase))
     throw Error('Witness malformed');
   const l=s.legacy;
-  if(!exact(l,['migrationId','witnessDigest','migrationWitnessDigest','source','epoch','checkpoint'])||
-      !hex(l.migrationId)||!hex(l.witnessDigest)||!hex(l.migrationWitnessDigest)||!LEGACY.includes(l.source)||!int(l.epoch)||l.epoch==='0')
+  if(!exact(l,['migrationId','witnessDigest','migrationWitnessDigest','retiredWitnessDigest','source','epoch','checkpoint'])||
+      !hex(l.migrationId)||!hex(l.witnessDigest)||!hex(l.migrationWitnessDigest)||!hex(l.retiredWitnessDigest)||!LEGACY.includes(l.source)||!int(l.epoch)||l.epoch==='0')
     throw Error('Legacy migration mismatch');
   checkpoint(l.checkpoint);checkpoint(s.checkpoint);
   if(s.phase==='migration_read_only'){
@@ -192,7 +195,7 @@ export function createCoordinator({namespace,witness,adapters,verifyRetirement,i
       }
       if(s.phase==='pending')return blocked('pending_transfer');
       if(s.phase==='migration_read_only')return blocked('retirement_unverified');
-      return {status:s.phase,owner:s.owner,epoch:s.epoch,productionEligible:false};
+      return {status:s.phase==='sealed'?'sealed_report_only':s.phase,owner:s.owner,epoch:s.epoch,productionEligible:false};
     }catch{return blocked('authority_or_writer_unavailable');}
   }
   async function seal(){

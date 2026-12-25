@@ -57,15 +57,16 @@ const receiptMatches=(row,state)=>receiptIdentityMatches(row,state)&&
 const guardQuery=op('SELECT CAST(epoch AS TEXT) AS epoch,CAST(revision AS TEXT) AS revision,phase,digest FROM '+GUARD+' WHERE id=1');
 const ticketQuery=op('SELECT CAST(COUNT(*) AS TEXT) AS n FROM '+TICKET);
 const receiptQuery=op('SELECT CAST(epoch AS TEXT) AS epoch,transfer_id,from_provider,checkpoint_digest,CAST(revision AS TEXT) AS revision FROM '+RECEIPT+' WHERE id=1');
-const expectedSchema=new Map([...migration(),...fenceMigration(),...receiptMigration()].filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
+const expectedSchema=provider=>new Map([...migration(schemaVersion,provider),...fenceMigration(),...receiptMigration()].filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
   const name=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? (?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);
   return [name[1]||name[2],sql.replace(' IF NOT EXISTS','')];
 }));
-function schemaCheck(rows){
-  if(!Array.isArray(rows)||rows.length!==expectedSchema.size)throw Error('Schema mismatch');
+function schemaCheck(rows,provider){
+  const definitions=expectedSchema(provider);
+  if(!Array.isArray(rows)||rows.length!==definitions.size)throw Error('Schema mismatch');
   const seen=new Set();
   for(const row of rows){
-    if(seen.has(row.name)||expectedSchema.get(row.name)!==row.sql)throw Error('Schema mismatch');
+    if(seen.has(row.name)||definitions.get(row.name)!==row.sql)throw Error('Schema mismatch');
     seen.add(row.name);
   }
 }
@@ -106,7 +107,7 @@ function fixtureAdapter({provider,runAtomic}){
     const rows=await run([guardQuery,ticketQuery,receiptQuery,
       op("SELECT name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger') AND name NOT GLOB 'sqlite_*' AND name<>'_cf_KV'"),
       ...names.map(name=>statements(provider,name).page(null,512))]);
-    const guard=guardRow(rows[0],rows[1],rows[2]);schemaCheck(rows[3]);
+    const guard=guardRow(rows[0],rows[1],rows[2]);schemaCheck(rows[3],provider);
     const seal=checkpoint({epoch:guard.epoch,revision:guard.revision,digest:digestRows(rows.slice(4)),schema:schemaVersion,tables:names.length});
     return {guard,seal};
   }

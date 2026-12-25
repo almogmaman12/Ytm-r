@@ -14,7 +14,7 @@ for(const provider of ['postgres','d1','turso'])test('actual paired device servi
     await db.exec('BEGIN');try{const rows=[];for(const op of ops)rows.push(await query(op.sql,op.params));await db.exec('COMMIT');return rows;}catch(e){await db.exec('ROLLBACK');throw e;}
   };
   const operations=createAppOps(provider,run);
-  const schemaInitializer=sqlite?async()=>{await run(migration());await inventory({provider,run});}:null;
+  const schemaInitializer=sqlite?async()=>{await run(migration(undefined,provider));await inventory({provider,run});}:null;
   const make=()=>createDeviceStore(query,operations,{schemaInitializer});
   const fixture={id:'0123456789abcdef',hash:'c'.repeat(64),token:'fictional-token-abcdefghijkl',name:'Synthetic',created:1,lastSeen:2,paused:false,calendar:false,profile:'viewer'};
   const store=make();

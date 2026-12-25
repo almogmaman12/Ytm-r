@@ -15,7 +15,7 @@ const row=(id,data='{"wide":9007199254740993}')=>({id,room_key:'room',at_ms:max,
 const stmt=(sql,params=[])=>({sql,params});
 function sqlite(t,provider){
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
-  for(const {sql} of [...migration(),...provision()])db.exec(sql);
+  for(const {sql} of [...migration(undefined,provider),...provision()])db.exec(sql);
   const run=async ops=>{
     db.exec('BEGIN IMMEDIATE');
     try{const result=ops.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');return result;}
