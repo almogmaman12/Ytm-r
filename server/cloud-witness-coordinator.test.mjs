@@ -296,7 +296,7 @@ test('dirty owner unavailable remains protected; failback requires sealed source
   a.offline=false;assert.equal((await x.c.seal()).status,'sealed');let s=x.f.witness.state;
   d.stage(s.epoch,s.checkpoint,a.rows);x.overrides.Neon={remainingFraction:.1};x.overrides.Supabase={quotaVerified:false};x.advance();
   assert.equal((await x.r.tick()).owner,'Cloudflare D1');assert.equal((await x.r.tick()).status,'active');assert.throws(()=>a.write('21','stale'),/fenced/);
-  d.write('22','new');await x.c.seal();s=x.f.witness.state;a.stage(s.epoch,s.checkpoint,d.rows);x.overrides.Neon={};x.advance();
+  d.write('22','new');await x.c.seal();s=x.f.witness.state;a.stage(s.epoch,s.checkpoint,d.rows);x.overrides.Neon={};x.overrides['Cloudflare D1']={remainingFraction:.3};x.advance();
   assert.equal((await x.r.tick()).owner,'Neon');assert.equal((await x.r.tick()).status,'active');assert.throws(()=>d.write('22','stale'),/fenced/);
 });
 test('fresh provider quota and exact complete seal mandatory; stale samples during scan excluded',async t=>{
@@ -354,4 +354,22 @@ test('no-candidate scan backs off; exact unconfirmed election then resumes witho
   assert.equal((await x.r.tick()).status,'pending_recovered');assert.equal(x.f.witness.state.owner,'Neon');
   assert.equal((await x.r.tick()).status,'active');assert.equal(x.f.adapters.Supabase.activationCalls,0);
   x.advance(-1);const n=x.f.witness.calls;assert.equal((await x.r.tick()).reason,'clock_unavailable');assert.equal(x.f.witness.calls,n);
+});
+
+
+// The ranking stage is advisory, before any proof/election. It cannot turn
+// a stale candidate into a writer or change an unconfirmed proposal.
+test('rank before expensive complete proof, favor materially more capacity, retain current safe owner',async t=>{
+  const x=await recoveryFixture(t);await x.c.retire();x.advance();
+  const checks={};for(const n of Object.keys(x.f.adapters)){const a=x.f.adapters[n],original=a.verifySeal;checks[n]=0;a.verifySeal=async(...args)=>{checks[n]++;return original(...args);};}
+  x.overrides.Neon={remainingFraction:.40};x.overrides.Supabase={remainingFraction:.95};
+  x.overrides['Cloudflare D1']={remainingFraction:.85};x.overrides.Turso={remainingFraction:.8};
+  assert.equal((await x.r.tick()).owner,'Supabase');
+  assert.equal(checks.Neon,0);assert.equal(checks['Cloudflare D1'],0);assert.equal(checks.Turso,0);
+  assert.equal(checks.Supabase,2,'ranked candidate proof and independent election proof');
+  assert.equal((await x.r.tick()).status,'active');
+  await x.c.seal();const s=x.f.witness.state;x.f.adapters.Neon.stage(s.epoch,s.checkpoint,x.f.adapters.Supabase.rows);
+  x.overrides.Neon={remainingFraction:.93};x.overrides.Supabase={remainingFraction:.84};x.advance();
+  assert.equal((await x.r.tick()).owner,'Supabase','healthy current owner retained instead of small quota advantage');
+  assert.equal((await x.r.tick()).status,'active');
 });

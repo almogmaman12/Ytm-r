@@ -1,0 +1,174 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {PGlite} from '@electric-sql/pglite';
+import {createMigrationChain} from './cloud-migration-chain.mjs';
+import {createLegacyMigrationJournal,isolatedLegacyMigrationTransport as transport} from './cloud-legacy-migration-journal.mjs';
+import {wrapWitness} from './cloud-witness-journal.mjs';
+import postgres from './cloud-postgres.js';
+import capture from './cloud-pg-bridge-capture.js';
+import recovery from './cloud-portable-recovery.js';
+import retirement from './cloud-witness-retirement.js';
+
+const token='synthetic-chain-owner-abcdefghijkl',device={id:'0123456789abcdef',hash:'c'.repeat(64),token,name:'Synthetic migration',created:1,lastSeen:2,paused:false,calendar:false,profile:'viewer'};
+const namespace='a'.repeat(64),sha=x=>createHash('sha256').update(x).digest('hex'),raw=x=>JSON.stringify(x),ptr=x=>({digest:sha(x),raw:x});
+function store(t,domain,initial){
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('CREATE TABLE singleton(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL)');
+  db.prepare('INSERT INTO singleton VALUES(1,?)').run(initial);
+  let calls=0,offline=false,fail=new Set(),lose=new Set();
+  const read=()=>db.prepare('SELECT body FROM singleton WHERE id=1').get()?.body;
+  return {namespace,transport,failureDomain:domain,async read(){if(offline)throw Error('offline');return read();},async cas(a,b){if(offline)throw Error('offline');const n=++calls;if(fail.delete(n))throw Error('before commit');const changed=db.prepare('UPDATE singleton SET body=? WHERE id=1 AND body=?').run(b,a).changes===1;if(lose.delete(n))throw Error('lost ACK');return changed;},
+    get raw(){return read();},get calls(){return calls;},fail(n=calls+1){fail.add(n);},lose(n=calls+1){lose.add(n);},restore(x){db.prepare('UPDATE singleton SET body=? WHERE id=1').run(x);},remove(){db.exec('DELETE FROM singleton');},set offline(v){offline=v;}};
+}
+test('actual v1→v2 durable receipt, both independently retired PG floors and exact v3 genesis on the same row; deny wrong markers, competing proof and cold rollback',async t=>{
+  const db={},pgs={};
+  for(const name of ['Neon','Supabase']){
+    const pg=pgs[name]=new PGlite();t.after(()=>pg.close());await pg.exec('CREATE SCHEMA ytmr_live');
+    db[name]=postgres.endpoint(name,{async connect(){return{release(){},async query(sql,p){const text=typeof sql==='string'?sql:sql.text;if(text.startsWith('BEGIN;'))return pg.exec(text);return typeof sql==='string'?pg.query(sql,p):pg.query(sql.text,sql.values);}};}},()=>{});
+    await db[name].init();await db[name].transaction(async q=>{for(const op of recovery.postgresRecoveryMigration())await q(op.sql);});
+  }
+  const legacy=await db.Neon.transaction(async q=>{
+    await q('INSERT INTO ytmr_devices_v1(id,data) VALUES ($1,$2::jsonb)',[device.id,JSON.stringify(device)]);
+    const p=await db.Supabase.transaction(target=>postgres.copy(q,target,7,'1000',false));
+    await q("UPDATE ytmr_writer_guard SET phase='frozen',epoch=7,revision=$1,digest=$2 WHERE id=1",[p.cursor,p.digest]);
+    return {source:'Neon',ready:true,epoch:7,cursor:p.cursor,digest:p.digest,tables:18,verifiedAt:123,history:[]};
+  });
+  const initial=raw(legacy),A=store(t,'authority',initial),L=store(t,'legacy-journal',raw({version:1,namespace,sequence:'1',phase:'legacy',legacy:ptr(initial),proposal:null}));
+  const W={namespace,transport,failureDomain:A.failureDomain,loadRaw:A.read,casRaw:A.cas};
+  const withSealedPair=capture.createPgBridgeCapture({db,loadLegacy:async()=>JSON.parse(initial)}).withSealedPair;
+  const portable=await withSealedPair(legacy,e=>e.Neon.portable,{confirmAuthority:async()=>A.raw===initial});
+  const migrationId='b'.repeat(64),v2={version:2,mode:'migration_read_only',source:legacy.source,epoch:'8',ready:false,legacyBody:initial,portable,migrationId,createdAt:124};
+  const proposal=raw(v2),consent={confirmation:true,legacyDigest:sha(initial),candidateDigest:sha(proposal)};
+  const makeLegacy=()=>createLegacyMigrationJournal({namespace,witness:W,journal:L,withSealedPair});
+  // Lost ACK for immutable v1->v2 claim and actual authority write. A final
+  // journal crash leaves exact pending, and restart must commit receipt first.
+  L.lose(1);A.lose();L.fail(2);
+  assert.equal((await makeLegacy().migrate(proposal,consent)).status,'protected');assert.equal(A.raw,proposal);
+  const pendingLegacy=L.raw,alternate=raw({...v2,migrationId:'c'.repeat(64)});
+  assert.equal((await makeLegacy().recoverPending({...consent,candidateDigest:sha(alternate)})).status,'protected');
+  const calls=A.calls;assert.equal((await makeLegacy().recoverPending(consent)).status,'migration_read_only');assert.equal(A.calls,calls);
+  const committedLegacy=L.raw;assert.equal(JSON.parse(committedLegacy).proposal.raw,proposal);
+  // Precompute marker solely from expected exact retirement proof (no trusted
+  // mutation/election); actual retirement independently re-derives and checks it.
+  const retired=raw({...v2,mode:'retired_read_only'}),cp={revision:portable.revision,digest:portable.digest,schema:portable.schema,tables:portable.tables};
+  const l={migrationId,witnessDigest:sha(initial),migrationWitnessDigest:sha(proposal),retiredWitnessDigest:sha(retired),source:legacy.source,epoch:'7',checkpoint:cp};
+  const floors=Object.fromEntries(['Neon','Supabase'].map(name=>{
+    const native={epoch:'8',revision:legacy.cursor,phase:'retired_v2:'+migrationId,digest:legacy.digest};
+    return [name,{epoch:native.epoch,phase:native.phase,checkpointDigest:cp.digest,proofDigest:sha(raw({namespace,provider:name,retiredWitnessDigest:l.retiredWitnessDigest,native,canonical:cp}))}];
+  }));
+  const r={namespace,migrationId,legacyWitnessDigest:l.witnessDigest,migrationWitnessDigest:l.migrationWitnessDigest,retiredWitnessDigest:l.retiredWitnessDigest,legacySource:legacy.source,legacyEpoch:'7',retiredEpoch:'8',checkpoint:cp,floors};
+  const v3=raw({version:3,namespace,index:'1',phase:'retired_read_only',epoch:'8',owner:null,legacy:l,retirement:r,checkpoint:cp,transfer:null});
+  const marker=raw({version:0,namespace,phase:'bootstrap_ready',beforeDigest:sha(retired),afterDigest:sha(v3)});
+  const J=store(t,'bootstrap-journal',marker);
+  const make=(over={})=>createMigrationChain({namespace,authorityStore:A,legacyJournal:L,bootstrapJournal:J,legacyReceiptDigest:sha(committedLegacy),marker,db,...over});
+  const bare=retirement.createWitnessRetirement({witness:W,db,fixtureNamespace:namespace}),p=await bare.inspect();
+  const retireConsent={confirmation:true,source:p.source,epoch:p.epoch,migrationId:p.migrationId,portableDigest:p.portableDigest,cursor:p.cursor};
+  L.restore(pendingLegacy);await assert.rejects(make().retire(retireConsent),/committed legacy/);assert.equal(A.raw,proposal);
+  L.restore(committedLegacy);
+  await assert.rejects(make({marker:raw({...JSON.parse(marker),beforeDigest:'0'.repeat(64)})}).retire(retireConsent),/marker mismatch/);
+  assert.equal(A.raw,proposal);assert.equal(A.calls,calls);
+  // Retirement lost ACK resolved by existing exact floor proof and same-row CAS.
+  A.lose();
+  assert.equal((await make().retire(retireConsent)).status,'retired_read_only');assert.equal(A.raw,retired);
+  assert.deepEqual(await retirement.createWitnessRetirement({witness:W,db,fixtureNamespace:namespace}).deriveV3Fixture(),{before:retired,after:v3,productionEligible:false});
+  assert.throws(()=>make({bootstrapJournal:{...J,failureDomain:L.failureDomain}}),/independent/);
+  // Different immutable committed predecessor even if structurally valid is
+  // rejected before an authority or journal commit.
+  const alternateReceipt=raw({...JSON.parse(committedLegacy),proposal:ptr(alternate)});
+  L.restore(alternateReceipt);await assert.rejects(make().start(),/committed legacy/);assert.equal(J.calls,0);
+  L.restore(committedLegacy);
+  // Fail after authority CAS. Legacy receipt and PG proof must both remain
+  // valid on cold restart; no re-issue of authority CAS.
+  J.lose(1);A.lose();J.fail(2);
+  await assert.rejects(make().start(),/unconfirmed/);assert.equal(A.raw,v3);assert.equal(JSON.parse(J.raw).phase,'bootstrap_pending');
+  const authorityCalls=A.calls,pending=J.raw;const wrap=()=>wrapWitness({namespace,authorityStore:A,journalStore:J,verifyPending:async()=>false});
+  await assert.rejects(wrap().read(),/Journal/);
+  await assert.rejects(make().runtimeWitness(async()=>false).read(),/Journal/);
+  L.restore(pendingLegacy);await assert.rejects(make().recoverPending(),/committed legacy/);assert.equal(A.calls,authorityCalls);
+  L.restore(committedLegacy);L.offline=true;await assert.rejects(make().recoverPending(),/offline/);L.offline=false;
+  await db.Supabase.transaction(q=>q("UPDATE ytmr_writer_guard SET digest=$1 WHERE id=1",['0'.repeat(64)]));
+  await assert.rejects(make().recoverPending(),/Native seal changed/);assert.equal(A.calls,authorityCalls);
+  await db.Supabase.transaction(q=>q("UPDATE ytmr_writer_guard SET digest=$1 WHERE id=1",[legacy.digest]));
+  assert.equal((await make().recoverPending()).status,'committed');assert.equal(A.calls,authorityCalls);
+  assert.equal(await wrap().read(),v3);
+  const committed=J.raw;
+  L.restore(pendingLegacy);await assert.rejects(make().start(),/committed legacy/);await assert.rejects(make().recoverPending(),/committed legacy/);
+  L.restore(committedLegacy);A.restore(retired);await assert.rejects(make().recoverPending(),/mismatch/);A.restore(v3);
+  J.restore(marker);await assert.rejects(make().start(),/mismatch/);J.restore(committed);
+  assert.equal((await make().recoverPending()).status,'committed');assert.equal(A.calls,authorityCalls);
+  // Compose the exact real retired legacy seal with a separate actual
+  // embedded PostgreSQL standby and the normal, lineage-gated independent
+  // journal. There is no Neon adapter or old PG access after this point.
+  assert.equal(JSON.parse(A.raw).owner,null);assert.notEqual(pending,committed);
+  const {pgV3Fixture}=await import('./cloud-pg-v3-fixture.mjs');
+  const {createCoordinator,createPendingVerifier}=await import('./cloud-witness-coordinator.mjs');
+  let supabase,oldReads=0;
+  const noLegacy=async()=>{oldReads++;throw Error('Legacy provider offline');};
+  const verifiedChain=make();
+  const runtime=verifiedChain.runtimeWitness(p=>createPendingVerifier({namespace,adapters:{Supabase:supabase},verifyRetirement:noLegacy})(p));
+  supabase=await pgV3Fixture({namespace,provider:'Supabase',priorEpoch:'8',revision:cp.revision,
+    seed:{ytmr_devices_v1:[{id:device.id,data:JSON.stringify(device)}]},readAuthority:async()=>JSON.parse(await runtime.read())});
+  t.after(()=>supabase.close());
+  assert.equal(await supabase.verifySeal('8',cp),true,'restored native canonical digest must exactly match migrated source');
+  db.Neon.transaction=noLegacy;db.Supabase.transaction=noLegacy;
+  const restart=()=>createCoordinator({namespace,witness:runtime,adapters:{Supabase:supabase},verifyRetirement:noLegacy,id:()=> '9'.repeat(64)});
+  assert.equal((await restart().begin('Supabase')).status,'pending');
+  assert.equal((await restart().resume()).status,'active');
+  assert.equal((await restart().startup()).status,'active_fixture_verified');
+  const current=JSON.parse(await runtime.read()),claim={namespace,migrationId,epoch:current.epoch,transferId:current.transfer.id,target:current.owner,
+    priorEpoch:current.transfer.priorEpoch,checkpoint:current.transfer.checkpoint};
+  const scope='a'.repeat(64);
+  await supabase.invoke(claim,'savePreferences',[{scope,data:'{"chain":true}'}]);
+  assert.deepEqual(await supabase.invoke(claim,'loadPreferences'),[{scope,data:'{"chain": true}'}]);
+  assert.equal((await restart().startup()).status,'active_fixture_verified');assert.equal(oldReads,0);
+  // Exercise the actual nine data-service constructors and named operations
+  // after migration and absence of BOTH old PG connections.
+  const {default:binding}=await import('./cloud-service-binding.js'),{default:named}=await import('./cloud-named-dispatch.js');
+  const {default:calendar}=await import('./calendar-neon.js'),{Readable}=await import('node:stream');
+  const room=calendar.roomKey(token),secret='synthetic-chain-secret';
+  let rawCalls=0;
+  const ops=Object.fromEntries(named.methods.map(n=>[n,(...args)=>supabase.invoke(claim,n,args)]));
+  const services=()=>binding.createPortableServices({operations:ops,verifyExistingSchema:()=>supabase.verifyActiveSchema(claim),
+    pcCode:()=>secret,calendarSecure:()=>true,leases:true,isOnline:()=>true,onRawQuery:()=>{rawCalls++;}});
+  async function init(s){
+    await s.phoneLayout.init();const devices=await s.cloudDevices.init([]);
+    await s.cloudCalendar.init();assert.equal(await s.listening.init(),true);await s.aiShares.init();
+    await s.companionBackup.init();await s.activity.init();await s.system.init();await s.ops.init();return devices;
+  }
+  const s=services();assert.deepEqual(await init(s),[device]);
+  await s.cloudDevices.setAccess(device.id,'calendar',true);assert.equal((await s.cloudDevices.lookup(device.id)).calendar,true);
+  const snapshot={at:Date.now(),events:[{title:'Synthetic chain'}]};
+  await s.cloudCalendar.writeSnapshot(room,snapshot);assert.deepEqual(await s.cloudCalendar.loadSnapshots(),[[room,snapshot]]);
+  await s.activity.record(token,{id:'fixture',name:'Synthetic'},'paired');assert.equal(await s.activity.flush(),true);assert.equal((await s.activity.list(token)).length,1);
+  const {share}=await s.aiShares.manage(room,{action:'create',source:'0123456789abcdef0123456789abcdef',mode:'document',allowOffline:true,consent:true});
+  assert.equal((await s.aiShares.sync(room,{action:'publish',id:share.id,configVersion:share.configVersion,paragraphs:['Synthetic']})).revision,1);
+  async function backup(action){
+    const body=Buffer.from(JSON.stringify({action,token,...(action==='put'?{envelope:'YWJj'}:{})})),ts=String(Date.now()),nonce=(await import('node:crypto')).randomBytes(16).toString('hex');
+    const mac=(await import('node:crypto')).createHmac('sha256',secret).update('companion-backup|'+ts+'|'+nonce+'|'+sha(body)).digest('hex');
+    const req=Readable.from([body]);req.method='POST';req.headers={'x-ytmr-time':ts,'x-ytmr-nonce':nonce,'x-ytmr-proof':mac};let status,data;
+    await s.companionBackup.handle(req,{writeHead(c){status=c;},end(text){data=JSON.parse(text);}});return {status,data};
+  }
+  assert.equal((await backup('put')).status,200);assert.equal((await backup('get')).data.envelope,'YWJj');
+  const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
+  await s.phoneLayout.save(room,layout);assert.deepEqual((await s.phoneLayout.load(room)).layout,layout);
+  await s.listening.request(room,'configure',{settings:{enabled:true,includeYoutube:false,allowPaired:false,retentionDays:0}});
+  assert.equal((await s.listening.request(room,'settings',{})).settings.enabled,true);
+  s.system.transition(token,'pc',true);assert.equal(await s.system.flush(),true);assert((await s.system.history(token)).entries.some(x=>x.kind==='pc_connected'));
+  await s.ops.setPreference(token,{push:true});assert.equal(await s.ops.flush(),true);
+  // Fresh coordinator and all fresh service instances simulate relay loss
+  // without an old database connection; durable data survives intact.
+  assert.equal((await restart().startup()).status,'active_fixture_verified');
+  const again=services();assert.deepEqual(await init(again),[{...device,calendar:true}]);
+  assert.equal((await again.aiShares.manage(room,{action:'list'})).shares.length,1);
+  assert.equal((await again.listening.request(room,'settings',{})).settings.enabled,true);
+  assert.equal(again.ops.preference(token).push,true);assert.equal(rawCalls,0);assert.equal(oldReads,0);
+  // A missing legacy receipt blocks even the already active local owner.
+  const beforeRevision=(await supabase.inspect()).revision;L.remove();
+  assert.equal((await restart().startup()).status,'protected');
+  await assert.rejects(supabase.invoke(claim,'savePreferences',[{scope,data:'{}'}]),/unavailable|receipt/);
+  assert.equal((await supabase.inspect()).revision,beforeRevision);
+  assert.equal(JSON.parse(A.raw).owner,'Supabase');assert.equal(supabase.productionEligible,false);
+  // Coherent restoration of all independent copies remains outside the
+  // isolated no-restore assumption; never a production qualification.
+});

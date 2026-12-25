@@ -25,22 +25,37 @@ export function createRecoveryController({coordinator,witness,adapters,measure,n
     if(s.phase==='active'){const r=await coordinator.startup();return report(r.status,r.reason||'existing_owner_only',r.status==='active_fixture_verified'?r.owner:null);}
     if(!['retired_read_only','sealed'].includes(s.phase))return report('protected','sealed_authority_required');
     if(clock()<nextElectionAt)return report('deferred','cooldown');
+    // Rank fresh bounded telemetry first; complete canonical seal scans can
+    // be costly. Verify in deterministic order and stop after the first exact
+    // candidate. A failed *read-only* proof can move to the next candidate,
+    // but an attempted election can never do so.
     const candidates=[];
     for(const n of names){
-      const a=adapters[n];if(!a)continue;
-      try{
-        const m=await measure(n);if(!eligible(m,n,clock()))continue;
-        const phase=n===s.owner?'frozen':'standby';
-        const matches=g=>g?.phase===phase&&g.epoch===s.epoch&&g.revision===s.checkpoint.revision&&g.digest===s.checkpoint.digest;
-        if(!matches(await a.inspect())||await a.verifySeal(s.epoch,structuredClone(s.checkpoint))!==true||!matches(await a.inspect()))continue;
-        candidates.push({n,m:structuredClone(m)});
-      }catch{}
+      if(!adapters[n])continue;
+      try{const m=await measure(n);if(eligible(m,n,clock()))candidates.push({n,m:structuredClone(m)});}catch{}
     }
     const t=clock(),available=candidates.filter(({n,m})=>eligible(m,n,t));
-    available.sort((a,b)=>Math.floor(b.m.remainingFraction*4)-Math.floor(a.m.remainingFraction*4)||names.indexOf(a.n)-names.indexOf(b.n)||a.m.latencyMs-b.m.latencyMs);
-    if(!available.length)return report('protected','no_verified_candidate');
-    nextElectionAt=t+cooldownMs;
-    const selected=available[0];
+    available.sort((a,b)=>Math.floor(b.m.remainingFraction*20)-Math.floor(a.m.remainingFraction*20)||
+      Math.floor(a.m.latencyMs/100)-Math.floor(b.m.latencyMs/100)||names.indexOf(a.n)-names.indexOf(b.n));
+    // Keep a healthy current sealed owner rather than churn for a small
+    // estimated advantage. No owner is implied for a retired genesis.
+    const best=Math.max(0,...available.map(x=>x.m.remainingFraction));
+    const current=available.findIndex(x=>x.n===s.owner&&best-x.m.remainingFraction<=.20);
+    if(current>0)available.unshift(...available.splice(current,1));
+    let selected;
+    for(const c of available){
+      try{
+        const {n,m}=c,a=adapters[n];
+        if(!eligible(m,n,clock()))continue;
+        const phase=n===s.owner?'frozen':'standby';
+        const matches=g=>g?.phase===phase&&g.epoch===s.epoch&&g.revision===s.checkpoint.revision&&g.digest===s.checkpoint.digest;
+        if(!matches(await a.inspect())||await a.verifySeal(s.epoch,structuredClone(s.checkpoint))!==true||
+          !matches(await a.inspect())||!eligible(m,n,clock()))continue;
+        selected=c;break;
+      }catch{}
+    }
+    if(!selected)return report('protected','no_verified_candidate');
+    nextElectionAt=clock()+cooldownMs;
     const r=await coordinator.begin(selected.n,raw,()=>eligible(selected.m,selected.n,clock()));
     return report(r.status,r.reason||'selected_verified_candidate',r.status==='pending'?r.owner:null);
   }catch{return report('protected','recovery_unconfirmed');}}

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test worker.test.mjs worker-runtime.test.mjs d1-fence-runtime.test.mjs witness-do-runtime.test.mjs journal-do-fixture.test.mjs wake-channel-fixture.test.mjs ../d1-worker/fence-scheduled-fixture/build.test.mjs ../d1-worker/fence-scheduled-fixture/worker-runtime.test.mjs ../d1-worker/fence-scheduled-fixture/worker-http-local.test.mjs",
+    "test": "node --test worker.test.mjs worker-runtime.test.mjs d1-fence-runtime.test.mjs witness-do-runtime.test.mjs journal-do-fixture.test.mjs wake-channel-fixture.test.mjs ../d1-worker/fence-scheduled-fixture/build.test.mjs ../d1-worker/fence-scheduled-fixture/worker-runtime.test.mjs ../d1-worker/fence-scheduled-fixture/worker-http-local.test.mjs ../d1-worker/fence-scheduled-fixture/cron-scoped-client.test.mjs",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
