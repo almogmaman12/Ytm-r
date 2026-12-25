@@ -5,6 +5,8 @@
 const {createHash,randomBytes}=require('node:crypto');
 const {schemas,schemaVersion,migration,statements,canonicalRow}=require('./cloud-portable');
 const {GUARD,TICKET,fenceMigration,guardedBatch}=require('./cloud-sqlite-fence');
+const {checked}=require('./cloud-atomic');
+const {createNamedDispatch}=require('./cloud-named-dispatch');
 const providers=Object.freeze(['Neon','Supabase','Cloudflare D1','Turso']);
 const RECEIPT='portable_election_fixture_receipt';
 const names=Object.keys(schemas).sort(),MAX_I64=9223372036854775807n;
@@ -101,6 +103,18 @@ function fixtureAdapter({provider,runAtomic}){
     return rows;
   };
   async function inspect(){return guardRow(...await run([guardQuery,ticketQuery,receiptQuery]));}
+  async function read(application){
+    // Only registry-generated plain SELECT statements qualify here.
+    // Read under the same atomic batch guard before and after, without
+    // opening a writer ticket or incrementing the application revision.
+    checked(application);
+    const reserved=/(?:ytmr_portable_writer_(?:guard|ticket)_v1|portable_election_fixture_receipt|ytmr_writer_guard|ytmr_writer_v1|ytmr_monitor_v1|ytmr_layout_replica_v1|ytmr_outbox_v1|ytmr_shadow_checkpoint|sqlite_(?:schema|master|temp_schema|temp_master|sequence)|_cf_kv)/i;
+    if(application.length>94||application.some(({sql})=>!/^\s*SELECT\b/i.test(sql)||/;|--|\/\*/.test(sql)||reserved.test(sql)))throw Error('Invalid isolated read');
+    const rows=await run([guardQuery,ticketQuery,receiptQuery,...application,guardQuery,ticketQuery,receiptQuery]);
+    const before=guardRow(rows[0],rows[1],rows[2]),after=guardRow(...rows.slice(-3));
+    if(!equal(before,after)||before.phase!=='active')throw Error('Read fence unconfirmed');
+    return {guard:before,rows:rows.slice(3,-3)};
+  }
   async function capture(){
     // Every application table and the exact guard/DDL are read in one
     // provider transaction, never a series of unguarded HTTP queries.
@@ -153,7 +167,7 @@ function fixtureAdapter({provider,runAtomic}){
     if(row.phase!=='active'||row.epoch!==newEpoch||BigInt(row.revision)<BigInt(proof.revision)||
       !receiptMatches(row,{epoch:newEpoch,transfer,checkpoint:proof}))throw Error('Activation not confirmed');
   }
-  return {inspect,capture,verify,freeze,activate,write:(epoch,sql)=>{
+  return {inspect,read,capture,verify,freeze,activate,write:(epoch,sql)=>{
     if(!Array.isArray(sql)||sql.some(item=>typeof item?.sql!=='string'||/portable_election_fixture_receipt/i.test(item.sql)))
       throw Error('Invalid fixture operation');
     return guardedBatch({epoch,runAtomic})(sql);
@@ -161,7 +175,7 @@ function fixtureAdapter({provider,runAtomic}){
 }
 function isolatedElection({witness,adapters}){
   if(typeof witness?.load!=='function'||typeof witness?.cas!=='function'||
-     !exact(adapters,providers)||providers.some(name=>!['inspect','capture','verify','freeze','activate','write'].every(k=>typeof adapters[name]?.[k]==='function')))
+     !exact(adapters,providers)||providers.some(name=>!['inspect','read','capture','verify','freeze','activate','write'].every(k=>typeof adapters[name]?.[k]==='function')))
     throw Error('Four fixture providers and one authoritative witness required');
   let seen=null,certified=null,booted=false,tail=Promise.resolve();
   function serial(fn){const result=tail.then(fn);tail=result.catch(()=>{});return result;}
@@ -268,14 +282,42 @@ function isolatedElection({witness,adapters}){
     requireBoot();const s=await live();
     if(s.ready)throw Error('Sealed writer');
     const row=await adapters[s.source].inspect();
-    if(row.phase!=='active'||row.epoch!==s.epoch||!receiptMatches(row,s))throw Error('Writer not confirmed');
+    if(row.phase!=='active'||row.epoch!==s.epoch||!receiptMatches(row,s)||BigInt(row.revision)<BigInt(s.checkpoint.revision))throw Error('Writer not confirmed');
     await confirm(s);
     // Local atomic ticket assertion rejects a stale writer if freeze/election
     // occurs between this authority read and the data write transaction.
     return adapters[s.source].write(s.epoch,application);
   }
+  async function selectNamed(){
+    requireBoot();
+    const s=await live();
+    // All four older election fixtures use SQLite, so expose named
+    // application SQL only for the actual SQLite provider dialects.
+    if(s.ready||!['Cloudflare D1','Turso'].includes(s.source))throw Error('No isolated SQLite writer');
+    const row=await adapters[s.source].inspect();
+    if(row.phase!=='active'||row.epoch!==s.epoch||!receiptMatches(row,s)||BigInt(row.revision)<BigInt(s.checkpoint.revision))throw Error('Writer not confirmed');
+    await confirm(s);return {provider:s.source,epoch:s.epoch};
+  }
+  async function dispatchNamed(lease,batch){
+    const s=await live();
+    if(s.ready||s.source!==lease.provider||s.epoch!==lease.epoch)throw Error('Named authority changed');
+    if(batch.every(({sql})=>/^\s*SELECT\b/i.test(sql))){
+      const result=await adapters[s.source].read(batch);
+      const guard=result.guard;
+      if(guard.phase!=='active'||guard.epoch!==s.epoch||!receiptMatches(guard,s)||BigInt(guard.revision)<BigInt(s.checkpoint.revision))throw Error('Read authority not confirmed');
+      await confirm(s);return result.rows;
+    }
+    return write(batch);
+  }
+  async function verifyNamedSchema(){
+    const lease=await selectNamed(),before=await live(),capture=await adapters[lease.provider].capture();
+    if(before.source!==lease.provider||before.epoch!==lease.epoch||capture.guard.phase!=='active'||capture.guard.epoch!==lease.epoch||
+      !receiptMatches(capture.guard,before)||BigInt(capture.guard.revision)<BigInt(before.checkpoint.revision)||capture.seal.schema!==schemaVersion||capture.seal.tables!==names.length)throw Error('Isolated schema unconfirmed');
+    await confirm(before);return true;
+  }
+  const named=createNamedDispatch({serialize:serial,select:selectNamed,dispatch:dispatchNamed}).api;
   return Object.freeze({boot:()=>serial(boot),promote:n=>serial(()=>promote(n)),freeze:()=>serial(freeze),
     publish:(p,n)=>serial(()=>publish(p,n)),recover:()=>serial(async()=>{requireBoot();return recover(await live());}),
-    write:ops=>serial(()=>write(ops)),eligible:false});
+    write:ops=>serial(()=>write(ops)),named:()=>named,verifyExistingSchema:()=>serial(verifyNamedSchema),eligible:false});
 }
 module.exports={RECEIPT,receiptMigration,providers,authority,checkpoint,fixtureAdapter,isolatedElection};

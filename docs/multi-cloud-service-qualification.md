@@ -47,3 +47,25 @@ only accepts an optional probe with the exact verified generation.
   Local PGlite and SQLite tests are not remote-provider qualification.
 
 No private production data or credentials are used by these tests.
+
+## Fenced end-to-end fixture
+
+The isolated election now exposes the actual named-dispatch registry under the
+same serialized authority gate. Its SQLite fixture adapter can perform
+trusted plain SELECT batches, verifying an identical active guard and exact
+activation receipt before/after in a single local atomic batch. These reads
+do not allocate a writer ticket or increment the revision. Mutating named
+batches use the existing atomic ticket/guard path. An observed local revision
+below the authority checkpoint blocks reads, writes and schema verification.
+
+A regression boots with all four local fixture guards, then marks both
+PostgreSQL-modelled peers unavailable, elects D1 and initializes all nine
+real service constructors. It writes device permissions, calendar snapshot,
+activity, document sharing, encrypted companion backup, phone layout,
+listening settings, system history and ops preferences through named
+operations. It freezes D1, stages all eighteen tables only inside the
+disposable Turso fixture, verifies the exact seal, elects Turso and restarts
+the nine services. Values persist and stale D1 writes fail. No raw SQL
+fallback is invoked by application services. The test fixture stages rows
+with isolated administrative controls; it is not a live replication API.
+This is not proof of remote provider authority or production readiness.

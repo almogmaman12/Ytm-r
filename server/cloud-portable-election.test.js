@@ -185,3 +185,92 @@ test('a newer write after snapshot prevents freezing an older revision, and maxi
   const max=await fixture(t,{initialEpoch:'9223372036854775807'}),b=max.make();await b.boot();
   await assert.rejects(b.promote('Turso'),/Epoch exhausted/);assert.equal(max.casCalls(),0);
 });
+
+test('all portable services survive a fenced D1 to Turso transition with both PG fixtures offline',async t=>{
+  const {createPortableServices}=require('./cloud-service-binding');
+  const {schemas,canonicalRow}=require('./cloud-portable');
+  const {roomKey}=require('./calendar-neon');
+  const {createHmac,createHash,randomBytes}=require('node:crypto');
+  const {Readable}=require('node:stream');
+  const f=await fixture(t),router=f.make(),owner='fictional-owner-abcdefghijkl',room=roomKey(owner),secret='synthetic-fixture-only';
+  const dev={id:'0123456789abcdef',hash:'c'.repeat(64),token:owner,name:'Fixture',created:1,lastSeen:2,paused:false,calendar:false,profile:'viewer'};
+  const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
+  let rawCalls=0;
+  const service=()=>createPortableServices({operations:router.named(),verifyExistingSchema:router.verifyExistingSchema,pcCode:()=>secret,calendarSecure:()=>true,leases:true,isOnline:()=>true,onRawQuery:()=>{rawCalls++;}});
+  const start=async(s,devices=[])=>{
+    await s.phoneLayout.init();const loaded=await s.cloudDevices.init(devices);
+    await s.cloudCalendar.init();assert.equal(await s.listening.init(),true);
+    await s.aiShares.init();await s.companionBackup.init();await s.activity.init();await s.system.init();await s.ops.init();return loaded;
+  };
+  async function backup(s,payload){
+    const body=Buffer.from(JSON.stringify(payload)),ts=String(Date.now()),nonce=randomBytes(16).toString('hex'),
+      hash=createHash('sha256').update(body).digest('hex'),proof=createHmac('sha256',secret).update('companion-backup|'+ts+'|'+nonce+'|'+hash).digest('hex');
+    const req=Readable.from([body]);req.method='POST';req.headers={'x-ytmr-time':ts,'x-ytmr-nonce':nonce,'x-ytmr-proof':proof};
+    let status,data;await s.companionBackup.handle(req,{writeHead(code){status=code;},end(str){data=JSON.parse(str);}});return {status,data};
+  }
+  await assert.rejects(router.named().lookupDevice(dev.id),/Cold guard/);
+  await router.boot();f.offline.add('Neon');f.offline.add('Supabase');
+  await router.promote('Cloudflare D1');assert.deepEqual(f.active(),['Cloudflare D1']);
+  const s=service();assert.deepEqual(await start(s,[dev]),[dev]);
+  await s.cloudDevices.setAccess(dev.id,'calendar',true);
+  const revision=f.guard('Cloudflare D1').revision;
+  assert.equal((await s.cloudDevices.lookup(dev.id)).calendar,true);
+  assert.equal(f.guard('Cloudflare D1').revision,revision,'plain named read must not issue a writer ticket or increment revision');
+  const snap={at:Date.now(),events:[{title:'Synthetic'}]};await s.cloudCalendar.writeSnapshot(room,snap);
+  await s.activity.record(owner,{id:dev.id,name:'Fixture'},'paired');assert.equal(await s.activity.flush(),true);
+  const {share}=await s.aiShares.manage(room,{action:'create',source:'0123456789abcdef0123456789abcdef',mode:'document',allowOffline:true,consent:true});
+  assert.equal((await s.aiShares.sync(room,{action:'publish',id:share.id,configVersion:share.configVersion,paragraphs:['Fictional']})).revision,1);
+  assert.equal((await backup(s,{action:'put',token:owner,envelope:'YWJj'})).status,200);
+  await s.phoneLayout.save(room,layout);
+  await s.listening.request(room,'configure',{settings:{enabled:true,includeYoutube:false,allowPaired:false,retentionDays:0}});
+  s.system.transition(owner,'pc',true);assert.equal(await s.system.flush(),true);
+  await s.ops.setPreference(owner,{push:true});assert.equal(await s.ops.flush(),true);
+  assert.equal(rawCalls,0);
+  const seal=await router.freeze();
+  await assert.rejects(router.named().lookupDevice(dev.id),/No isolated SQLite writer|not confirmed/i);
+
+  // Isolated admin-only staging across all 18 tables, never a production
+  // migration API: source has frozen, destination is nonactive, triggers
+  // are recreated exactly, and publish independently checks complete digest.
+  const from=f.dbs['Cloudflare D1'],to=f.dbs.Turso;
+  assert.equal(f.guard('Cloudflare D1').phase,'frozen');assert.notEqual(f.guard('Turso').phase,'active');
+  to.exec('BEGIN IMMEDIATE');
+  try{
+    const triggers=fenceMigration().filter(x=>x.sql.startsWith('CREATE TRIGGER'));
+    for(const {sql} of triggers){const name=/^CREATE TRIGGER "([^"]+)"/.exec(sql)[1];to.exec('DROP TRIGGER "'+name+'"');}
+    for(const name of Object.keys(schemas)){
+      to.exec('DELETE FROM "'+name+'"');
+      const select=statements('d1',name).page(null,512);
+      for(const row of from.prepare(select.sql).all(...select.params)){
+        const insert=statements('turso',name).upsert(canonicalRow(name,row));to.prepare(insert.sql).run(...insert.params);
+      }
+    }
+    for(const {sql} of triggers)to.exec(sql);
+    to.prepare('UPDATE '+GUARD+" SET epoch=CAST(? AS INTEGER),revision=CAST(? AS INTEGER),digest=?,phase='standby'").run(seal.epoch,seal.revision,seal.digest);
+    to.exec('COMMIT');
+  }catch(e){to.exec('ROLLBACK');throw e;}
+  assert.equal((await router.publish(seal,['Turso'])).ready,true);
+  await router.promote('Turso');assert.deepEqual(f.active(),['Turso']);
+  await assert.rejects(f.adapters['Cloudflare D1'].write(seal.epoch,[upsert()]),/not confirmed/);
+  const restored=service();assert.deepEqual(await start(restored),[{...dev,calendar:true}]);
+  assert.deepEqual(await restored.cloudCalendar.loadSnapshots(),[[room,snap]]);
+  assert.equal((await restored.activity.list(owner)).length,1);
+  assert.equal((await restored.aiShares.manage(room,{action:'list'})).shares.length,1);
+  assert.equal((await backup(restored,{action:'get',token:owner})).data.envelope,'YWJj');
+  assert.deepEqual((await restored.phoneLayout.load(room)).layout,layout);
+  assert.equal((await restored.listening.request(room,'settings',{})).settings.enabled,true);
+  assert((await restored.system.history(owner)).entries.some(e=>e.kind==='pc_connected'));
+  assert.equal(restored.ops.preference(owner).push,true);
+  assert.equal(rawCalls,0);
+});
+
+test('restored active local revision below exact checkpoint refuses named reads, writes and schema checks',async t=>{
+  const f=await fixture(t),router=f.make();await router.boot();
+  await router.promote('Cloudflare D1');
+  f.dbs['Cloudflare D1'].prepare('UPDATE '+GUARD+' SET revision=9').run();
+  const old=f.row('Cloudflare D1');
+  await assert.rejects(router.named().lookupDevice('a'.repeat(16)),/Writer not confirmed/);
+  await assert.rejects(router.write([upsert('{"invalid":true}')]),/Writer not confirmed/);
+  await assert.rejects(router.verifyExistingSchema(),/Writer not confirmed/);
+  assert.equal(f.row('Cloudflare D1'),old);
+});
