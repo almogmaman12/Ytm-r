@@ -1,29 +1,55 @@
-/* ---------- waking relay ---------- */
-let downSince = 0, wakeHidden = false;
-function wakeTick() {
-  const up = ws && ws.readyState === 1;
-  if (!token || up || needCode || phonePaused) { downSince = 0; wakeHidden = false; $('waking').classList.remove('on'); return; }
-  if (!downSince) downSince = Date.now();
-  const secs = Math.round((Date.now() - downSince) / 1000);
-  if (secs < 5 || wakeHidden) return;
-  const offline = navigator.onLine === false;
-  $('waking').classList.add('on');
-  $('wakeTitle').textContent = offline ? 'No internet connection' : secs > 75 ? 'Still waking up…' : 'Waking up your relay';
-  $('wakeText').textContent = offline ? 'Waiting for your phone to get back online.'
-    : secs > 75 ? 'This is taking longer than usual. It keeps trying by itself.'
-    : 'Free hosting puts the relay to sleep when nobody uses it. It usually takes under a minute to start again.';
-  $('wakeSecs').textContent = secs;
-  $('wakeBar').style.width = Math.min(100, (secs / 45) * 100) + '%';
-  if (!offline && secs % 3 === 0) probeAwake();
+/* ---------- relay availability ---------- */
+let downSince=0,wakeHidden=false,relayStatus='unknown',relayProbe=null,relayProbeAt=0,relayProbeDelay=5000;
+const relayCopy={
+ sleeping:['Relay may be sleeping','The relay has not answered yet. Free hosting may need time to wake.','ייתכן שהשרת במצב שינה','השרת טרם הגיב. להתעוררות בשירות האחסון החינמי עשוי להידרש זמן.'],
+ starting:['Relay starting','The relay is starting. It will reconnect automatically.','השרת עולה','השרת עולה וינסה להתחבר מחדש אוטומטית.'],
+ verifying_authority:['Verifying database authority','Checking which database may safely accept writes. No action is needed.','מאמת הרשאת מסד נתונים','נבדק איזה מסד רשאי לקבל כתיבות בבטחה. אין צורך בפעולה.'],
+ provider_quota:['Cloud provider quota reached','Recovery will retry safely. Data protection remains active.','מכסת ספק ענן מוצתה','השחזור ינסה שוב בבטחה. ההגנה על הנתונים נשארת פעילה.'],
+ resource_limited:['Cloud provider resource limit','A cloud provider refused a required operation. The specific limit has not been confirmed.','מגבלת משאבים בספק ענן','ספק ענן סירב לפעולה נדרשת. המגבלה המדויקת טרם אומתה.'],
+ database_unavailable:['Database unavailable','The relay is online but the database is unavailable. Recovery will retry safely.','מסד הנתונים אינו זמין','השרת מקוון אך מסד הנתונים אינו זמין. השחזור ינסה שוב בבטחה.'],
+ failover:['Safe failover in progress','The relay is verifying a safe database transition.','מעבר בטוח בין מסדים','השרת מאמת את בטיחות המעבר בין מסדי הנתונים.'],
+ degraded:['Protected recovery mode','The relay is responding, but database operations are blocked until verified.','מצב התאוששות מוגן','השרת מגיב, אך פעולות מסד הנתונים חסומות עד לאימות.'],
+ ready:['Relay connected','Waiting for the authenticated phone connection.','השרת מחובר','ממתין לחיבור מאומת של הטלפון.'],
+ unknown:['Connecting to your relay','The relay status is not yet available. It will keep trying automatically.','מתחבר לשרת','מצב השרת עדיין אינו זמין. החיבור ינסה שוב אוטומטית.'],
+ offline:['No internet connection','Waiting for your phone to get back online.','אין חיבור לאינטרנט','ממתין לחיבור האינטרנט של הטלפון.']
+};
+function relayStatusText(){const state=navigator.onLine===false?'offline':relayStatus;const copy=relayCopy[Object.hasOwn(relayCopy,state)?state:'unknown'];return phoneLocale==='he'?copy.slice(2):copy.slice(0,2);}
+function renderRelayRecovery(){
+  const [title,detail]=relayStatusText();
+  $('wakeTitle').textContent=title;$('wakeText').textContent=detail;
+  $('wakeBar').style.width=relayStatus==='ready'?'100%':'35%';
+  $('wakeSecs').textContent=phoneLocale==='he'?'הבדיקות נמשכות אוטומטית':'Checks continue automatically';
+  if(!ws?.phoneAuthed&&!needCode&&!phonePaused){$('status').textContent=title;
+    if(typeof systemTab!=='undefined'&&systemTab==='cloud'&&!systemId)$('systemStatus').textContent=title+' · '+detail;
+  }
 }
-async function probeAwake() {
-  try {
-    const r = await fetch('/manifest.json?ts=' + Date.now(), { cache: 'no-store' });
-    if (r.ok && !(ws && ws.readyState === 1)) reconnectNow();
-  } catch { /* still asleep */ }
+async function probeAwake(){
+  if(relayProbe||!token||needCode||phonePaused||navigator.onLine===false||ws?.phoneAuthed)return;
+  const controller=new AbortController(),identity=token;relayProbe=controller;
+  const deadline=setTimeout(()=>controller.abort(),10000);
+  try{
+    const r=await fetch('/relay-status.json',{cache:'no-store',credentials:'omit',signal:controller.signal});
+    if(r.ok&&r.headers.get('content-type')?.includes('application/json')){
+      const data=await r.json();if(!['starting','verifying_authority','provider_quota','resource_limited','database_unavailable','failover','degraded','ready'].includes(data.state))throw Error('invalid state');
+      if(identity!==token||needCode||phonePaused||ws?.phoneAuthed)return;
+      relayStatus=data.state;relayProbeDelay=Math.max(5000,Math.min(120000,(Number.isFinite(data.retryAfterSeconds)?data.retryAfterSeconds:10)*1000));
+      // Public HTTP readiness does not authenticate the client or justify
+      // replacing an existing pending socket.
+      if(data.state==='ready'&&(!ws||ws.readyState>1)){clearTimeout(retryTimer);retry=1000;connect();}
+    }else if(identity===token&&!ws?.phoneAuthed){relayStatus=[502,503,504].includes(r.status)?'sleeping':'unknown';relayProbeDelay=Math.min(60000,relayProbeDelay*2);}
+  }catch{if(!controller.signal.aborted&&identity===token&&!ws?.phoneAuthed){relayStatus='unknown';relayProbeDelay=Math.min(60000,relayProbeDelay*2);}else if(identity===token&&!ws?.phoneAuthed&&!needCode&&!phonePaused){relayStatus='sleeping';relayProbeDelay=Math.min(60000,relayProbeDelay*2);}}
+  finally{clearTimeout(deadline);if(relayProbe===controller){relayProbe=null;relayProbeAt=Date.now()+relayProbeDelay;}}
 }
-setInterval(wakeTick, 1000);
-$('wakeHide').onclick = () => { wakeHidden = true; $('waking').classList.remove('on'); };
+function wakeTick(){
+  if(!token||ws?.phoneAuthed||needCode||phonePaused){downSince=0;wakeHidden=false;relayStatus='unknown';relayProbeAt=0;relayProbeDelay=5000;relayProbe?.abort();$('waking').classList.remove('on');return;}
+  if(!downSince)downSince=Date.now();
+  if(Date.now()>=relayProbeAt&&navigator.onLine!==false)void probeAwake();
+  if(Date.now()-downSince<5000)return;
+  renderRelayRecovery();
+  if(!wakeHidden)$('waking').classList.add('on');
+}
+setInterval(wakeTick,1000);
+$('wakeHide').onclick=()=>{wakeHidden=true;$('waking').classList.remove('on');};
 
 /* ---------- connection ---------- */
 let pcVer = '', wasOnline = false;

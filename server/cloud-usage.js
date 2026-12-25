@@ -232,7 +232,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       due[name]=stateAt+(computeState==='active'?6*60000:HOUR);
     }catch(e){matched=false;backoff(name,e);}
   }
-  async function load(name){
+  async function load(name,managementOnly=false){
     const store=stores[name];
     if(!store?.configured||name==='supabase'||now()<(due[name]||0))return;
     const started=now();
@@ -247,15 +247,15 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       });
       due[name]=now()+(high?HOUR/4:HOUR);
     }catch(e){diagnostics[name]=backoff(name,e);}
-    if(store.size&&!store.deferOptional&&!(samples[name+'.storage']?.at>=started)){
+    if(!managementOnly&&store.size&&!store.deferOptional&&!(samples[name+'.storage']?.at>=started)){
       try{
         const bytes=await store.size();
         if(valid(bytes))record(name,'storage',bytes/1e6,'measured',now(),{scope:'database'});
       }catch{/* Optional SQL/INFO visibility is independent of the management API. */}
     }
   }
-  function refresh(){
-    if(!flight)flight=Promise.all([...Object.keys(references).map(load),observeEndpoint()]).finally(()=>{flight=null;});
+  function refresh(managementOnly=false){
+    if(!flight)flight=Promise.all([...Object.keys(references).map(name=>load(name,managementOnly)),observeEndpoint()]).finally(()=>{flight=null;});
     return flight;
   }
   function importHistory(data){
@@ -265,6 +265,16 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       samples[id]={...item,history:item.history.slice(-48)};
     }
   }
-  return {refresh,describe,record,importHistory,exportHistory:()=>samples,redisDatabaseId:()=>api.redisDatabaseId()};
+  function recoveryQuota(){
+    // Only fresh, matched, official project data and an explicit provider
+    // limit count as evidence of an exhausted quota.
+    const m=samples['neon.compute'];
+    if(!matched||diagnostics.neon!=='available'||!m||m.source!=='provider'||m.limitSource!=='provider'||
+      !valid(m.used)||!valid(m.limit)||m.limit<=0||now()-m.at>=2*HOUR||!currentSample(m,now(),'month')||
+      !valid(m.resetAt)||m.resetAt<=now())return null;
+    return {provider:'Neon',metric:'compute',used:m.used,limit:m.limit,resetAt:m.resetAt,at:m.at,exhausted:m.used>=m.limit};
+  }
+  if(stores.neon)stores.neon.providerExhausted=()=>recoveryQuota()?.exhausted===true;
+  return {refresh,recoveryQuota,describe,record,importHistory,exportHistory:()=>samples,redisDatabaseId:()=>api.redisDatabaseId()};
 }
 module.exports={usage,project,addPoint};

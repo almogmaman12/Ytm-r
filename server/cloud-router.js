@@ -1,15 +1,35 @@
 'use strict';
 const {ledger,transition,NEXT}=require('./cloud-ledger');
-const {endpoint,poolFor,guard,verify,copy}=require('./cloud-postgres');
+const {endpoint,poolFor,guard,verify,copy,originOf}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
 function router({witness:authority,db,stores,now=Date.now,log=console.log}){
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
-  let witnessStatus='pending',databaseStatus='pending';
+  let witnessStatus='pending',databaseStatus='pending',failure=null,phase='starting';
+  const failureOrigins=new WeakMap();
+  const codeOf=e=>/^[0-9A-Z]{5}$/.test(e?.code||'')?e.code:
+    ['ECONNREFUSED','ETIMEDOUT','ECONNRESET','ENOTFOUND','WITNESS_INVALID','WITNESS_MISSING','PROVIDER_QUOTA_EXHAUSTED'].includes(e?.code)?e.code:
+    e?.status===429?'RATE_LIMIT':['Conflicting database fence','Startup fence mismatch','Startup standby mismatch','Startup revision rollback','Startup witness changed','Witness rollback','Verification failed'].includes(e?.message)?'AUTHORITY_MISMATCH':'blocked';
+  async function atProvider(provider,stage,fn){
+    try{
+      if(failure?.provider===provider&&['53000','53100','53200','53300','53400','RATE_LIMIT','PROVIDER_QUOTA_EXHAUSTED'].includes(failure.code)&&
+        stores[provider.toLowerCase()]?.providerExhausted?.()===true)
+        throw Object.assign(Error('Verified provider quota exhausted'),{code:'PROVIDER_QUOTA_EXHAUSTED'});
+      return await fn();
+    }
+    catch(e){
+      if(e&&typeof e==='object'&&!failureOrigins.has(e))failureOrigins.set(e,{provider:originOf(e)||provider,stage,code:codeOf(e)});
+      throw e;
+    }
+  }
+  function rememberFailure(e,stage){
+    failure=(e&&typeof e==='object'&&failureOrigins.get(e))||{provider:'unknown',stage,code:codeOf(e)};
+    log('Cloud authority blocked:',failure.provider,failure.stage,failure.code);
+  }
   async function witnessed(method,...args){
     try{
-      const live=await authority[method](...args);
+      const live=await atProvider('D1','witness_'+method,()=>authority[method](...args));
       if(state&&(live.epoch<state.epoch||live.epoch===state.epoch&&(
         live.source!==state.source||state.ready&&(!live.ready||live.digest!==state.digest||live.cursor!==state.cursor))))
         throw Error('Witness rollback');
@@ -30,7 +50,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     return p;
   }
   async function prepare(name){
-    if(!initialized.has(name)){await db[name].init();initialized.add(name);}
+    if(!initialized.has(name)){await atProvider(name,'guard_open',()=>db[name].init());initialized.add(name);}
   }
   function providerPressure(name,after){return stores[name.toLowerCase()]?.providerPressure?.(after)||'unknown';}
   function pressure(name){
@@ -64,16 +84,16 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
   }
   function status(){
     const target=NEXT[state?.source],ready=!!state?.ready&&!reason&&!syncing&&witnessStatus==='verified'&&databaseStatus==='verified';
-    return {witness:witnessStatus,database:databaseStatus,manualPromotion:manualPromotionStatus(),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
+    return {witness:witnessStatus,database:databaseStatus,phase,failure,manualPromotion:manualPromotionStatus(),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
       replication:{source:state?.source,target,ready,reason,
         state:syncing?'syncing':reason||witnessStatus==='uncertain'||databaseStatus==='uncertain'?'blocked':ready?'ready':'dirty',
         epoch:state?.epoch,cursor:state?.cursor,verifiedAt:state?.verifiedAt,tables:state?.tables,
         lagMs:ready?0:pendingSince?Math.max(0,now()-pendingSince):null}};
   }
   async function init(){
-    databaseStatus='pending';
-    state=await witness.init();
+    databaseStatus='pending';phase='verifying_authority';
     try{
+      state=await witness.init();
       const prior=state,peer=NEXT[prior.source];
       // On a cold start there is no trusted in-memory high-water mark. Both
       // durable guards must be observable: either unreachable peer may hold
@@ -81,9 +101,9 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
       // promote from a single guard. Running relays retain safe failover.
       await prepare(prior.source);
       await prepare(peer);
-      const other=await db[peer].transaction(guard);
+      const other=await atProvider(peer,'standby_guard',()=>db[peer].transaction(guard));
       if(other.epoch>prior.epoch||other.phase==='active')throw Error('Conflicting database fence');
-      await db[prior.source].transaction(async q=>{
+      await atProvider(prior.source,'source_guard',()=>db[prior.source].transaction(async q=>{
         const row=await guard(q);
         if(prior.ready){
           if(!matches(row,prior)||row.phase!=='frozen')throw Error('Startup fence mismatch');
@@ -97,10 +117,10 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
         }
         const current=await witness.load();
         if(JSON.stringify(current)!==JSON.stringify(prior))throw Error('Startup witness changed');
-      });
+      }));
       health[prior.source]=health[peer]='connected';
-      databaseStatus='verified';
-    }catch(e){databaseStatus='uncertain';throw e;}
+      databaseStatus='verified';phase='ready';failure=null;
+    }catch(e){databaseStatus='uncertain';phase='degraded';rememberFailure(e,'startup');throw e;}
     if(!state.ready)pendingSince=now();
   }
   function matches(r,s){
@@ -149,13 +169,17 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
   async function switchTo(name,why){
     const prior=state;
     if(!prior.ready||NEXT[prior.source]!==name)throw Error('Not synchronized');
+    if(stores[name.toLowerCase()]?.providerExhausted?.()===true)throw Error('Target quota exhausted');
+    phase='failover';
+    try{
     await prepare(name);
-    await db[name].transaction(async q=>{
+    await atProvider(name,'failover_target',()=>db[name].transaction(async q=>{
       const row=await guard(q);
       if(!matches(row,prior)||row.phase!=='standby')throw Error('Standby mismatch');
       try{await verify(q,prior);}catch(e){reason='verification_failed';throw e;}
       // A telemetry refresh can land during verification. Recheck before the CAS.
       if(why!=='source_unavailable'&&!canRouteTo(name))return;
+      if(why==='source_unavailable'&&stores[name.toLowerCase()]?.providerExhausted?.()===true)throw Error('Target quota exhausted');
       if(why==='owner_requested'&&(providerPressure(name)!=='normal'||stores[name.toLowerCase()]?.manualPromotionReady?.()!==true||stores.d1?.witnessReserveReady?.()!==true))return;
       if(why==='provider_quota'&&providerPressure(prior.source)!=='critical')return;
       if(why==='quota_pressure'&&pressure(prior.source)!=='critical')return;
@@ -164,10 +188,11 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
       if(name==='Neon')delete next.neonQuotaHoldAt;
       state=await witness.cas(prior,next);
       await activate(q,row,state,true);
-    });
+    }));
     if(state===prior)return;
     pendingSince=now();healthySince=0;reason='';databaseStatus='verified';
     log('Cloud ownership changed:',name,state.epoch,why);
+    }finally{phase='ready';}
   }
   // Restricted owner management action. The phone explicitly confirms the
   // exact observed source/target/epoch/cursor; stale UI cannot elect a writer.
@@ -279,18 +304,18 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     const old=state,source=old.source,target=NEXT[source];
     await prepare(target);
     const stats={};
-    const proof=await db[source].transaction(async q=>{
+    const proof=await atProvider(source,'checkpoint_source',()=>db[source].transaction(async q=>{
       let r=await guard(q);
       if(r.epoch===old.epoch-1){await activate(q,r,old);r=await guard(q);}
       if(r.epoch!==old.epoch||!['active','frozen'].includes(r.phase))throw Error('Source fenced');
-      const evidence=await db[target].transaction(async t=>{
+      const evidence=await atProvider(target,'checkpoint_target',()=>db[target].transaction(async t=>{
         const other=await guard(t);
         if(other.epoch>old.epoch||other.phase==='active')throw Error('Target is not fenced');
         return copy(q,t,old.epoch,r.revision,target==='Supabase',stats);
-      });
+      }));
       await q("UPDATE ytmr_writer_guard SET phase='frozen',digest=$1 WHERE id=1",[evidence.digest]);
       return evidence;
-    });
+    }));
     // Both PostgreSQL commits must be acknowledged before readiness is published.
     state=await witness.cas(old,{...old,...proof,ready:true,verifiedAt:now()});
     pendingSince=0;reason='';databaseStatus='verified';
@@ -300,6 +325,12 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
     if(syncing||!state||now()-lastSync<10000)return;
     if(!force){
       if(now()<nextRetry)return;
+      // Ordinary persistent activity can otherwise reseal all tables every
+      // 30 seconds. Bound the batching window to 60 seconds (120 only under
+      // watch pressure) and do not delay urgent/source-failure recovery.
+      const intervalDirty=pressure(NEXT[state.source])==='watch'?120000:60000;
+      if(!state.ready&&!reason&&databaseStatus==='verified'&&pressure(state.source)!=='critical'&&
+        pendingSince&&now()-pendingSince<intervalDirty)return;
       const quiet=now()-lastWork>240000;
       // A sealed, idle primary can scale to zero. Foreground requests still
       // check the witness and probe immediately on failure. Keep a shorter
@@ -348,13 +379,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log}){
         }
       });
     }catch(e){
-      reason='verification_failed';databaseStatus='uncertain';
+      reason='verification_failed';databaseStatus='uncertain';rememberFailure(e,'checkpoint');
       const code=/^[A-Z0-9_]{4,30}$/.test(e.code||'')?e.code:'blocked';
       const detail=['Source fenced','Target is not fenced','Unsupported schema','Schema mismatch','Verification failed','Missing original table','Copy limit','Lost ownership race'].includes(e.message)?e.message:'check';
       log('Cloud checkpoint blocked:',code,detail);
     }finally{
       if(reason){failures++;nextRetry=now()+Math.min(900000,30000*2**Math.min(failures-1,5));}
-      else{failures=0;nextRetry=0;}
+      else{failures=0;nextRetry=0;failure=null;}
       syncing=false;
     }
   }

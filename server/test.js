@@ -245,6 +245,12 @@ let port;
   // Malformed percent-encoding used to throw inside the request handler and kill the server
   assert.strictEqual((await rawGet('/%E0%A4%A')).status, 400, 'malformed URL answered, not crashed');
   assert.strictEqual((await rawGet('/healthz')).body, 'ok', 'server still alive after malformed URL');
+  assert.strictEqual((await rawGet('/livez')).body,'ok');
+  const availability=await rawGet('/relay-status.json');
+  assert.strictEqual(availability.status,200);
+  assert.strictEqual(availability.headers['cache-control'],'no-store');
+  assert.deepStrictEqual(JSON.parse(availability.body),{state:'ready',retryAfterSeconds:5});
+  assert.strictEqual((await rawGet('/relay-status.json','HEAD')).body,'');
 
   // ---- OTA: what the extension downloads ----
   const crypto = require('crypto');

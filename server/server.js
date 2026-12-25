@@ -233,6 +233,11 @@ const stores=require('./cloud-storage').storage(process.env,globalThis.fetch,Dat
 const cloudProbes=createCloudProbes(process.env,globalThis.fetch,stores);
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores);
 let databaseReady=!databaseRouter;
+const startup=require('./relay-recovery').recoveryState();
+function relayAvailability(){
+  const routing=databaseRouter?.status();
+  return startup.publicStatus(databaseReady&&!databaseRouter?.uncertain(),routing,cloudManager.recoveryQuota());
+}
 const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
 const rawNamedOps=databaseRouter?databaseRouter.named():null;
 const ops=createOps(rawQuery,{operations:rawNamedOps,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
@@ -487,7 +492,15 @@ function handleHttp(req, res) {
 
   const pathname = String(req.url || '/').split('?')[0];
   if(pathname==='/downloads/basic-extension.zip'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/zip','Content-Disposition':'attachment; filename="YTM-Remote-Basic.zip"','Cache-Control':'no-cache','Content-Length':BASIC_ZIP.length});return res.end(req.method==='HEAD'?undefined:BASIC_ZIP);}
-  if (pathname === '/healthz') return databaseReady?plain(res,200,'ok'):plain(res,503,'starting',{'Retry-After':'30'});
+  if (pathname === '/livez') return plain(res,200,'ok',{'Cache-Control':'no-store'});
+  if (pathname === '/relay-status.json') {
+    res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+    return res.end(req.method==='HEAD'?undefined:JSON.stringify(relayAvailability()));
+  }
+  if (pathname === '/healthz') {
+    const info=relayAvailability();
+    return info.state==='ready'?plain(res,200,'ok',{'Cache-Control':'no-store'}):plain(res,503,info.state,{'Cache-Control':'no-store','Retry-After':String(info.retryAfterSeconds)});
+  }
   if(pathname==='/release-notes.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify({companion:RELEASE_NOTES.companion,extension:RELEASE_NOTES.extension,phone:{version:APP_VERSION,...RELEASE_NOTES.phone}}));}
   if(pathname==='/app-version.json'){res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(req.method==='HEAD'?undefined:JSON.stringify(APP_RELEASE));}
   if (pathname === '/ota/manifest.json') return serveOtaManifest(req, res);
@@ -1612,15 +1625,17 @@ if (require.main === module) {
   const shutdown = () => {
     if(shuttingDown)return;shuttingDown=true;clearInterval(systemTimer);
     wss.clients.forEach((c) => { try { c.close(1001, 'server restarting'); } catch { /* ignore */ } });
-    server.close(async()=>{await Promise.allSettled([calendarCache.flush(),subscriptionTail,activity.flush(),listening.flush()]);await system.stop();ops.emit(null,'relay_stopped');await ops.flush();process.exit(0);});
+    server.close(async()=>{if(!databaseReady)return process.exit(0);await Promise.allSettled([calendarCache.flush(),subscriptionTail,activity.flush(),listening.flush()]);await system.stop();ops.emit(null,'relay_stopped');await ops.flush();process.exit(0);});
     setTimeout(()=>process.exit(0),8000).unref();
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 
   async function start(){
+    startup.verifying();
     if(databaseRouter){
       await databaseRouter.init();
+      startup.initializing();
       await cloudManager.prepare();
     }
     if(cloudDevices){
@@ -1648,24 +1663,37 @@ if (require.main === module) {
     console.log('System Center ready ('+(cloudQuery?'Neon':'memory')+').');
     console.log('Device activity history ready ('+activity.mode+').');
     databaseReady=true;
-    if(!server.listening)server.listen(PORT,()=>console.log('YTM remote relay listening on :'+PORT));
+    startup.ready();
     databaseRouter?.start();
     cloudManager.start();
     // Optional provider probe must never block startup or expose credentials.
     void cloudProbes.probe().then(result=>console.log('Optional cloud connectivity:',JSON.stringify(result.providers))).catch(()=>console.warn('Optional cloud connectivity unavailable'));
   }
+  let lastRecoveryQuotaAt=0;
   async function startWhenReady(attempt=0){
     try{await start();}
     catch(e){
       if(shuttingDown)return;
       if(!databaseRouter){console.error('Persistent database initialization failed');process.exit(1);}
       databaseReady=false;
-      console.warn('Cloud startup waiting for verified authority');
-      // Only static shell requests are served while authorization is unknown.
-      if(!server.listening)server.listen(PORT);
-      setTimeout(()=>void startWhenReady(attempt+1),Math.min(300000,5000*2**Math.min(attempt,6)));
+      const wait=startup.failed(databaseRouter.status(),attempt);
+      console.warn('Cloud startup blocked; safe retry in',wait,'ms');
+      // Read only provider management telemetry, never optional SQL/replication
+      // or any authority mutation while cold-start proof is absent.
+      void cloudManager.refreshRecovery().then(()=>{
+        const quota=cloudManager.recoveryQuota();
+        if(quota&&quota.at!==lastRecoveryQuotaAt){lastRecoveryQuotaAt=quota.at;
+          console.log('Cloud recovery verified quota:',quota.provider,quota.metric,'used CUh',quota.used,'limit CUh',quota.limit,'reset',new Date(quota.resetAt).toISOString());}
+      }).catch(()=>{});
+      setTimeout(()=>{if(!shuttingDown)void startWhenReady(attempt+1);},wait);
     }
   }
+  // Bind immediately. Static shell/status are accessible while all account
+  // data and WebSocket upgrades remain fenced by verified database readiness.
+  // Even legacy single-database installations may not accept sessions until
+  // their persistent authorization data has loaded.
+  databaseReady=false;
+  server.listen(PORT,()=>console.log('YTM remote relay HTTP listening on :'+PORT));
   void startWhenReady();
 }
 

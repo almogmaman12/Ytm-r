@@ -2,6 +2,9 @@
 const {Pool}=require('pg');
 const {connection}=require('./supabase-postgres');
 const crypto=require('node:crypto');
+const origins=new WeakMap();
+function originOf(error){return error&&typeof error==='object'?origins.get(error):undefined;}
+function markOrigin(error,name){if(error&&typeof error==='object'&&!origins.has(error))origins.set(error,name);}
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const valid=/^ytmr_[a-z0-9_]+_v[0-9]+$/;
 const ident=s=>{
@@ -32,7 +35,10 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
     try{
       c=await pool.connect();
       await c.query("BEGIN; SET LOCAL search_path="+schema+"; SET LOCAL timezone='UTC'; SET LOCAL lock_timeout='6s'; SET LOCAL statement_timeout='12s'; SET LOCAL idle_in_transaction_session_timeout='25s'");
-      const rows=async(sql,p)=>(await c.query(sql,p)).rows;
+      const rows=async(sql,p)=>{
+        try{return (await c.query(sql,p)).rows;}
+        catch(e){markOrigin(e,name);throw e;}
+      };
       const result=await fn(rows,c);
       await c.query('COMMIT');
       // Sample only on an already active connection, outside the committed
@@ -47,7 +53,7 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
       store?.activity?.();
       return result;
     }catch(e){
-      failed=true;
+      markOrigin(e,name);failed=true;
       if(c)await c.query('ROLLBACK').catch(()=>{});
       throw e;
     }finally{
@@ -243,4 +249,4 @@ async function copy(source,target,epoch,revision,allowCreate,stats={}){
   await target("UPDATE ytmr_writer_guard SET phase='standby',epoch=$1,revision=$2,digest=$3 WHERE id=1",[epoch,revision,digest]);
   return {digest,tables:tables.length,cursor:revision};
 }
-module.exports={poolFor,endpoint,guard,schemaOf,install,copy,verify};
+module.exports={originOf,poolFor,endpoint,guard,schemaOf,install,copy,verify};

@@ -1,0 +1,102 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {recoveryState}=require('./relay-recovery');
+const {router}=require('./cloud-router');
+const fs=require('node:fs');
+const vm=require('node:vm');
+
+test('bounded retries distinguish transport liveness from database readiness and never disclose details',()=>{
+  let now=1000;
+  const r=recoveryState(()=>now);
+  assert.equal(r.publicStatus(false).state,'starting');
+  r.verifying();assert.equal(r.publicStatus(false).state,'verifying_authority');
+  const failure={database:'uncertain',failure:{provider:'Neon',stage:'guard_open',code:'53000',secret:'not public'}};
+  assert.equal(r.failed(failure,0),5000);
+  assert.deepEqual(r.publicStatus(false,failure),{state:'resource_limited',retryAfterSeconds:5});
+  assert.equal(r.publicStatus(false,failure,{provider:'Neon',exhausted:true}).state,'provider_quota');
+  assert.equal(r.publicStatus(false,failure,{provider:'Supabase',exhausted:true}).state,'resource_limited');
+  assert.equal(r.failed(failure,100),300000);
+  now+=150000;assert.equal(r.publicStatus(false,failure).retryAfterSeconds,150);
+  r.ready();assert.equal(r.publicStatus(true,failure).state,'ready');
+  assert.equal(r.publicStatus(false,failure).state,'resource_limited');
+});
+
+test('cold authority failure names actual failing provider, never elects an unverified peer, and recovers after guard access returns',async()=>{
+  const state={source:'Supabase',epoch:7,ready:false,cursor:'10',digest:'a'.repeat(64),verifiedAt:123,tables:18,history:[]};
+  const row={epoch:'7',revision:'11',phase:'active',digest:''};
+  let blocked=true,exhausted=false,cas=0,attempts=0;const logs=[];
+  const peer={init:async()=>{attempts++;if(blocked)throw Object.assign(Error('private provider diagnostic'),{code:'53000'});},transaction:async fn=>fn(async()=>[{epoch:'6',revision:'10',phase:'standby',digest:state.digest}])};
+  const owner={init:async()=>{},transaction:async fn=>fn(async()=>[row])};
+  const r=router({db:{Neon:peer,Supabase:owner},witness:{init:async()=>structuredClone(state),load:async()=>structuredClone(state),cas:async()=>{cas++;throw Error('unexpected election');}},stores:{neon:{providerExhausted:()=>exhausted}},log:(...v)=>logs.push(v.join(' '))});
+  await assert.rejects(r.init(),{code:'53000'});
+  assert.equal(r.uncertain(),true);assert.deepEqual(r.status().failure,{provider:'Neon',stage:'guard_open',code:'53000'});
+  assert.equal(cas,0);assert(!logs.join(' ').includes('private provider diagnostic'));
+  exhausted=true;await assert.rejects(r.init(),{code:'PROVIDER_QUOTA_EXHAUSTED'});assert.equal(attempts,1,'confirmed exhaustion avoids an unnecessary repeat connection');assert.equal(cas,0);
+  blocked=false;exhausted=false;await r.init();assert.equal(r.uncertain(),false);assert.equal(r.status().failure,null);assert.equal(r.status().primary,'Supabase');assert.equal(cas,0);
+});
+
+test('phone status probe does not replace pending authenticated connection and renders bilingual resource error',async()=>{
+  const code=fs.readFileSync(require('node:path').join(__dirname,'phone/js/connection.js'),'utf8').split('/* ---------- connection ---------- */')[0];
+  const elements=new Map();let called=0,reconnects=0,next='resource_limited';
+  const ctx=vm.createContext({Date,Number,Object,AbortController,setTimeout,clearTimeout,setInterval:()=>{},
+    token:'fixture',needCode:false,phonePaused:false,ws:{readyState:0,phoneAuthed:false},navigator:{onLine:true},phoneLocale:'he',retryTimer:null,retry:1000,
+    $:id=>{if(!elements.has(id))elements.set(id,{classList:{add(){},remove(){}},style:{}});return elements.get(id);},
+    fetch:async()=>{called++;return {ok:true,headers:{get:()=>'application/json'},json:async()=>({state:next,retryAfterSeconds:60})};},connect:()=>reconnects++});
+  vm.runInContext(code,ctx);await vm.runInContext('probeAwake()',ctx);
+  vm.runInContext('renderRelayRecovery()',ctx);assert.match(elements.get('wakeTitle').textContent,/מגבלת משאבים/);
+  assert.equal(called,1);assert.equal(reconnects,0);
+  next='ready';await vm.runInContext('probeAwake()',ctx);assert.equal(reconnects,0,'pending socket never replaced');
+  ctx.ws.readyState=3;await vm.runInContext('probeAwake()',ctx);assert.equal(reconnects,1);
+  ctx.ws.phoneAuthed=true;await vm.runInContext('probeAwake()',ctx);assert.equal(called,3,'authenticated client does not poll');
+});
+
+test('actual cold-start HTTP listener serves public shell while refusing protected requests and WebSocket upgrades',async t=>{
+  const os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-recovery-'));
+  const preload=path.join(dir,'fixture.cjs');
+  const target=path.join(__dirname,'cloud-router.js');
+  fs.writeFileSync(preload,`
+    let failure=null;
+    require(${JSON.stringify(target)}).createRouter=()=>({
+      init:async()=>{await new Promise(r=>setTimeout(r,650));failure={provider:'Neon',stage:'guard_open',code:'53000'};throw Error('synthetic resource failure');},
+      status:()=>({witness:'verified',database:'uncertain',failure}),
+      uncertain:()=>true,query:async()=>{throw Error('protected query must not run');},named:()=>new Proxy({}, {get:()=>async()=>{throw Error('protected operation must not run');}})
+    });
+    const http=require('node:http'),listen=http.Server.prototype.listen;
+    http.Server.prototype.listen=function(...args){this.once('listening',()=>console.log('FIXTURE PORT',this.address().port));return listen.apply(this,args);};
+  `);
+  const proc=cp.spawn(process.execPath,['--require',preload,path.join(__dirname,'server.js')],{cwd:dir,
+    env:{PATH:process.env.PATH||'',PORT:'0',ACCESS_CODE:'synthetic-test-only',DEVICES_FILE:path.join(dir,'devices.json'),CALENDAR_CACHE_FILE:path.join(dir,'calendar.json')},
+    stdio:['ignore','pipe','pipe']});
+  t.after(()=>{proc.kill();fs.rmSync(dir,{recursive:true,force:true});});
+  let output='';
+  const port=await new Promise((resolve,reject)=>{
+    const timeout=setTimeout(()=>reject(Error('fixture not listening: '+output)),10000);
+    proc.stdout.on('data',buf=>{output+=buf;const m=output.match(/FIXTURE PORT (\d+)/);if(m){clearTimeout(timeout);resolve(Number(m[1]));}});
+    proc.stderr.on('data',buf=>{output+=buf;});
+    proc.once('exit',code=>{clearTimeout(timeout);reject(Error('fixture exited '+code+': '+output));});
+  });
+  const get=p=>fetch('http://127.0.0.1:'+port+p);
+  assert.equal((await get('/livez')).status,200);
+  assert.equal((await get('/healthz')).status,503);
+  assert.equal((await get('/')).status,200);
+  assert.equal((await get('/ai/v1/synthetic')).status,503);
+  assert.equal((await get('/companion-backup/v1')).status,503);
+  const WebSocket=require('ws');
+  await new Promise((resolve,reject)=>{
+    const sock=new WebSocket('ws://127.0.0.1:'+port+'/ws?role=phone&token=synthetic-token-01234567890');
+    sock.once('open',()=>{sock.close();reject(Error('unexpected authenticated upgrade'));});
+    sock.once('error',e=>{try{assert.match(e.message,/503/);resolve();}catch(err){reject(err);}});
+  });
+  let report;
+  for(let i=0;i<20;i++){
+    report=await (await get('/relay-status.json')).json();
+    if(report.state==='resource_limited')break;
+    await new Promise(r=>setTimeout(r,100));
+  }
+  assert.equal(report.state,'resource_limited');
+  assert.deepEqual(Object.keys(report).sort(),['retryAfterSeconds','state']);
+  assert.equal((await get('/healthz')).status,503);
+  assert.equal((await get('/livez')).status,200);
+});
