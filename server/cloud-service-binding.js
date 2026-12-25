@@ -1,0 +1,65 @@
+'use strict';
+// Provider-neutral constructor wiring. This module never grants authority,
+// creates databases, selects a provider, migrates schemas, or runs raw SQL.
+// An already-fenced router supplies operations and an independently verified
+// existing-schema initializer. The v1 entry point uses the same constructor helpers without changing its authority or DDL behavior.
+const {methods}=require('./cloud-named-dispatch');
+const {createDeviceStore}=require('./neon-store');
+const {createCalendarCloud}=require('./calendar-neon');
+const {createActivity}=require('./device-activity');
+const {createAiShares}=require('./ai-shares');
+const {createCompanionBackup}=require('./companion-backup');
+const {createPhoneLayoutStore}=require('./phone-layout');
+const {createListeningStore}=require('./listening-stats');
+const {createSystem}=require('./system-center');
+const {createOps}=require('./system-ops');
+
+// Shared construction used by the existing PostgreSQL/local relay and, only
+// after independent authority qualification, by the portable mode. Neither
+// factory makes a provider eligible or performs database initialization.
+function createTelemetryServices({query,operations=null,schemaInitializer=null,now=Date.now,onAlert=()=>{}}){
+  return Object.freeze({
+    system:createSystem(query,{operations,schemaInitializer,now}),
+    ops:createOps(query,{operations,schemaInitializer,now,onAlert})
+  });
+}
+function createApplicationServices({query,operations=null,schemaInitializer=null,now=Date.now,
+  pcCode,calendarSecure,leases=false,isOnline=()=>false}){
+  const opts={operations,schemaInitializer,now};
+  return Object.freeze({
+    cloudDevices:query?createDeviceStore(query,operations,{schemaInitializer}):null,
+    cloudCalendar:query?createCalendarCloud(query,operations,{schemaInitializer}):null,
+    activity:createActivity(query,opts),
+    aiShares:createAiShares(query,{...opts,isOnline}),
+    companionBackup:createCompanionBackup(query,pcCode,calendarSecure,operations,{schemaInitializer}),
+    phoneLayout:createPhoneLayoutStore(query,{...opts,leases}),
+    listening:createListeningStore(query,now,{...opts,schemaInitializer:schemaInitializer??undefined})
+  });
+}
+
+function createPortableServices({operations,telemetryOperations=operations,verifyExistingSchema,
+  pcCode,calendarSecure,leases=false,now=Date.now,isOnline=()=>false,onAlert=()=>{},
+  onRawQuery=()=>{}}={}){
+  for(const adapter of [operations,telemetryOperations]){
+    if(!adapter||methods.some(name=>typeof adapter[name]!=='function'))
+      throw Error('Complete named operation adapter required');
+  }
+  if([verifyExistingSchema,pcCode,calendarSecure,now,isOnline,onAlert,onRawQuery]
+    .some(fn=>typeof fn!=='function'))throw Error('Portable service dependencies required');
+  // Some services use rawQuery truthiness as the persistent-mode flag.
+  // Deliberately supply a function, not null (which selects memory mode).
+  // No PostgreSQL fallbacks can reach the selected provider through this path.
+  const rawQuery=async()=>{onRawQuery();throw Error('Raw database query disabled in portable mode');};
+  const schemaInitializer=async()=>{
+    // The supplied check MUST authenticate the precise existing schema under
+    // the selected provider's generation/fence. Do not memoize it here; only
+    // the authority layer can safely cache validation for a verified generation.
+    if(await verifyExistingSchema()!==true)throw Error('Portable schema not verified');
+  };
+  return Object.freeze({
+    rawQuery,
+    ...createApplicationServices({query:rawQuery,operations,schemaInitializer,now,pcCode,calendarSecure,leases,isOnline}),
+    ...createTelemetryServices({query:rawQuery,operations:telemetryOperations,schemaInitializer,now,onAlert})
+  });
+}
+module.exports={createPortableServices,createApplicationServices,createTelemetryServices};

@@ -1,0 +1,112 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {PGlite}=require('@electric-sql/pglite');
+const {Readable}=require('node:stream');
+const crypto=require('node:crypto');
+const {createPortableServices}=require('./cloud-service-binding');
+const {operations}=require('./cloud-operations');
+const {migration}=require('./cloud-portable');
+const {inventory}=require('./cloud-checkpoints');
+const {postgresRecoveryMigration}=require('./cloud-portable-recovery');
+const {roomKey}=require('./calendar-neon');
+const token='synthetic-owner-abcdefghijkl',scope=roomKey(token),foreign='b'.repeat(64),secret='synthetic-fixture-secret';
+const device={id:'0123456789abcdef',hash:'c'.repeat(64),token,name:'Synthetic',created:1,lastSeen:2,paused:false,calendar:false,profile:'viewer'};
+const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
+async function backup(service,message){
+  const body=Buffer.from(JSON.stringify(message)),ts=String(Date.now()),nonce=crypto.randomBytes(16).toString('hex');
+  const hash=crypto.createHash('sha256').update(body).digest('hex');
+  const proof=crypto.createHmac('sha256',secret).update('companion-backup|'+ts+'|'+nonce+'|'+hash).digest('hex');
+  const req=Readable.from([body]);req.method='POST';req.headers={'x-ytmr-time':ts,'x-ytmr-nonce':nonce,'x-ytmr-proof':proof};
+  let status,data;
+  await service.handle(req,{writeHead(code){status=code;},end(text){data=JSON.parse(text);}});
+  return {status,data};
+}
+async function fixture(name,t){
+  const pg=['Neon','Supabase'].includes(name),db=pg?new PGlite():new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  // Provision explicitly in the disposable fixture before binding services.
+  // Service initialization may never issue DDL through rawQuery.
+  const run=async batch=>{
+    if(pg)return db.transaction(async tx=>{const rows=[];for(const {sql,params} of batch)rows.push((await tx.query(sql,params)).rows);return rows;});
+    db.exec('BEGIN IMMEDIATE');try{const rows=batch.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');return rows;}
+    catch(e){db.exec('ROLLBACK');throw e;}
+  };
+  await run(pg?postgresRecoveryMigration():migration());
+  let raw=0,checks=0,rejectSchema=false;
+  const named=operations(name,run);
+  const config={operations:named,pcCode:()=>secret,calendarSecure:()=>true,leases:true,isOnline:()=>true,
+    onRawQuery:()=>{raw++;},verifyExistingSchema:async()=>{
+      checks++;if(rejectSchema)return false;
+      const state=await inventory({provider:pg?'postgres':name==='Cloudflare D1'?'d1':'turso',run});
+      return Object.keys(state.digests).length===18;
+    }};
+  return {config,raw:()=>raw,checks:()=>checks,failSchema:()=>{rejectSchema=true;},named};
+}
+async function startup(s,existing=[]){
+  await s.phoneLayout.init();
+  const devices=await s.cloudDevices.init(existing);
+  await s.cloudCalendar.init();assert.equal(await s.listening.init(),true);
+  await s.aiShares.init();await s.companionBackup.init();await s.activity.init();
+  await s.system.init();await s.ops.init();return devices;
+}
+for(const name of ['Neon','Supabase','Cloudflare D1','Turso'])test('all portable service constructors and operations on '+name,async t=>{
+  const f=await fixture(name,t),s=createPortableServices(f.config);
+  assert.deepEqual(await startup(s,[device]),[device]);
+  assert.equal(f.checks(),9);
+  assert.deepEqual(await s.cloudDevices.lookup(device.id),device);
+  await s.cloudDevices.setAccess(device.id,'calendar',true);
+  assert.equal((await s.cloudDevices.lookup(device.id)).calendar,true);
+  const snapshot={at:Date.now(),events:[{title:'Synthetic'}]};
+  await s.cloudCalendar.writeSnapshot(scope,snapshot);
+  assert.deepEqual(await s.cloudCalendar.loadSnapshots(),[[scope,snapshot]]);
+  assert.deepEqual(await s.cloudCalendar.vapid({synthetic:'key'}),{synthetic:'key'});
+  await s.cloudCalendar.subscribe('https://example.invalid/synthetic',scope,'test-key',{auth:'fake'});
+  assert.equal((await s.cloudCalendar.loadSubscriptions('test-key'))[0].roomKey,scope);
+  await s.activity.record(token,{id:'test',name:'Synthetic'},'paired');
+  assert.equal(await s.activity.flush(),true);
+  assert.equal((await s.activity.list(token)).length,1);
+  assert.equal((await s.activity.list('foreign-owner')).length,0);
+  const {share}=await s.aiShares.manage(scope,{action:'create',source:'0123456789abcdef0123456789abcdef',mode:'document',allowOffline:true,consent:true});
+  assert.equal((await s.aiShares.sync(scope,{action:'publish',id:share.id,configVersion:share.configVersion,paragraphs:['Synthetic content']})).revision,1);
+  assert.equal((await s.aiShares.manage(foreign,{action:'list'})).shares.length,0);
+  assert.equal((await backup(s.companionBackup,{action:'put',token,envelope:'YWJj'})).status,200);
+  assert.equal((await backup(s.companionBackup,{action:'get',token})).data.envelope,'YWJj');
+  assert.equal((await backup(s.companionBackup,{action:'get',token:'other-synthetic-abcdefghijkl'})).status,404);
+  await s.phoneLayout.save(scope,layout);assert.deepEqual((await s.phoneLayout.load(scope)).layout,layout);
+  await s.listening.request(scope,'configure',{settings:{enabled:true,includeYoutube:false,allowPaired:false,retentionDays:0}});
+  assert.equal((await s.listening.request(scope,'settings',{})).settings.enabled,true);
+  s.system.transition(token,'pc',true);assert.equal(await s.system.flush(),true);
+  assert((await s.system.history(token)).entries.some(e=>e.kind==='pc_connected'));
+  assert.equal((await s.system.usage()).configured,true);
+  await s.ops.setPreference(token,{push:true});
+  assert.equal(s.ops.preference(token).push,true);
+  assert.equal(await s.ops.flush(),true);
+  const restarted=createPortableServices(f.config);
+  assert.deepEqual(await startup(restarted,[]),[{...device,calendar:true}]);
+  assert.equal((await restarted.aiShares.manage(scope,{action:'list'})).shares.length,1);
+  assert.equal((await restarted.listening.request(scope,'settings',{})).settings.enabled,true);
+  assert.equal(restarted.ops.preference(token).push,true);
+  assert.equal(f.raw(),0,'no constructor or runtime operation used raw SQL');
+  f.failSchema();
+  await assert.rejects(createPortableServices(f.config).cloudDevices.init([]),/schema not verified/);
+  assert.equal(f.raw(),0);
+});
+test('missing named adapter, missing schema verifier, and unconfirmed verification fail closed',async()=>{
+  assert.throws(()=>createPortableServices(),/adapter/);
+  const operationsStub=Object.fromEntries(require('./cloud-named-dispatch').methods.map(name=>[name,async()=>{throw Error('must not dispatch');}]));
+  assert.throws(()=>createPortableServices({operations:operationsStub}),/dependencies/);
+  const service=createPortableServices({operations:operationsStub,pcCode:()=>'',calendarSecure:()=>false,verifyExistingSchema:async()=>undefined});
+  await assert.rejects(service.cloudDevices.init([]),/schema not verified/);
+});
+test('legacy registry retains local-only constructor mode without a database',async()=>{
+  const {createApplicationServices,createTelemetryServices}=require('./cloud-service-binding');
+  const services=createApplicationServices({query:null,pcCode:()=>'',calendarSecure:()=>false});
+  assert.equal(services.cloudDevices,null);
+  assert.equal(services.cloudCalendar,null);
+  assert.equal(await services.listening.init(),false);
+  const telemetry=createTelemetryServices({query:null});
+  assert.equal(telemetry.system.query,null);
+  assert.equal(telemetry.ops.mode,'memory');
+});

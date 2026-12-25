@@ -1,0 +1,49 @@
+# Portable application services and qualification
+
+The running relay still uses the version-1 PostgreSQL authority protocol.
+No provider is eligible merely because its SQL dialect, backup, or API is
+reachable. In particular neither Cloudflare D1 nor Turso is enabled as a
+production writer by this change.
+
+The server now constructs its telemetry and other persistent services through
+the same shared constructors used by the portable binding. The existing
+PostgreSQL wrapper, operations tracking, limited-memory fallback when no
+database is configured, and existing authorization checks are retained.
+The portable variant is explicitly supplied a complete named-operation
+adapter, a schema verifier and a raw-query rejection sentinel. It has
+no independent election or provider switching API.
+
+The isolated integration tests provision the same versioned schema across
+PGlite (Neon/Supabase dialect) and local SQLite (D1/Turso dialect).
+They cover nine service constructor families, persistent reloads, device
+grants, calendar and notification data, AI document links, layout, listening
+settings, companion backup, and system and operations data. They reject
+unconfirmed schemas and check that no raw PostgreSQL query is dispatched.
+
+The portable archive exporter requires a router-owned sealed-generation
+capture, an exact canonical source digest, confirmation before and after
+the scan, and a quota budget. It keeps the existing encrypted archive
+reader's table-array representation, preserving exact 64-bit values and
+JSON numeric lexemes. All 18 tables are checked in isolated fixtures.
+The passive health API uses authority status without performing DB SQL and
+only accepts an optional probe with the exact verified generation.
+
+## Activation conditions
+
+* Provision and verify the complete application schema on the real isolated
+  target provider, not production fixtures or a local dialect analogue.
+* Establish a single verified authority and fail-closed per-batch fence.
+* Permanently retire the legacy writer grants using their exact verified
+  checkpoint. A dirty legacy checkpoint or inaccessible legacy guard is
+  not a valid bootstrap point. Do not run retirement against production until
+  the complete new runtime is qualified and recovery has been independently
+  verified.
+* Only then bind the portable services, canonical backup and passive health
+  interfaces to that authority. Do not fall back to raw PostgreSQL SQL,
+  alternate locks, legacy writer initialization or a merely historical
+  archive on a failed authority check.
+* Test real isolated transports, recovery, concurrent clients, lost ACKs,
+  repeated restarts, rollback assumptions and quotas before any promotion.
+  Local PGlite and SQLite tests are not remote-provider qualification.
+
+No private production data or credentials are used by these tests.

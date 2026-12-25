@@ -190,14 +190,22 @@ export async function signatureInput(timestamp,nonce,body){
   return 'ytmr-scheduler-v1\nPOST\n'+PATH+'\n'+timestamp+'\n'+nonce+'\n'+
     asHex(await crypto.subtle.digest('SHA-256',body));
 }
-async function authenticate(request,secret,now){
+function configuredSigner(env){
+  // Configuration selects the mode; malformed/empty asymmetric configuration
+  // is fail-closed even when a valid legacy secret is also present.
+  const edMode=env.SCHEDULER_ED25519_PUBLIC_KEY!==undefined;
+  const value=edMode?env.SCHEDULER_ED25519_PUBLIC_KEY:env.SCHEDULER_HMAC_KEY;
+  if(typeof value!=='string'||!/^[0-9a-f]{64}$/.test(value))return null;
+  return {value,algorithm:edMode?{name:'Ed25519'}:{name:'HMAC',hash:'SHA-256'},signature:edMode?/^[0-9a-f]{128}$/:/^[0-9a-f]{64}$/};
+}
+async function keyFor(signer){return crypto.subtle.importKey('raw',fromHex(signer.value),signer.algorithm,false,['verify']);}
+async function authenticate(request,env,now){
   const ts=request.headers.get('x-scheduler-timestamp')||'',nonce=request.headers.get('x-scheduler-nonce')||'',
-    sig=request.headers.get('x-scheduler-signature')||'';
-  if(typeof secret!=='string'||!/^[0-9a-f]{64}$/.test(secret)||!/^\d{13}$/.test(ts)||
-      Math.abs(Number(ts)-now)>CLOCK_SKEW||!(/^[0-9a-f]{32}$/.test(nonce))||!(/^[0-9a-f]{64}$/.test(sig)))return null;
+    sig=request.headers.get('x-scheduler-signature')||'',signer=configuredSigner(env);
+  if(!signer||!/^\d{13}$/.test(ts)||Math.abs(Number(ts)-now)>CLOCK_SKEW||!(/^[0-9a-f]{32}$/.test(nonce))||!signer.signature.test(sig))return null;
   let bytes;try{bytes=await boundedBytes(request);}catch{return null;}
-  const key=await crypto.subtle.importKey('raw',fromHex(secret),{name:'HMAC',hash:'SHA-256'},false,['verify']);
-  if(!await crypto.subtle.verify('HMAC',key,fromHex(sig),encoder.encode(await signatureInput(ts,nonce,bytes))))return null;
+  const key=await keyFor(signer);
+  if(!await crypto.subtle.verify(signer.algorithm,key,fromHex(sig),encoder.encode(await signatureInput(ts,nonce,bytes))))return null;
   let body;try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return null;}
   if(!keys(body,['action','settings'])||!ACTIONS.has(body.action)||(body.action==='configure')!==Object.hasOwn(body,'settings'))return null;
   return {body,nonce};
@@ -242,7 +250,7 @@ export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImp
     }
     async fetch(request){
       if(!exactRoute(request))return json({error:'not_found'},404);
-      let auth;try{auth=await authenticate(request,this.env.SCHEDULER_HMAC_KEY,clock());}catch{return json({error:'unauthorized'},401);}
+      let auth;try{auth=await authenticate(request,this.env,clock());}catch{return json({error:'unauthorized'},401);}
       if(!auth)return json({error:'unauthorized'},401);
       return this.serial(async()=>{
         const now=clock(),state=await this.load();
@@ -271,7 +279,9 @@ export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImp
         const now=clock(),state=await this.load();
         // Removing the control secret must also disarm previously scheduled
         // requests. Restore the credential and use an authorized control call.
-        if(!/^[0-9a-f]{64}$/.test(this.env.SCHEDULER_HMAC_KEY||'')){await this.save(state,null);return;}
+        const signer=configuredSigner(this.env);
+        if(!signer){await this.save(state,null);return;}
+        try{await keyFor(signer);}catch{await this.save(state,null);return;}
         const plan=nextAction(state,now);
         if(!plan.send){
           if(plan.budgetReserved&&!state.history.some(event=>event.status==='budget_reserved'&&new Date(event.at).toISOString().slice(0,7)===budget(state,now).month))record(state,now,'budget_reserved');
@@ -305,7 +315,7 @@ export default {
     // Drop untrusted requests at the edge and never spend DO invocation
     // allowance until bounded signature verification succeeds. The DO still
     // rechecks the signature and persists the nonce atomically.
-    let proof;try{proof=await authenticate(request.clone(),env.SCHEDULER_HMAC_KEY,Date.now());}catch{}
+    let proof;try{proof=await authenticate(request.clone(),env,Date.now());}catch{}
     if(!proof)return json({error:'unauthorized'},401);
     return env.RELAY_SCHEDULER.get(env.RELAY_SCHEDULER.idFromName('relay-scheduler-v1')).fetch(request);
   }

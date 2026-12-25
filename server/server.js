@@ -10,13 +10,10 @@ const path = require('path');
 const { WebSocketServer } = require('ws');
 const push = require('./calendar-push');
 const {createCalendarCache,TTL:CAL_CACHE_TTL}=require('./calendar-cache');
-const {neonQuery,createDeviceStore}=require('./neon-store');
-const {createCalendarCloud,roomKey,hashKey}=require('./calendar-neon');
-const {createActivity}=require('./device-activity');
-const {createSystem}=require('./system-center');
-const {createOps}=require('./system-ops');
+const {neonQuery}=require('./neon-store');
+const {roomKey,hashKey}=require('./calendar-neon');
+const {createApplicationServices,createTelemetryServices}=require('./cloud-service-binding');
 const {createCloudProbes}=require('./cloud-probes');
-const {createCompanionBackup}=require('./companion-backup');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
 const {createServiceHealth}=require('./service-health');
 
@@ -244,8 +241,7 @@ function relayAvailability(){
 }
 const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
 const rawNamedOps=databaseRouter?databaseRouter.named():null;
-const ops=createOps(rawQuery,{operations:rawNamedOps,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
-const system=createSystem(rawQuery,{operations:rawNamedOps});
+const {ops,system}=createTelemetryServices({query:rawQuery,operations:rawNamedOps,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
 const serviceHealth=createServiceHealth(cloudQuery);
 // Migrate live application callsites incrementally onto the named operation
@@ -255,20 +251,19 @@ const applicationOperations=databaseRouter?databaseRouter.named(async(batch,run)
   try{const result=await system.track(run);ok=true;return result;}
   finally{ops.measure(batch[0].sql,Date.now()-at,ok);}
 }):null;
-const cloudDevices=cloudQuery?createDeviceStore(cloudQuery,applicationOperations):null;
-const cloudCalendar=cloudQuery?createCalendarCloud(cloudQuery,applicationOperations):null;
-const activity=createActivity(cloudQuery,{operations:applicationOperations});
-const {createAiShares,weeklyPrefixOf}=require('./ai-shares');
-const aiShares=createAiShares(cloudQuery,{operations:applicationOperations,isOnline:key=>{
-  for(const [token,room] of rooms)if(roomKey(token)===key)return room.native?.readyState===1&&room.nativeState?.filesEnabled===true;
-  return false;
-}});
-const companionBackup=createCompanionBackup(cloudQuery,pcCode,calendarSecure,applicationOperations);
+const {weeklyPrefixOf}=require('./ai-shares');
+const {cloudDevices,cloudCalendar,activity,aiShares,companionBackup,phoneLayout:primaryLayout,listening}=createApplicationServices({
+  query:cloudQuery,operations:applicationOperations,pcCode,calendarSecure,
+  leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID),
+  isOnline:key=>{
+    for(const [token,room] of rooms)if(roomKey(token)===key)return room.native?.readyState===1&&room.nativeState?.filesEnabled===true;
+    return false;
+  }
+});
 const cloudManager=require('./cloud-manager').createManager({
-  notify:ops.cloudAlert,stores,databaseRouter,optionalActivity:hasAuthenticatedClient,primary:require('./phone-layout').createPhoneLayoutStore(cloudQuery,{operations:applicationOperations,leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)}),query:cloudQuery,probes:cloudProbes,serviceHealth
+  notify:ops.cloudAlert,stores,databaseRouter,optionalActivity:hasAuthenticatedClient,primary:primaryLayout,query:cloudQuery,probes:cloudProbes,serviceHealth
 });
 const phoneLayout=cloudManager.layout;
-const listening=require('./listening-stats').createListeningStore(cloudQuery,Date.now,{operations:applicationOperations});
 const relayStarted=Date.now();
 const pendingPairs=new Map();
 const deviceAccessPending=new Set();

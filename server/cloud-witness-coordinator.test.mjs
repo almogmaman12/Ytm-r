@@ -1,0 +1,193 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {createCoordinator,isolatedTransportContract as transport} from './cloud-witness-coordinator.mjs';
+
+const namespace='a'.repeat(64),migrationId='b'.repeat(64),legacyDigest='c'.repeat(64),migrationDigest='d'.repeat(64);
+const legacyEpoch='19',retiredEpoch='20',data=Array.from({length:18},(_,i)=>['fictional-table-'+String(i).padStart(2,'0'),'value-'+i]);
+const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const cp={revision:'100',digest:hash(data),schema:1,tables:18};
+function initial(){
+  // This is an isolated fixture preprovisioning the same-row migration. The
+  // coordinator has no such API and refuses a missing row.
+  return {version:3,namespace,index:'1',phase:'migration_read_only',epoch:retiredEpoch,owner:null,
+    legacy:{migrationId,witnessDigest:legacyDigest,migrationWitnessDigest:migrationDigest,source:'Supabase',epoch:legacyEpoch,checkpoint:cp},
+    retirement:null,checkpoint:cp,transfer:null};
+}
+function fixtureWitness(t){
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  db.exec('CREATE TABLE authority (id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL)');
+  db.prepare('INSERT INTO authority VALUES (1,?)').run(JSON.stringify(initial()));
+  let offline=false,loseNext=false,failBefore=false,calls=0;
+  const read=()=>db.prepare('SELECT raw FROM authority WHERE id=1').get()?.raw;
+  return {namespace,transport,
+    async read(){if(offline)throw Error('offline');return read();},
+    async cas(before,after){
+      calls++;
+      if(offline||failBefore){failBefore=false;throw Error('CAS unavailable');}
+      const r=db.prepare('UPDATE authority SET raw=? WHERE id=1 AND raw=?').run(after,before);
+      if(loseNext){loseNext=false;throw Error('Lost acknowledgement');}
+      return r.changes===1;
+    },
+    get calls(){return calls;},get state(){return JSON.parse(read());},get raw(){return read();},
+    set offline(v){offline=v;},lose(){loseNext=true;},fail(){failBefore=true;},
+    // adversarial fixture-only operations, not coordinator API
+    restore(raw){db.prepare('UPDATE authority SET raw=? WHERE id=1').run(raw);},
+    remove(){db.exec('DELETE FROM authority');}
+  };
+}
+function fixtureProvider(t,name){
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  db.exec("CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT,phase TEXT,revision TEXT,digest TEXT,receipt TEXT);CREATE TABLE fixture_data(name TEXT PRIMARY KEY,value TEXT NOT NULL)");
+  for(const row of data)db.prepare('INSERT INTO fixture_data VALUES (?,?)').run(...row);
+  db.prepare("INSERT INTO guard VALUES (1,?,'standby',?,?,NULL)").run(retiredEpoch,cp.revision,cp.digest);
+  let offline=false,lostActivation=false,lostFreeze=false,failActivation=false,activationCalls=0;
+  const rows=()=>db.prepare('SELECT name,value FROM fixture_data ORDER BY name').all().map(r=>[r.name,r.value]);
+  function inspect(){if(offline)throw Error('offline');const r=db.prepare('SELECT epoch,phase,revision,digest,receipt FROM guard WHERE id=1').get();
+    return {...r,receipt:r.receipt&&JSON.parse(r.receipt)};}
+  function verifySeal(epoch,p){const g=inspect();return g.epoch===epoch&&['standby','frozen'].includes(g.phase)&&
+    g.revision===p.revision&&g.digest===p.digest&&p.schema===1&&p.tables===18&&rows().length===18&&hash(rows())===p.digest;}
+  function tx(fn){db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}
+  const receiptMatches=(g,c)=>g.receipt?.transferId===c.transferId&&g.receipt?.epoch===c.epoch&&g.receipt?.namespace===c.namespace;
+  return {transport,
+    async inspect(){return inspect();},async verifySeal(epoch,p){return verifySeal(epoch,p);},
+    async activate(claim){
+      activationCalls++;
+      if(offline||failActivation){failActivation=false;throw Error('Activation not available');}
+      tx(()=>{
+        if(claim.target!==name||!verifySeal(claim.priorEpoch,claim.checkpoint))throw Error('Activation local guard mismatch');
+        const g=inspect();
+        if(g.receipt&&BigInt(g.receipt.epoch)>=BigInt(claim.epoch))throw Error('Stale local activation');
+        const r={namespace:claim.namespace,migrationId:claim.migrationId,epoch:claim.epoch,transferId:claim.transferId,
+          target:name,priorEpoch:claim.priorEpoch,checkpointDigest:claim.checkpoint.digest,revision:claim.checkpoint.revision};
+        const result=db.prepare("UPDATE guard SET epoch=?,phase='active',receipt=? WHERE id=1 AND epoch=? AND phase=? AND revision=? AND digest=?")
+          .run(claim.epoch,JSON.stringify(r),claim.priorEpoch,g.phase,claim.checkpoint.revision,claim.checkpoint.digest);
+        if(result.changes!==1)throw Error('Activation CAS failed');
+      });
+      if(lostActivation){lostActivation=false;throw Error('Activation ACK lost');}
+    },
+    async freeze(claim){
+      tx(()=>{
+        const g=inspect();if(g.phase!=='active'||g.epoch!==claim.epoch||!receiptMatches(g,claim))throw Error('Freeze guard mismatch');
+        const result=db.prepare("UPDATE guard SET phase='frozen',digest=? WHERE id=1 AND epoch=? AND revision=? AND phase='active'")
+          .run(hash(rows()),g.epoch,g.revision);
+        if(result.changes!==1)throw Error('Freeze CAS failed');
+      });
+      if(lostFreeze){lostFreeze=false;throw Error('Freeze ACK lost');}
+    },
+    // Synthetic application writes enforce the active epoch in same local TX.
+    write(epoch,value){
+      tx(()=>{const g=inspect();if(g.phase!=='active'||g.epoch!==epoch||!g.receipt)throw Error('Writer fenced');
+        db.prepare('UPDATE fixture_data SET value=? WHERE name=?').run(value,data[0][0]);
+        db.prepare("UPDATE guard SET revision=?,digest='' WHERE id=1 AND phase='active' AND epoch=?").run(String(BigInt(g.revision)+1n),epoch);});
+    },
+    get rows(){return rows();},get guard(){return inspect();},get activationCalls(){return activationCalls;},
+    set offline(v){offline=v;},loseActivation(){lostActivation=true;},failActivation(){failActivation=true;},loseFreeze(){lostFreeze=true;},
+    corrupt(){db.prepare('UPDATE fixture_data SET value=? WHERE name=?').run('different',data[1][0]);},
+    wrongReceipt(){const old=inspect().receipt;db.prepare('UPDATE guard SET receipt=?').run(JSON.stringify({...old,transferId:'0'.repeat(64)}));},
+    stage(epoch,p,sourceRows){
+      // This represents a separate fully qualified/verified replication
+      // adapter, not an automatic write path in the coordinator.
+      tx(()=>{const g=inspect();if(g.phase==='active'||hash(sourceRows)!==p.digest)throw Error('Staging not safe');
+        db.exec('DELETE FROM fixture_data');for(const row of sourceRows)db.prepare('INSERT INTO fixture_data VALUES (?,?)').run(...row);
+        db.prepare("UPDATE guard SET epoch=?,phase='standby',revision=?,digest=?").run(epoch,p.revision,p.digest);});
+    }
+  };
+}
+function fixture(t){
+  const witness=fixtureWitness(t),d1=fixtureProvider(t,'Cloudflare D1'),turso=fixtureProvider(t,'Turso');
+  let legacyOffline=false,wrongFloor=false,legacyReads=0,nonce=0;
+  const adapters={'Cloudflare D1':d1,Turso:turso};
+  const verifyRetirement=async state=>{
+    legacyReads++;
+    if(legacyOffline)throw Error('Legacy guards offline');
+    assert.equal(state.phase,'migration_read_only');
+    const makeFloor=name=>({epoch:wrongFloor&&name==='Neon'?'19':retiredEpoch,phase:'retired_v2:'+migrationId,
+      checkpointDigest:cp.digest,proofDigest:hash([name,'fixture retired'])});
+    return {namespace,migrationId,legacyWitnessDigest:legacyDigest,migrationWitnessDigest:migrationDigest,legacySource:'Supabase',legacyEpoch,retiredEpoch,
+      checkpoint:cp,floors:{Neon:makeFloor('Neon'),Supabase:makeFloor('Supabase')}};
+  };
+  return {witness,d1,turso,adapters,make:(w=witness)=>createCoordinator({namespace,witness:w,adapters,verifyRetirement,id:()=>String(++nonce).padStart(64,'0')}),
+    get legacyReads(){return legacyReads;},set legacyOffline(v){legacyOffline=v;},set wrongFloor(v){wrongFloor=v;}};
+}
+test('missing witness fails closed, never initializes or elects',async t=>{
+  const f=fixture(t),c=f.make();f.witness.remove();
+  assert.equal((await c.retire()).status,'protected');assert.equal((await c.begin('Turso')).status,'protected');
+  assert.equal((await c.startup()).status,'protected');assert.equal(f.witness.calls,0);
+});
+test('both exact legacy retirements required; cold verifies future owner with both legacy databases unavailable',async t=>{
+  const f=fixture(t),c=f.make();
+  f.legacyOffline=true;
+  assert.equal((await c.retire()).status,'protected');assert.equal(f.witness.calls,0);
+  assert.equal((await c.begin('Turso')).status,'protected');
+  f.legacyOffline=false;f.wrongFloor=true;
+  assert.equal((await c.retire()).status,'protected');assert.equal(f.witness.calls,0);
+  f.wrongFloor=false;
+  assert.equal((await c.retire()).status,'retired_read_only');assert.equal(f.witness.state.epoch,'20');
+  f.legacyOffline=true;const before=f.legacyReads;const cold=f.make();
+  assert.equal((await cold.begin('Turso')).status,'pending');
+  assert.equal((await cold.resume()).status,'active');
+  const restart=f.make();
+  assert.deepEqual(await restart.startup(),{status:'active_fixture_verified',owner:'Turso',epoch:'21',productionEligible:false});
+  assert.equal(f.legacyReads,before);
+});
+test('concurrent competing transfers share one CAS; exact pending transfer and one local activation win',async t=>{
+  const f=fixture(t),a=f.make(),b=f.make();
+  await a.retire();
+  const results=await Promise.all([a.begin('Turso'),b.begin('Cloudflare D1')]);
+  assert.equal(results.filter(v=>v.status==='pending').length,1);
+  const owner=f.witness.state.owner;
+  await Promise.all([a.resume(),b.resume()]);
+  assert.equal(f.witness.state.phase,'active');assert.equal(f.witness.state.owner,owner);
+  const phases=[f.turso.guard.phase,f.d1.guard.phase];
+  assert.equal(phases.filter(x=>x==='active').length,1);
+  assert.equal(f.witness.state.epoch,'21');
+});
+test('failed CAS cannot authorize candidate; lost authority ACK uses exact readback',async t=>{
+  const f=fixture(t),c=f.make();await c.retire();
+  f.witness.fail();
+  assert.equal((await c.begin('Turso')).status,'protected');assert.equal(f.witness.state.phase,'retired_read_only');
+  assert.equal(f.turso.activationCalls,0);
+  f.witness.lose();
+  assert.equal((await c.begin('Turso')).status,'pending');
+  assert.equal(f.witness.state.phase,'pending');
+  assert.equal((await c.begin('Cloudflare D1')).status,'protected');assert.equal(f.d1.activationCalls,0);
+  f.turso.failActivation();assert.equal((await c.resume()).status,'protected');
+  assert.equal(f.witness.state.phase,'pending');
+  f.turso.loseActivation();assert.equal((await f.make().resume()).status,'active');
+  assert.equal(f.turso.guard.phase,'active');
+});
+test('dirty owner unavailable cannot promote; recover freeze lost ACK then transfer exact staged complete checkpoint',async t=>{
+  const f=fixture(t),c=f.make();await c.retire();await c.begin('Turso');await c.resume();
+  f.turso.write('21','changed');
+  const before=f.turso.rows;
+  f.turso.offline=true;
+  assert.equal((await f.make().startup()).status,'protected');
+  assert.equal((await f.make().begin('Cloudflare D1')).status,'protected');assert.equal(f.d1.activationCalls,0);
+  f.turso.offline=false;f.turso.loseFreeze();
+  assert.equal((await c.seal()).status,'sealed');
+  const p=f.witness.state.checkpoint;assert.equal(p.revision,'101');assert.equal(p.digest,hash(before));
+  assert.throws(()=>f.turso.write('21','stale'),/fenced/);
+  assert.equal((await c.begin('Cloudflare D1')).status,'protected'); // stale snapshot
+  f.d1.stage('21',p,before);
+  f.d1.corrupt();assert.equal((await c.begin('Cloudflare D1')).status,'protected');
+  f.d1.stage('21',p,before);
+  f.turso.offline=true; // sealed source may safely be unavailable after proof
+  assert.equal((await c.begin('Cloudflare D1')).status,'pending');
+  assert.equal((await c.resume()).status,'active');
+  assert.equal(f.d1.guard.epoch,'22');assert.equal(f.witness.state.owner,'Cloudflare D1');
+});
+test('forged activation receipt, witness outage and observed rollback fail closed',async t=>{
+  const f=fixture(t),c=f.make();await c.retire();const retired=f.witness.raw;
+  await c.begin('Turso');await c.resume();assert.equal((await c.startup()).status,'active_fixture_verified');
+  f.witness.offline=true;assert.equal((await c.startup()).status,'protected');f.witness.offline=false;
+  f.turso.wrongReceipt();assert.equal((await f.make().startup()).status,'protected');
+  f.witness.restore(retired);assert.equal((await c.startup()).status,'protected');
+  assert.equal(f.witness.state.phase,'retired_read_only');
+});
+test('unqualified witness contract and alternate namespace rejected before any use',t=>{
+  const f=fixture(t);
+  assert.throws(()=>f.make({...f.witness,transport:'unknown'}),/dependencies/);
+  assert.throws(()=>f.make({...f.witness,namespace:'9'.repeat(64)}),/dependencies/);
+});

@@ -23,14 +23,26 @@ function sanitized(data){
     history:Array.isArray(data.history)?data.history.slice(0,20).map(x=>({at:safeTime(x?.at),status:['ok','failed','skipped','budget_reserved'].includes(x?.status)?x.status:'unknown'})).filter(x=>x.at!==null):[]};
 }
 function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
-  const url=endpoint(env.YTM_SCHEDULER_URL),key=typeof env.YTM_SCHEDULER_HMAC_KEY==='string'&&/^[a-f0-9]{64}$/i.test(env.YTM_SCHEDULER_HMAC_KEY)?Buffer.from(env.YTM_SCHEDULER_HMAC_KEY,'hex'):null;
+  const url=endpoint(env.YTM_SCHEDULER_URL);
+  // Presence of the asymmetric configuration selects it, even if malformed;
+  // a configured asymmetric deployment never downgrades to a legacy HMAC.
+  const edMode=env.YTM_SCHEDULER_ED25519_PRIVATE_KEY!==undefined;
+  let key=null;
+  if(edMode){
+    const raw=env.YTM_SCHEDULER_ED25519_PRIVATE_KEY;
+    // A canonical RFC 8410 Ed25519 PKCS#8 encoding is exactly 48 bytes.
+    if(typeof raw==='string'&&/^302e020100300506032b657004220420[0-9a-f]{64}$/.test(raw)){
+      try{const candidate=crypto.createPrivateKey({key:Buffer.from(raw,'hex'),format:'der',type:'pkcs8'});if(candidate.asymmetricKeyType==='ed25519')key=candidate;}catch{}
+    }
+  }else if(typeof env.YTM_SCHEDULER_HMAC_KEY==='string'&&/^[a-f0-9]{64}$/i.test(env.YTM_SCHEDULER_HMAC_KEY))key=Buffer.from(env.YTM_SCHEDULER_HMAC_KEY,'hex');
   const configured=!!(url&&key);let cached,checkedAt=0,statusFlight=null,activityFlight=null,lastActivity=0;
   async function call(action,settings){
     if(!configured)throw Error('Scheduler not configured');
     const body=JSON.stringify({action,...(settings?{settings}: {})}),ts=String(now()),nonce=crypto.randomBytes(16).toString('hex');
     const hash=crypto.createHash('sha256').update(body).digest('hex');
-    const mac=crypto.createHmac('sha256',key).update('ytmr-scheduler-v1\nPOST\n/internal/schedule\n'+ts+'\n'+nonce+'\n'+hash).digest('hex');
-    const res=await fetchImpl(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'Content-Type':'application/json','X-Scheduler-Timestamp':ts,'X-Scheduler-Nonce':nonce,'X-Scheduler-Signature':mac},body});
+    const input='ytmr-scheduler-v1\nPOST\n/internal/schedule\n'+ts+'\n'+nonce+'\n'+hash;
+    const signature=edMode?crypto.sign(null,Buffer.from(input,'utf8'),key).toString('hex'):crypto.createHmac('sha256',key).update(input).digest('hex');
+    const res=await fetchImpl(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'Content-Type':'application/json','X-Scheduler-Timestamp':ts,'X-Scheduler-Nonce':nonce,'X-Scheduler-Signature':signature},body});
     if(!res.ok)throw Error('Scheduler request not confirmed');
     const raw=await res.text();if(raw.length>16384)throw Error('Scheduler report too large');
     return JSON.parse(raw);

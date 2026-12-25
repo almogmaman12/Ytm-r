@@ -176,8 +176,7 @@ let port;
 
   // Status messages relay from PC to phone, but not phone to phone
   pc.send(JSON.stringify({ type: 'status', message: 'Playing (via test)' }));
-  await wait(100);
-  assert(phone.msgs.some((m) => m.type === 'status' && m.message === 'Playing (via test)'), 'status reached phone');
+  await waitForMessage(phone,m=>m.type==='status'&&m.message==='Playing (via test)','status reached phone');
   assert(!other.msgs.some((m) => m.type === 'status'), 'status isolated to room');
   phone.send(JSON.stringify({ type: 'status', message: 'FAKE' }));
   await wait(100);

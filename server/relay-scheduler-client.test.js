@@ -26,3 +26,24 @@ test('signed scheduler activity is coalesced with no room data and owner status 
   const saved=await c.configure(defaults);assert.equal(saved.settings.enabled,true);assert.equal(calls[2].action,'configure');
   at+=300000;c.activity();await new Promise(r=>setImmediate(r));assert.deepEqual(calls[3],{action:'activity'});
 });
+test('asymmetric relay signing interoperates with public verification and malformed Ed config cannot downgrade',async()=>{
+  const {privateKey,publicKey}=crypto.generateKeyPairSync('ed25519');
+  const privateHex=privateKey.export({format:'der',type:'pkcs8'}).toString('hex');
+  const legacy='a'.repeat(64),url='https://ytmr-relay-scheduler.x.workers.dev';
+  const env={YTM_SCHEDULER_URL:url,YTM_SCHEDULER_HMAC_KEY:legacy,YTM_SCHEDULER_ED25519_PRIVATE_KEY:privateHex};
+  let calls=0;
+  const c=client(env,async(_url,req)=>{
+    calls++;
+    const h=req.headers,hash=crypto.createHash('sha256').update(req.body).digest('hex');
+    const input='ytmr-scheduler-v1\nPOST\n/internal/schedule\n'+h['X-Scheduler-Timestamp']+'\n'+h['X-Scheduler-Nonce']+'\n'+hash;
+    assert.match(h['X-Scheduler-Signature'],/^[0-9a-f]{128}$/);
+    assert.equal(crypto.verify(null,Buffer.from(input),publicKey,Buffer.from(h['X-Scheduler-Signature'],'hex')),true);
+    assert(!JSON.stringify(req).includes(privateHex));
+    return new Response(JSON.stringify({settings:defaults,state:'active',history:[]}));
+  });
+  assert(c.configured);assert.equal((await c.status()).state,'active');assert.equal(calls,1);
+  for(const bad of ['',null,'a'.repeat(96),privateHex+'00',privateHex.toUpperCase()]){
+    const disabled=client({...env,YTM_SCHEDULER_ED25519_PRIVATE_KEY:bad},()=>{throw Error('should never send');});
+    assert.equal(disabled.configured,false);assert.deepEqual(await disabled.status(),{configured:false});
+  }
+});
