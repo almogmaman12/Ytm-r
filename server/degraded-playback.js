@@ -22,7 +22,7 @@ function stateOf(s){
     playing:s.playing===true,volume:number(s.volume,0,100)?s.volume:null,position:number(s.position,0,86400)?s.position:null,
     duration:number(s.duration,0,86400)?s.duration:null,art:safeArt(s.art),site:s.site==='yt'?'yt':'ytm',like:'',repeat:'none',shuffle:null,boost:100,speed:1};
 }
-function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,noteBadCode=()=>{},now=Date.now,onActivity=()=>{},log=()=>{}}){
+function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,noteBadCode=()=>{},now=Date.now,onActivity=()=>{},observeTraffic=()=>{},log=()=>{}}){
   const rooms=new Map(),clients=new Set(),pending=new Map(),ipPending=new Map();
   let closing=false,attemptWindow=now(),attempts=0;
   const enabled=()=>typeof ownerCode()==='string'&&ownerCode().length>=8&&typeof pcCode()==='string'&&pcCode().length>=8&&ownerCode()!==pcCode();
@@ -46,7 +46,8 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
     const releasePending=()=>{const n=(ipPending.get(ip)||1)-1;if(n<=0)ipPending.delete(ip);else ipPending.set(ip,n);};
     const authTimer=setTimeout(()=>ws.close(4003,'code required'),8000);authTimer.unref();
     ws.on('error',()=>{});
-    ws.on('pong',()=>{ws.isAlive=true;if(authenticated)onActivity();});
+    ws.on('ping',()=>observeTraffic(role,authenticated,'ping'));
+    ws.on('pong',()=>{observeTraffic(role,authenticated,'pong');ws.isAlive=true;if(authenticated)onActivity();});
     ws.on('close',()=>{
       if(closed)return;closed=true;clients.delete(ws);clearTimeout(authTimer);if(!authenticated)releasePending();
       if(!room)return;
@@ -59,8 +60,9 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
     ws.on('message',raw=>{
       if(closing||closed||!ready(ws))return;
       const at=now();if(at-window>=1000){window=at;calls=0;}
-      if(++calls>(role==='phone'?10:50)||raw.length>(role==='phone'?1024:65536))return;
-      let msg;try{msg=JSON.parse(String(raw));}catch{return;}
+      if(++calls>(role==='phone'?10:50)||raw.length>(role==='phone'?1024:65536)){observeTraffic(role,authenticated,null);return;}
+      let msg;try{msg=JSON.parse(String(raw));}catch{observeTraffic(role,authenticated,null);return;}
+      observeTraffic(role,authenticated,msg?.type);
       if(!msg||typeof msg!=='object'||Array.isArray(msg))return;
       if(!authenticated){
         if(msg.type!=='auth')return;

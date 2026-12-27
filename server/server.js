@@ -233,7 +233,8 @@ const databaseRouter=require('./cloud-router').createRouter(process.env,stores,h
 let databaseReady=!databaseRouter;
 const startup=require('./relay-recovery').recoveryState();
 const relayScheduler=require('./relay-scheduler-client').client();
-const degradedPlayback=require('./degraded-playback').createDegradedPlayback({ownerCode:accessCode,pcCode,proofOk,isBlocked,noteBadCode,onActivity:()=>{requestInitialization();relayScheduler.activity();},log:console.log});
+const relayTraffic=require('./relay-traffic-counters').createTrafficCounters();
+const degradedPlayback=require('./degraded-playback').createDegradedPlayback({ownerCode:accessCode,pcCode,proofOk,isBlocked,noteBadCode,onActivity:()=>{requestInitialization();relayScheduler.activity();},observeTraffic:relayTraffic.frame,log:console.log});
 let requestInitialization=()=>{};
 function relayAvailability(){
   const routing=databaseRouter?.status();
@@ -536,6 +537,7 @@ function handleHttp(req, res) {
 }
 
 const server = http.createServer((req, res) => {
+  relayTraffic.http(req.url);
   try {
     if((!databaseReady||databaseRouter?.uncertain())&&(req.url.startsWith('/ai/v1/')||req.url==='/companion-backup/v1')){
       const ai=/^\/ai\/v1\/[A-Za-z0-9_-]{43}(?:\?|$)/.test(req.url)&&['GET','HEAD'].includes(req.method);
@@ -561,6 +563,7 @@ function rejectUpgrade(socket, code, text) {
 }
 
 server.on('upgrade', (req, socket, head) => {
+  relayTraffic.upgrade();
   socket.on('error', () => {});
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { return rejectUpgrade(socket, 400, 'Bad Request'); }
@@ -675,7 +678,8 @@ wss.on('connection', async (ws, info) => {
 
   const room = getRoom(token);
   ws.isAlive = true;
-  ws.on('pong', () => { ws.isAlive = true;if(ws.joined&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)))relayScheduler.activity();if(ws.joined&&ws.pingAt&&role!=='native'){ops.sample(token,role==='agent'?'helper':role,Date.now()-ws.pingAt);ws.pingAt=0;} });
+  ws.on('ping',()=>relayTraffic.frame(role,ws.joined===true&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)),'ping'));
+  ws.on('pong', () => { relayTraffic.frame(role,ws.joined===true&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)),'pong');ws.isAlive = true;if(ws.joined&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)))relayScheduler.activity();if(ws.joined&&ws.pingAt&&role!=='native'){ops.sample(token,role==='agent'?'helper':role,Date.now()-ws.pingAt);ws.pingAt=0;} });
 
   let windowStart = Date.now();
   let count = 0;
@@ -743,7 +747,8 @@ wss.on('connection', async (ws, info) => {
 
   ws.on('message', async (raw) => {
     let msg;
-    try { msg = JSON.parse(raw.toString()); } catch { return; }
+    try { msg = JSON.parse(raw.toString()); } catch { relayTraffic.frame(role,ws.joined===true&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)),null);return; }
+    relayTraffic.frame(role,ws.joined===true&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)),msg?.type);
     if (!msg || typeof msg !== 'object') return;
 
     // Lets either side notice a dead connection quickly.
@@ -1646,6 +1651,8 @@ const activityTimer=setInterval(()=>{if(!databaseReady||databaseRouter?.uncertai
 
 // Heartbeat: drop dead connections, keep proxies from idling us out.
 const heartbeat = setInterval(() => {
+  // Existing timer only; no extra traffic, storage, or empty-window logs.
+  const traffic=relayTraffic.report();if(traffic)console.log('Relay traffic aggregate:',JSON.stringify(traffic));
   wss.clients.forEach((ws) => {
     if (!ws.isAlive) return ws.terminate();
     ws.isAlive = false;

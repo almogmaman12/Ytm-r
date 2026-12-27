@@ -26,24 +26,25 @@ function renderRelayRecovery(){
   }
 }
 async function probeAwake(){
-  if(relayProbe||!token||needCode||phonePaused||navigator.onLine===false||ws?.phoneAuthed)return;
+  if(document.hidden||relayProbe||!token||needCode||phonePaused||navigator.onLine===false||ws?.phoneAuthed)return;
   const controller=new AbortController(),identity=token;relayProbe=controller;
   const deadline=setTimeout(()=>controller.abort(),10000);
   try{
     const r=await fetch('/relay-status.json',{cache:'no-store',credentials:'omit',signal:controller.signal});
     if(r.ok&&r.headers.get('content-type')?.includes('application/json')){
       const data=await r.json();if(!['idle','starting','verifying_authority','provider_quota','quota_pressure','resource_limited','database_unavailable','failover','degraded','ready'].includes(data.state))throw Error('invalid state');
-      if(identity!==token||needCode||phonePaused||ws?.phoneAuthed)return;
+      if(relayProbe!==controller||document.hidden||identity!==token||needCode||phonePaused||ws?.phoneAuthed)return;
       relayStatus=data.state;relayProbeDelay=Math.max(5000,Math.min(300000,(Number.isFinite(data.retryAfterSeconds)?data.retryAfterSeconds:10)*1000));
       // Public HTTP readiness does not authenticate the client or justify
       // replacing an existing pending socket.
       if(data.state==='ready'&&(!ws||ws.readyState>1)){clearTimeout(retryTimer);retry=1000;connect();}
-    }else if(identity===token&&!ws?.phoneAuthed){relayStatus=[502,503,504].includes(r.status)?'sleeping':'unknown';relayProbeDelay=Math.min(60000,relayProbeDelay*2);}
-  }catch{if(!controller.signal.aborted&&identity===token&&!ws?.phoneAuthed){relayStatus='unknown';relayProbeDelay=Math.min(60000,relayProbeDelay*2);}else if(identity===token&&!ws?.phoneAuthed&&!needCode&&!phonePaused){relayStatus='sleeping';relayProbeDelay=Math.min(60000,relayProbeDelay*2);}}
+    }else if(relayProbe===controller&&!document.hidden&&identity===token&&!ws?.phoneAuthed){relayStatus=[502,503,504].includes(r.status)?'sleeping':'unknown';relayProbeDelay=Math.min(60000,relayProbeDelay*2);}
+  }catch{if(relayProbe!==controller||document.hidden)return;if(!controller.signal.aborted&&identity===token&&!ws?.phoneAuthed){relayStatus='unknown';relayProbeDelay=Math.min(60000,relayProbeDelay*2);}else if(identity===token&&!ws?.phoneAuthed&&!needCode&&!phonePaused){relayStatus='sleeping';relayProbeDelay=Math.min(60000,relayProbeDelay*2);}}
   finally{clearTimeout(deadline);if(relayProbe===controller){relayProbe=null;relayProbeAt=Date.now()+relayProbeDelay;}}
 }
 function wakeTick(){
   if(!token||ws?.phoneAuthed||needCode||phonePaused){downSince=0;wakeHidden=false;relayStatus='unknown';relayProbeAt=0;relayProbeDelay=5000;relayProbe?.abort();$('waking').classList.remove('on');return;}
+  if(document.hidden)return; // A hidden disconnected phone is not a wake request.
   if(!downSince)downSince=Date.now();
   if(Date.now()>=relayProbeAt&&navigator.onLine!==false)void probeAwake();
   if(Date.now()-downSince<5000)return;
@@ -133,7 +134,7 @@ function askCode(msg) {
 function connect() {
   if (needCode && !getCode()) return;
   clearTimeout(retryTimer);
-  if (!token || navigator.onLine===false) return;
+  if (document.hidden || !token || navigator.onLine===false) return;
   if (ws && ws.readyState <= 1) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const dev = !getToken() && getDevice();
@@ -253,14 +254,28 @@ setInterval(() => {
   ws.send(JSON.stringify({ type: 'ping' }));
 }, 15000);
 function probe() {
-  if(!token||needCode||navigator.onLine===false||phonePaused)return;
+  if(document.hidden||!token||needCode||navigator.onLine===false||phonePaused)return;
   if(!ws||ws.readyState>1){retry=1000;connect();return;}
   if(ws.readyState!==1||!ws.phoneAuthed||phoneProbeTimer)return;
   const sock=ws,t0=Date.now();
   try{sock.send(JSON.stringify({type:'ping'}));}catch{reconnectNow();return;}
   phoneProbeTimer=setTimeout(()=>{phoneProbeTimer=null;if(ws===sock&&lastRx<t0&&!document.hidden)reconnectNow();},3000);
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)probe();});
-window.addEventListener('online',()=>{if(phonePaused){clearTimeout(retryTimer);retryTimer=setTimeout(connect,20000);return;}probe();});
+// Pause only background reconnect/readiness probes; never close a working
+// socket or cancel an in-flight authenticated control/document request.
+function resumeForegroundConnection(){
+  if(document.hidden||navigator.onLine===false||!token)return;
+  relayProbeAt=0;
+  if(phonePaused){clearTimeout(retryTimer);retryTimer=setTimeout(connect,20000);return;}
+  probe();
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+    clearTimeout(retryTimer);
+    const obsoleteProbe=relayProbe;relayProbe=null;obsoleteProbe?.abort();
+  }else resumeForegroundConnection();
+});
+window.addEventListener('pageshow',resumeForegroundConnection);
+window.addEventListener('online',resumeForegroundConnection);
 window.addEventListener('offline',()=>{if(!token)return;drop();$('status').textContent='No internet connection';});
 
