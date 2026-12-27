@@ -45,7 +45,7 @@ test('phone status probe does not replace pending authenticated connection and r
   const code=fs.readFileSync(require('node:path').join(__dirname,'phone/js/connection.js'),'utf8').split('/* ---------- connection ---------- */')[0];
   const elements=new Map();let called=0,reconnects=0,next='resource_limited';
   const ctx=vm.createContext({Date,Number,Object,AbortController,setTimeout,clearTimeout,setInterval:()=>{},
-    token:'fixture',needCode:false,phonePaused:false,ws:{readyState:0,phoneAuthed:false},navigator:{onLine:true},phoneLocale:'he',retryTimer:null,retry:1000,
+    token:'fixture',needCode:false,phonePaused:false,ws:{readyState:0,phoneAuthed:false},navigator:{onLine:true},document:{hidden:false},phoneLocale:'he',retryTimer:null,retry:1000,
     $:id=>{if(!elements.has(id))elements.set(id,{classList:{add(){},remove(){}},style:{}});return elements.get(id);},
     fetch:async()=>{called++;return {ok:true,headers:{get:()=>'application/json'},json:async()=>({state:next,retryAfterSeconds:60})};},connect:()=>reconnects++});
   vm.runInContext(code,ctx);await vm.runInContext('probeAwake()',ctx);
