@@ -127,3 +127,35 @@ test('shared startup preserves legacy ordering and optional failure policy; port
   const legacyDeviceStore=require('./neon-store').createDeviceStore(()=>{throw Error('unexpected query');});
   await assert.rejects(legacyDeviceStore.initExisting(),/Verified portable schema required/);
 });
+
+test('legacy shutdown during an admitted startup step does not cancel the step or admit later work',async()=>{
+  let finish,stopping=false,started=false;
+  const delayed=new Promise(resolve=>{finish=resolve;});
+  const forbidden=async()=>{throw Error('later startup work entered');};
+  const services={cloudDevices:{init:async()=>{started=true;await delayed;return [];}},
+    cloudCalendar:{init:forbidden},listening:{init:forbidden},aiShares:{init:forbidden},companionBackup:{init:forbidden},
+    activity:{init:forbidden},system:{init:forbidden},ops:{init:forbidden}};
+  const work=initializeLegacyRelayServices(services,{shouldContinue:()=>!stopping,onDevices:forbidden,onCalendar:forbidden});
+  assert(started);stopping=true;finish();
+  await assert.rejects(work,/Relay startup stopped/);
+  started=false;
+  await assert.rejects(initializeLegacyRelayServices(services,{shouldContinue:()=>false}),/Relay startup stopped/);
+  assert.equal(started,false);
+});
+
+test('shutdown WebSocket drain keeps a bounded persistence window, with no graceful-client termination',async()=>{
+  const {closeRelaySockets}=require('./relay-service-startup');
+  for(const graceful of [true,false]){
+    let timeout,cleared=0,termination=0,onClose,closeArgs=[];
+    const clock={setTimeout(fn,ms){assert.equal(ms,500);timeout=fn;return fn;},clearTimeout(fn){assert.equal(fn,timeout);cleared++;}};
+    const client={close(...args){closeArgs=args;},terminate(){termination++;}};
+    const wss={clients:new Set([client]),close(fn){onClose=fn;}};
+    const drain=closeRelaySockets(wss,{clock});
+    assert.deepEqual(closeArgs,[1001,'server restarting']);
+    if(graceful){wss.clients.delete(client);onClose();}else timeout();
+    assert.equal(await drain,graceful);assert.equal(cleared,1);
+    assert.equal(termination,graceful?0:1);
+    if(!graceful)onClose(); // Late callback cannot repeat termination.
+    assert.equal(termination,graceful?0:1);
+  }
+});

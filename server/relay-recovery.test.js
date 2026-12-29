@@ -243,3 +243,39 @@ test('warm checkpoint never overwrites an unexpectedly copying or same-generatio
     await r.tick(true);assert(r.uncertain());assert.equal(writes,0);assert.equal(cas,0);
   }
 });
+
+test('SIGTERM during cold initialization cannot publish readiness or start background work',async t=>{
+  const os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-stopping-'));
+  const preload=path.join(dir,'fixture.cjs');
+  const target=path.join(__dirname,'cloud-router.js');
+  fs.writeFileSync(preload,`
+    require(${JSON.stringify(target)}).createRouter=()=>{
+      const denied=async()=>{console.log('FIXTURE UNEXPECTED STARTUP WORK');throw Error('must not enter');};
+      return {init:async()=>{console.log('FIXTURE INIT START');await new Promise(r=>setTimeout(r,200));console.log('FIXTURE INIT COMPLETED');},
+        uncertain:()=>true,status:()=>({database:'uncertain',health:{},replication:{ready:false,reason:'verification_failed'}}),
+        query:denied,named:()=>new Proxy({},{get:()=>denied}),start:()=>console.log('FIXTURE UNEXPECTED BACKGROUND'),stopBackground:()=>console.log('FIXTURE BACKGROUND STOPPED')};
+    };
+    const http=require('node:http'),listen=http.Server.prototype.listen,close=http.Server.prototype.close;
+    http.Server.prototype.listen=function(...args){this.once('listening',()=>console.log('FIXTURE PORT',this.address().port));return listen.apply(this,args);};
+    // Hold the local close acknowledgement long enough for admitted init to
+    // finish, rather than depending on process.exit winning a scheduling race.
+    http.Server.prototype.close=function(callback){return close.call(this,(...args)=>setTimeout(()=>callback?.(...args),400));};
+  `);
+  const proc=cp.spawn(process.execPath,['--require',preload,path.join(__dirname,'server.js')],{cwd:dir,
+    env:{PATH:process.env.PATH||'',PORT:'0',ACCESS_CODE:'synthetic-test-only',PC_CODE:'synthetic-pc-only',
+      DEVICES_FILE:path.join(dir,'devices.json'),CALENDAR_CACHE_FILE:path.join(dir,'calendar.json')},stdio:['ignore','pipe','pipe']});
+  t.after(()=>{proc.kill();fs.rmSync(dir,{recursive:true,force:true});});
+  let output='';proc.stdout.on('data',v=>output+=v);proc.stderr.on('data',v=>output+=v);
+  const awaitOutput=async regex=>{for(let i=0;i<200;i++){const m=output.match(regex);if(m)return m;await new Promise(r=>setTimeout(r,10));}throw Error('fixture log missing: '+output);};
+  const port=Number((await awaitOutput(/FIXTURE PORT (\d+)/))[1]);
+  assert.equal((await fetch('http://127.0.0.1:'+port+'/ai/v1/'+'a'.repeat(43))).status,503);
+  await awaitOutput(/FIXTURE INIT START/);
+  const exited=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(Error('fixture shutdown timed out: '+output)),10000);
+    proc.once('exit',(code,signal)=>{clearTimeout(timeout);resolve({code,signal});});});
+  proc.kill('SIGTERM');
+  assert.deepEqual(await exited,{code:0,signal:null});
+  assert.match(output,/FIXTURE BACKGROUND STOPPED/);
+  assert.match(output,/FIXTURE INIT COMPLETED/);
+  assert.doesNotMatch(output,/FIXTURE UNEXPECTED|System Center 2\.0 ready/);
+});

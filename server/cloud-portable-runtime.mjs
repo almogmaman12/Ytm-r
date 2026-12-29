@@ -22,12 +22,13 @@ function operationClaim(s){
 // Service initialization is shared with the relay's service registry; this
 // fixture must never import a legacy device file or accept a schema creator.
 export function createPortableRuntime({chainOptions,adapters,measure,pcCode,calendarSecure,
-  now=Date.now,leases=true,isOnline=()=>false,onAlert=()=>{},onRawQuery=()=>{},cooldownMs=60000,maxAgeMs=30000,id}={}){
+  now=Date.now,leases=true,isOnline=()=>false,onAlert=()=>{},onRawQuery=()=>{},cooldownMs=60000,maxAgeMs=30000,maxPending=32,id}={}){
   const namespace=chainOptions?.namespace;
   if(!adapters||!Object.keys(adapters).length||Object.keys(adapters).some(n=>!names.includes(n))||
     Object.values(adapters).some(a=>a?.transport!==isolatedTransportContract||a.productionEligible!==false||
       !['inspect','verifySeal','activate','freeze','invoke','verifyActiveSchema'].every(k=>typeof a[k]==='function'))||
-    [measure,pcCode,calendarSecure,now,isOnline,onAlert,onRawQuery].some(f=>typeof f!=='function'))
+    [measure,pcCode,calendarSecure,now,isOnline,onAlert,onRawQuery].some(f=>typeof f!=='function')||
+    !Number.isSafeInteger(maxPending)||maxPending<1||maxPending>256)
     throw Error('Complete isolated portable runtime required');
   const registry=Object.freeze({...adapters});
   // Runtime consumes the already-committed chain only. Do not retain even an
@@ -41,7 +42,25 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
   const recovery=createRecoveryController({coordinator,witness,adapters:registry,measure,now,cooldownMs,maxAgeMs});
   let tail=Promise.resolve(),slot=null,report=Object.freeze({status:'protected',reason:'startup_unverified',productionEligible:false});
   const scopes=new AsyncLocalStorage();
-  const serial=fn=>{if(scopes.getStore())return Promise.reject(Error('Nested portable scope unavailable'));const p=tail.then(fn);tail=p.catch(()=>{});return p;};
+  let pendingCalls=0,closing=false,closePromise=null;
+  const serial=fn=>{
+    if(scopes.getStore())return Promise.reject(Error('Nested portable scope unavailable'));
+    if(closing)return Promise.reject(Error('Portable runtime closing'));
+    if(pendingCalls>=maxPending)return Promise.reject(Error('Portable runtime busy'));
+    pendingCalls++;
+    const p=tail.then(fn).finally(()=>{pendingCalls--;});tail=p.catch(()=>{});return p;
+  };
+  // Admission closes synchronously. Already admitted calls are allowed to finish
+  // under their existing proof, and no timeout can authorize a new generation.
+  // Closing does not flush/replay unconfirmed buffered telemetry or close shared
+  // adapters; those lifetimes belong to the fixture owner.
+  function close(){
+    if(scopes.getStore())return Promise.reject(Error('Nested portable scope unavailable'));
+    if(closePromise)return closePromise;
+    closing=true;
+    closePromise=tail.then(()=>drop('runtime_closed'));
+    return closePromise;
+  }
   function drop(reason){if(slot)slot.valid=false;slot=null;report=Object.freeze({status:'protected',reason,productionEligible:false});return report;}
   // The existing coordinator checks the exact journal, lineage and native
   // active receipt before we accept a generation. No legacy query is attempted.
@@ -134,5 +153,5 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
     finally{open=false;s.scope=null;}});
   }
   return Object.freeze({productionEligible:false,tick:()=>serial(tick),withServices:callback=>serial(()=>access(callback)),
-    status:()=>structuredClone(report)});
+    close,status:()=>structuredClone(closing&&report.reason!=='runtime_closed'?{status:'protected',reason:'runtime_closing',productionEligible:false}:report)});
 }

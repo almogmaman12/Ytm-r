@@ -240,3 +240,56 @@ test('warm replica outage and uncertain authority defer optional backups without
   await m.backup(true);assert.equal(writes,1);assert.equal(queries,2);
   assert.equal((await m.report()).backupStatus,'verified');
 });
+
+test('optional background timers are idempotent, terminal, and cannot resurrect after deferred monitor initialization',async()=>{
+  const {createBackgroundTimers}=require('./cloud-background-timers'),{router}=require('./cloud-router');
+  const controlled=()=>{
+    const active=new Set(),callbacks=[];
+    function add(fn,ms){const h={fn,ms,unref(){}};active.add(h);callbacks.push(h);return h;}
+    return {active,callbacks,setTimeout:add,setInterval:add,clearTimeout:h=>active.delete(h),clearInterval:h=>active.delete(h)};
+  };
+  const clock=controlled(),background=createBackgroundTimers(clock);let calls=0;
+  assert.equal(background.begin(),true);assert.equal(background.begin(),false);
+  background.timeout(()=>calls++,1);background.interval(()=>calls++,2);
+  const [once,repeat]=clock.callbacks;once.fn();repeat.fn();assert.equal(calls,2);
+  background.stop();background.stop();assert(!clock.active.has(repeat));repeat.fn();assert.equal(calls,2);
+  background.interval(()=>calls++,1);assert.equal(background.begin(),false);assert.equal(clock.callbacks.length,2);
+  const routeClock=controlled();
+  const route=router({db:{},stores:{},witness:{},backgroundClock:routeClock});
+  route.start();route.start();assert.deepEqual(routeClock.callbacks.map(h=>h.ms),[12000,30000]);
+  route.stopBackground();route.stopBackground();route.start();assert.equal(routeClock.active.size,0);
+  for(const h of routeClock.callbacks)h.fn();
+
+  // Replace only constructor-time factories, then immediately restore them.
+  // The manager itself runs real start/stop code; no provider credentials or
+  // network are involved. Deferred monitor and usage results model races.
+  const monitorModule=require('./cloud-monitor'),usageModule=require('./cloud-usage');
+  const realMonitor=monitorModule.monitor,realUsage=usageModule.usage;
+  let probeCalls=0,refreshCalls=0,initCalls=0;
+  function fixture(){
+    const timer=controlled();let finishInit,finishRefresh;
+    const monitorInit=new Promise(r=>{finishInit=r;}),refresh=new Promise(r=>{finishRefresh=r;});
+    monitorModule.monitor=()=>({init:()=>{initCalls++;return monitorInit;},view:()=>({backups:[]})});
+    usageModule.usage=()=>({refresh:()=>{refreshCalls++;return refresh;}});
+    try{
+      const manager=createManager({primary:{},query:async()=>{throw Error('unexpected query');},env:{},backgroundClock:timer,
+        probes:{probe:async()=>{probeCalls++;throw Error('unexpected probe');}}});
+      return {manager,timer,finishInit,finishRefresh};
+    }finally{monitorModule.monitor=realMonitor;usageModule.usage=realUsage;}
+  }
+  const first=fixture();
+  first.manager.start();first.manager.start();
+  assert.equal(initCalls,1);assert.equal(first.timer.active.size,5);
+  first.manager.stopBackground();first.manager.stopBackground();first.finishInit();
+  await flush();assert.equal(first.timer.active.size,0);assert.equal(refreshCalls,0);
+  first.manager.start();for(const h of first.timer.callbacks)h.fn();
+  await flush();assert.equal(initCalls,1);assert.equal(refreshCalls,0);
+  await assert.rejects(first.manager.report('verify'),/background work stopped/);
+
+  const second=fixture();
+  second.manager.start();second.finishInit();await flush();
+  assert.equal(second.timer.active.size,6);assert.equal(refreshCalls,1);
+  second.manager.stopBackground();second.finishRefresh();await flush();
+  for(const h of second.timer.callbacks)h.fn();
+  assert.equal(second.timer.active.size,0);assert.equal(refreshCalls,1);assert.equal(probeCalls,0);
+});

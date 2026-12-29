@@ -105,7 +105,7 @@ function setView(name) {
   if (name === 'library') loadLibrary(false);
   if (name === 'playing') drawUpcomingEvent();
   if (name === 'dashboard') { dashboardDraw(); dashboardRequest(); }
-  if(name==='search'){$('musicSearchClear').hidden=!$('q').value;if(!phoneBrowse&&!$('q').value&&!$('results').children.length)drawSuggest();}
+  if(name==='search'){$('musicSearchClear').hidden=!$('q').value;if(ws?.relayDegraded)collectionEnterProtected();else if(!phoneBrowse&&!$('q').value&&!$('results').children.length)drawSuggest();}
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { buzz(); setView(b.dataset.view); }; });
 $('miniCard').onclick = (e) => { if (!e.target.closest('button')&&Date.now()>=miniSuppressClick) openMiniExpanded(); };

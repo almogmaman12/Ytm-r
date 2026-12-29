@@ -3,7 +3,9 @@
 // constructors already bound by their caller; neither selects a provider nor
 // establishes authority. The legacy entrypoint retains its prior behavior.
 const requireFn=(fn,name)=>{if(typeof fn!=='function')throw Error('Missing startup dependency: '+name);};
-async function initializeServices(services,{portable,existingDevices,onDevices,onCalendar,onOptionalFailure}){
+async function initializeServices(services,{portable,existingDevices,onDevices,onCalendar,onOptionalFailure,shouldContinue}){
+  const check=()=>{if(!portable&&shouldContinue()!==true)throw Error('Relay startup stopped');};
+  check();
   const {cloudDevices,cloudCalendar,activity,aiShares,companionBackup,phoneLayout,listening,system,ops}=services;
   let loaded=[];
   if(portable){
@@ -17,30 +19,42 @@ async function initializeServices(services,{portable,existingDevices,onDevices,o
     await cloudCalendar.init();
   }else if(cloudDevices){
     loaded=await cloudDevices.init(existingDevices);
-    await onDevices(loaded);
-    await cloudCalendar.init();
-    await onCalendar(cloudCalendar);
+    check();await onDevices(loaded);
+    check();await cloudCalendar.init();
+    check();await onCalendar(cloudCalendar);
   }
   if(portable){if(await listening.init()!==true)throw Error('Listening initialization unconfirmed');await aiShares.init();}
   else{
-    try{await listening.init();}catch{onOptionalFailure('listening');}
-    try{await aiShares.init();}catch{onOptionalFailure('aiShares');}
+    check();try{await listening.init();}catch{onOptionalFailure('listening');}
+    check();try{await aiShares.init();}catch{onOptionalFailure('aiShares');}
   }
-  await companionBackup.init();
-  await activity.init();
-  const systemReady=await system.init();
+  check();await companionBackup.init();
+  check();await activity.init();
+  check();const systemReady=await system.init();
   if(portable&&systemReady!==true)throw Error('System initialization unconfirmed');
-  const opsReady=await ops.init();
+  check();const opsReady=await ops.init();
   if(portable&&opsReady!==true)throw Error('Operations initialization unconfirmed');
-  return loaded;
+  check();return loaded;
 }
-function initializeLegacyRelayServices(services,{existingDevices=[],onDevices=()=>{},onCalendar=()=>{},onOptionalFailure=()=>{}}={}){
-  for(const [name,fn] of Object.entries({onDevices,onCalendar,onOptionalFailure}))requireFn(fn,name);
-  return initializeServices(services,{portable:false,existingDevices,onDevices,onCalendar,onOptionalFailure});
+function initializeLegacyRelayServices(services,{existingDevices=[],onDevices=()=>{},onCalendar=()=>{},onOptionalFailure=()=>{},shouldContinue=()=>true}={}){
+  for(const [name,fn] of Object.entries({onDevices,onCalendar,onOptionalFailure,shouldContinue}))requireFn(fn,name);
+  return initializeServices(services,{portable:false,existingDevices,onDevices,onCalendar,onOptionalFailure,shouldContinue});
 }
 function initializePortableRelayServices(services){
   // No legacy callbacks or file input accepted by this entrypoint.
   if(arguments.length!==1)throw Error('Portable startup accepts verified services only');
   return initializeServices(services,{portable:true});
 }
-module.exports={initializeLegacyRelayServices,initializePortableRelayServices};
+// During actual relay shutdown only: a client that does not acknowledge the
+// close handshake must not consume the entire final persistence deadline.
+async function closeRelaySockets(wss,{waitMs=500,clock=globalThis}={}){
+  for(const client of wss.clients){try{client.close(1001,'server restarting');}catch{}}
+  const closed=new Promise(resolve=>{try{wss.close(()=>resolve(true));}catch{resolve(false);}});
+  let timer;
+  try{
+    const graceful=await Promise.race([closed,new Promise(resolve=>{timer=clock.setTimeout(()=>resolve(false),waitMs);})]);
+    if(!graceful)for(const client of wss.clients){try{client.terminate();}catch{}}
+    return graceful;
+  }finally{clock.clearTimeout(timer);}
+}
+module.exports={initializeLegacyRelayServices,initializePortableRelayServices,closeRelaySockets};

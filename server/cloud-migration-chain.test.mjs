@@ -120,9 +120,9 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   let rawCalls=0,at=Date.now();
   const chainOptions={namespace,authorityStore:A,legacyJournal:L,bootstrapJournal:J,legacyReceiptDigest:sha(committedLegacy),marker};
   const adapters={Supabase:supabase};
-  const makeRuntime=()=>createPortableRuntime({chainOptions,adapters,
+  const makeRuntime=(options={})=>createPortableRuntime({chainOptions,adapters,
     measure:async provider=>({provider,health:'healthy',quotaSource:'provider',quotaVerified:true,checkedAt:at,remainingFraction:.8,latencyMs:1}),
-    id:()=> '9'.repeat(64),now:()=>at,cooldownMs:1000,pcCode:()=>secret,calendarSecure:()=>true,isOnline:()=>true,onRawQuery:()=>{rawCalls++;}});
+    id:()=> '9'.repeat(64),now:()=>at,cooldownMs:1000,pcCode:()=>secret,calendarSecure:()=>true,isOnline:()=>true,onRawQuery:()=>{rawCalls++;},...options});
   assert.throws(()=>createPortableRuntime({chainOptions,adapters:{Supabase:{...supabase,productionEligible:true}},measure:async()=>{},pcCode:()=>'',calendarSecure:()=>false}),/isolated/);
   const assembled=makeRuntime();assert.equal(assembled.productionEligible,false);
   await assert.rejects(assembled.withServices(()=>assert.fail('unverified registry exposed')),/unavailable/);
@@ -191,6 +191,31 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   await assert.rejects(again.withServices(s=>{const prefs=s.ops.preference(token);L.offline=true;return prefs;}),/offline/);
   L.offline=false;assert.equal(again.status().status,'protected');
   assert.equal((await again.tick()).status,'active_fixture_verified');
+  // Compose the same live fixture runtime with the HTTP response gate; a
+  // real final authority failure must suppress a prepared synthetic response.
+  const {servePortableHttp}=await import('./cloud-portable-http.mjs'),{EventEmitter}=await import('node:events');
+  function responseFixture(){const sent=[];return {sent,req:Object.assign(new EventEmitter(),{method:'GET'}),res:Object.assign(new EventEmitter(),{
+    getHeaderNames:()=>[],removeHeader(){},writeHead(status,headers){sent.push({status,headers});},end(body){sent.push({body:String(body??'')});}
+  })};}
+  const ok=responseFixture();assert.equal((await servePortableHttp({runtime:again,...ok,handle(s,_q,r){r.writeHead(200,{'Content-Type':'application/json'});r.end(JSON.stringify(s.ops.preference(token)));}})).status,'sent');
+  assert.equal(JSON.parse(ok.sent[1].body).push,true);
+  const denied=responseFixture();assert.equal((await servePortableHttp({runtime:again,...denied,handle(s,_q,r){r.writeHead(200,{'ETag':'synthetic-private'});r.end(JSON.stringify(s.ops.preference(token)));L.offline=true;}})).status,'unavailable');
+  L.offline=false;assert.equal(denied.sent[0].status,503);assert.equal(denied.sent[1].body,'Service temporarily unavailable.');assert.equal(denied.sent[0].headers.ETag,undefined);
+  assert.equal((await again.tick()).status,'active_fixture_verified');
+  // Admission is bounded; closing cannot reselect authority while an admitted
+  // operation is still running. The existing operations finish exactly once.
+  const bounded=makeRuntime({maxPending:2});assert.equal((await bounded.tick()).status,'active_fixture_verified');
+  let entered,release;const started=new Promise(r=>{entered=r;}),gate=new Promise(r=>{release=r;});let runs=0;
+  const first=bounded.withServices(async s=>{runs++;entered();await gate;return s.ops.preference(token);});
+  await started;
+  const second=bounded.withServices(s=>{runs++;return s.ops.preference(token);});
+  await assert.rejects(bounded.tick(),/busy/);
+  const closed=bounded.close();assert.equal(bounded.close(),closed);assert.equal(bounded.status().reason,'runtime_closing');
+  await assert.rejects(bounded.withServices(()=>assert.fail('work after close')),/closing/);
+  let finished=false;closed.then(()=>{finished=true;});await new Promise(r=>setImmediate(r));assert.equal(finished,false);
+  release();assert.equal((await first).push,true);assert.equal((await second).push,true);assert.equal(runs,2);
+  assert.equal((await closed).reason,'runtime_closed');assert.equal(bounded.status().reason,'runtime_closed');
+  await assert.rejects(bounded.tick(),/closing/);
   // Lost pinned lineage blocks the existing registry, even a cached service
   // result. No operation, candidate promotion or old PG fallback can occur.
   const beforeRevision=(await supabase.inspect()).revision;L.remove();let called=false;

@@ -368,6 +368,22 @@ document.querySelectorAll('#kinds .chip').forEach((b) => {
 let libSection = 'home';
 const libCache = {};
 let libTimer = null;
+function collectionUnavailable(kind,cached=false){
+  if(ws?.relayDegraded){
+    if(kind==='search')return phoneLocale==='he'?'החיפוש אינו זמין במצב ניגון מוגן.':'Search is unavailable in protected playback.';
+    return cached?(phoneLocale==='he'?'מציג את הספרייה השמורה · רענון לאחר התאוששות':'Showing saved library · refresh after recovery'):(phoneLocale==='he'?'הספרייה אינה זמינה במצב ניגון מוגן.':'Library is unavailable in protected playback.');
+  }
+  return cached?'Showing saved library · PC offline':'Not connected to your PC yet.';
+}
+function collectionLeaveProtected(){
+  const label=phoneLocale==='he'?'החיפוש אינו זמין במצב ניגון מוגן.':'Search is unavailable in protected playback.';
+  if($('searchMsg').textContent===label)$('searchMsg').textContent='';
+}
+function collectionEnterProtected(){
+  clearTimeout(searchTimer);clearTimeout(libTimer);
+  if(view==='search')$('searchMsg').textContent=collectionUnavailable('search');
+  if(view==='library')$('libMsg').textContent=collectionUnavailable('library',!!phoneLibSnapshot);
+}
 const LIB_KEY = 'lib_';
 function storedLib(section) {
   try { const j = JSON.parse(localStorage.getItem(LIB_KEY + section) || 'null'); return j && j.items && !j.error ? j : null; } catch { return null; }
@@ -375,24 +391,26 @@ function storedLib(section) {
 // Shows what was loaded last time at once and refreshes it quietly in the background, so the
 // Library feels instant even while the relay or the PC is slow to answer.
 function loadLibrary(force) {
+  clearTimeout(libTimer);
   const section = libSection;
-  const stale = force ? null : (libCache[section] || storedLib(section));
+  const stale = force && !ws?.relayDegraded ? null : (libCache[section] || storedLib(section));
   if (stale) {
     drawLibrary(stale);
     const fresh = libCache[section] && Date.now() - (libCache[section].at || 0) < 10 * 60000 && section !== 'history' && section !== 'home';
+    if(ws?.relayDegraded){$('libMsg').textContent=collectionUnavailable('library',true);return;}
     if (fresh) return;
-    if(cmd('library',section))$('libMsg').textContent='Showing saved library · refreshing…';else $('libMsg').textContent='Showing saved library · PC offline';
+    if(cmd('library',section))$('libMsg').textContent='Showing saved library · refreshing…';else $('libMsg').textContent=collectionUnavailable('library',true);
     return;
   }
   $('libList').textContent = '';$('libCount').textContent='';phoneLibSnapshot=null;phoneDrawRecent(section);
   $('libMsg').textContent = 'Loading…';
-  if (!cmd('library', section)) { $('libMsg').textContent = 'Not connected to your PC yet.'; return; }
-  clearTimeout(libTimer);
+  if(ws?.relayDegraded){$('libMsg').textContent=collectionUnavailable('library');return;}
+  if (!cmd('library', section)) { $('libMsg').textContent = collectionUnavailable('library'); return; }
   // A command can be lost while the PC reconnects, so ask once more before giving up.
   libTimer = setTimeout(() => {
     if (libSection !== section) return;
-    cmd('library', section);
-    libTimer = setTimeout(() => { $('libMsg').textContent = 'No response. Check that YouTube Music is open on the PC.'; }, 12000);
+    if (!cmd('library', section)) { $('libMsg').textContent = collectionUnavailable('library'); return; }
+    libTimer = setTimeout(() => { $('libMsg').textContent = ws?.relayDegraded?collectionUnavailable('library'):'No response. Check that YouTube Music is open on the PC.'; }, 12000);
   }, 5000);
 }
 function renderLibrary(m) {
@@ -435,12 +453,14 @@ document.querySelectorAll('#libTabs .chip').forEach((b) => {
     loadLibrary(false);
   };
 });
-$('libRefresh').onclick = () => { buzz(); delete libCache[libSection]; loadLibrary(true); };
+$('libRefresh').onclick = () => { buzz(); if(ws?.relayDegraded){loadLibrary(false);return;} delete libCache[libSection]; loadLibrary(true); };
 
 $('searchForm').onsubmit = (e) => {
   e.preventDefault();
   const q = $('q').value.trim();
   if (!q) return;
+  clearTimeout(searchTimer);
+  if(ws?.relayDegraded){$('searchMsg').textContent=collectionUnavailable('search');return;}
   if(phoneBrowse)browseReset();
   $('q').blur();$('musicSearchClear').hidden=false;
   remember(q);
@@ -452,10 +472,10 @@ $('searchForm').onsubmit = (e) => {
   $('results').textContent = '';
   $('searchEmpty').hidden = true;
   $('searchMsg').textContent = 'Searching…';
-  if (!cmd('search', lastQuery)) { $('searchMsg').textContent = 'Not connected to your PC yet.'; return; }
+  if (!cmd('search', lastQuery)) { $('searchMsg').textContent = collectionUnavailable('search'); return; }
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
-    $('searchMsg').textContent = 'No response. Check that YouTube Music is open on the PC.';
+    $('searchMsg').textContent = ws?.relayDegraded?collectionUnavailable('search'):'No response. Check that YouTube Music is open on the PC.';
   }, 10000);
 };
 

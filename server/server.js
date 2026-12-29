@@ -13,7 +13,7 @@ const {createCalendarCache,TTL:CAL_CACHE_TTL}=require('./calendar-cache');
 const {neonQuery}=require('./neon-store');
 const {roomKey,hashKey}=require('./calendar-neon');
 const {createApplicationServices,createTelemetryServices}=require('./cloud-service-binding');
-const {initializeLegacyRelayServices}=require('./relay-service-startup');
+const {initializeLegacyRelayServices,closeRelaySockets}=require('./relay-service-startup');
 const {createCloudProbes}=require('./cloud-probes');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
 const {createServiceHealth}=require('./service-health');
@@ -208,7 +208,7 @@ function noteBadCode(ip) {
   failures.set(ip, f);
   return f;
 }
-setInterval(() => {
+const authPruneTimer=setInterval(() => {
   const now = Date.now();
   for (const [ip, f] of failures) if (f.until < now && now - f.first > BAD_CODE_WINDOW_MS) failures.delete(ip);
 }, 60000).unref();
@@ -319,7 +319,7 @@ function pauseSocket(ws,room){
 function mayReadCalendar(d){return calendarSecure()&&deviceActive(d)&&(!d||d.calendar===true);}
 function sendCalendar(room,token){for(const p of room.phones)if(mayReadCalendar(p.dev))send(p,calendarFor(room,token));}
 function notifyDeviceOwners(room,token){for(const p of room.phones)if(!p.dev)send(p,{type:'devices',list:deviceList(token)});}
-setInterval(() => { const n = Date.now(); for (const [c, v] of pairCodes) if (v.exp < n) pairCodes.delete(c); }, 30000).unref();
+const pairPruneTimer=setInterval(() => { const n = Date.now(); for (const [c, v] of pairCodes) if (v.exp < n) pairCodes.delete(c); }, 30000).unref();
 
 // token -> { pc: ws|null, phones: Set<ws>, lastState: object|null }
 const rooms = new Map();
@@ -1610,7 +1610,7 @@ wss.on('connection', async (ws, info) => {
 
 // Remind only from fresh DOM snapshots, once per event/device, 10 minutes before it starts.
 const calendarTimer = setInterval(() => {
-  if(!databaseReady||databaseRouter?.uncertain())return;
+  if(shuttingDown||!databaseReady||databaseRouter?.uncertain())return;
   calendarCache.sweep();
   if (!calendarSecure()) return;
   const now = Date.now();
@@ -1647,11 +1647,12 @@ function dispatchSystemAlerts(){
   for(const url of pushedAt.keys())if(!calendarSubscriptions.has(url))pushedAt.delete(url);
 }
 const systemTimer=setInterval(()=>{if(shuttingDown||!databaseReady)return;system.observe([...rooms.values()].some(r=>r.pc||r.agent||r.phones.size));ops.tick();dispatchSystemAlerts();if(!databaseRouter?.uncertain()&&Date.now()-lastOpsFlush>=1800000){lastOpsFlush=Date.now();void system.flush();void ops.flush();}},60000);systemTimer.unref();wss.on('close',()=>clearInterval(systemTimer));
-const listeningTimer=setInterval(()=>{if(!databaseReady||databaseRouter?.uncertain())return;void listening.flush();void listening.prune();},60000);listeningTimer.unref();wss.on('close',()=>clearInterval(listeningTimer));
-const activityTimer=setInterval(()=>{if(!databaseReady||databaseRouter?.uncertain())return;void activity.flush();},15000);activityTimer.unref();wss.on('close',()=>clearInterval(activityTimer));
+const listeningTimer=setInterval(()=>{if(shuttingDown||!databaseReady||databaseRouter?.uncertain())return;void listening.flush();void listening.prune();},60000);listeningTimer.unref();wss.on('close',()=>clearInterval(listeningTimer));
+const activityTimer=setInterval(()=>{if(shuttingDown||!databaseReady||databaseRouter?.uncertain())return;void activity.flush();},15000);activityTimer.unref();wss.on('close',()=>clearInterval(activityTimer));
 
 // Heartbeat: drop dead connections, keep proxies from idling us out.
 const heartbeat = setInterval(() => {
+  if(shuttingDown)return;
   // Existing timer only; no extra traffic, storage, or empty-window logs.
   const traffic=relayTraffic.report();if(traffic)console.log('Relay traffic aggregate:',JSON.stringify(traffic));
   wss.clients.forEach((ws) => {
@@ -1673,32 +1674,51 @@ if (require.main === module) {
 
   // Hosts send SIGTERM on every deploy: close cleanly so clients reconnect right away.
   const shutdown = () => {
-    if(shuttingDown)return;shuttingDown=true;clearInterval(systemTimer);
-    wss.clients.forEach((c) => { try { c.close(1001, 'server restarting'); } catch { /* ignore */ } });
-    server.close(async()=>{if(!databaseReady)return process.exit(0);await Promise.allSettled([calendarCache.flush(),subscriptionTail,activity.flush(),listening.flush()]);await system.stop();ops.emit(null,'relay_stopped');await ops.flush();process.exit(0);});
+    if(shuttingDown)return;
+    shuttingDown=true;
+    // Stop admitting maintenance work, not in-flight database transactions.
+    clearTimeout(retryTimer);retryTimer=null;
+    for(const timer of [authPruneTimer,pairPruneTimer,calendarTimer,systemTimer,listeningTimer,activityTimer,heartbeat])clearInterval(timer);
+    databaseRouter?.stopBackground?.();
+    cloudManager.stopBackground();
+    // Close both listeners before the existing best-effort final flush, but
+    // reserve the persistence window if a client withholds its close reply.
+    // Upgraded WebSockets are not part of HTTP server.close() drainage.
+    const httpClosed=new Promise(resolve=>server.close(resolve));
+    const wsClosed=closeRelaySockets(wss);
+    void Promise.all([httpClosed,wsClosed]).then(async()=>{
+      if(databaseReady){
+        await Promise.allSettled([calendarCache.flush(),subscriptionTail,activity.flush(),listening.flush()]);
+        await system.stop();ops.emit(null,'relay_stopped');await ops.flush();
+      }
+      process.exit(0);
+    }).catch(()=>{/* The bounded process shutdown deadline still applies. */});
     setTimeout(()=>process.exit(0),8000).unref();
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 
   async function start(){
-    startup.verifying();
+    const check=()=>{if(shuttingDown)throw Error('Relay startup stopped');};
+    check();startup.verifying();
     if(databaseRouter){
       await databaseRouter.init();
-      startup.initializing();
+      check();startup.initializing();
       await cloudManager.prepare();
     }
-    await initializeLegacyRelayServices({cloudDevices,cloudCalendar,listening,aiShares,companionBackup,activity,system,ops,phoneLayout:primaryLayout},{
+    check();await initializeLegacyRelayServices({cloudDevices,cloudCalendar,listening,aiShares,companionBackup,activity,system,ops,phoneLayout:primaryLayout},{
       existingDevices:[...devices.values()],
+      shouldContinue:()=>!shuttingDown,
       onDevices:saved=>{
         devices.clear();for(const d of saved)devices.set(d.id,d);
         console.log('Neon paired-phone persistence ready ('+devices.size+' devices).');
       },
       onCalendar:async()=>{
         await calendarCache.init();
-        await push.initPersistent(cloudCalendar);
-        pushKeyId=hashKey(push.publicKey);
-        for(const row of await cloudCalendar.loadSubscriptions(pushKeyId)){
+        check();await push.initPersistent(cloudCalendar);
+        check();pushKeyId=hashKey(push.publicKey);
+        const rows=await cloudCalendar.loadSubscriptions(pushKeyId);
+        check();for(const row of rows){
           if(!push.endpoint(row.url)||!/^[0-9a-f]{64}$/.test(row.roomKey))continue;
           const sent=new Map(Object.entries(row.sent||{}).filter(([key,at])=>/^[0-9a-f]{64}$/.test(key)&&Number.isFinite(at)&&at>Date.now()-86400000));
           calendarSubscriptions.set(row.url,{roomKey:row.roomKey,sent,pending:new Set(),keys:push.subscriptionKeys(row.keys)});
@@ -1707,7 +1727,7 @@ if (require.main === module) {
       },
       onOptionalFailure:service=>console.warn(service==='listening'?'Listening statistics unavailable; playback will continue.':'AI document sharing persistence unavailable; other services will continue.')
     });
-    console.log('System Center 2.0 ready ('+ops.mode+').');
+    check();console.log('System Center 2.0 ready ('+ops.mode+').');
     console.log('System Center ready ('+(cloudQuery?'Neon':'memory')+').');
     console.log('Device activity history ready ('+activity.mode+').');
     // Do not upgrade privilege of ephemeral sockets; clients reauthenticate
@@ -1735,6 +1755,7 @@ if (require.main === module) {
       // Read only provider management telemetry, never optional SQL/replication
       // or any authority mutation while cold-start proof is absent.
       void cloudManager.refreshRecovery().then(()=>{
+        if(shuttingDown)return;
         const quota=cloudManager.recoveryQuota();
         if(quota&&quota.at!==lastRecoveryQuotaAt){lastRecoveryQuotaAt=quota.at;
           console.log('Cloud recovery verified quota:',quota.provider,quota.metric,'used CUh',quota.used,'provider limit CUh',quota.limit??'unknown','published reference CUh',quota.referenceLimit,'reset',quota.resetAt?new Date(quota.resetAt).toISOString():'unknown');}
@@ -1767,7 +1788,7 @@ if (require.main === module) {
     // A one-time explicitly authorized administrative qualification is not a
     // database startup dependency and is never initiated by /livez or user IO.
     // The default path does not contact Turso at all. No timer or public route.
-    if(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1'||process.env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1')void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
+    if(!shuttingDown&&(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1'||process.env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1'))void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
   });
 }
 

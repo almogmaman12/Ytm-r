@@ -1,9 +1,11 @@
 'use strict';
 const {ledger,transition,NEXT}=require('./cloud-ledger');
+const {createBackgroundTimers}=require('./cloud-background-timers');
 const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
-function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null,requireCapacityRanking=false,migrationPreflight=false}){
+function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null,requireCapacityRanking=false,migrationPreflight=false,backgroundClock}){
+  const background=createBackgroundTimers(backgroundClock);
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
   let witnessStatus='pending',databaseStatus='pending',failure=null,phase='starting';
@@ -638,10 +640,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     }).api;
   }
   function start(){
-    setTimeout(()=>void tick(true),12000).unref();
-    setInterval(()=>void tick(),30000).unref();
+    if(!background.begin())return;
+    background.timeout(()=>void tick(true),12000);
+    background.interval(()=>void tick(),30000);
   }
-  return {init,start,status,tick,named,requestPromotion,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
+  // Stop scheduling only; admitted transactions and final validated service
+  // flushes still use the original serial/fenced database APIs.
+  return {init,start,stopBackground:background.stop,status,tick,named,requestPromotion,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>execute(batch[0].sql,batch[0].params,batch));}};
