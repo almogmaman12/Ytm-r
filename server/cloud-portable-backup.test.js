@@ -79,3 +79,66 @@ test('portable health reports the exact verified provider only, caches safely an
   assert.deepEqual((await race.probe()).database,{provider:'Cloudflare D1',status:'unconfirmed',latency:null,source:'authority'});
   assert(releaseCalls>=4);
 });
+
+
+test('portable health coalesces only guarded observations, rejects clock rollback and never trusts a failed authority read',async()=>{
+  let provider='Neon',epoch='7',clock=100000,probes=0,breakAuthority=false,releaseProbe;
+  let began;const probing=new Promise(resolve=>{began=resolve;});
+  const health=createPortableServiceHealth({authorityStatus:()=>{if(breakAuthority)throw Error('fixture');return {primary:provider,witness:'verified',database:'verified',replication:{epoch}};},now:()=>clock,mayProbe:()=>true,
+    fetchImpl:async()=>({status:302}),probeCurrent:async selected=>{probes++;if(probes===1){began();await new Promise(resolve=>{releaseProbe=resolve;});}return {...selected,ok:true};}});
+  const first=health.probe();await probing;
+  provider='Turso';epoch='8';const afterTransition=health.probe();await Promise.resolve();releaseProbe();
+  assert.equal((await first).database.status,'unconfirmed');const pending=await afterTransition;
+  assert.equal(pending.database.provider,'Turso');assert.equal(pending.database.status,'unconfirmed');assert.equal(probes,1,'no overlapping probes');
+  assert.equal((await health.probe()).database.status,'connected');assert.equal(probes,2);
+  clock-=1;assert.equal((await health.probe()).database.status,'connected');assert.equal(probes,3,'backward clock cannot extend cache');
+  breakAuthority=true;const failed=await health.probe();assert.equal(failed.database.provider,null);assert.equal(failed.database.status,'pending');assert.equal(probes,3);
+});
+// Exercise the actual Cloud Manager encrypted publication path with real local
+// canonical data. Destinations are in-memory and no provider is contacted.
+function managerFixture(proof,{source,mode='portable',now=100000000,uncertain=()=>false,changeStatus}={}){
+  const {createManager,codec}=require('./cloud-manager');
+  const {storage}=require('./cloud-storage');
+  const stores=storage({SUPABASE_BACKUP_DATABASE_URL:'fixture'},null,()=>now);
+  const saved=new Map();let legacy=0;
+  stores.supabase.save=async (key,value)=>{saved.set(key,value);};
+  const status=()=>({primary:proof.provider,witness:'verified',database:'verified',health:{Neon:'pending',Supabase:'pending'},
+    replication:{ready:true,epoch:proof.epoch,cursor:proof.revision,tables:proof.tables},...changeStatus?.()});
+  const m=createManager({archiveMode:mode,portableArchiveSource:source,env:{CLOUD_BACKUP_KEY:'fictional-backup-key',CLOUD_VALIDATE_TURSO:'0'},
+    now:()=>now,stores,query:async()=>{legacy++;throw Error('Never query old provider');},
+    databaseRouter:{uncertain,status,standbySnapshot:async()=>{legacy++;throw Error('Never inspect old provider');}},
+    probes:{probe:async()=>({providers:{}})}});
+  return {m,saved,legacy:()=>legacy,read:async()=>{
+    const [[path,value]]=saved;return require('./cloud-recovery').recover(codec('fictional-backup-key'),path,value);
+  }};
+}
+for(const provider of ['Cloudflare D1','Turso'])test('Cloud Manager portable backup securely publishes canonical '+provider+' archive without legacy access',async t=>{
+  const f=await fixture(provider,t);let enters=0,confirms=0;
+  const source={withSealedSource:cb=>{enters++;return f.withSealedSource(cb);},budget:()=>true,
+    confirmCurrent:async proof=>{confirms++;return JSON.stringify(proof)===JSON.stringify(f.proof);}};
+  const harness=managerFixture(f.proof,{source});
+  await harness.m.backup();
+  assert.equal((await harness.m.report()).backupStatus,'verified');
+  assert.equal(harness.saved.size,1);assert.equal(enters,1);assert.equal(confirms,2);assert.equal(harness.legacy(),0);
+  const plain=(await harness.read()).toString();assert.deepEqual(Object.keys(JSON.parse(plain)),Object.keys(schemas).sort());
+  assert.match(plain,/"updated":9007199254740995/);assert.match(plain,/"n":9007199254740995/);
+});
+
+test('Cloud Manager portable backup refuses incomplete source, unconfirmed authority, budget, changed seal, and unconfirmed capture with no legacy fallback',async t=>{
+  const f=await fixture('Turso',t);let opens=0,confirms=0;
+  const valid={withSealedSource:cb=>{opens++;return f.withSealedSource(cb);},budget:()=>true,confirmCurrent:async()=>{confirms++;return true;}};
+  for(const [source,expected] of [[undefined,'not_configured'],[{},'not_configured'],[{...valid,budget:()=>false},'failed'],
+    [{...valid,withSealedSource:async cb=>{await f.withSealedSource(cb);return null;}},'failed'],
+    [{...valid,withSealedSource:cb=>cb({proof:{...f.proof,digest:'f'.repeat(64)},run:f.run,confirm:async()=>true})},'failed'],
+    [{...valid,confirmCurrent:async()=>false},'failed']]){
+    const before=opens,h=managerFixture(f.proof,{source});await h.m.backup();assert.equal((await h.m.report()).backupStatus,expected);
+    assert.equal(h.legacy(),0);assert.equal(h.saved.size,0);
+    if(expected==='not_configured'||source?.budget?.()===false)assert.equal(opens,before,'no source lock entered on missing source or denied budget');
+  }
+  let changed=false;const changing={...valid,confirmCurrent:async()=>{changed=true;return true;}};
+  const h=managerFixture(f.proof,{source:changing,changeStatus:()=>changed?{primary:'Neon'}:{}});
+  await h.m.backup();assert.equal((await h.m.report()).backupStatus,'failed');assert.equal(h.legacy(),0);assert.equal(h.saved.size,0);
+  const old=opens,unavailable=managerFixture(f.proof,{source:valid,uncertain:()=>true});await unavailable.m.backup();
+  assert.equal(opens,old);assert.equal(unavailable.saved.size,0);assert.equal(unavailable.legacy(),0);
+  assert.throws(()=>managerFixture(f.proof,{mode:'legacy',source:valid}),/Explicit archive mode/);
+});

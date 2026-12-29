@@ -6,6 +6,7 @@ const {PGlite}=require('@electric-sql/pglite');
 const {Readable}=require('node:stream');
 const crypto=require('node:crypto');
 const {createPortableServices}=require('./cloud-service-binding');
+const {initializeLegacyRelayServices,initializePortableRelayServices}=require('./relay-service-startup');
 const {operations}=require('./cloud-operations');
 const {migration}=require('./cloud-portable');
 const {inventory}=require('./cloud-checkpoints');
@@ -44,16 +45,11 @@ async function fixture(name,t){
     }};
   return {config,raw:()=>raw,checks:()=>checks,failSchema:()=>{rejectSchema=true;},named};
 }
-async function startup(s,existing=[]){
-  await s.phoneLayout.init();
-  const devices=await s.cloudDevices.init(existing);
-  await s.cloudCalendar.init();assert.equal(await s.listening.init(),true);
-  await s.aiShares.init();await s.companionBackup.init();await s.activity.init();
-  await s.system.init();await s.ops.init();return devices;
-}
+const startup=initializePortableRelayServices;
 for(const name of ['Neon','Supabase','Cloudflare D1','Turso'])test('all portable service constructors and operations on '+name,async t=>{
   const f=await fixture(name,t),s=createPortableServices(f.config);
-  assert.deepEqual(await startup(s,[device]),[device]);
+  await f.named.insertDevice(device); // synthetic fixture setup, not startup
+  assert.deepEqual(await startup(s),[device]);
   assert.equal(f.checks(),9);
   assert.deepEqual(await s.cloudDevices.lookup(device.id),device);
   await s.cloudDevices.setAccess(device.id,'calendar',true);
@@ -84,7 +80,7 @@ for(const name of ['Neon','Supabase','Cloudflare D1','Turso'])test('all portable
   assert.equal(s.ops.preference(token).push,true);
   assert.equal(await s.ops.flush(),true);
   const restarted=createPortableServices(f.config);
-  assert.deepEqual(await startup(restarted,[]),[{...device,calendar:true}]);
+  assert.deepEqual(await startup(restarted),[{...device,calendar:true}]);
   assert.equal((await restarted.aiShares.manage(scope,{action:'list'})).shares.length,1);
   assert.equal((await restarted.listening.request(scope,'settings',{})).settings.enabled,true);
   assert.equal(restarted.ops.preference(token).push,true);
@@ -109,4 +105,25 @@ test('legacy registry retains local-only constructor mode without a database',as
   const telemetry=createTelemetryServices({query:null});
   assert.equal(telemetry.system.query,null);
   assert.equal(telemetry.ops.mode,'memory');
+});
+
+
+test('shared startup preserves legacy ordering and optional failure policy; portable init is strict and never imports files',async()=>{
+  const order=[],mark=(name,value)=>async()=>{order.push(name);return value;};
+  const services={cloudDevices:{init:async rows=>{order.push('legacy import');assert.equal(rows[0].id,'fixture');return rows;},initExisting:mark('existing devices',[])},cloudCalendar:{init:mark('calendar')},
+    phoneLayout:{init:mark('layout')},listening:{init:async()=>{order.push('listening');throw Error('fixture');}},aiShares:{init:mark('AI')},companionBackup:{init:mark('backup')},activity:{init:mark('activity')},system:{init:mark('system',true)},ops:{init:mark('ops',true)}};
+  await initializeLegacyRelayServices(services,{existingDevices:[{id:'fixture'}],onDevices:()=>order.push('devices callback'),onCalendar:()=>order.push('calendar callback'),onOptionalFailure:x=>order.push('optional '+x)});
+  assert.deepEqual(order,['legacy import','devices callback','calendar','calendar callback','listening','optional listening','AI','backup','activity','system','ops']);
+  order.length=0;await assert.rejects(initializePortableRelayServices(services),/fixture/);
+  assert.deepEqual(order,['layout','existing devices','calendar','listening']);
+  services.listening.init=mark('listening',true);services.system.init=mark('system',false);order.length=0;
+  await assert.rejects(initializePortableRelayServices(services),/System initialization unconfirmed/);assert(!order.includes('ops'));assert(!order.includes('legacy import'));
+  assert.throws(()=>initializePortableRelayServices(services,{existingDevices:[{id:'fixture'}]}),/verified services only/);
+  services.system.init=mark('system',true);services.ops.init=mark('ops',false);order.length=0;
+  await assert.rejects(initializePortableRelayServices(services),/Operations initialization unconfirmed/);
+  assert(!order.includes('legacy import'));
+  order.length=0;await initializeLegacyRelayServices({...services,cloudDevices:null,cloudCalendar:null},{onDevices:()=>{throw Error('unexpected callback');},onCalendar:()=>{throw Error('unexpected callback');}});
+  assert.deepEqual(order,['listening','AI','backup','activity','system','ops']);
+  const legacyDeviceStore=require('./neon-store').createDeviceStore(()=>{throw Error('unexpected query');});
+  await assert.rejects(legacyDeviceStore.initExisting(),/Verified portable schema required/);
 });

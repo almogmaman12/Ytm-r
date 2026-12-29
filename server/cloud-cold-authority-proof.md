@@ -71,3 +71,22 @@ case rejects seemingly healthy stale or corrupted alternatives. Local SQLite
 CAS fixtures verify those protocol scenarios, not the guarantees of a hosted
 provider, independent disaster failure domains or the production Render
 restart path. These tests do not set production eligibility.
+
+## Shared relay service startup
+
+The real legacy relay and isolated portable runtime now use a common startup
+sequence for the nine data services. Legacy startup retains its original
+layout preparation, paired-device file import, calendar/push restoration,
+optional-service behavior and readiness gate. The portable sequence instead
+requires verified existing schemas and persistent named operations. It reads
+already migrated devices without importing a local file or writing an import
+marker, requires listening/AI initialization and confirmed system/operations
+startup flushes, and refuses an incomplete generation. No authority is
+established by a service initializer.
+
+Portable health observations are advisory: concurrent diagnostics cannot report
+an earlier provider's successful probe against a newly observed generation,
+backward clocks do not extend the health cache, failed authority reads do not
+issue database probes, and the legacy relay path is unchanged. Real provider
+qualification, independent hosted transport guarantees and the reviewed
+legacy retirement remain necessary before actual runtime selection is enabled.

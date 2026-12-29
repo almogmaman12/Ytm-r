@@ -102,73 +102,102 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   // journal. There is no Neon adapter or old PG access after this point.
   assert.equal(JSON.parse(A.raw).owner,null);assert.notEqual(pending,committed);
   const {pgV3Fixture}=await import('./cloud-pg-v3-fixture.mjs');
-  const {createCoordinator,createPendingVerifier}=await import('./cloud-witness-coordinator.mjs');
-  let supabase,oldReads=0;
+  const {createPendingVerifier}=await import('./cloud-witness-coordinator.mjs');
+  const {createPortableRuntime}=await import('./cloud-portable-runtime.mjs');
+  let supabase,oldReads=0,lost=null;
   const noLegacy=async()=>{oldReads++;throw Error('Legacy provider offline');};
-  const verifiedChain=make();
-  const runtime=verifiedChain.runtimeWitness(p=>createPendingVerifier({namespace,adapters:{Supabase:supabase},verifyRetirement:noLegacy})(p));
+  // Both the native adapter and assembled runtime derive reads through the
+  // same pinned chain; neither is given a raw authority or legacy fallback.
+  const nativeWitness=make().runtimeWitness(p=>createPendingVerifier({namespace,adapters:{Supabase:supabase},verifyRetirement:noLegacy})(p));
   supabase=await pgV3Fixture({namespace,provider:'Supabase',priorEpoch:'8',revision:cp.revision,
-    seed:{ytmr_devices_v1:[{id:device.id,data:JSON.stringify(device)}]},readAuthority:async()=>JSON.parse(await runtime.read())});
+    seed:{ytmr_devices_v1:[{id:device.id,data:JSON.stringify(device)}]},readAuthority:async()=>JSON.parse(await nativeWitness.read()),
+    loseAck:kind=>{if(lost!==kind)return false;lost=null;return true;}});
   t.after(()=>supabase.close());
   assert.equal(await supabase.verifySeal('8',cp),true,'restored native canonical digest must exactly match migrated source');
   db.Neon.transaction=noLegacy;db.Supabase.transaction=noLegacy;
-  const restart=()=>createCoordinator({namespace,witness:runtime,adapters:{Supabase:supabase},verifyRetirement:noLegacy,id:()=> '9'.repeat(64)});
-  assert.equal((await restart().begin('Supabase')).status,'pending');
-  assert.equal((await restart().resume()).status,'active');
-  assert.equal((await restart().startup()).status,'active_fixture_verified');
-  const current=JSON.parse(await runtime.read()),claim={namespace,migrationId,epoch:current.epoch,transferId:current.transfer.id,target:current.owner,
-    priorEpoch:current.transfer.priorEpoch,checkpoint:current.transfer.checkpoint};
-  const scope='a'.repeat(64);
-  await supabase.invoke(claim,'savePreferences',[{scope,data:'{"chain":true}'}]);
-  assert.deepEqual(await supabase.invoke(claim,'loadPreferences'),[{scope,data:'{"chain": true}'}]);
-  assert.equal((await restart().startup()).status,'active_fixture_verified');assert.equal(oldReads,0);
-  // Exercise the actual nine data-service constructors and named operations
-  // after migration and absence of BOTH old PG connections.
-  const {default:binding}=await import('./cloud-service-binding.js'),{default:named}=await import('./cloud-named-dispatch.js');
   const {default:calendar}=await import('./calendar-neon.js'),{Readable}=await import('node:stream');
   const room=calendar.roomKey(token),secret='synthetic-chain-secret';
-  let rawCalls=0;
-  const ops=Object.fromEntries(named.methods.map(n=>[n,(...args)=>supabase.invoke(claim,n,args)]));
-  const services=()=>binding.createPortableServices({operations:ops,verifyExistingSchema:()=>supabase.verifyActiveSchema(claim),
-    pcCode:()=>secret,calendarSecure:()=>true,leases:true,isOnline:()=>true,onRawQuery:()=>{rawCalls++;}});
-  async function init(s){
-    await s.phoneLayout.init();const devices=await s.cloudDevices.init([]);
-    await s.cloudCalendar.init();assert.equal(await s.listening.init(),true);await s.aiShares.init();
-    await s.companionBackup.init();await s.activity.init();await s.system.init();await s.ops.init();return devices;
-  }
-  const s=services();assert.deepEqual(await init(s),[device]);
-  await s.cloudDevices.setAccess(device.id,'calendar',true);assert.equal((await s.cloudDevices.lookup(device.id)).calendar,true);
-  const snapshot={at:Date.now(),events:[{title:'Synthetic chain'}]};
-  await s.cloudCalendar.writeSnapshot(room,snapshot);assert.deepEqual(await s.cloudCalendar.loadSnapshots(),[[room,snapshot]]);
-  await s.activity.record(token,{id:'fixture',name:'Synthetic'},'paired');assert.equal(await s.activity.flush(),true);assert.equal((await s.activity.list(token)).length,1);
-  const {share}=await s.aiShares.manage(room,{action:'create',source:'0123456789abcdef0123456789abcdef',mode:'document',allowOffline:true,consent:true});
-  assert.equal((await s.aiShares.sync(room,{action:'publish',id:share.id,configVersion:share.configVersion,paragraphs:['Synthetic']})).revision,1);
-  async function backup(action){
-    const body=Buffer.from(JSON.stringify({action,token,...(action==='put'?{envelope:'YWJj'}:{})})),ts=String(Date.now()),nonce=(await import('node:crypto')).randomBytes(16).toString('hex');
-    const mac=(await import('node:crypto')).createHmac('sha256',secret).update('companion-backup|'+ts+'|'+nonce+'|'+sha(body)).digest('hex');
-    const req=Readable.from([body]);req.method='POST';req.headers={'x-ytmr-time':ts,'x-ytmr-nonce':nonce,'x-ytmr-proof':mac};let status,data;
-    await s.companionBackup.handle(req,{writeHead(c){status=c;},end(text){data=JSON.parse(text);}});return {status,data};
-  }
-  assert.equal((await backup('put')).status,200);assert.equal((await backup('get')).data.envelope,'YWJj');
-  const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
-  await s.phoneLayout.save(room,layout);assert.deepEqual((await s.phoneLayout.load(room)).layout,layout);
-  await s.listening.request(room,'configure',{settings:{enabled:true,includeYoutube:false,allowPaired:false,retentionDays:0}});
-  assert.equal((await s.listening.request(room,'settings',{})).settings.enabled,true);
-  s.system.transition(token,'pc',true);assert.equal(await s.system.flush(),true);assert((await s.system.history(token)).entries.some(x=>x.kind==='pc_connected'));
-  await s.ops.setPreference(token,{push:true});assert.equal(await s.ops.flush(),true);
-  // Fresh coordinator and all fresh service instances simulate relay loss
-  // without an old database connection; durable data survives intact.
-  assert.equal((await restart().startup()).status,'active_fixture_verified');
-  const again=services();assert.deepEqual(await init(again),[{...device,calendar:true}]);
-  assert.equal((await again.aiShares.manage(room,{action:'list'})).shares.length,1);
-  assert.equal((await again.listening.request(room,'settings',{})).settings.enabled,true);
-  assert.equal(again.ops.preference(token).push,true);assert.equal(rawCalls,0);assert.equal(oldReads,0);
-  // A missing legacy receipt blocks even the already active local owner.
-  const beforeRevision=(await supabase.inspect()).revision;L.remove();
-  assert.equal((await restart().startup()).status,'protected');
-  await assert.rejects(supabase.invoke(claim,'savePreferences',[{scope,data:'{}'}]),/unavailable|receipt/);
+  let rawCalls=0,at=Date.now();
+  const chainOptions={namespace,authorityStore:A,legacyJournal:L,bootstrapJournal:J,legacyReceiptDigest:sha(committedLegacy),marker};
+  const adapters={Supabase:supabase};
+  const makeRuntime=()=>createPortableRuntime({chainOptions,adapters,
+    measure:async provider=>({provider,health:'healthy',quotaSource:'provider',quotaVerified:true,checkedAt:at,remainingFraction:.8,latencyMs:1}),
+    id:()=> '9'.repeat(64),now:()=>at,cooldownMs:1000,pcCode:()=>secret,calendarSecure:()=>true,isOnline:()=>true,onRawQuery:()=>{rawCalls++;}});
+  assert.throws(()=>createPortableRuntime({chainOptions,adapters:{Supabase:{...supabase,productionEligible:true}},measure:async()=>{},pcCode:()=>'',calendarSecure:()=>false}),/isolated/);
+  const assembled=makeRuntime();assert.equal(assembled.productionEligible,false);
+  await assert.rejects(assembled.withServices(()=>assert.fail('unverified registry exposed')),/unavailable/);
+  assert.equal((await assembled.tick()).reason,'cooldown');at+=1000;
+  assert.equal((await assembled.tick()).reason,'selected_verified_candidate');assert.equal(JSON.parse(A.raw).phase,'pending');
+  await assert.rejects(assembled.withServices(()=>assert.fail('pending registry exposed')),/unavailable/);
+  lost='activate';assert.equal((await assembled.tick()).status,'active_fixture_verified');assert.equal(JSON.parse(A.raw).phase,'active');
+  let escaped;
+  await assembled.withServices(async s=>{
+    assert.equal(Object.hasOwn(s,'rawQuery'),false);assert.equal(Object.hasOwn(s.system,'query'),false);
+    assert.deepEqual(await s.cloudDevices.initExisting(),[device]);escaped=s.cloudDevices;
+    await s.cloudDevices.setAccess(device.id,'calendar',true);assert.equal((await s.cloudDevices.lookup(device.id)).calendar,true);
+    const snapshot={at:Date.now(),events:[{title:'Synthetic chain'}]};
+    await s.cloudCalendar.writeSnapshot(room,snapshot);assert.deepEqual(await s.cloudCalendar.loadSnapshots(),[[room,snapshot]]);
+    await s.activity.record(token,{id:'fixture',name:'Synthetic'},'paired');assert.equal(await s.activity.flush(),true);assert.equal((await s.activity.list(token)).length,1);
+    const {share}=await s.aiShares.manage(room,{action:'create',source:'0123456789abcdef0123456789abcdef',mode:'document',allowOffline:true,consent:true});
+    assert.equal((await s.aiShares.sync(room,{action:'publish',id:share.id,configVersion:share.configVersion,paragraphs:['Synthetic']})).revision,1);
+    async function backup(action){
+      const body=Buffer.from(JSON.stringify({action,token,...(action==='put'?{envelope:'YWJj'}:{})})),ts=String(Date.now()),nonce=(await import('node:crypto')).randomBytes(16).toString('hex');
+      const mac=(await import('node:crypto')).createHmac('sha256',secret).update('companion-backup|'+ts+'|'+nonce+'|'+sha(body)).digest('hex');
+      const req=Readable.from([body]);req.method='POST';req.headers={'x-ytmr-time':ts,'x-ytmr-nonce':nonce,'x-ytmr-proof':mac};let status,data;
+      await s.companionBackup.handle(req,{writeHead(c){status=c;},end(text){data=JSON.parse(text);}});return {status,data};
+    }
+    assert.equal((await backup('put')).status,200);assert.equal((await backup('get')).data.envelope,'YWJj');
+    const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
+    await s.phoneLayout.save(room,layout);assert.deepEqual((await s.phoneLayout.load(room)).layout,layout);
+    await s.listening.request(room,'configure',{settings:{enabled:true,includeYoutube:false,allowPaired:false,retentionDays:0}});
+    assert.equal((await s.listening.request(room,'settings',{})).settings.enabled,true);
+    s.system.transition(token,'pc',true);assert.equal(await s.system.flush(),true);assert((await s.system.history(token)).entries.some(x=>x.kind==='pc_connected'));
+    await s.ops.setPreference(token,{push:true});assert.equal(await s.ops.flush(),true);
+  });
+  assert.throws(()=>escaped.lookup(device.id),/closed/);
+  // A buffered listening flush triggered by a track change returns a
+  // promise to the scoped runtime; its persistence cannot outlive the scope.
+  const song=(position,extra={})=>({title:'Fictional song',artist:'Fixture',videoId:'abcdefghijk',duration:180,site:'ytm',playing:true,position,speed:1,...extra});
+  const beforeListening=(await supabase.inspect()).revision;
+  await assembled.withServices(s=>{s.listening.observe(room,song(0),at);s.listening.observe(room,song(10),at+10000);void s.listening.observe(room,song(0,{videoId:'12345678901'}),at+20000);});
+  assert(BigInt((await supabase.inspect()).revision)>BigInt(beforeListening),'buffered flush settled before scope closed');
+  // A nested call cannot deadlock the serialized runtime. A delayed call
+  // from the closed previous callback cannot join an open subsequent scope.
+  let delayed,releaseDelayed;const trigger=new Promise(resolve=>{releaseDelayed=resolve;});
+  await assembled.withServices(async s=>{await assert.rejects(assembled.tick(),/Nested portable scope/);delayed=trigger.then(()=>s.cloudDevices.lookup(device.id));delayed.catch(()=>{});});
+  await assembled.withServices(async()=>{releaseDelayed();await assert.rejects(delayed,/closed/);});
+  // Even if the trusted callback omits an await, a started operation is
+  // drained before the runtime returns and cannot escape its authority scope.
+  const priorAsync=(await supabase.inspect()).revision;
+  assert.equal(await assembled.withServices(s=>{void s.cloudDevices.rename(device.id,'Scoped async',100);return 'done';}),'done');
+  assert.equal((await supabase.inspect()).revision,String(BigInt(priorAsync)+1n));
+  const beforeLost=(await supabase.inspect()).revision;lost='invoke';let attempted=0;
+  await assert.rejects(assembled.withServices(async s=>{attempted++;await s.cloudDevices.rename(device.id,'Lost ACK',123);}),/lost operation ACK/);
+  assert.equal(attempted,1);assert.equal((await supabase.inspect()).revision,String(BigInt(beforeLost)+1n));
+  await assert.rejects(assembled.withServices(()=>assert.fail('uncertain registry exposed')),/unavailable/);
+  // Fresh runtime, full service registry and both old PG stores unavailable:
+  // the lost acknowledgement is never replayed; committed data survives.
+  const again=makeRuntime();assert.equal((await again.tick()).status,'active_fixture_verified');
+  await again.withServices(async s=>{
+    assert.deepEqual(await s.cloudDevices.initExisting(),[{...device,name:'Lost ACK',lastSeen:123,calendar:true}]);
+    assert.equal((await s.aiShares.manage(room,{action:'list'})).shares.length,1);
+    assert.equal((await s.listening.request(room,'settings',{})).settings.enabled,true);
+    assert.equal(s.ops.preference(token).push,true);
+  });
+  assert.equal(rawCalls,0);assert.equal(oldReads,0);
+  // A cached result obtained inside the scope is not returned if independent
+  // authority fails before the scope completes. Restore the same exact
+  // lineage; the next tick must rebuild an authenticated service registry.
+  await assert.rejects(again.withServices(s=>{const prefs=s.ops.preference(token);L.offline=true;return prefs;}),/offline/);
+  L.offline=false;assert.equal(again.status().status,'protected');
+  assert.equal((await again.tick()).status,'active_fixture_verified');
+  // Lost pinned lineage blocks the existing registry, even a cached service
+  // result. No operation, candidate promotion or old PG fallback can occur.
+  const beforeRevision=(await supabase.inspect()).revision;L.remove();let called=false;
+  await assert.rejects(again.withServices(s=>{called=true;return s.ops.preference(token);}),/unavailable|receipt/);
+  assert.equal(called,false);assert.equal((await again.tick()).status,'protected');
   assert.equal((await supabase.inspect()).revision,beforeRevision);
-  assert.equal(JSON.parse(A.raw).owner,'Supabase');assert.equal(supabase.productionEligible,false);
+  assert.equal(JSON.parse(A.raw).owner,'Supabase');assert.equal(supabase.productionEligible,false);assert.equal(oldReads,0);
   // Coherent restoration of all independent copies remains outside the
   // isolated no-restore assumption; never a production qualification.
 });

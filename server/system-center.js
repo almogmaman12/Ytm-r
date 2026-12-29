@@ -36,7 +36,7 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
       if(operations)await operations.startRelay(boot,started);
       else await raw('INSERT INTO ytmr_relay_sessions_v1 (id,started_ms,observed_ms) VALUES ($1,$2::bigint,$2::bigint) ON CONFLICT DO NOTHING',[boot,String(started)]);
     }
-    ready=true;recordGlobal('relay_started');await flush();
+    ready=true;recordGlobal('relay_started');return flush();
   }
   function observe(active){
     if(!ready||!active||now()-lastBeat<1800000)return;

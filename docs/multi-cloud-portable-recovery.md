@@ -86,3 +86,34 @@ partial generations, source revocation, same-schema collisions, rejection of
 production schemas, and actual frozen SQLite writer fence integrity. D1 and
 Turso network consistency and a live authoritative cross-provider election
 are **not verified by these fixtures**. No live data or provider quota is used.
+
+## Provider-neutral encrypted archive acquisition (isolated binding)
+
+The Cloud Manager supports an explicit internal `archiveMode:'portable'` and
+`portableArchiveSource` dependency with `withSealedSource`, `budget`, and
+`confirmCurrent` functions. This is an archive acquisition boundary only; it
+is not an application router, environment switch, provider qualification, or
+new writer-election mechanism. The existing server uses the unchanged default
+`archiveMode:'legacy'`.
+
+The portable source must be the already qualified fenced authority's own
+sealed-generation read wrapper. Its callback supplies the exact provider,
+epoch, revision, schema, canonical digest and all-table count, the guarded
+read-only batch operation, and a lock-local confirmation function; its wrapper
+must independently recheck that seal on completion. The ordinary application
+router's cached verified status must agree with that exact generation. The
+separate `confirmCurrent(proof)` must validate the same exact sealed authority
+after the capture and again before initiating each eligible destination write.
+`budget()` must reserve the needed source capacity and return `true` only while
+the reservation is valid. A missing, invalid, stale or unconfirmed source,
+failed seal capture, or unknown quota never falls back to either the legacy
+standby path or PostgreSQL `snapshot(query)`.
+
+Only the canonical exporter constructs the compressed bytes; the Cloud Manager
+then performs the existing authenticated encryption/decompression validation
+and quota-gated, independently read-back-verified archive storage. A verified
+historical archive is still not a current writer or recovery checkpoint. The
+isolated D1/Turso tests use real local SQLite and in-memory destinations; no
+hosted authority, cross-process archive publication ordering, or provider
+transport is qualified by them. The new acquisition interface must not be
+wired into production until those guarantees are verified.

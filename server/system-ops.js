@@ -79,7 +79,7 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_metrics_v1 (boot text NOT NULL,day text NOT NULL,name text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day,name))');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_prefs_v1 (scope text PRIMARY KEY,data jsonb NOT NULL)');}
   for(const r of operations?await operations.loadPreferences():await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1')){try{const p=typeof r.data==='string'?JSON.parse(r.data):r.data;prefs.set(r.scope,{readAt:Number(p.readAt)||0,push:p.push===true,documents:p.documents!==false,calendar:p.calendar!==false,...(p.cloud?{cloud:cloudPreferences(p.cloud)}:{})});}catch{}}
- }ready=true;emit(null,'relay_started');await flush();}
+ }ready=true;emit(null,'relay_started');return flush();}
  async function flush(){if(!ready||!raw)return true;if(flight)return flight;
   const batch=pending.slice(),points=samples.slice(),counts=[...metrics.values()].filter(d=>d.saved!==d.calls||d.savedMs!==d.ms||d.savedErrors!==d.errors).map(d=>({day:d.day,name:d.name,calls:d.calls,errors:d.errors,ms:d.ms}));
   if(!batch.length&&!points.length&&!counts.length&&now()-lastPrune<DAY)return true;

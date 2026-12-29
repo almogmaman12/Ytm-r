@@ -124,11 +124,14 @@ function createListeningStore(query,now=Date.now,{operations,schemaInitializer}=
     if(!t){suspend(scope);return;}
     let a=active.get(scope);
     const matching=a&&sameTrack(a.track,t),repeat=matching&&a.prev.position>=a.track.duration-3&&s.position<=3&&a.prev.position-s.position>5;
+    let scheduledFlush;
     if(a&&(!matching||at-a.prevAt>SESSION_GAP||repeat||(!a.prev.playing&&at-a.lastPlaying>900000))){
       end(scope);a=null;
-      if(at-lastFlush>=10000)void flush();
+      // Existing relay callers may ignore this promise as before; scoped
+      // portable callers can now wait for the internal flush before closing.
+      if(at-lastFlush>=10000)scheduledFlush=flush();
     }
-    if(!a){if(active.size>=1000)return;a={id:randomUUID(),track:t,prev:s,prevAt:at,lastPlaying:at,total:0,qualified:false,row:null};active.set(scope,a);return;}
+    if(!a){if(active.size>=1000)return scheduledFlush;a={id:randomUUID(),track:t,prev:s,prevAt:at,lastPlaying:at,total:0,qualified:false,row:null};active.set(scope,a);return scheduledFlush;}
     // Metadata becoming available must not create a second session. Keep the
     // original session key, while improving the stored metadata in place.
     if(t.art&&t.art!==a.track.art||t.videoId&&!a.track.videoId){
@@ -138,6 +141,7 @@ function createListeningStore(query,now=Date.now,{operations,schemaInitializer}=
     const ms=a.suspended?0:observedMs(a.prev,s,at-a.prevAt);a.suspended=false;
     if(ms>0)add(a,scope,a.prevAt,at,ms);
     a.prev=s;a.prevAt=at;if(s.playing)a.lastPlaying=at;
+    return scheduledFlush;
   }
   async function write(){
     if(!available||!pending.size)return;

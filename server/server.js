@@ -13,6 +13,7 @@ const {createCalendarCache,TTL:CAL_CACHE_TTL}=require('./calendar-cache');
 const {neonQuery}=require('./neon-store');
 const {roomKey,hashKey}=require('./calendar-neon');
 const {createApplicationServices,createTelemetryServices}=require('./cloud-service-binding');
+const {initializeLegacyRelayServices}=require('./relay-service-startup');
 const {createCloudProbes}=require('./cloud-probes');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
 const {createServiceHealth}=require('./service-health');
@@ -1687,27 +1688,25 @@ if (require.main === module) {
       startup.initializing();
       await cloudManager.prepare();
     }
-    if(cloudDevices){
-      const saved=await cloudDevices.init([...devices.values()]);
-      devices.clear();for(const d of saved)devices.set(d.id,d);
-      console.log('Neon paired-phone persistence ready ('+devices.size+' devices).');
-      await cloudCalendar.init();
-      await calendarCache.init();
-      await push.initPersistent(cloudCalendar);
-      pushKeyId=hashKey(push.publicKey);
-      for(const row of await cloudCalendar.loadSubscriptions(pushKeyId)){
-        if(!push.endpoint(row.url)||!/^[0-9a-f]{64}$/.test(row.roomKey))continue;
-        const sent=new Map(Object.entries(row.sent||{}).filter(([key,at])=>/^[0-9a-f]{64}$/.test(key)&&Number.isFinite(at)&&at>Date.now()-86400000));
-        calendarSubscriptions.set(row.url,{roomKey:row.roomKey,sent,pending:new Set(),keys:push.subscriptionKeys(row.keys)});
-      }
-      console.log('Neon calendar cache and notification persistence ready ('+calendarSubscriptions.size+' subscriptions).');
-    }
-    try{await listening.init();}catch{console.warn('Listening statistics unavailable; playback will continue.');}
-    try{await aiShares.init();}catch{console.warn('AI document sharing persistence unavailable; other services will continue.');}
-    await companionBackup.init();
-    await activity.init();
-    await system.init();
-    await ops.init();
+    await initializeLegacyRelayServices({cloudDevices,cloudCalendar,listening,aiShares,companionBackup,activity,system,ops,phoneLayout:primaryLayout},{
+      existingDevices:[...devices.values()],
+      onDevices:saved=>{
+        devices.clear();for(const d of saved)devices.set(d.id,d);
+        console.log('Neon paired-phone persistence ready ('+devices.size+' devices).');
+      },
+      onCalendar:async()=>{
+        await calendarCache.init();
+        await push.initPersistent(cloudCalendar);
+        pushKeyId=hashKey(push.publicKey);
+        for(const row of await cloudCalendar.loadSubscriptions(pushKeyId)){
+          if(!push.endpoint(row.url)||!/^[0-9a-f]{64}$/.test(row.roomKey))continue;
+          const sent=new Map(Object.entries(row.sent||{}).filter(([key,at])=>/^[0-9a-f]{64}$/.test(key)&&Number.isFinite(at)&&at>Date.now()-86400000));
+          calendarSubscriptions.set(row.url,{roomKey:row.roomKey,sent,pending:new Set(),keys:push.subscriptionKeys(row.keys)});
+        }
+        console.log('Neon calendar cache and notification persistence ready ('+calendarSubscriptions.size+' subscriptions).');
+      },
+      onOptionalFailure:service=>console.warn(service==='listening'?'Listening statistics unavailable; playback will continue.':'AI document sharing persistence unavailable; other services will continue.')
+    });
     console.log('System Center 2.0 ready ('+ops.mode+').');
     console.log('System Center ready ('+(cloudQuery?'Neon':'memory')+').');
     console.log('Device activity history ready ('+activity.mode+').');

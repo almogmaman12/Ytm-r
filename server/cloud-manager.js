@@ -47,7 +47,15 @@ function secondaryArchiveDue({configured,primary,secondary,busy,now,lastAttempt,
   return budget()===true;
 }
 
-function createManager({notify=()=>{},databaseRouter,primary,query,probes,serviceHealth,optionalActivity=()=>true,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
+function createManager({notify=()=>{},databaseRouter,primary,query,probes,serviceHealth,optionalActivity=()=>true,
+  // This is only the archive acquisition boundary, not an authority or
+  // application-router switch. No environment flag enables it.
+  archiveMode='legacy',portableArchiveSource,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now)}){
+  if(!['legacy','portable'].includes(archiveMode)||archiveMode==='legacy'&&portableArchiveSource!==undefined)throw Error('Explicit archive mode required');
+  const portableArchive=archiveMode==='portable';
+  const portableArchiveConfigured=portableArchive&&!!portableArchiveSource&&
+    ['withSealedSource','budget','confirmCurrent'].every(k=>typeof portableArchiveSource[k]==='function')&&
+    typeof databaseRouter?.status==='function'&&typeof databaseRouter?.uncertain==='function';
   const secret=env.CLOUD_BACKUP_KEY||env.DATABASE_URL;
   const crypt=secret?codec(secret):null;
   const v2Admin=require('./cloud-turso-v2-admin').createTursoV2Admin({env,store:stores.turso,crypt,now});
@@ -248,7 +256,41 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   let hits=0,misses=0,recoveries=0,backupAt=0,backupFlight;
   let backupTarget='',lastAttempt=-Infinity;
   const backupCopies={Supabase:{status:'unknown'},Turso:{status:'unknown'}};
-  let backupStatus=query&&crypt&&(stores.supabase.configured||stores.turso.configured)?'scheduled':'not_configured';
+  let backupStatus=(portableArchive?portableArchiveConfigured:!!query)&&crypt&&(stores.supabase.configured||stores.turso.configured)?'scheduled':'not_configured';
+
+  // Status is the already observed authority, not a fresh provider query.
+  // Do not coerce an unsafe Number into an exact portable generation.
+  const exactSequence=x=>typeof x==='string'?x:Number.isSafeInteger(x)?String(x):null;
+  function portableReady(proof){
+    try{
+      if(!portableArchiveConfigured||databaseRouter.uncertain()!==false)return false;
+      const s=databaseRouter.status(),r=s?.replication;
+      return s?.witness==='verified'&&s?.database==='verified'&&r?.ready===true&&r.reason!=='replica_unavailable'&&
+        (!proof||(s.primary===proof.provider&&exactSequence(r.epoch)===proof.epoch&&
+          exactSequence(r.cursor)===proof.revision&&r.tables===proof.tables));
+    }catch{return false;}
+  }
+  const portableBudget=()=>{try{return portableReady()&&portableArchiveSource.budget()===true;}catch{return false;}};
+  async function confirmPortableArchive(proof){
+    if(!portableReady(proof)||!portableBudget()||await portableArchiveSource.confirmCurrent(proof)!==true||!portableReady(proof))
+      throw Error('Portable archive authority unconfirmed');
+  }
+  async function portableSnapshot(){
+    if(!portableBudget())throw Error('Portable archive budget or authority unavailable');
+    // Only the canonical exporter may produce bytes. In particular, never
+    // accept arbitrary compressed bytes supplied by an injected adapter.
+    const result=await require('./cloud-portable-backup').exportPortableBackup({
+      budget:portableBudget,
+      withSealedSource:cb=>portableArchiveSource.withSealedSource(async source=>{
+        if(!source||typeof source.confirm!=='function'||!portableReady(source.proof)||!portableBudget())
+          throw Error('Portable archive seal unconfirmed');
+        return cb({...source,confirm:async proof=>portableReady(proof)&&portableBudget()&&
+          await source.confirm(proof)===true&&portableReady(proof)});
+      })
+    });
+    await confirmPortableArchive(result.proof);
+    return result;
+  }
 
   // Serialize primary operations per room. Forget the proof BEFORE a write,
   // including when the response is lost. Never queue or retry a Neon write.
@@ -389,6 +431,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     return secondaryArchiveFlight;
   }
   function backup(manual=false){
+    if(portableArchive&&!portableArchiveConfigured)return backupFlight;
     if(deferReplicaWork())return backupFlight;
     if(v2Admin.active()||backupStatus==='not_configured'||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy||now()-lastAttempt<1800000)return backupFlight;
     if(!manual&&backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
@@ -405,9 +448,16 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     backupFlight=(async()=>{
       const attemptedAt=now(),slot=String(Math.floor(attemptedAt/86400000)%7);
       const path='snapshot-'+slot+'.gz.enc';
-      const standby=await databaseRouter?.standbySnapshot?.(snapshot).catch(()=>null);
-      if(deferReplicaWork()){deferred=true;backupStatus=previousBackupStatus;return;}
-      const bytes=standby||await snapshot(query);
+      let bytes,portableProof;
+      if(portableArchive){
+        // Failure is terminal for this attempt. Never call the legacy standby
+        // or PostgreSQL snapshot implementation on a portable path.
+        const result=await portableSnapshot();bytes=result.compressed;portableProof=result.proof;
+      }else{
+        const standby=await databaseRouter?.standbySnapshot?.(snapshot).catch(()=>null);
+        if(deferReplicaWork()){deferred=true;backupStatus=previousBackupStatus;return;}
+        bytes=standby||await snapshot(query);
+      }
       if(deferReplicaWork()){deferred=true;backupStatus=previousBackupStatus;return;}
       stage='encryption';
       const value=crypt.seal(bytes,path);
@@ -428,7 +478,14 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
           return false;
         }
       };
-      const primaryOK=usable(stores.supabase)&&await copy('Supabase',()=>stores.supabase.save(path,value));
+      // Reconfirm the exact portable seal after crypto/decompression and
+      // immediately before initiating a destination write. Archives remain
+      // historical data, never election evidence.
+      let primaryOK=false;
+      if(usable(stores.supabase)){
+        if(portableArchive)await confirmPortableArchive(portableProof);
+        primaryOK=await copy('Supabase',()=>stores.supabase.save(path,value));
+      }
       // Only use extra backup capacity when verified provider telemetry and
       // the local request budget both leave reserve. This is never a writer
       // election or a proof that a backup can become primary.
@@ -444,7 +501,13 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
         // after the shadow and isolated probe are idle. Avoid competing
         // reserve consumption during an ordinary backup. Preserve the
         // existing legacy fallback when the primary archive is unavailable.
-        if(!(primaryOK&&archiveCopier))secondaryOK=await copy('Turso',()=>saveChunks(path,value));
+        if(!(primaryOK&&archiveCopier)){
+          let current=true;
+          if(portableArchive)try{await confirmPortableArchive(portableProof);}catch{current=false;}
+          // A later authority change may defer the redundant copy but cannot
+          // invalidate a successful encrypted historical readback.
+          if(current)secondaryOK=await copy('Turso',()=>saveChunks(path,value));
+        }
       }
       if(!primaryOK&&!secondaryOK)throw Error('Backup unavailable');
       backupTarget=primaryOK?'Supabase':'Turso';

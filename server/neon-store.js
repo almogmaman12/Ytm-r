@@ -61,6 +61,12 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
     const rows = await query('SELECT data::text AS data FROM ytmr_devices_v1');
     return cleanDevices(rows.map(row => JSON.parse(row.data)));
   }
+  async function initExisting(){
+    // The migration has already carried the full canonical data model. A
+    // fresh portable boot must never replay a legacy local device-file import.
+    if(!schemaInitializer||!operations)throw Error('Verified portable schema required');
+    await schemaInitializer();return operations.listDevices();
+  }
   async function lookup(id){
     if(operations)return operations.lookupDevice(id);
     const [row]=await query('SELECT data::text AS data FROM ytmr_devices_v1 WHERE id=$1',[id]);
@@ -93,6 +99,6 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
     if(operations)return operations.setDeviceProfile(id,profile);
     await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('profile',$2::text) WHERE id=$1",[id,profile]);
   }
-  return { init, lookup, insert, remove, rename, setAccess,setProfile };
+  return { init, initExisting, lookup, insert, remove, rename, setAccess,setProfile };
 }
 module.exports = { neonQuery, createDeviceStore, validDevice, cleanDevices };
