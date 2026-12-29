@@ -3,9 +3,24 @@ let calendarKey = '', calendarSub = null, calendarAllowed = false, calendarEpoch
 let calendarData = null, calendarSelected = '', calendarWeek = '', calendarFreshTimer = null;
 let calendarConnected=false, calendarOwnerToken='', calendarMode='week', calendarRemaining=false, calendarExpanded='';
 const CAL_DISPLAY_TTL=14*86400000;
+// A transport outage may preserve only the previously authorized, in-memory owner view.
+// This is not a calendar permission and cannot authorize a relay request.
+let calendarAuthorizedIdentity='',calendarSnapshotIdentity='',calendarProtectedSnapshot=false;
+function calendarCanDisplay(){return calendarAllowed||calendarProtectedSnapshot&&!phonePaused&&!!getToken()&&!!getCode()&&calendarSnapshotIdentity===commandIdentity()&&!!cachedPhoneData();}
+function calendarRecoveryLink(active){const link=$('recoveryCalendarBtn'),label=phoneLocale==='he'?'פתיחת Google Calendar':'Open Google Calendar';link.title=label;link.setAttribute('aria-label',label);link.hidden=!(active&&getToken()&&getCode()&&!phonePaused);}
+function calendarEnterProtected(){
+  const snapshot=!phonePaused&&!!getToken()&&!!getCode()&&calendarSnapshotIdentity===commandIdentity()&&calendarOwnerToken===calendarIdentity()?cachedPhoneData():null;
+  calendarDisconnect(!snapshot);
+  calendarAllowed=false;calendarConnected=false;calendarKey='';calendarSub=null;
+  calendarProtectedSnapshot=!!snapshot;calendarData=snapshot;
+  $('calendarBtn').hidden=!snapshot;calendarRecoveryLink(true);
+  $('calendarRefresh').disabled=true;pushUI();calendarSyncUI();
+  if(snapshot)drawCalendar();else if($('calendarDlg').open)$('calendarDlg').close();
+  drawUpcomingEvent();return !!snapshot;
+}
 let calendarSyncJob=null,calendarSyncTimer=null,calendarSyncWait=null;
 function calendarSyncUI(){
-  const owner=calendarAllowed&&!!getToken()&&!!getCode();
+  const owner=calendarAllowed&&!calendarProtectedSnapshot&&!!getToken()&&!!getCode();
   $('calendarSyncPanel').hidden=!owner;
   $('calendarSyncPC').disabled=!owner||!calendarConnected||!!calendarSyncJob;
 }
@@ -137,7 +152,8 @@ function calEventKey(e){return JSON.stringify([e.date,e.title,e.start??null,e.en
 function drawCalendar() {
   applyCalendarPrefs();
   calendarSyncUI();
-  if (!calendarAllowed || !$('calendarDlg').open) return;
+  if (!calendarCanDisplay()) { if(calendarProtectedSnapshot){calendarDisconnect(true);calendarRecoveryLink(!!ws?.relayDegraded);} return; }
+  if (!$('calendarDlg').open) return;
   const now=Date.now(), today=calToday(), items=calItems(), week=calendarWeek||calPeriod(today), end=calPeriodEnd(week);
   const monthMode=calendarMode==='month', current=calPeriod(today);
   const periods=[current,...items.map(x=>calPeriod(x.date))].sort();
@@ -186,7 +202,7 @@ function drawCalendar() {
   const fresh=calendarConnected&&calendarData?.status==='ok'&&Number.isFinite(calendarData.at)&&now-calendarData.at<180000;
   const saved=['ok','cached'].includes(calendarData?.status);
   status.dataset.state=fresh?'ok':saved?'cached':'';
-  const statusText=fresh?'Synced from PC':
+  const statusText=calendarProtectedSnapshot?(phoneLocale==='he'?'עותק מקומי לקריאה בלבד · עדכון אחרון: ':'Read-only saved snapshot · Last sync: ')+new Date(calendarData.at).toLocaleString():fresh?'Synced from PC':
     calendarData?.status==='unsupported'?'Calendar layout could not be read. Try Agenda or Week view on your PC.':
     saved?'Saved events · '+(calendarData.at?new Date(calendarData.at).toLocaleString():'Last sync unknown'):
     calendarData?.status==='disabled'?'Calendar sharing is disabled on the PC.':calendarData?'No saved events yet. Open Calendar on your PC.':'Waiting for calendar data…';
@@ -285,8 +301,10 @@ function drawCalendar() {
 }
 function calendarIdentity(){return getToken()||getDevice()||'';}
 function renderCalendar(m) {
-  if(!calendarAllowed||!calendarConnected||calendarOwnerToken!==calendarIdentity())return;
+  if(!calendarAllowed||!calendarConnected||ws?.relayDegraded||calendarOwnerToken!==calendarIdentity())return;
+  if(getToken()&&(!calendarAuthorizedIdentity||calendarAuthorizedIdentity!==commandIdentity())){calendarDisconnect(true);return;}
   calendarData=m;
+  calendarSnapshotIdentity=getToken()&&getCode()&&cachedPhoneData()?calendarAuthorizedIdentity:'';
   if(calendarSyncJob?.stage==='profileScan'&&m.status==='ok'&&m.at>calendarSyncJob.before)calendarSyncFinish('Fresh events received from the connected helper (profile not verified).');
   drawCalendar();drawUpcomingEvent();
 }
@@ -301,7 +319,7 @@ function clearCalendarView() {
   $('calendarItems').textContent='';$('calendarDays').textContent='';
 }
 function pushUI() {
-  $('calendarReminders').hidden=!getToken();
+  $('calendarReminders').hidden=!getToken()||calendarProtectedSnapshot||!!ws?.relayDegraded;
   $('calendarEnablePush').hidden = !!calendarSub;
   $('calendarTestPush').hidden = $('calendarDisablePush').hidden = !calendarSub;
 }
@@ -330,24 +348,28 @@ async function syncPush(create, epoch=calendarEpoch) {
   if (sub){const json=sub.toJSON();rawCmd('calendar_push_sub',json.keys?{endpoint:sub.endpoint,keys:json.keys}:sub.endpoint);}
 }
 function calendarDisconnect(revoked) {
-  calendarEpoch++;calendarConnected=false;calendarKey='';calendarSub=null;pushUI();
+  calendarEpoch++;calendarConnected=false;calendarKey='';calendarSub=null;calendarAuthorizedIdentity='';calendarProtectedSnapshot=false;calendarRecoveryLink(false);$('calendarRefresh').disabled=false;pushUI();
   if(calendarSyncJob)calendarSyncFinish('Disconnected. Saved events are still available.');
   calendarSyncUI();
-  if(revoked||!getToken()||calendarOwnerToken!==calendarIdentity()){
-    calendarAllowed=false;calendarOwnerToken='';forgetSavedCalendar();clearCalendarView();$('calendarBtn').hidden=true;
+  if(revoked||!getToken()||!getCode()||calendarOwnerToken!==calendarIdentity()||(calendarSnapshotIdentity&&calendarSnapshotIdentity!==commandIdentity())){
+    calendarAllowed=false;calendarOwnerToken='';calendarSnapshotIdentity='';forgetSavedCalendar();clearCalendarView();$('calendarBtn').hidden=true;
     if($('calendarDlg').open)$('calendarDlg').close();
-  }else{calendarData=cachedPhoneData()||calendarData;drawCalendar();}
+  }else{calendarData=cachedPhoneData()||calendarData;if(!calendarAllowed){$('calendarBtn').hidden=true;if($('calendarDlg').open)$('calendarDlg').close();}else drawCalendar();}
   drawUpcomingEvent();
 }
 function calendarAuth(m) {
+  if(ws?.relayDegraded){calendarDisconnect(true);calendarRecoveryLink(true);return;}
+  calendarProtectedSnapshot=false;calendarRecoveryLink(false);$('calendarRefresh').disabled=false;
   calendarEpoch++;calendarConnected=true;calendarAllowed=m.calendar===true&&!!calendarIdentity();calendarKey=getToken()?(m.pushKey||''):'';pushUI();
   $('calendarBtn').hidden=!calendarAllowed;
   if(!calendarAllowed){calendarDisconnect(true);return;}
   if(calendarOwnerToken!==calendarIdentity()){if(calendarSyncJob)calendarSyncFinish('Connection changed. Try again.');forgetSavedCalendar();}
-  calendarOwnerToken=calendarIdentity();calendarData=cachedPhoneData()||calendarData;
+  if(calendarSnapshotIdentity&&calendarSnapshotIdentity!==commandIdentity()){calendarSnapshotIdentity='';forgetSavedCalendar();}
+  calendarOwnerToken=calendarIdentity();calendarAuthorizedIdentity=getToken()&&getCode()?commandIdentity():'';calendarData=cachedPhoneData()||calendarData;
   drawCalendar();drawUpcomingEvent();rawCmd('calendar_get');syncPush(false).catch(()=>{});
 }
 $('calendarBtn').onclick=()=>{
+  if(!calendarCanDisplay())return;
   clearCalendarView(); calendarMode=phoneRead('calDefault','week')==='month'?'month':'week';calendarSelected=calToday(); calendarWeek=calPeriod(calendarSelected); $('calendarDlg').showModal();
   drawCalendar(); calScrollTop(); if(calendarConnected)rawCmd('calendar_get'); calendarFreshTimer=setInterval(drawCalendar,30000);
 };

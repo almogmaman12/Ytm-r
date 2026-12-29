@@ -15,7 +15,7 @@ const dashboardReady=()=>!!ws?.phoneAuthed&&ws.readyState===1&&!phonePaused;
 const dashboardCalendar=()=>!phonePaused&&calendarAllowed&&!!calendarOwnerToken&&calendarOwnerToken===calendarIdentity();
 function dashboardResetConnection(){clearTimeout(dashboardTimer);dashboardId='';dashboardNative=null;dashboardSocket=null;dashboardLastRequest=0;dashboardNotice='';dashboardCloudReset();}
 function dashboardRequest(){
-  if(view!=='dashboard'||document.hidden||!dashboardOwner()||!dashboardReady()||dashboardId||Date.now()-dashboardLastRequest<pollInterval('dashboard'))return;
+  if(view!=='dashboard'||document.hidden||!dashboardOwner()||!dashboardReady()||ws?.relayDegraded||dashboardId||Date.now()-dashboardLastRequest<pollInterval('dashboard'))return;
   dashboardLastRequest=Date.now();dashboardSocket=ws;dashboardId=reqId();
   if(!rawCmd('native_status',{request:dashboardId})){dashboardId='';return;}
   dashboardTimer=setTimeout(()=>{dashboardId='';dashboardNative=null;dashboardNotice='Windows status did not respond.';dashboardDraw();},12000);
@@ -66,7 +66,7 @@ function dashboardDraw(){
   card('music',freshMusic?(last.title||'No track'):play?'Connected':'Offline',freshMusic?((last.artist||'')+(last.playing?' · Playing':' · Paused')):'Open Now playing',play);
   const musicVisual=dashboardCardNodes.get('music').visual, musicArt=freshMusic&&last.art?cssUrl(last.art):'';
   musicVisual.style.backgroundImage=musicArt;musicVisual.dataset.art=musicArt?'true':'false';dashboardCardNodes.get('music').b.style.setProperty('--dash-cover',musicArt||'none');dashboardCardNodes.get('music').b.dataset.art=musicArt?'true':'false';dashboardCardNodes.get('music').b.dataset.playing=String(!!(freshMusic&&last.playing));
-  card('pc',s?'Connected':native?.online?'Waiting for fresh status':relay?'Unknown / offline':'Unavailable',s?'Companion '+(s.version||'connected'):'Open PC controls',!!s,owner);
+  card('pc',ws?.relayDegraded?(phoneLocale==='he'?'מצב מוגן':'Protected recovery'):s?'Connected':native?.online?'Waiting for fresh status':relay?'Unknown / offline':'Unavailable',s?'Companion '+(s.version||'connected'):'Open PC controls',!!s,owner);
   card('chrome',s?s.chromeOpen===true?'Open':s.chromeOpen===false?'Closed':'Unknown':relay&&helperOn?'Helper connected':'Unknown',s?.chromeRunning===true&&s.chromeOpen===false?'Background processes running':s?'Windows snapshot':'Window state not confirmed',s?.chromeOpen===true,owner);
   const event=cal?chooseUpcoming(calItems(),Date.now(),calToday(),relay&&calendarConnected&&calendarData?.status==='ok'&&Date.now()-calendarData.at<180000):null;
   card('calendar',event?(phoneRead('calPrivate','0')==='1'?'Calendar event':event.event.title||'Calendar event'):cal?'No upcoming event':'Unavailable',event?(event.event.allDay?'All day':new Date(event.event.start).toLocaleString())+' · '+(calendarConnected&&relay?'Calendar snapshot':'Saved'):'Open calendar',cal&&calendarConnected&&relay,cal);

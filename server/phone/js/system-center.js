@@ -524,6 +524,7 @@ function pcClear(){
 }
 function pcRequest(action=null,value=null){
   if(view!=='pc'||pcId||!getToken()||!getCode())return;
+  if(ws?.relayDegraded){pcNextPollAt=Date.now()+30000;const he=phoneLocale==='he';$('pcOnline').dataset.online='false';$('pcOnline').textContent=he?'מצב מוגן':'Protected recovery';pcConnection('pcWindowsState',false,he?'מצב Companion לא ניתן לאימות':'Companion status unverified');pcConnection('pcChromeState',false,he?'מצב Chrome לא ניתן לאימות':'Chrome status unverified');$('pcStatusText').textContent=he?'פעולות המחשב דורשות אימות הרשאות במסד. הן יחזרו אוטומטית לאחר ההתאוששות.':'PC controls require verified database permissions and will return automatically after recovery.';return;}
   if(ws?.readyState!==1||!ws.phoneAuthed){if(action)commandFailure(action,'not_sent',()=>{if(view!=='pc')return;pcAction(action,value);});return;}
   pcPendingAction=action||'';pcNextPollAt=Date.now()+5000;pcId=reqId();$('pcRefresh').disabled=true;$('pcStatusText').textContent=action?'Sending Windows action…':'Loading PC status…';
   if(!rawCmd(action?'native_action':'native_status',{request:pcId,...(action?{action,value}:{})})){pcClear();return;}
