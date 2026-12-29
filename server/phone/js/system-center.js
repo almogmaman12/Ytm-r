@@ -1344,6 +1344,14 @@ function cloudDraw(root,status,data){
       const panel=details(replicaSection,'migration-preparation',phoneT('Independent authority preparation'),phoneT(statuses[preparation.status]),false);
       if(hasDate(preparation.checkedAt))row(panel,'Last checked',timestamp(preparation.checkedAt));
       if(Number.isSafeInteger(preparation.tables)&&preparation.tables>0)row(panel,'Tables in scope',integerCount(preparation.tables));
+      const gates={authority_unverified:'Current write authority is not verified',checkpoint_unsealed:'Waiting for a sealed checkpoint',waiting_for_activity:'Waiting for genuine application activity',provider_unavailable:'Provider connection unavailable',provider_quota_pressure:'Provider quota pressure',provider_quota_unconfirmed:'Provider quota telemetry unconfirmed',provider_reserve_unconfirmed:'Provider safety reserve unconfirmed',witness_reserve_unconfirmed:'Witness row-budget reserve unconfirmed',evidence_unavailable:'Preparation evidence unavailable',ready:'Preparation prerequisites currently observed'};
+      const gate=preparation.gate;
+      if(gate&&Object.hasOwn(gates,gate.state)){
+        const provider=['Neon','Supabase','Cloudflare D1'].includes(gate.provider)?' · '+gate.provider:'';
+        row(panel,'Preparation gate',phoneT(gates[gate.state])+provider);
+      }
+      if(hasDate(preparation.retryNotBefore))row(panel,'Earliest next proof attempt',timestamp(preparation.retryNotBefore));
+      note(panel,'A new proof runs only after an ordinary verified checkpoint, not on a timer alone.');
       note(panel,'Read-only preparation never authorizes a new writer. Remote qualification, independent journal, legacy retirement and backup verification are still required.');
     }
   }

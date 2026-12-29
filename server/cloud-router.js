@@ -120,13 +120,26 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // Do not run a second scheduler or wake databases just for migration.
   // Only spend the bounded read-only pair proof immediately following an
   // ordinary healthy checkpoint, with real authenticated activity.
+  // Explain the same existing gate without probing either database. All inputs
+  // here are already observed in memory; reporting is advisory, never a grant.
+  function migrationPreparationGate(){
+    try{
+      if(!coldVerified||databaseStatus!=='verified'||witnessStatus!=='verified'||reason)return {state:'authority_unverified'};
+      if(state?.ready!==true)return {state:'checkpoint_unsealed'};
+      if(isActive?.()!==true)return {state:'waiting_for_activity'};
+      for(const provider of ['Neon','Supabase'])if(health[provider]!=='connected')return {state:'provider_unavailable',provider};
+      for(const provider of ['Neon','Supabase']){
+        const store=stores[provider.toLowerCase()];
+        if(pressure(provider)!=='normal')return {state:'provider_quota_pressure',provider};
+        if(providerPressure(provider)!=='normal')return {state:'provider_quota_unconfirmed',provider};
+        if(store?.manualPromotionReady?.()!==true||store?.deferOptional===true)return {state:'provider_reserve_unconfirmed',provider};
+      }
+      if(stores.d1?.witnessRowsReserveReady?.()!==true)return {state:'witness_reserve_unconfirmed',provider:'Cloudflare D1'};
+      return {state:'ready'};
+    }catch{return {state:'evidence_unavailable'};}
+  }
   const migration=migrationPreflight?require('./cloud-migration-preparation').createMigrationPreparation({
-    db,loadLegacy:()=>witness.load(),now,budget:()=>coldVerified&&databaseStatus==='verified'&&
-      witnessStatus==='verified'&&state?.ready===true&&!reason&&isActive?.()===true&&
-      health.Neon==='connected'&&health.Supabase==='connected'&&
-      ['Neon','Supabase'].every(n=>pressure(n)==='normal'&&providerPressure(n)==='normal'&&
-        stores[n.toLowerCase()]?.manualPromotionReady?.()===true&&stores[n.toLowerCase()]?.deferOptional!==true)&&
-      stores.d1?.witnessRowsReserveReady?.()===true
+    db,loadLegacy:()=>witness.load(),now,budget:()=>migrationPreparationGate().state==='ready'
   }):null;
   let lastPreparationReported=null;
   async function prepareMigration(){
@@ -142,7 +155,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   function status(){
     const target=NEXT[state?.source],ready=!!state?.ready&&!reason&&!syncing&&witnessStatus==='verified'&&databaseStatus==='verified';
-    return {witness:witnessStatus,database:databaseStatus,phase,failure,migrationPreparation:migration?.status(state),manualPromotion:manualPromotionStatus(),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
+    return {witness:witnessStatus,database:databaseStatus,phase,failure,migrationPreparation:migration?{...migration.status(state),gate:migrationPreparationGate()}:undefined,manualPromotion:manualPromotionStatus(),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
       replication:{source:state?.source,target,ready,reason,
         state:syncing?'syncing':reason||witnessStatus==='uncertain'||databaseStatus==='uncertain'?'blocked':ready?'ready':'dirty',
         epoch:state?.epoch,cursor:state?.cursor,verifiedAt:state?.verifiedAt,tables:state?.tables,

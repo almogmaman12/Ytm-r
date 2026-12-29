@@ -13,3 +13,52 @@ assert.deepEqual(normalize(bad),bad);assert.equal(normalize({landing:'dashboard'
 const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(x=>x[1]);for(const id of ['v-dashboard','dashCards','dashActions','dashboardEditor','dashSettingsLink','dashNavEditor','dashCardEditor','dashActionEditor'])assert.equal(ids.filter(x=>x===id).length,1,id);
 assert(html.includes('if(!dashboardReceive(m)&&!calendarSyncReceive(m)'));assert(html.includes('r.id===\x27pc\x27&&!dashboardOwner()'));assert(html.includes('calendarOwnerToken===calendarIdentity()'));
 console.log('PASS: dashboard layout normalization, migration, permission wiring and phone script syntax');
+
+// Exercise the dashboard's actual view and click handlers with a small DOM fixture.
+// Calendar provenance lives in calendar.js and has its own suite; the dashboard must
+// honor that gate, never derive access from a cached event, and never fetch protected data.
+function recoveryDashboard(){
+  const src=fs.readFileSync(__dirname+'/phone/js/dashboard.js','utf8');
+  const nodes=new Map(),element=()=>({hidden:false,disabled:false,textContent:'',title:'',dataset:{},style:{setProperty(){}},setAttribute(){},querySelector(){return element();},parentElement:{dataset:{}}});
+  function $(id){if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);}
+  const calls=[];for(const id of ['calendarBtn','recoveryCalendarBtn','siteBtn','settingsBtn'])$(id).click=()=>calls.push(id);
+  const cards=new Map(['music','pc','chrome','calendar','health'].map(id=>[id,{b:element(),value:element(),detail:element(),visual:element()}]));
+  const actions=new Map(['toggle','next','previous','site','calendar','sync','pc','health','settings'].map(id=>[id,element()]));
+  const ctx=vm.createContext({$,cards,actions,phoneLocale:'en',phonePaused:false,ws:{phoneAuthed:true,readyState:1,relayDegraded:true},
+    token:'owner',code:'code',getToken:()=>ctx.token,getCode:()=>ctx.code,calendarAllowed:false,calendarOwnerToken:'owner',calendarIdentity:()=>ctx.token,
+    calendarProtectedSnapshot:false,canDisplay:false,calendarCanDisplay:()=>ctx.canDisplay,calendarConnected:false,calendarData:{status:'cached',at:Date.now()},
+    dashboardNative:{online:true,state:{at:Date.now(),chromeOpen:true,version:'old-version'}},dashboardSocket:null,dashboardNotice:'old-notice',last:null,lastAt:0,helperOn:true,
+    phoneT:v=>v,cssUrl:v=>v,phoneRead:()=> '0',calToday:()=> 'unused',calItems(){throw Error('protected dashboard extracted private calendar content')},
+    chooseUpcoming(){throw Error('protected dashboard extracted private calendar content')},cmd:id=>calls.push('cmd:'+id),calendarSyncStart:()=>calls.push('sync'),
+    setView:id=>calls.push('view:'+id),phoneSettingsPage:id=>calls.push('settings:'+id),confirm:()=>{calls.push('confirm');return true},
+    rawCmd:c=>{calls.push('raw:'+c);return true},reqId:()=> 'request-1',clearTimeout(){},setTimeout(){return 1},dashboardSave(){calls.push('save-local')}});
+  ctx.dashboardSocket=ctx.ws;$('app').dataset.pc='on';
+  function fn(name,next){return src.slice(src.indexOf('function '+name+'('),src.indexOf(next,src.indexOf('function '+name+'(')));}
+  const start=src.slice(src.indexOf('const DASH_CARDS='),src.indexOf('let dashboardPrefs;'));
+  const gates=src.slice(src.indexOf('const dashboardOwner='),src.indexOf('function dashboardResetConnection'));
+  vm.runInContext(start+'\nlet dashboardPrefs=dashboardDefaults(),dashboardCloudJob=null,dashboardCloudTimer=null;\nconst dashboardCardNodes=cards,dashboardActionNodes=actions;\n'+gates+fn('dashboardRun','const dashboardCardNodes=')+fn('dashboardDraw','function dashboardSave')+fn('dashboardCloudUI','function dashboardCloudReset')+fn('dashboardCloudRequest','function dashboardCloudReceive')+fn('dashboardCloudReset','function dashboardCloudRequest'),ctx);
+  return {ctx,run:code=>vm.runInContext(code,ctx),$,cards,actions,calls};
+}
+{
+  const {run,$,cards,actions,calls}=recoveryDashboard();
+  $('calendarBtn').hidden=true;$('recoveryCalendarBtn').hidden=false;
+  run('dashboardDraw();dashboardCloudUI();dashboardRun("calendar");dashboardRun("sync");dashboardRun("site");dashboardCloudRequest("save");dashboardCloudRequest("load");dashboardRun("toggle")');
+  assert.deepEqual(calls,['recoveryCalendarBtn','cmd:toggle']);
+  assert.equal(cards.get('calendar').value.textContent,'Google Calendar');assert.equal(cards.get('calendar').b.hidden,false);assert.equal(actions.get('calendar').disabled,false);
+  assert.equal(actions.get('sync').disabled,true);assert.equal(actions.get('site').disabled,true);assert.equal($('dashCloudSave').disabled,true);assert.equal($('dashCloudLoad').disabled,true);
+  assert.match($('dashSummary').textContent,/Protected recovery/);assert.match(cards.get('pc').detail.textContent,/unverified/);assert.equal(cards.get('chrome').value.textContent,'Unverified');assert.equal(cards.get('health').b.dataset.good,'false');
+  assert.match($('dashCloudStatus').textContent,/Local customization still works/);
+}
+{
+  const {ctx,run,$,cards,calls}=recoveryDashboard();
+  ctx.calendarProtectedSnapshot=true;ctx.canDisplay=true;$('calendarBtn').hidden=false;$('recoveryCalendarBtn').hidden=false;
+  run('dashboardDraw();dashboardRun("calendar")');assert.deepEqual(calls,['calendarBtn']);assert.equal(cards.get('calendar').value.textContent,'Saved calendar');assert.match(cards.get('calendar').detail.textContent,/Read-only/);
+  ctx.canDisplay=false;run('dashboardDraw();dashboardRun("calendar")');assert.deepEqual(calls,['calendarBtn','recoveryCalendarBtn']);assert.equal(cards.get('calendar').value.textContent,'Google Calendar');
+  ctx.code='';run('dashboardDraw();dashboardRun("calendar")');assert.deepEqual(calls,['calendarBtn','recoveryCalendarBtn']);assert.equal(cards.get('calendar').b.hidden,true);
+}
+{
+  const {ctx,run,$,cards,actions}=recoveryDashboard();ctx.phoneLocale='he';$('calendarBtn').hidden=true;$('recoveryCalendarBtn').hidden=false;
+  run('dashboardDraw();dashboardCloudUI()');assert.match($('dashSummary').textContent,/התאוששות מוגנת/);assert.match(cards.get('pc').detail.textContent,/לא ניתן לאימות/);assert.match($('dashCloudStatus').textContent,/ההתאמה המקומית/);
+  ctx.ws.relayDegraded=false;ctx.dashboardNative=null;ctx.phoneLocale='en';run('dashboardDraw();dashboardCloudUI()');assert.equal($('dashCloudSave').disabled,false);assert.equal($('dashCloudLoad').disabled,false);assert.equal($('dashCloudStatus').textContent,'');assert.equal(actions.get('site').disabled,false);assert.equal(cards.get('calendar').b.hidden,true);
+}
+console.log('PASS: protected dashboard read-only calendar/Google fallback, explicit stale status, safe action gating, Hebrew and recovery');

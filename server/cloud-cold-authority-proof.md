@@ -48,3 +48,26 @@ This is a local contract proof, **not** evidence of independent hosted
 failure domains. No deployed Worker binds this class or imports its transport.
 Production activation requires authorized hosted proof and irreversible
 legacy retirement; correlated provider rollback remains outside this proof.
+
+## Recovery readiness and outage matrix
+
+The owner Cloud Manager now reports the first currently observed preparation
+blocker (unverified authority, unsealed checkpoint, absent genuine activity,
+provider health/quota/reserve, or D1 witness row reserve), using the same cached
+telemetry and fail-closed budget predicate as the read-only pair preparation.
+The earliest retry timestamp is only a cooldown lower bound, not a scheduled
+restart or guarantee that a proof will be issued. No extra database reads,
+connections, writes, scheduler, promotion grant or credentials are introduced.
+When the original guard access returns, the normal healthy checkpoint and
+actual application activity can permit the existing bounded 18-table proof.
+
+The independent coordinator suite now includes 192 **isolated** outage cases:
+all four initial owners, all sixteen provider availability masks, and active,
+pending and sealed authority states after creating fresh controller and witness
+wrappers. The sealed tests use only exact verified candidates; active or
+pending ambiguity remains protected rather than electing an alternate. Tests
+assert acknowledged data/revision retention and fenced old writers; a separate
+case rejects seemingly healthy stale or corrupted alternatives. Local SQLite
+CAS fixtures verify those protocol scenarios, not the guarantees of a hosted
+provider, independent disaster failure domains or the production Render
+restart path. These tests do not set production eligibility.

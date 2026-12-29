@@ -373,3 +373,134 @@ test('rank before expensive complete proof, favor materially more capacity, reta
   assert.equal((await x.r.tick()).owner,'Supabase','healthy current owner retained instead of small quota advantage');
   assert.equal((await x.r.tick()).status,'active');
 });
+
+// Post-retirement cold-controller availability matrix. These are isolated
+// SQLite protocol fixtures: one authority and an independent journal remain
+// intact while every combination of four provider transports is interrupted.
+// Restart means constructing a new coordinator/controller/witness wrapper
+// over those same stores, not a hosted process restart or production eligibility.
+const recoveryNames=['Neon','Supabase','Cloudflare D1','Turso'];
+function outageNames(mask){return recoveryNames.filter((_,i)=>(mask&(1<<i))!==0);}
+function outageTitle(mask){return outageNames(mask).join(' + ')||'none';}
+function restartedRecovery(x){
+  const w=x.makeW(),c=x.f.make(w);return {c,r:x.makeR(c,w)};
+}
+function setOutage(x,mask){
+  for(const n of recoveryNames)x.f.adapters[n].offline=outageNames(mask).includes(n);
+}
+function activationCounts(x){
+  return Object.fromEntries(recoveryNames.map(n=>[n,x.f.adapters[n].activationCalls]));
+}
+for(const owner of recoveryNames){
+  test('active '+owner+' cold restart across all sixteen provider availability patterns',async t=>{
+    const x=await recoveryFixture(t);
+    assert.equal((await x.c.retire()).status,'retired_read_only');
+    assert.equal((await x.c.begin(owner)).status,'pending');
+    assert.equal((await x.c.resume()).status,'active');
+    x.f.adapters[owner].write('21','acknowledged data');
+    const before=x.f.witness.raw,committed=await x.journal(),calls=x.f.witness.calls,activations=activationCounts(x),legacy=x.f.legacyReads;
+    let measurements=0;x.hook=async()=>{measurements++;};
+    for(let mask=0;mask<16;mask++)await t.test('offline: '+outageTitle(mask),async()=>{
+      setOutage(x,mask);const {r}=restartedRecovery(x);
+      // No telemetry or alternate-provider proposal is necessary or safe
+      // for an existing active owner, regardless of apparent spare quota.
+      const report=await r.tick(),available=!outageNames(mask).includes(owner);
+      assert.equal(report.status,available?'active_fixture_verified':'protected');
+      assert.equal(report.owner,available?owner:null);
+      assert.equal(report.productionEligible,false);
+      assert.equal(x.f.witness.raw,before);assert.deepEqual(await x.journal(),committed);
+      assert.equal(x.f.witness.calls,calls);assert.deepEqual(activationCounts(x),activations);
+      assert.equal(x.f.legacyReads,legacy);assert.equal(measurements,0);
+      setOutage(x,0);assert.equal(x.f.adapters[owner].rows[0][1],'acknowledged data');
+      assert.deepEqual(recoveryNames.filter(n=>x.f.adapters[n].guard.phase==='active'),[owner]);
+    });
+  });
+
+  test('pending '+owner+' cold restart never changes the exact target under provider outages',async t=>{
+    for(let mask=0;mask<16;mask++)await t.test('offline: '+outageTitle(mask),async st=>{
+      const x=await recoveryFixture(st);await x.c.retire();await x.c.begin(owner);
+      const pending=x.f.witness.raw,journal=await x.journal(),calls=x.f.witness.calls,legacy=x.f.legacyReads;
+      let measurements=0;x.hook=async()=>{measurements++;};
+      setOutage(x,mask);const {r}=restartedRecovery(x),available=!outageNames(mask).includes(owner);
+      const report=await r.tick();
+      assert.equal(report.status,available?'active':'protected');assert.equal(report.owner,available?owner:null);
+      assert.equal(report.productionEligible,false);
+      assert.equal(x.f.witness.state.owner,owner);assert.equal(x.f.witness.calls,calls+(available?1:0));
+      if(!available){
+        assert.equal(x.f.witness.raw,pending);assert.deepEqual(await x.journal(),journal);
+        assert.deepEqual(activationCounts(x),Object.fromEntries(recoveryNames.map(n=>[n,0])));
+      }
+      setOutage(x,0);
+      // Fresh restart may now finish only the previously selected transfer;
+      // no other candidate received an activation.
+      if(!available)assert.equal((await restartedRecovery(x).r.tick()).status,'active');
+      assert.deepEqual(activationCounts(x),Object.fromEntries(recoveryNames.map(n=>[n,n===owner?1:0])));
+      assert.deepEqual(recoveryNames.filter(n=>x.f.adapters[n].guard.phase==='active'),[owner]);
+      assert.equal(x.f.legacyReads,legacy);assert.equal(measurements,0);
+      assert.equal((await x.journal()).committed.raw,x.f.witness.raw);
+    });
+  });
+
+  test('sealed '+owner+' cold restart across all sixteen provider availability patterns',async t=>{
+    for(let mask=0;mask<16;mask++)await t.test('offline: '+outageTitle(mask),async st=>{
+      const x=await recoveryFixture(st);await x.c.retire();await x.c.begin(owner);await x.c.resume();
+      const source=x.f.adapters[owner];source.write('21','last acknowledged canonical value');
+      assert.equal((await x.c.seal()).status,'sealed');
+      const s=x.f.witness.state,expectedRows=source.rows;
+      // Independently staged exact sealed copies, no automatic replication
+      // or proof inferred from telemetry (which stays healthy in this test).
+      for(const n of recoveryNames)if(n!==owner)x.f.adapters[n].stage(s.epoch,s.checkpoint,expectedRows);
+      const before=x.f.witness.raw,journal=await x.journal(),calls=x.f.witness.calls,legacy=x.f.legacyReads,activations=activationCounts(x);
+      setOutage(x,mask);const {r}=restartedRecovery(x);x.advance();
+      const available=recoveryNames.filter(n=>!outageNames(mask).includes(n));
+      const expected=available.includes(owner)?owner:available[0]??null;
+      const report=await r.tick();
+      assert.equal(report.status,expected?'pending':'protected');assert.equal(report.owner,expected);
+      assert.equal(report.productionEligible,false);
+      if(!expected){
+        assert.equal(x.f.witness.calls,calls);assert.equal(x.f.witness.raw,before);
+        assert.deepEqual(await x.journal(),journal);assert.deepEqual(activationCounts(x),activations);
+        setOutage(x,0);assert.deepEqual(recoveryNames.filter(n=>x.f.adapters[n].guard.phase==='active'),[]);
+      }else{
+        assert.equal(x.f.witness.calls,calls+1);
+        // A second fresh controller resumes the same claimed provider even
+        // during the original transport outage.
+        assert.equal((await restartedRecovery(x).r.tick()).status,'active');
+        assert.equal((await restartedRecovery(x).r.tick()).status,'active_fixture_verified');
+        assert.equal(x.f.witness.state.epoch,'22');assert.equal(x.f.witness.state.owner,expected);
+        assert.deepEqual(x.f.witness.state.checkpoint,s.checkpoint);
+        assert.equal((await x.journal()).committed.raw,x.f.witness.raw);
+        setOutage(x,0);assert.deepEqual(x.f.adapters[expected].rows,expectedRows);
+        assert.deepEqual(recoveryNames.filter(n=>x.f.adapters[n].guard.phase==='active'),[expected]);
+        assert.throws(()=>source.write('21','late old epoch'),/fenced/);
+        assert.equal(x.f.witness.calls,calls+2);
+      }
+      assert.equal(x.f.legacyReads,legacy);
+    });
+  });
+}
+
+test('sealed failover skips healthy-looking stale/corrupt standbys and ambiguous proof blocks any alternate election',async t=>{
+  const x=await recoveryFixture(t);await x.c.retire();await x.c.begin('Neon');await x.c.resume();
+  x.f.adapters.Neon.write('21','latest');await x.c.seal();
+  const s=x.f.witness.state;
+  // Supabase deliberately stays at the earlier epoch. D1 has matching
+  // metadata but corrupt rows. Turso holds the complete exact seal.
+  for(const n of ['Cloudflare D1','Turso'])x.f.adapters[n].stage(s.epoch,s.checkpoint,x.f.adapters.Neon.rows);
+  x.f.adapters['Cloudflare D1'].corrupt();x.f.adapters.Neon.offline=true;
+  const {r}=restartedRecovery(x);x.advance();
+  assert.equal((await r.tick()).owner,'Turso');
+  assert.equal((await restartedRecovery(x).r.tick()).status,'active');
+  assert.equal(x.f.witness.state.owner,'Turso');
+  assert.equal(x.f.adapters.Supabase.activationCalls,0);assert.equal(x.f.d1.activationCalls,0);
+  // An unavailable journal or an independently observed authority rollback
+  // must fail closed even when all qualified-looking candidates are present.
+  x.f.adapters.Neon.offline=false;const before=x.f.witness.calls,active=x.f.witness.raw,journal=await x.journal();
+  x.offline=true;
+  assert.equal((await restartedRecovery(x).r.tick()).status,'protected');
+  x.offline=false;x.f.witness.restore(JSON.stringify(s));
+  assert.equal((await restartedRecovery(x).r.tick()).status,'protected');
+  assert.equal(x.f.witness.calls,before);assert.deepEqual(await x.journal(),journal);
+  x.f.witness.restore(active);
+  assert.equal((await restartedRecovery(x).r.tick()).status,'active_fixture_verified');
+});

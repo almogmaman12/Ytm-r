@@ -118,7 +118,7 @@ const report = {
       {key:'commands',unit:'commands',limit:500000,limitSource:'provider',used:50000,period:'month',source:'provider',scope:'database'}
     ]}
   ],
-  migrationPreparation:{status:'pair_verified',checkedAt:now,tables:18,productionEligible:false},
+  migrationPreparation:{status:'pair_verified',checkedAt:now,tables:18,productionEligible:false,gate:{state:'provider_quota_unconfirmed',provider:'Neon'},retryNotBefore:now+3600000},
   replication: {
     state: 'ready', ready: true, source: 'Supabase', target: 'Neon', epoch: '9007199254740997', cursor: '9007199254740993',
     tables: ['ytmr_devices_v1', 'ytmr_phone_layout_v1'], verifiedAt: now, lagMs: 1
@@ -216,6 +216,7 @@ assert.match(results.textContent,/Redis queue validation Blocked.*Queue quota ve
 assert.match(results.textContent,/Portable shadow copy Copying.*Failover eligibility Ineligible.*Automatic initialization Enabled.*Writer promotion remains disabled.*Completed batches 2.*Rows staged for insertion 9.*Rows staged for removal 1.*Tables in scope 18.*not a verified checkpoint or a percentage complete/);
 
 assert.match(results.textContent,/Independent authority preparation Read-only pair verified.*Tables in scope 18.*never authorizes a new writer/);
+assert.match(results.textContent,/Preparation gate Provider quota telemetry unconfirmed · Neon.*Earliest next proof attempt.*ordinary verified checkpoint/);
 assert.match(results.textContent,/Capacity for elective failover Incomplete capacity evidence/);
 assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 9007199254740997.*Replication cursor 9007199254740993.*Pending database operations —/);
 assert.match(results.textContent, /Latency 32 ms.*Requests today \(UTC\) 91 \/ 100.*Projected requests today 145.*Budget pressure Critical/);

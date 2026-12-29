@@ -48,7 +48,9 @@ function createMigrationPreparation({db,loadLegacy,budget,now=Date.now,interval=
   function view(legacy){
     const current=!!proof&&same(proof.legacy,legacy)&&hasBudget()&&now()>=report.checkedAt&&now()-report.checkedAt<=60000;
     // Do not expose raw witnesses, data hashes, user data or writer grants.
+    const at=now(),retryNotBefore=lastAttempt!==null&&Number.isSafeInteger(lastAttempt)&&Number.isSafeInteger(at)&&at>=lastAttempt&&at-lastAttempt<interval&&Number.isSafeInteger(lastAttempt+interval)?lastAttempt+interval:null;
     return {...report,status:report.status==='pair_verified'&&!current?'pair_historical':report.status,
+      ...(retryNotBefore!==null?{retryNotBefore}:{}),
       blockers:['remote_provider_qualification','independent_durable_journal','verified_legacy_fleet_retirement','verified_backup_and_runtime_cutover'],
       productionEligible:false};
   }
