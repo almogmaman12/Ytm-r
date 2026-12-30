@@ -7,6 +7,7 @@ on:
         required: true
         type: choice
         options:
+          - verify-review-only
           - inspect-blank
           - verify-setup
           - upload-setup
@@ -22,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   operator:
-    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.phase != 'verify-review-only'
     permissions:
       contents: read
       actions: read
@@ -66,7 +67,7 @@ jobs:
           NODE
           unset GITHUB_TOKEN YTMR_ISOLATED_STATIC_APPROVAL
       - name: Execute independently approved isolated provider phase
-        if: success() && steps.isolated_preflight.outputs.created == 'true'
+        if: success() && steps.isolated_preflight.outputs.created == 'true' && inputs.phase != 'verify-review-only'
         env:
           YTMR_ISOLATED_WORKER_TOKEN: ${{ secrets.YTMR_ISOLATED_WORKER_TOKEN }}
           YTMR_ISOLATED_D1_HMAC: ${{ secrets.YTMR_ISOLATED_D1_HMAC }}
@@ -75,6 +76,7 @@ jobs:
           set -eu
           umask 077
           unset GITHUB_TOKEN YTMR_ISOLATED_STATIC_APPROVAL YTMR_ISOLATED_APPROVAL
+          [[ "$PHASE" != "verify-review-only" ]]
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
           dir="$RUNNER_TEMP/ytmr-isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           trap 'rm -rf -- "$dir"' EXIT
@@ -86,3 +88,38 @@ jobs:
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
           dir="$RUNNER_TEMP/ytmr-isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           rm -rf -- "$dir"
+  verify_review_only:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.phase == 'verify-review-only'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: isolated-d1-v3-temporary
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned isolated fixture build dependencies
+        working-directory: server/relay-scheduler-worker
+        run: npm ci --ignore-scripts
+      - name: Verify exact native review only (no provider access)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_ISOLATED_STATIC_APPROVAL: ${{ secrets.YTMR_ISOLATED_STATIC_APPROVAL }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -eu
+          umask 077
+          [[ "$PHASE" == "verify-review-only" && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          node --input-type=module <<'NODE'
+          import {prepareD1HostedRehearsal} from './server/relay-scheduler-worker/d1-v3-hosted-rehearsal.mjs';
+          import {verifyIsolatedReviewOnly} from './server/relay-scheduler-worker/d1-isolated-native-preflight.mjs';
+          const result=await verifyIsolatedReviewOnly({env:process.env,fetchImpl:globalThis.fetch,regenerate:prepareD1HostedRehearsal});
+          if(result.status!=='ok'){console.error('Isolated review-only: '+result.status);process.exitCode=1;}
+          else console.log(result.proof);
+          NODE
+          unset GITHUB_TOKEN YTMR_ISOLATED_STATIC_APPROVAL

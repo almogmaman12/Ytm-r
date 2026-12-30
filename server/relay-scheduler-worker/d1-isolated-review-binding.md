@@ -49,3 +49,28 @@ for these local tests. This helper is not imported by production; the manual wor
 verified environment protections remain unverified.
 
 The full outer envelope must fit the documented 48 KiB GitHub environment-secret limit. An oversized envelope is rejected before dispatch; no extra store or broader credential is selected automatically.
+
+## First hosted proof should be review-only
+
+The manual workflow includes a mutually exclusive `verify-review-only` job.
+It requires the same native authenticated reviewer commitment, exact main SHA,
+workflow ref, attempt 1, phase, expiry, and reproducibly regenerated synthetic
+plan. The phase-specific static envelope need not contain any provider account,
+Worker, database IDs or provider credentials. Set `githubAction` to
+`verify-review-only`; align `githubReviewExpiresAt` and `expiresAt`.
+
+This job has only built-in GitHub contents:read/actions:read permissions and
+explicit references to the GitHub token and static approval envelope. It has
+no provider secret references or provider CLI invocation, and writes no plan
+or authorization files. The ordinary operator job and its provider step
+explicitly exclude this phase; the ordinary provider preflight also rejects
+it. The proof-only entry refuses any accidental provider credential
+environment variables. The only success output is the fixed sanitized marker
+`native_review_and_exact_plan_verified_no_provider_access`.
+
+A real run requires fresh scoped approval and independently verified protected
+environment configuration. It is a GitHub review-channel proof only, not a
+Cloudflare provider, hosted database, production fencing, or live failover
+qualification. Do not provision Workers or D1 databases until this safer
+prerequisite has actually succeeded and the next experimental scope is
+separately authorized.

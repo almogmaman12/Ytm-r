@@ -3,7 +3,7 @@
 // verify the protected environment rules (including disabled admin bypass).
 import {createHash,timingSafeEqual} from 'node:crypto';
 const REPO='almogmaman12/Ytm-r',WORKFLOW=REPO+'/.github/workflows/d1-isolated-operator.yml@refs/heads/main',ENVIRONMENT='isolated-d1-v3-temporary';
-const phases=new Set(['inspect-blank','upload-setup','verify-setup','execute-setup','replace-setup','verify','prepare-rehearsal','complete-rehearsal']);
+const phases=new Set(['verify-review-only','inspect-blank','upload-setup','verify-setup','execute-setup','replace-setup','verify','prepare-rehearsal','complete-rehearsal']);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),sha=x=>createHash('sha256').update(x).digest('hex');
 const fail=()=>Error('Isolated GitHub review authorization unconfirmed');
 const must=x=>{if(x!==true)throw fail();};
