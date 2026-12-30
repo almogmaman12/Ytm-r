@@ -222,7 +222,13 @@ all nine services' readiness. Keep current UI, localization, quotas and owner
 security. Existing service visibility can be improved using truthful status
 already supplied; any additional live capability requires separate real proof.
 
-## Optional additional Google failure domain (research only)
+## Frozen optional Google failure domain (historical research only)
+
+Decision 2026-12-30 20:20 Asia/Jerusalem: owner withdrew active interest in
+additional providers. Freeze Firestore, any fifth-provider search, project or
+credential provisioning and all integration work. Keep these notes solely as
+historical context for a future explicit decision. Focus on existing six
+services; modular extension only, no new provider dependency.
 
 Firestore Standard on Firebase Spark is a plausible additional coordination-only
 candidate: Google documents serializable transactions at commit time and strong
@@ -247,8 +253,8 @@ authority. For example, a rigorously qualified five-domain majority could
 survive two independent control-domain failures, not arbitrary three. Do not
 activate any provider or transfer production data based on this research.
 
-User authorized conditional Spark integration after fit is established; no
-billing activation, provider-wide scope, or production payload transfer.
+The earlier conditional Spark approval was withdrawn at 20:20. No billing
+activation, provider provisioning, integration, or production payload transfer.
 The five logical candidates (Cloudflare, Neon, Supabase, Turso, Google) are not
 five proven independent physical domains. Supabase lists AWS regions, Neon
 lists AWS deployments, and Turso documents AWS infrastructure; the actual
