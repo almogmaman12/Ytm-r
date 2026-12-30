@@ -1,0 +1,65 @@
+name: D1 isolated operator (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Exact independently approved isolated operation
+        required: true
+        type: choice
+        options:
+          - inspect-blank
+          - verify-setup
+          - upload-setup
+          - execute-setup
+          - replace-setup
+          - verify
+          - prepare-rehearsal
+          - complete-rehearsal
+permissions:
+  contents: read
+concurrency:
+  group: isolated-d1-v3-operator
+  cancel-in-progress: false
+jobs:
+  operator:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: isolated-d1-v3-temporary
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned isolated fixture build dependencies
+        working-directory: server/relay-scheduler-worker
+        run: npm ci --ignore-scripts
+      - name: Regenerate and execute pinned isolated phase
+        env:
+          YTMR_ISOLATED_WORKER_TOKEN: ${{ secrets.YTMR_ISOLATED_WORKER_TOKEN }}
+          YTMR_ISOLATED_D1_HMAC: ${{ secrets.YTMR_ISOLATED_D1_HMAC }}
+          YTMR_ISOLATED_APPROVAL: ${{ secrets.YTMR_ISOLATED_APPROVAL }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -eu
+          umask 077
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          export OP_DIR="$dir"
+          node --input-type=module <<'NODE'
+          import {writeFile} from 'node:fs/promises';
+          import {join} from 'node:path';
+          import {prepareD1HostedRehearsal} from './server/relay-scheduler-worker/d1-v3-hosted-rehearsal.mjs';
+          try {
+            const a=JSON.parse(process.env.YTMR_ISOLATED_APPROVAL||'');
+            if(a.githubRunId!==process.env.GITHUB_RUN_ID||a.githubSha!==process.env.GITHUB_SHA||a.githubAction!==process.env.PHASE||a.githubWorkflowRef!==process.env.GITHUB_WORKFLOW_REF||process.env.GITHUB_RUN_ATTEMPT!=='1')throw Error();
+            const p=await prepareD1HostedRehearsal({namespace:a.namespace,generation:a.generation});
+            if(a.planDigest!==p.planDigest)throw Error();
+            await writeFile(join(process.env.OP_DIR,'plan.json'),JSON.stringify(p),{mode:0o600});
+            await writeFile(join(process.env.OP_DIR,'approval.json'),JSON.stringify(a),{mode:0o600});
+          }catch{process.exitCode=1;}
+          NODE
+          unset YTMR_ISOLATED_APPROVAL
+          node server/relay-scheduler-worker/d1-v3-hosted-operator-cli.mjs "$PHASE" "$dir/plan.json" "$dir/approval.json" "$dir"
