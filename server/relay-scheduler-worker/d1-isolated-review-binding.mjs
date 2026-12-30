@@ -1,0 +1,100 @@
+// Standalone local helper. No default transport, workflow integration, cloud
+// resource provisioning or mutation. The future caller must independently
+// verify the protected environment rules (including disabled admin bypass).
+import {createHash,timingSafeEqual} from 'node:crypto';
+const REPO='almogmaman12/Ytm-r',WORKFLOW=REPO+'/.github/workflows/d1-isolated-operator.yml@refs/heads/main',ENVIRONMENT='isolated-d1-v3-temporary';
+const phases=new Set(['inspect-blank','upload-setup','verify-setup','execute-setup','replace-setup','verify','prepare-rehearsal','complete-rehearsal']);
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),sha=x=>createHash('sha256').update(x).digest('hex');
+const fail=()=>Error('Isolated GitHub review authorization unconfirmed');
+const must=x=>{if(x!==true)throw fail();};
+const integer=x=>Number.isSafeInteger(x)&&x>0;
+const freezeDeep=x=>{if(x!==null&&typeof x==='object'){Object.values(x).forEach(freezeDeep);Object.freeze(x);}return x;};
+// GitHub environment secrets are capped at 48 KiB; the complete envelope
+// must fit before dispatch, including exact ordered receipt bytes.
+const sourceLimit=48*1024,responseLimit=128*1024;
+function canonical(x,depth=0){
+  must(depth<=20);
+  if(x===null||typeof x==='boolean'||typeof x==='string')return JSON.stringify(x);
+  if(typeof x==='number'){must(Number.isSafeInteger(x)&&!Object.is(x,-0));return JSON.stringify(x);}
+  if(Array.isArray(x)){must(x.length<=1024);return '['+x.map(v=>canonical(v,depth+1)).join(',')+']';}
+  must(x!==null&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype&&Object.keys(x).length<=1024);
+  return '{'+Object.keys(x).sort().map(k=>{
+    must(!['__proto__','prototype','constructor'].includes(k));
+    return JSON.stringify(k)+':'+canonical(x[k],depth+1);
+  }).join(',')+'}';
+}
+// The outer envelope is canonical, but the inner authorization retains
+// exact ordinary JSON.stringify bytes and property insertion order. Existing
+// phase receipt digests hash JSON.stringify(receipt), so sorting nested keys
+// would invalidate previously verified evidence. Validate the safe tree
+// independently without using its sorted representation as the receipt.
+const FORMAT='ytmr-native-review-authorization-v1';
+export function canonicalReviewAuthorization(doc){
+  must(doc!==null&&typeof doc==='object'&&!Array.isArray(doc));
+  canonical(doc); // validate bounded safe tree, discard sorted representation
+  const inner=JSON.stringify(doc);
+  const raw=canonical({format:FORMAT,authorizationJson:inner});
+  must(Buffer.byteLength(raw)<=sourceLimit);
+  return raw;
+}
+function approvedContext(raw,env,now){
+  must(typeof raw==='string'&&Buffer.byteLength(raw)<=sourceLimit);
+  let envelope,a;
+  try{envelope=JSON.parse(raw);}catch{throw fail();}
+  must(envelope!==null&&typeof envelope==='object'&&!Array.isArray(envelope)&&Object.keys(envelope).length===2&&envelope.format===FORMAT&&typeof envelope.authorizationJson==='string'&&raw===canonical(envelope));
+  try{a=JSON.parse(envelope.authorizationJson);}catch{throw fail();}
+  // Strict inner roundtrip also rejects duplicate keys, noncanonical numbers,
+  // whitespace and altered escapes, while preserving retained evidence order.
+  must(a!==null&&typeof a==='object'&&!Array.isArray(a)&&JSON.stringify(a)===envelope.authorizationJson&&!Object.hasOwn(a,'githubRunId'));
+  canonical(a); // validate safe tree without reordering it
+  must(a.authorized===true&&a.isolatedOnly===true&&a.freeOnly===true&&a.githubEnvironmentRulesVerified===true&&a.githubAdminBypassDisabledVerified===true&&hex(a.githubReviewNonce)&&hex(a.planDigest)&&hex(a.namespace)&&hex(a.generation)&&new Set([a.githubReviewNonce,a.namespace,a.generation]).size===3);
+  must(a.githubRepository===REPO&&a.githubWorkflowRef===WORKFLOW&&a.githubEnvironmentName===ENVIRONMENT&&integer(a.githubEnvironmentId)&&integer(a.githubReviewerId)&&a.githubRunAttempt==='1'&&a.githubEventName==='workflow_dispatch'&&phases.has(a.githubAction)&&typeof a.githubSha==='string'&&/^[a-f0-9]{40}$/.test(a.githubSha));
+  must(integer(now)&&integer(a.githubReviewExpiresAt)&&integer(a.expiresAt)&&a.githubReviewExpiresAt>now&&a.githubReviewExpiresAt<=a.expiresAt&&a.githubReviewExpiresAt-now<=30*60000);
+  must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===WORKFLOW&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===a.githubSha&&env.PHASE===a.githubAction&&typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID));
+  const payload={domain:'YTM-ISOLATED-GITHUB-REVIEW-V1',documentDigest:sha(raw),repository:REPO,runId:env.GITHUB_RUN_ID,attempt:'1',event:'workflow_dispatch',ref:'refs/heads/main',workflowRef:WORKFLOW,sha:a.githubSha,phase:a.githubAction,environmentId:a.githubEnvironmentId,reviewerId:a.githubReviewerId,expiry:a.githubReviewExpiresAt};
+  return {a,comment:'ytmr-isolated-v1:'+sha(canonical(payload))};
+}
+// Calculate only the non-secret commitment after independently observing the
+// exact queued run. The public approval comment is never an authorization
+// credential by itself; the authenticated review record is required.
+export function makeIsolatedReviewComment({staticAuthorization,env,now=Date.now}={}){
+  try{return approvedContext(staticAuthorization,env,now()).comment;}catch{throw fail();}
+}
+async function readBounded(res,max){
+  const reader=res.body?.getReader();must(!!reader);let size=0;const chunks=[];
+  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;must(size<=max);chunks.push(Buffer.from(value));}}
+  catch{try{await reader.cancel();}catch{}throw fail();}
+  finally{reader.releaseLock();}
+  return Buffer.concat(chunks).toString('utf8');
+}
+function verifyRecord(records,a,expected){
+  // This workflow uses one exact protected environment. No other approval,
+  // rejection, additional environment, admin bypass marker or duplicate is
+  // necessary or accepted. The official API has no explicit mandatory
+  // bypass flag, hence independent disabled-bypass check remains essential.
+  must(Array.isArray(records)&&records.length===1);
+  const r=records[0];
+  must(r?.state==='approved'&&r?.bypassed!==true&&r?.bypass!==true&&r?.admin_bypass!==true&&r?.user?.id===a.githubReviewerId&&Array.isArray(r.environments)&&r.environments.length===1&&r.environments[0]?.id===a.githubEnvironmentId&&r.environments[0]?.name===a.githubEnvironmentName&&typeof r.comment==='string'&&r.comment.length===expected.length&&/^ytmr-isolated-v1:[a-f0-9]{64}$/.test(r.comment)&&timingSafeEqual(Buffer.from(r.comment),Buffer.from(expected)));
+}
+export async function verifyIsolatedGitHubReview({staticAuthorization,env,token,fetchImpl,now=Date.now,timeoutMs=10000}={}){
+  let timer;const ac=new AbortController();
+  try{
+    must(typeof fetchImpl==='function'&&typeof token==='string'&&token.length>=20&&token.length<=512&&!/\s/.test(token)&&integer(timeoutMs)&&timeoutMs<=10000);
+    const {a,comment}=approvedContext(staticAuthorization,env,now());
+    const pin=String(env.GITHUB_RUN_ID);
+    // Only one exact documented GET; only built-in GITHUB_TOKEN Actions:read
+    // is required in a hypothetical future workflow. No PAT, list, write,
+    // custom GitHub App, fallback destination or authentication retry.
+    const request=async()=>{
+      const res=await fetchImpl('https://api.github.com/repos/'+REPO+'/actions/runs/'+pin+'/approvals',{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'},signal:ac.signal});
+      must(res.status===200&&res.ok&&!res.redirected);
+      const rr=JSON.parse(await readBounded(res,responseLimit));verifyRecord(rr,a,comment);
+      must(now()<a.githubReviewExpiresAt&&!ac.signal.aborted);
+      const verified=freezeDeep({...a,githubRunId:pin});
+      return verified;
+    };
+    const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{ac.abort();reject(fail());},timeoutMs);});
+    return await Promise.race([request(),deadline]);
+  }catch{throw fail();}
+  finally{clearTimeout(timer);ac.abort();}
+}

@@ -23,6 +23,9 @@ concurrency:
 jobs:
   operator:
     if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: isolated-d1-v3-temporary
@@ -36,28 +39,50 @@ jobs:
       - name: Install pinned isolated fixture build dependencies
         working-directory: server/relay-scheduler-worker
         run: npm ci --ignore-scripts
-      - name: Regenerate and execute pinned isolated phase
+      - name: Verify native environment approval and regenerate exact plan
+        id: isolated_preflight
         env:
-          YTMR_ISOLATED_WORKER_TOKEN: ${{ secrets.YTMR_ISOLATED_WORKER_TOKEN }}
-          YTMR_ISOLATED_D1_HMAC: ${{ secrets.YTMR_ISOLATED_D1_HMAC }}
-          YTMR_ISOLATED_APPROVAL: ${{ secrets.YTMR_ISOLATED_APPROVAL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_ISOLATED_STATIC_APPROVAL: ${{ secrets.YTMR_ISOLATED_STATIC_APPROVAL }}
           PHASE: ${{ inputs.phase }}
         run: |
           set -eu
           umask 077
-          dir="$(mktemp -d)"
-          trap 'rm -rf "$dir"' EXIT
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$dir"
+          printf 'created=true\n' >> "$GITHUB_OUTPUT"
           export OP_DIR="$dir"
           node --input-type=module <<'NODE'
           import {writeFile} from 'node:fs/promises';
           import {join} from 'node:path';
           import {prepareD1HostedRehearsal} from './server/relay-scheduler-worker/d1-v3-hosted-rehearsal.mjs';
-          import {isolatedPreflight} from './server/relay-scheduler-worker/d1-isolated-preflight.mjs';
-          const status=await isolatedPreflight({env:process.env,regenerate:prepareD1HostedRehearsal,persist:async(p,a)=>{
-            await writeFile(join(process.env.OP_DIR,'plan.json'),JSON.stringify(p),{mode:0o600});
-            await writeFile(join(process.env.OP_DIR,'approval.json'),JSON.stringify(a),{mode:0o600});
+          import {isolatedNativePreflight} from './server/relay-scheduler-worker/d1-isolated-native-preflight.mjs';
+          const status=await isolatedNativePreflight({env:process.env,fetchImpl:globalThis.fetch,regenerate:prepareD1HostedRehearsal,persist:async(p,a)=>{
+            await writeFile(join(process.env.OP_DIR,'plan.json'),JSON.stringify(p),{mode:0o600,flag:'wx'});
+            await writeFile(join(process.env.OP_DIR,'approval.json'),JSON.stringify(a),{mode:0o600,flag:'wx'});
           }});
           if(status!=='ok'){console.error('Isolated preflight: '+status);process.exitCode=1;}
           NODE
-          unset YTMR_ISOLATED_APPROVAL
+          unset GITHUB_TOKEN YTMR_ISOLATED_STATIC_APPROVAL
+      - name: Execute independently approved isolated provider phase
+        if: success() && steps.isolated_preflight.outputs.created == 'true'
+        env:
+          YTMR_ISOLATED_WORKER_TOKEN: ${{ secrets.YTMR_ISOLATED_WORKER_TOKEN }}
+          YTMR_ISOLATED_D1_HMAC: ${{ secrets.YTMR_ISOLATED_D1_HMAC }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -eu
+          umask 077
+          unset GITHUB_TOKEN YTMR_ISOLATED_STATIC_APPROVAL YTMR_ISOLATED_APPROVAL
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'rm -rf -- "$dir"' EXIT
           node server/relay-scheduler-worker/d1-v3-hosted-operator-cli.mjs "$PHASE" "$dir/plan.json" "$dir/approval.json" "$dir"
+      - name: Clean runner-local authorization files
+        if: always() && steps.isolated_preflight.outputs.created == 'true'
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          rm -rf -- "$dir"
