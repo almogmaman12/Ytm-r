@@ -31,6 +31,50 @@ Existing scheduler activity, heartbeat timing, sockets, reconnect policy, comman
 
 `server/relay-scheduler-worker/wake-channel-fixture.mjs` is currently an isolated synthetic protocol fixture. It validates time-bounded signed grants, possession proof, per-instance generations and revocation, replay-limited reconnect notices and fail-closed unavailable/ambiguous outcomes using a fixture store. Its default HTTP route returns 404 and it does not accept real WebSockets, persist to a real hosted Durable Object, enroll the actual Companion or extension, or wake a PC. Do not publish it as a functional wake path or activate standby behavior because its isolated tests pass.
 
+A local step toward that qualification is now available in
+`server/relay-scheduler-worker/wake-channel-do-fixture.mjs`: it executes the existing
+signed protocol with a real local Workerd SQLite Durable Object transaction adapter.
+An explicit synthetic initialization binds a test object's state to one scope, pinned
+relay verification key and DO identity. The adapter checks expected schema, bounded
+canonical state and monotonic sampled clock, and commits the fixture's lease/replay
+mutation atomically. Missing state, malformed state, mismatched binding, unexpected
+schema/trigger or clock rollback fails closed. The local test harness disposes and
+recreates Workerd over the same persistence directory, proving the scoped lease,
+revocation and replay records survive that isolated restart; notice sinks remain
+process-local and no lost/offline notice is replayed. Its default HTTP route is still
+404, and synthetic internal controls exist only inside the test entry string.
+Run explicitly with `cd server/relay-scheduler-worker && node --test wake-channel-fixture.test.mjs wake-channel-do-fixture.test.mjs`.
+
+This is a storage qualification, **not** a deployed wake service, hosted isolation
+proof, actual WebSocket hibernation/attachment recovery, protection against a
+coherent storage rollback, real-client enrollment, or demonstration of Render sleep.
+No production Worker/client integration or binding has been added. The marker validates a monotonic time sample at transaction entry, not every subsequent clock read inside the signed protocol. Within-call clock rollback and final delivery-time authorization require a qualified transaction-bound time source and fail-closed send check before production activation.
+
+An additional **local transport qualification** is available in
+`server/relay-scheduler-worker/wake-channel-ws-fixture.mjs`. The separate Miniflare test
+uses actual local Workerd `acceptWebSocket`, `getWebSockets`, and serialized attachments,
+with the existing signed grant, possession proof, durable nonce and revocation protocol.
+A reconstructed socket is not intrinsically trusted: the fixture revalidates its strict
+attachment version, signature, possession, expiration and exact persisted scoped lease
+before supplying a reconnect-notice sink. Unknown/invalid attachments and superseded
+sockets are denied, incoming WebSocket data cannot trigger commands, and the only
+outgoing frame is an already authorized reconnect notice. The fixture's default
+HTTP route remains 404; the WebSocket upgrade entry exists only in an ephemeral local
+test harness with fictional keys, not in the deployed Worker.
+
+The local test waits 35 seconds without requests and checks the actual Durable Object
+constructor marker changes while its WebSocket remains registered; it then verifies
+a fresh reconnect notice crosses that same real socket and duplicate nonce is rejected.
+It separately recreates the Workerd process with the persisted SQLite directory,
+verifying no WebSocket is resurrected and the durable replay and revocation state
+remain effective. This qualifies the observed local runtime and test configuration,
+not a hosted account, automatic renewal, device enrollment, coherent storage rollback,
+transaction-bound/final-delivery authorization timing, wake-only production service,
+or actual Render sleep. No production endpoint, client changes, extra binding,
+polling, command forwarding, or hosted traffic was added.
+
+Run with `cd server/relay-scheduler-worker && node --test wake-channel-fixture.test.mjs wake-channel-do-fixture.test.mjs wake-channel-ws-fixture.test.mjs`.
+
 A prospective production implementation must be independently verified before changing any existing client behavior:
 
 1. **Dedicated wake-only Worker/DO transport:** host an independently qualified, bounded hibernating WebSocket transport. Cloudflare's [Durable Object WebSocket guidance](https://developers.cloudflare.com/durable-objects/best-practices/websockets/) and [hibernation API reference](https://developers.cloudflare.com/durable-objects/api/state/) support hibernation and runtime-level reply behavior without waking application code for routine keepalives. Confirm actual plan allowances and costs using the existing account before relying on it. No new polling, arbitrary outbound proxy/URL, data read/write, command forwarding, credential enumeration or public wake-control endpoint. Durable grants/revocation and replay control must survive eviction and restart; process-local sink maps from the test fixture alone are insufficient. Signed reconnect messages may request only reconnection to the locally configured trusted Render origin, not execution of a user command, and cannot replace relay authentication. Loss of a socket/notice is not an acknowledged command or a durable queue.
