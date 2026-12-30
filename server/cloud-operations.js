@@ -22,6 +22,11 @@ function operations(name,runAtomic){
     ...createAppOps(provider,runAtomic),...createBatchOps(provider,runAtomic),
     loadCalendar:cut=>last(stmt('DELETE FROM ytmr_calendar_v1 WHERE at_ms<='+p(1,'bigint'),timestamp(cut)),
       stmt('SELECT room_key,'+text('data')+' AS data FROM ytmr_calendar_v1 ORDER BY at_ms DESC,room_key LIMIT 100')),
+    // Read-only host bootstrap: never execute the legacy pruning or VAPID
+    // creation paths while staging an unpublished generation.
+    readHostDevices:()=>last(stmt('SELECT id,'+text('data')+' AS data FROM ytmr_devices_v1 ORDER BY id LIMIT 10001')),
+    readHostCalendarSnapshots:cut=>last(stmt('SELECT room_key,CAST(at_ms AS TEXT) AS at_ms,'+text('data')+' AS data FROM ytmr_calendar_v1 WHERE at_ms>'+p(1,'bigint')+' ORDER BY at_ms DESC,room_key LIMIT 101',timestamp(cut))),
+    readHostPushSubscriptions:key=>last(stmt('SELECT endpoint,room_key,'+text('sent')+' AS sent,'+text('push_keys')+' AS push_keys FROM ytmr_push_v1 WHERE key_id='+p(1)+' ORDER BY endpoint LIMIT 1001',key)),
     saveCalendar(value){
       const op=calendar.upsert(value);
       op.sql+=' WHERE ytmr_calendar_v1.at_ms<=excluded.at_ms';

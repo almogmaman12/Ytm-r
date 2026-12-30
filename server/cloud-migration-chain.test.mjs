@@ -130,6 +130,49 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   assert.equal((await assembled.tick()).reason,'selected_verified_candidate');assert.equal(JSON.parse(A.raw).phase,'pending');
   await assert.rejects(assembled.withServices(()=>assert.fail('pending registry exposed')),/unavailable/);
   lost='activate';assert.equal((await assembled.tick()).status,'active_fixture_verified');assert.equal(JSON.parse(A.raw).phase,'active');
+  const {createPortableHost}=await import('./cloud-portable-host.mjs');
+  const hostSends=[],hostCloses=[],hostKey='7'.repeat(64),hostSocket={};
+  const host=createPortableHost({runtime:assembled,send:(socket,payload)=>{hostSends.push({socket,payload});return true;},closeSocket:socket=>hostCloses.push(socket)});
+  t.after(()=>host.close());
+  const beforeHost=(await supabase.inspect()).revision;
+  assert.equal(await host.refresh(hostKey),true);
+  assert.equal(host.status().devices,1);
+  assert.equal((await supabase.inspect()).revision,beforeHost,'read-only host bootstrap creates no writes');
+  const checks={authenticate:async s=>!!await s.cloudDevices.lookup(device.id),authorize:async s=>!!await s.cloudDevices.lookup(device.id)};
+  const ticket=await host.admit(hostSocket,checks);assert.ok(ticket);
+  assert.equal(await host.sendVerified(ticket,async s=>(await s.cloudDevices.lookup(device.id)).name),true);
+  assert.deepEqual(hostSends,[{socket:hostSocket,payload:device.name}]);
+  assert.equal(await host.sendVerified(ticket,()=>{L.offline=true;return 'private fixture';}),false);
+  L.offline=false;
+  assert.deepEqual(hostCloses,[hostSocket]);assert.equal(hostSends.length,1);
+  assert.equal(host.status().status,'protected');
+  assert.equal((await assembled.tick()).status,'active_fixture_verified');
+  assert.equal(await host.refresh(hostKey),true);
+  assert.equal(await host.sendVerified(ticket,()=>assert.fail('stale socket admitted')),false);
+  host.close();
+  // Real named bootstrap through the independently owned fixture includes
+  // valid calendar and subscriptions without deleting a mismatched key.
+  const cache={type:'calendar',status:'cached',at,items:[],emptyConfirmed:true};
+  const endpoint='https://fcm.googleapis.com/fcm/send/fixture';
+  const oldEndpoint='https://fcm.googleapis.com/fcm/send/old-fixture';
+  await assembled.withServices(async s=>{
+    await s.cloudCalendar.writeSnapshot(room,cache);
+    await s.cloudCalendar.subscribe(endpoint,room,hostKey,null);
+    await s.cloudCalendar.subscribe(oldEndpoint,room,'8'.repeat(64),null);
+  });
+  const beforeRead=(await supabase.inspect()).revision;
+  const currentHost=await assembled.hostBootstrap(hostKey);
+  assert.deepEqual(currentHost.snapshot.calendar,[[room,cache]]);
+  assert.deepEqual(currentHost.snapshot.subscriptions,[{url:endpoint,roomKey:room,sent:{},keys:null}]);
+  assert.deepEqual((await assembled.hostBootstrap('8'.repeat(64))).snapshot.subscriptions,[{url:oldEndpoint,roomKey:room,sent:{},keys:null}]);
+  assert.equal((await supabase.inspect()).revision,beforeRead);
+  // Deliberately corrupted future-dated fixture must block host bootstrap
+  // and a fresh verified runtime can recover only after correcting fixture.
+  await assembled.withServices(s=>s.cloudCalendar.writeSnapshot(room,{...cache,at:at+61000}));
+  await assert.rejects(assembled.hostBootstrap(hostKey),/Host calendar load invalid/);
+  assert.equal(assembled.status().status,'protected');
+  assert.equal((await assembled.tick()).status,'active_fixture_verified');
+  await assembled.withServices(async s=>{await s.cloudCalendar.writeSnapshot(room,null);});
   let escaped;
   await assembled.withServices(async s=>{
     assert.equal(Object.hasOwn(s,'rawQuery'),false);assert.equal(Object.hasOwn(s.system,'query'),false);

@@ -94,6 +94,8 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
     await api.saveCalendar({room_key:room,at_ms:latest,data:snapshot});
     await api.saveCalendar({room_key:room,at_ms:cutoff,data:'{"stale": true}'});
     await api.saveCalendar({room_key:other,at_ms:cutoff,data:'{"other": true}'});
+    assert.deepEqual((await api.readHostCalendarSnapshots(cutoff)).map(r=>({...r,data:canonicalJson(r.data)})),[{room_key:room,at_ms:latest,data:canonicalJson(snapshot)}],provider);
+    assert.equal((await run([op("SELECT room_key FROM ytmr_calendar_v1")]))[0].length,2,'read-only bootstrap does not prune');
     assert.deepEqual((await api.loadCalendar(cutoff)).map(r=>({...r,data:canonicalJson(r.data)})),[{room_key:room,data:canonicalJson(snapshot)}],provider);
     await api.deleteCalendar(other);
     assert.equal((await api.loadCalendar(cutoff)).length,1);
@@ -114,6 +116,8 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
     assert.equal(sub.push_keys,null);
     assert.equal(sub.sent,'{}');
     await api.subscribe('https://example.invalid/stale',room,'stale-key','{}');
+    assert.equal((await api.readHostPushSubscriptions('key-a')).length,1,provider);
+    assert.equal((await run([op("SELECT endpoint FROM ytmr_push_v1 WHERE key_id='stale-key'")]))[0].length,1,'read-only bootstrap does not delete mismatched key');
     assert.equal((await api.loadSubscriptions('key-a')).length,1);
     assert.equal((await run([op("SELECT endpoint FROM ytmr_push_v1 WHERE key_id='stale-key'")]))[0].length,0);
 

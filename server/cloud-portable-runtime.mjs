@@ -9,6 +9,8 @@ import {createRecoveryController} from './cloud-authority-recovery.mjs';
 import binding from './cloud-service-binding.js';
 import dispatch from './cloud-named-dispatch.js';
 import serviceStartup from './relay-service-startup.js';
+import calendarCache from './calendar-cache.js';
+import deviceStore from './neon-store.js';
 
 const names=['Neon','Supabase','Cloudflare D1','Turso'];
 const keys=['cloudDevices','cloudCalendar','activity','aiShares','companionBackup','phoneLayout','listening','system','ops'];
@@ -42,7 +44,25 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
   const recovery=createRecoveryController({coordinator,witness,adapters:registry,measure,now,cooldownMs,maxAgeMs});
   let tail=Promise.resolve(),slot=null,report=Object.freeze({status:'protected',reason:'startup_unverified',productionEligible:false});
   const scopes=new AsyncLocalStorage();
-  let pendingCalls=0,closing=false,closePromise=null;
+  let pendingCalls=0,closing=false,closePromise=null,hostObserver=null;
+  // Host identity is a local object, never serialized or supplied by a peer.
+  // Observer is optional, bounded to one internal fixture host, and cannot
+  // grant authority. All host publication remains independently proof-gated.
+  function notifyHost(s){
+    if(!s||s.hostInvalidated)return;
+    s.hostInvalidated=true;
+    try{hostObserver?.(s.generation);}catch{/* Host observer cannot restore a dropped generation. */}
+  }
+  function invalidate(s){if(s){s.valid=false;notifyHost(s);}}
+  function matchesGeneration(generation){
+    return !closing&&slot?.valid===true&&!!slot?.services&&slot.generation===generation&&
+      report.status==='active_fixture_verified';
+  }
+  function onHostInvalidated(listener){
+    if(closing||hostObserver||typeof listener!=='function')throw Error('Portable host observer unavailable');
+    hostObserver=listener;
+    return ()=>{if(hostObserver===listener)hostObserver=null;};
+  }
   const serial=fn=>{
     if(scopes.getStore())return Promise.reject(Error('Nested portable scope unavailable'));
     if(closing)return Promise.reject(Error('Portable runtime closing'));
@@ -57,11 +77,11 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
   function close(){
     if(scopes.getStore())return Promise.reject(Error('Nested portable scope unavailable'));
     if(closePromise)return closePromise;
-    closing=true;
+    closing=true;notifyHost(slot);
     closePromise=tail.then(()=>drop('runtime_closed'));
     return closePromise;
   }
-  function drop(reason){if(slot)slot.valid=false;slot=null;report=Object.freeze({status:'protected',reason,productionEligible:false});return report;}
+  function drop(reason){invalidate(slot);slot=null;report=Object.freeze({status:'protected',reason,productionEligible:false});return report;}
   // The existing coordinator checks the exact journal, lineage and native
   // active receipt before we accept a generation. No legacy query is attempted.
   async function verified(){
@@ -85,7 +105,7 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
     if(!s.scope||scopes.getStore()!==s.scope)return Promise.reject(Error('Portable service scope closed'));
     const p=(async()=>{
       try{await exact(s);const result=await fn(...args);await exact(s);return result;}
-      catch(e){s.valid=false;if(slot===s)report=Object.freeze({status:'protected',reason:'runtime_unconfirmed',productionEligible:false});throw e;}
+      catch(e){invalidate(s);if(slot===s)report=Object.freeze({status:'protected',reason:'runtime_unconfirmed',productionEligible:false});throw e;}
     })();
     s.operations.add(p);p.then(()=>s.operations.delete(p),()=>s.operations.delete(p));return p;
   };}
@@ -97,10 +117,27 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
   }
   async function initialize(state){
     if(slot&&slot.valid&&equal(slot.authority,state))return;
-    if(slot)slot.valid=false;
-    const scope=Object.freeze({});const s={authority:state,valid:true,scope,services:null,operations:new Set()};slot=s;
+    invalidate(slot);
+    const scope=Object.freeze({});const s={authority:state,valid:true,scope,services:null,operations:new Set(),
+      generation:Object.freeze({}),hostInvalidated:false};slot=s;
     const adapter=registry[state.owner],claim=()=>operationClaim(state);
     const operations=Object.freeze(Object.fromEntries(dispatch.methods.map(n=>[n,operation(s,(...a)=>adapter.invoke(claim(),n,a))])));
+    // These three reads are for an isolated host bootstrap only. No legacy
+    // calendar pruning, subscription deletion, key insertion or push delivery.
+    s.hostLoad=async pushKeyId=>{
+      const deviceRows=await operations.readHostDevices();
+      const at=now();if(!Number.isSafeInteger(at)||at<calendarCache.TTL)throw Error('Invalid host clock');
+      const rows=await operations.readHostCalendarSnapshots(String(at-calendarCache.TTL));
+      const subscriptionRows=await operations.readHostPushSubscriptions(pushKeyId);
+      if(!Array.isArray(deviceRows)||deviceRows.length>10000||!Array.isArray(rows)||rows.length>100||
+        !Array.isArray(subscriptionRows)||subscriptionRows.length>1000)throw Error('Host bootstrap unconfirmed');
+      let bytes=0;const parse=(raw,max)=>{if(typeof raw!=='string')throw Error('Host row unconfirmed');const length=Buffer.byteLength(raw);if(length>max||(bytes+=length)>16*1024*1024)throw Error('Host bootstrap exceeds byte bound');return JSON.parse(raw);};
+      const devices=deviceRows.map(r=>{const d=parse(r.data,65536);if(!deviceStore.validDevice(d)||r.id!==d.id)throw Error('Host device load invalid');return d;});
+      const calendar=rows.map(r=>{const c=parse(r.data,512*1024);if(!c||!Number.isSafeInteger(c.at)||String(c.at)!==r.at_ms||c.at<=at-calendarCache.TTL||c.at>at+60000)throw Error('Host calendar load invalid');return [r.room_key,c];}).reverse();
+      return {devices,calendar,
+        subscriptions:subscriptionRows.map(r=>({url:r.endpoint,roomKey:r.room_key,sent:parse(r.sent,512*1024),
+          keys:r.push_keys===null?null:parse(r.push_keys,4096)}))};
+    };
     try{
       const services=binding.createPortableServices({operations,verifyExistingSchema:operation(s,()=>adapter.verifyActiveSchema(claim())),
         pcCode,calendarSecure,leases,now,isOnline,onAlert,onRawQuery});
@@ -110,7 +147,7 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
       if(!Array.isArray(devices))throw Error('Portable service initialization incomplete');
       await drain(s);s.scope=null;const final=await verified();
       if(!s.valid||slot!==s||s.operations.size||!equal(final,s.authority))throw Error('Portable generation changed');s.services=services;
-    }catch(e){s.valid=false;await drain(s);throw e;}finally{s.scope=null;}
+    }catch(e){invalidate(s);await drain(s);throw e;}finally{s.scope=null;}
   }
   async function tick(){
     try{
@@ -139,7 +176,7 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
           const result=fn.apply(s.services[name],args);
           if(result&&typeof result.then==='function'){
             const p=Promise.resolve(result);pending.add(p);
-            p.then(()=>pending.delete(p),()=>{pending.delete(p);s.valid=false;});
+            p.then(()=>pending.delete(p),()=>{pending.delete(p);invalidate(s);});
           }
           return result;
         }])))])));
@@ -149,8 +186,29 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
       await drain(s,pending);s.scope=null;const final=await verified();
       if(!s.valid||slot!==s||s.operations.size||!equal(final,s.authority))throw Error('Portable generation changed');
       return result;
-    }catch(e){open=false;s.valid=false;await drain(s,pending);drop('runtime_unconfirmed');throw e;}
+    }catch(e){open=false;invalidate(s);await drain(s,pending);drop('runtime_unconfirmed');throw e;}
     finally{open=false;s.scope=null;}});
+  }
+  // Private fixture host bootstrap, under exact scope and final proof, with
+  // a trusted existing notification key digest. The snapshot contains private
+  // records; no external route or caller-supplied authorization is created.
+  function hostBootstrap(pushKeyId){
+    return serial(async()=>{
+      const s=slot;
+      if(!s||!matchesGeneration(s.generation)||typeof pushKeyId!=='string'||!/^[0-9a-f]{64}$/.test(pushKeyId))
+        throw Error('Host bootstrap unavailable');
+      const snapshot=await access(()=>s.hostLoad(pushKeyId));
+      if(!matchesGeneration(s.generation))throw Error('Host bootstrap unavailable');
+      return Object.freeze({generation:s.generation,snapshot:structuredClone(snapshot)});
+    });
+  }
+  function withHostScope(generation,callback){
+    return serial(async()=>{
+      if(!matchesGeneration(generation))throw Error('Portable host generation unavailable');
+      const result=await access(callback);
+      if(!matchesGeneration(generation))throw Error('Portable host generation unavailable');
+      return result;
+    });
   }
   // Optional internal timer work belongs to the generation which admitted it.
   // A stale callback queued behind recovery must not operate on the new registry,
@@ -192,5 +250,5 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
     return promise;
   }
   return Object.freeze({productionEligible:false,tick:()=>serial(tick),withServices:callback=>serial(()=>access(callback)),
-    maintain,close,status:()=>structuredClone(closing&&report.reason!=='runtime_closed'?{status:'protected',reason:'runtime_closing',productionEligible:false}:report)});
+    maintain,close,hostBootstrap,withHostScope,matchesGeneration,onHostInvalidated,status:()=>structuredClone(closing&&report.reason!=='runtime_closed'?{status:'protected',reason:'runtime_closing',productionEligible:false}:report)});
 }
