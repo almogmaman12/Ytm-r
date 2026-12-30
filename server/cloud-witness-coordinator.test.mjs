@@ -504,3 +504,67 @@ test('sealed failover skips healthy-looking stale/corrupt standbys and ambiguous
   x.f.witness.restore(active);
   assert.equal((await restartedRecovery(x).r.tick()).status,'active_fixture_verified');
 });
+
+// Triple application-DB outage acceptance conditions. Independent authority
+// and journal remain separate fixture stores. A reachable survivor is not
+// proof of data freshness or exclusive ownership; tests use native synthetic
+// SQLite guards and data, never hosted failover or production eligibility.
+test('a sole application database may start only with the exact retired genesis or sealed checkpoint and available coordination',async t=>{
+ for(const survivor of recoveryNames)await t.test(survivor,async st=>{
+  const others=recoveryNames.filter(n=>n!==survivor),mask=recoveryNames.reduce((m,n,i)=>m|(n===survivor?0:1<<i),0);
+  const old=others[0];
+  // Cold, retired genesis; three transports unavailable, but exact survivor
+  // data and independently intact coordination suffice.
+  {
+   const x=await recoveryFixture(st);await x.c.retire();
+   const legacy=x.f.legacyReads;x.f.legacyOffline=true;setOutage(x,mask);x.advance();
+   const cold=restartedRecovery(x).r;assert.equal((await cold.tick()).reason,'cooldown');x.advance();
+   const claimed=await cold.tick();assert.equal(claimed.status,'pending');assert.equal(claimed.owner,survivor);
+   assert.equal((await restartedRecovery(x).r.tick()).status,'active');
+   const report=await restartedRecovery(x).r.tick();assert.equal(report.status,'active_fixture_verified');assert.equal(report.owner,survivor);assert.equal(report.productionEligible,false);
+   assert.equal(x.f.legacyReads,legacy);
+   setOutage(x,0);assert.deepEqual(recoveryNames.filter(n=>x.f.adapters[n].guard.phase==='active'),[survivor]);
+  }
+  // Dirty inaccessible previous writer: even a synthetic exact data copy
+  // is insufficient without an independently sealed/fenced source.
+  {
+   const x=await recoveryFixture(st);await x.c.retire();await x.c.begin(old);await x.c.resume();
+   const source=x.f.adapters[old];source.write('21','last acknowledged dirty value');
+   const dirtyCopy={...cp,revision:'101',digest:hash(source.rows)};
+   x.f.adapters[survivor].stage('21',dirtyCopy,source.rows);
+   const before=x.f.witness.raw,journal=await x.journal(),calls=x.f.witness.calls,activations=activationCounts(x);
+   setOutage(x,mask);
+   assert.equal((await restartedRecovery(x).r.tick()).status,'protected');
+   assert.equal(x.f.witness.raw,before);assert.deepEqual(await x.journal(),journal);assert.equal(x.f.witness.calls,calls);assert.deepEqual(activationCounts(x),activations);
+   setOutage(x,0);assert.equal(source.guard.phase,'active');assert.equal(x.f.adapters[survivor].guard.phase,'standby');
+  }
+  // A sealed prior writer and the only reachable standby; stale epoch,
+  // corrupt data, and either missing independent coordination store
+  // individually block. Recovery uses the verified copy without old owner.
+  {
+   const x=await recoveryFixture(st);await x.c.retire();await x.c.begin(old);await x.c.resume();
+   const source=x.f.adapters[old];source.write('21','latest sealed value');assert.equal((await x.c.seal()).status,'sealed');
+   const sealed=x.f.witness.state,rows=source.rows,before=x.f.witness.raw,journal=await x.journal(),calls=x.f.witness.calls,activations=activationCounts(x);
+   function unchanged(){assert.equal(x.f.witness.calls,calls);assert.equal(x.f.witness.raw,before);assert.deepEqual(activationCounts(x),activations);}
+   setOutage(x,mask);
+   const coldEligible=()=>{const {r}=restartedRecovery(x);x.advance();return r;};
+   assert.equal((await coldEligible().tick()).status,'protected');unchanged();
+   x.f.adapters[survivor].stage(sealed.epoch,sealed.checkpoint,rows);x.f.adapters[survivor].corrupt();
+   assert.equal((await coldEligible().tick()).status,'protected');unchanged();
+   x.f.adapters[survivor].stage(sealed.epoch,sealed.checkpoint,rows);
+   x.offline=true;
+   assert.equal((await coldEligible().tick()).status,'protected');unchanged();x.offline=false;
+   x.f.witness.offline=true;
+   assert.equal((await coldEligible().tick()).status,'protected');unchanged();x.f.witness.offline=false;
+   assert.deepEqual(await x.journal(),journal);
+   const claimed=await coldEligible().tick();assert.equal(claimed.status,'pending');assert.equal(claimed.owner,survivor);
+   assert.equal((await restartedRecovery(x).r.tick()).status,'active');
+   assert.equal((await restartedRecovery(x).r.tick()).status,'active_fixture_verified');
+   assert.equal(x.f.witness.state.owner,survivor);
+   setOutage(x,0);assert.deepEqual(x.f.adapters[survivor].rows,rows);
+   assert.deepEqual(recoveryNames.filter(n=>x.f.adapters[n].guard.phase==='active'),[survivor]);
+   assert.throws(()=>source.write('21','late old epoch'),/fenced/);
+  }
+ });
+});
+

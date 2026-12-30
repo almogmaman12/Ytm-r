@@ -148,7 +148,14 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   await assert.rejects(assembled.withServices(()=>assert.fail('pending registry exposed')),/unavailable/);
   lost='activate';assert.equal((await assembled.tick()).status,'active_fixture_verified');assert.equal(JSON.parse(A.raw).phase,'active');
   const {createPortableHost}=await import('./cloud-portable-host.mjs');
-  const hostSends=[],hostCloses=[],hostKey='7'.repeat(64),hostSocket={};
+  // Fixed, publicly known P-256 point encodings only; no private key or
+  // production calendar-push module is loaded or created.
+  const publicPoint=Buffer.from('046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5','hex').toString('base64url');
+  const oldPublicPoint=Buffer.from('047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1','hex').toString('base64url');
+  const hostKey=calendar.hashKey(publicPoint),oldHostKey=calendar.hashKey(oldPublicPoint);
+  assert.notEqual(hostKey,oldHostKey);
+  assert.equal(hostKey,sha(publicPoint));
+  const hostSends=[],hostCloses=[],hostSocket={};
   const host=createPortableHost({runtime:assembled,send:(socket,payload)=>{hostSends.push({socket,payload});return true;},closeSocket:socket=>hostCloses.push(socket)});
   t.after(()=>host.close());
   const beforeHost=(await supabase.inspect()).revision;
@@ -175,17 +182,29 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   await assembled.withServices(async s=>{
     await s.cloudCalendar.writeSnapshot(room,cache);
     await s.cloudCalendar.subscribe(endpoint,room,hostKey,null);
-    await s.cloudCalendar.subscribe(oldEndpoint,room,'8'.repeat(64),null);
+    await s.cloudCalendar.subscribe(oldEndpoint,room,oldHostKey,null);
   });
   const beforeRead=(await supabase.inspect()).revision;
   const currentHost=await assembled.hostBootstrap(hostKey);
   assert.deepEqual(currentHost.snapshot.calendar,[[room,cache]]);
   assert.deepEqual(currentHost.snapshot.subscriptions,[{url:endpoint,roomKey:room,sent:{},keys:null}]);
-  assert.deepEqual((await assembled.hostBootstrap('8'.repeat(64))).snapshot.subscriptions,[{url:oldEndpoint,roomKey:room,sent:{},keys:null}]);
+  assert.deepEqual((await assembled.hostBootstrap(oldHostKey)).snapshot.subscriptions,[{url:oldEndpoint,roomKey:room,sent:{},keys:null}]);
   assert.equal((await supabase.inspect()).revision,beforeRead);
+  const stagedHost=createPortableHost({runtime:assembled,send:()=>assert.fail('bootstrap must not deliver'),closeSocket:()=>{}});
+  t.after(()=>stagedHost.close());
+  assert.equal(await stagedHost.refresh(hostKey),true);
+  assert.deepEqual(stagedHost.status(),{status:'verified_fixture',productionEligible:false,devices:1,calendar:1,subscriptions:1,sessions:0});
+  assert.equal(await stagedHost.refresh(oldHostKey),true);
+  assert.deepEqual(stagedHost.status(),{status:'verified_fixture',productionEligible:false,devices:1,calendar:1,subscriptions:1,sessions:0});
+  assert.equal((await supabase.inspect()).revision,beforeRead,'public-identity staging performs no provider writes');
   // Deliberately corrupted future-dated fixture must block host bootstrap
   // and a fresh verified runtime can recover only after correcting fixture.
   await assembled.withServices(s=>s.cloudCalendar.writeSnapshot(room,{...cache,at:at+61000}));
+  const beforeInvalid=(await supabase.inspect()).revision;
+  assert.equal(await stagedHost.refresh(hostKey),false);
+  assert.deepEqual(stagedHost.status(),{status:'protected',productionEligible:false});
+  assert.equal((await supabase.inspect()).revision,beforeInvalid,'failed staging performs no provider writes');
+  assert.equal((await assembled.tick()).status,'active_fixture_verified');
   await assert.rejects(assembled.hostBootstrap(hostKey),/Host calendar load invalid/);
   assert.equal(assembled.status().status,'protected');
   assert.equal((await assembled.tick()).status,'active_fixture_verified');
