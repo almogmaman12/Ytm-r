@@ -22,18 +22,18 @@ const receipt=c=>({namespace:c.namespace,migrationId:c.migrationId,epoch:c.epoch
 const claim=s=>({namespace:s.namespace,migrationId:s.legacy?.migrationId,epoch:s.epoch,transferId:s.transfer?.id,target:s.owner,priorEpoch:s.transfer?.priorEpoch,checkpoint:s.transfer?.checkpoint});
 const validClaim=(c,namespace,provider)=>exact(c,['namespace','migrationId','epoch','transferId','target','priorEpoch','checkpoint'])&&c.namespace===namespace&&hex(c.migrationId)&&int(c.epoch)&&hex(c.transferId)&&c.target===provider&&int(c.priorEpoch)&&BigInt(c.epoch)===BigInt(c.priorEpoch)+1n&&cpValid(c.checkpoint);
 const identityDDL=op('CREATE TABLE '+ID+' (id INTEGER PRIMARY KEY CHECK(id=1),namespace TEXT NOT NULL,provider TEXT NOT NULL)');
-const generationDDL=op('CREATE TABLE '+GENERATION+' (id INTEGER PRIMARY KEY CHECK(id=1),namespace TEXT NOT NULL,generation TEXT NOT NULL CHECK(length(generation)=64))');
+const generationDDL=provider=>op('CREATE TABLE '+GENERATION+' (id INTEGER PRIMARY KEY CHECK(id=1),namespace TEXT NOT NULL,generation TEXT NOT NULL CHECK(length(generation)=64)'+(provider==='turso'?',database_digest TEXT NOT NULL CHECK(length(database_digest)=64)':'')+')');
 const receiptDDL=op('CREATE TABLE '+RECEIPT+' (id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL CHECK(json_valid(raw)))');
 // Explicit synthetic schema bootstrap helper; not called by adapter.
 export function sqliteV3FixtureSchema(provider,{generationBound=false}={}){
-  if(!['d1','turso'].includes(provider)||typeof generationBound!=='boolean'||generationBound&&provider!=='d1')throw Error('Invalid fixture provider');
-  return [...migration(schemaVersion,provider),...fenceMigration(),identityDDL,receiptDDL,...(generationBound?[generationDDL]:[])];
+  if(!['d1','turso'].includes(provider)||typeof generationBound!=='boolean')throw Error('Invalid fixture provider');
+  return [...migration(schemaVersion,provider),...fenceMigration(),identityDDL,receiptDDL,...(generationBound?[generationDDL(provider)]:[])];
 }
-export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,captureLimits={},fixtureGeneration=null}={}){
+export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,captureLimits={},fixtureGeneration=null,fixtureDatabaseDigest=null}={}){
   if(!hex(namespace)||!['Cloudflare D1','Turso'].includes(provider)||typeof runAtomic!=='function'||typeof readAuthority!=='function')throw Error('Isolated fixture dependencies required');
   const dialect=provider==='Cloudflare D1'?'d1':'turso';
   const generationBound=fixtureGeneration!==null;
-  if(generationBound&&(dialect!=='d1'||!hex(fixtureGeneration)||fixtureGeneration===namespace))throw Error('Invalid fixture generation');
+  if(generationBound&&(!hex(fixtureGeneration)||fixtureGeneration===namespace)||generationBound&&dialect==='turso'&&!hex(fixtureDatabaseDigest)||(!generationBound||dialect!=='turso')&&fixtureDatabaseDigest!==null)throw Error('Invalid fixture generation or database identity');
   const {pageSize=128,maxPages=256,maxRows=32768,maxBytes=16*1024*1024,maxMs=30000,allowRead=()=>true,clock=()=>performance.now()}=captureLimits;
   if([[pageSize,512],[maxPages,256],[maxRows,32768],[maxBytes,16*1024*1024],[maxMs,30000]].some(([n,max])=>!Number.isSafeInteger(n)||n<1||n>max)||typeof allowRead!=='function'||typeof clock!=='function')throw Error('Invalid capture bounds');
   const schema=new Map(sqliteV3FixtureSchema(dialect,{generationBound}).filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
@@ -43,7 +43,7 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
   const serial=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
   const run=async batch=>{
     if(generationBound&&batch.length>98)throw Error('Generation-bound batch limit');
-    const bound=generationBound?[op("SELECT CASE WHEN EXISTS(SELECT 1 FROM "+GENERATION+" WHERE id=1 AND namespace=?1 AND generation=?2) THEN 1 ELSE json_extract('generation mismatch','$') END AS valid",[namespace,fixtureGeneration]),...batch]:batch;
+    const bound=generationBound?[op("SELECT CASE WHEN EXISTS(SELECT 1 FROM "+GENERATION+" WHERE id=1 AND namespace=?1 AND generation=?2"+(dialect==='turso'?" AND database_digest=?3":"")+") THEN 1 ELSE json_extract('generation mismatch','$') END AS valid",[namespace,fixtureGeneration,...(dialect==='turso'?[fixtureDatabaseDigest]:[])]),...batch]:batch;
     const out=await runAtomic(atomic.checked(bound));
     if(!Array.isArray(out)||out.length!==bound.length||!out.every(Array.isArray)||generationBound&&(out[0].length!==1||Number(out[0][0].valid)!==1))throw Error('Atomic outcome unconfirmed');
     return generationBound?out.slice(1):out;

@@ -1,0 +1,103 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createTursoV3FixtureTransport} from './cloud-turso-v3-fixture-transport.mjs';
+import {sqliteV3Fixture,sqliteV3FixtureSchema} from './cloud-sqlite-v3-fixture.mjs';
+import atomic from './cloud-atomic.js';
+const NS='a'.repeat(64),GEN='b'.repeat(64),MIG='c'.repeat(64),TR='d'.repeat(64),AT=1700000000000,PRIOR='9007199254740993',EPOCH='9007199254740994';
+const GUARD='ytmr_portable_writer_guard_v1',TICKET='ytmr_portable_writer_ticket_v1';
+const DEVICE={id:'1'.repeat(16),hash:'2'.repeat(64),token:'synthetic_device_token_12345678',created:1,lastSeen:2};
+const scope={version:1,kind:'turso-v3-isolated-disposable',provider:'Turso',attemptId:'1'.repeat(64),databaseDigest:'2'.repeat(64),groupDigest:'3'.repeat(64),
+  inventoryDigest:'4'.repeat(64),principalScopeDigest:'5'.repeat(64),namespace:NS,generation:GEN,issuedAt:AT,expiresAt:AT+300000,maxBatches:128};
+function hrana(db){
+  let count=0,hook=null,fail=null;
+  const sendBatch=async(payload,options={})=>{
+    assert.ok(payload.steps.length<=32);assert.ok(Buffer.byteLength(JSON.stringify(payload))<=262144);if(options.timeoutMs!==undefined)assert.ok(options.timeoutMs>0&&options.timeoutMs<=10000);
+    count++;const sql=payload.steps.map(x=>x.stmt.sql);
+    if(hook?.match(sql)){const fn=hook.fn;hook=null;fn();}
+    const step_results=[],step_errors=[];
+    const ok=c=>!c||c.type==='not'?!c||!ok(c.cond):!!step_results[c.step]&&!step_errors[c.step];
+    for(const {condition,stmt} of payload.steps){
+      if(!ok(condition)){step_results.push(null);step_errors.push(null);continue;}
+      try{
+        const q=db.prepare(stmt.sql);q.setReadBigInts(true);const args=(stmt.args||[]).map(a=>a.type==='integer'?BigInt(a.value):a.type==='null'?null:a.value);
+        const cols=q.columns().map(({name})=>({name}));const rows=q.all(...args).map(row=>cols.map(({name})=>{const v=row[name];return v===null?{type:'null'}:{type:typeof v==='bigint'?'integer':'text',value:String(v)};}));
+        step_results.push({cols,rows});step_errors.push(null);
+      }catch(e){step_results.push(null);step_errors.push({message:e.message});}
+    }
+    if(fail?.(sql)){fail=null;throw Error('Synthetic lost Hrana response');}
+    return {step_results,step_errors};
+  };
+  return {sendBatch,count:()=>count,hook:(match,fn)=>hook={match,fn},lose:match=>fail=match};
+}
+async function fixture(t,options={}){
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  for(const x of sqliteV3FixtureSchema('turso',{generationBound:true}))db.prepare(x.sql).run(...x.params);
+  db.prepare('INSERT INTO ytmr_v3_fixture_identity VALUES(1,?,?)').run(NS,'Turso');db.prepare('INSERT INTO ytmr_v3_fixture_generation VALUES(1,?,?,?)').run(NS,GEN,scope.databaseDigest);
+  db.prepare('UPDATE '+GUARD+' SET epoch=CAST(? AS INTEGER),revision=10').run(PRIOR);
+  const h=hrana(db);
+  const native=sqliteV3Fixture({namespace:NS,provider:'Turso',fixtureGeneration:GEN,fixtureDatabaseDigest:scope.databaseDigest,runAtomic:atomic.turso(h.sendBatch),readAuthority:async()=>null});
+  const {p}=await native.captureFixtureCheckpoint();db.prepare('UPDATE '+GUARD+' SET digest=?').run(p.digest);
+  const claim={namespace:NS,migrationId:MIG,epoch:EPOCH,transferId:TR,target:'Turso',priorEpoch:PRIOR,checkpoint:p};
+  const legacyEpoch=String(BigInt(PRIOR)-1n),legacy={migrationId:MIG,witnessDigest:'1'.repeat(64),migrationWitnessDigest:'2'.repeat(64),retiredWitnessDigest:'3'.repeat(64),source:'Supabase',epoch:legacyEpoch,checkpoint:p};
+  const retirement={namespace:NS,migrationId:MIG,legacyWitnessDigest:legacy.witnessDigest,migrationWitnessDigest:legacy.migrationWitnessDigest,retiredWitnessDigest:legacy.retiredWitnessDigest,legacySource:legacy.source,legacyEpoch,retiredEpoch:PRIOR,checkpoint:p,
+    floors:Object.fromEntries(['Neon','Supabase'].map(n=>[n,{epoch:PRIOR,phase:'retired_v2:'+MIG,checkpointDigest:p.digest,proofDigest:'4'.repeat(64)}]))};
+  const st=phase=>JSON.stringify({version:3,namespace:NS,index:'1',phase,epoch:EPOCH,owner:'Turso',legacy,retirement,checkpoint:p,transfer:{id:TR,from:null,target:'Turso',priorEpoch:PRIOR,checkpoint:p}});
+  let raw=st('pending'),clock=AT,budget=true,reserved=0,quarantined=false;
+  const make=(over={})=>createTursoV3FixtureTransport({scope,sendBatch:h.sendBatch,readAuthority:async()=>raw,now:()=>clock,
+    reserve:async cost=>{assert.deepEqual(cost,{nativeBatches:1});reserved++;return budget;},quarantine:()=>{quarantined=true;},isQuarantined:()=>quarantined,...over});
+  return {db,h,claim,make,phase:x=>raw=st(x),setRaw:x=>raw=x,setClock:x=>clock=x,budget:x=>budget=x,reserved:()=>reserved};
+}
+test('Turso v3 server-owned named/authority transport on real SQLite/Hrana atomic steps and generation marker',async t=>{
+  const f=await fixture(t),a=f.make();assert.equal(a.productionEligible,false);assert.equal(a.runAtomic,undefined);
+  assert.equal((await a.inspect()).phase,'standby');assert.equal(await a.verifySeal(PRIOR,f.claim.checkpoint),true);assert.equal(await a.activate(f.claim),true);
+  f.phase('active');assert.equal(await a.verifyActiveSchema(f.claim),true);await a.invoke(f.claim,'insertDevice',[DEVICE]);assert.deepEqual(await a.invoke(f.claim,'lookupDevice',[DEVICE.id]),DEVICE);
+  await a.close();await assert.rejects(a.inspect());const cold=f.make();assert.equal(await cold.freeze(f.claim),true);assert.equal((await cold.inspect()).phase,'frozen');
+  assert.equal(f.db.prepare('SELECT revision FROM '+GUARD).get().revision,11);assert.equal(f.db.prepare('SELECT count(*) AS n FROM '+TICKET).get().n,0);
+});
+test('Turso scope and exact schema generation checks reject malformed/changed scope, unrelated object, and mutation race',async t=>{
+  const f=await fixture(t);assert.throws(()=>f.make({scope:{...scope,kind:'live'}}));assert.throws(()=>f.make({scope:{...scope,expiresAt:AT}}));
+  const a=f.make();await a.activate(f.claim);f.phase('active');
+  f.h.hook(sql=>sql.some(x=>x.startsWith('INSERT INTO '+TICKET)),()=>f.db.prepare('UPDATE ytmr_v3_fixture_generation SET generation=?').run('f'.repeat(64)));
+  await assert.rejects(a.invoke(f.claim,'insertDevice',[DEVICE]));assert.equal(f.db.prepare('SELECT count(*) AS n FROM ytmr_devices_v1').get().n,0);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM '+TICKET).get().n,0);assert.equal(f.db.prepare('SELECT revision FROM '+GUARD).get().revision,10);
+  const other=await fixture(t);other.db.prepare('UPDATE ytmr_v3_fixture_generation SET database_digest=?').run('f'.repeat(64));await assert.rejects(other.make().inspect());
+  const view=await fixture(t);view.db.exec('CREATE VIEW unknown AS SELECT 1');await assert.rejects(view.make().inspect());
+});
+test('Turso committed mutation lost ACK quarantines shared lifecycle including a reconstructed adapter',async t=>{
+  const f=await fixture(t),a=f.make();await a.activate(f.claim);f.phase('active');
+  f.h.lose(sql=>sql.some(x=>x.startsWith('INSERT INTO '+TICKET)));await assert.rejects(a.invoke(f.claim,'insertDevice',[DEVICE]));
+  assert.equal(a.status().state,'uncertain');assert.equal(f.db.prepare('SELECT revision FROM '+GUARD).get().revision,11);
+  const after=f.h.count();await assert.rejects(a.invoke(f.claim,'insertDevice',[DEVICE]));await assert.rejects(a.inspect());
+  const reconstructed=f.make();assert.equal(reconstructed.status().state,'uncertain');await assert.rejects(reconstructed.invoke(f.claim,'insertDevice',[DEVICE]));await assert.rejects(reconstructed.inspect());assert.equal(f.h.count(),after);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM ytmr_devices_v1').get().n,1);assert.equal(f.db.prepare('SELECT count(*) AS n FROM '+TICKET).get().n,0);
+});
+test('Turso authority is independent of caller claim and validates full retirement tuple',async t=>{
+  const f=await fixture(t),a=f.make();await a.activate(f.claim);
+  await assert.rejects(a.invoke(f.claim,'insertDevice',[DEVICE]));assert.equal(f.db.prepare('SELECT revision FROM '+GUARD).get().revision,10);
+  f.phase('active');f.setRaw(JSON.stringify({version:3,namespace:NS,phase:'active'}));await assert.rejects(a.invoke(f.claim,'insertDevice',[DEVICE]));
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM ytmr_devices_v1').get().n,0);
+});
+test('Turso per-batch budget/expiry and post-dispatch deadline fail closed',async t=>{
+  const f=await fixture(t),a=f.make();f.budget(false);const initial=f.h.count();await assert.rejects(a.inspect());assert.equal(f.h.count(),initial);
+  f.budget(true);f.h.hook(()=>true,()=>f.setClock(AT+10001));await assert.rejects(a.activate(f.claim));assert.equal(f.db.prepare('SELECT phase FROM '+GUARD).get().phase,'standby');
+  f.setClock(AT+300000);const current=f.h.count();await assert.rejects(a.inspect());assert.equal(f.h.count(),current);
+});
+
+test('post-dispatch deadline on actual committed user mutation reports uncertainty and never repeats',async t=>{
+  const f=await fixture(t),a=f.make();await a.activate(f.claim);f.phase('active');
+  f.h.hook(sql=>sql.some(x=>x.startsWith('INSERT INTO '+TICKET)),()=>f.setClock(AT+10001));
+  await assert.rejects(a.invoke(f.claim,'insertDevice',[DEVICE]));assert.equal(a.status().state,'uncertain');
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM ytmr_devices_v1').get().n,1);
+  assert.equal(f.db.prepare('SELECT revision FROM '+GUARD).get().revision,11);
+  const before=f.h.count();await assert.rejects(a.invoke(f.claim,'insertDevice',[DEVICE]));assert.equal(f.h.count(),before);
+});
+
+test('trusted reservation and authority callbacks have bounded waits and do not dispatch when hung',async t=>{
+  const f=await fixture(t),initial=f.h.count();let reserveSignal,authoritySignal;
+  const a=f.make({maxOperationMs:30,reserve:(_cost,{signal})=>{reserveSignal=signal;return new Promise(()=>{});}});
+  await assert.rejects(a.inspect());assert.equal(reserveSignal.aborted,true);assert.equal(f.h.count(),initial);
+  const b=f.make({maxOperationMs:30,readAuthority:({signal})=>{authoritySignal=signal;return new Promise(()=>{});}});
+  await assert.rejects(b.activate(f.claim));assert.equal(authoritySignal.aborted,true);assert.equal(f.h.count(),initial);
+});
+

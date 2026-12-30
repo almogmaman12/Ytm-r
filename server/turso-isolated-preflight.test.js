@@ -834,3 +834,82 @@ test('v2 row headroom remains reserved and per-batch meter denial stops data-pla
   const r=await lifecycleV2(env,{...f.testConfig,allowV2:true,permitBatch:()=>++permits<=3}).validate();
   assert.equal(r.status,'blocked');assert.equal(r.cleanup,'verified');assert.equal(f.count(),3);assert.equal(f.claims(),1);assert(!f.exists());
 });
+
+for(const lostAck of [false,true])test('v3 lifecycle real private Hrana HTTP shape + local SQLite: '+(lostAck?'lost committed ACK':'clean verified fixture'),async t=>{
+  const {DatabaseSync}=require('node:sqlite');
+  const atomic=require('./cloud-atomic');
+  const {lifecycleV3}=require('./turso-isolated-preflight');
+  const {sqliteV3Fixture,sqliteV3FixtureSchema}=await import('./cloud-sqlite-v3-fixture.mjs');
+  const {createTursoV3FixtureTransport}=await import('./cloud-turso-v3-fixture-transport.mjs');
+  const local=new DatabaseSync(':memory:');t.after(()=>local.close());
+  const runHrana=async payload=>{
+    const step_results=[],step_errors=[];
+    const check=c=>!c||c.type==='not'?!c||!check(c.cond):!!step_results[c.step]&&!step_errors[c.step];
+    for(const {condition,stmt} of payload.steps){
+      if(!check(condition)){step_results.push(null);step_errors.push(null);continue;}
+      try{
+        const q=local.prepare(stmt.sql);q.setReadBigInts(true);
+        const args=(stmt.args||[]).map(a=>a.type==='integer'?BigInt(a.value):a.type==='null'?null:a.value);
+        const cols=q.columns().map(({name})=>({name}));
+        const rows=q.all(...args).map(row=>cols.map(({name})=>{const v=row[name];return v===null?{type:'null'}:{type:typeof v==='bigint'?'integer':'text',value:String(v)};}));
+        step_results.push({cols,rows});step_errors.push(null);
+      }catch(e){step_results.push(null);step_errors.push({message:e.message});}
+    }
+    return {step_results,step_errors};
+  };
+  let httpBatches=0,budget=0,escaped,escapedBatch;
+  const f=fixture({dataPlane:async payload=>{
+    assert.deepEqual(payload.requests.map(x=>x.type),['batch','close']);assert.ok(payload.requests[0].batch.steps.length<=32);
+    httpBatches++;const nativeResult=await runHrana(payload.requests[0].batch);
+    if(lostAck&&payload.requests[0].batch.steps.some(x=>x.stmt.sql.startsWith('INSERT INTO ytmr_portable_writer_ticket_v1')))throw Error('Synthetic committed HTTP response lost');
+    return ok({results:[{type:'ok',response:{type:'batch',result:nativeResult}},{type:'ok',response:{type:'close'}}]});
+  }});
+  const d=await lifecycleV3(env,{...f.testConfig,allowV3:false,permitBatch:async()=>true,runSynthetic:async()=>true}).validate();assert.equal(d.status,'deferred');assert.equal(f.calls.length,0);
+  let claimCount=0;
+  const life=lifecycleV3(env,{...f.testConfig,allowV3:true,
+    claimAttempt:async value=>{claimCount++;assert.equal(value.operation,'turso-isolated-v3-validation');return f.testConfig.claimAttempt();},
+    permitBatch:async scope=>{assert.equal(scope.provider,'Turso');budget++;return true;},
+    runSynthetic:async({scope,sendBatch,quarantine,isQuarantined})=>{
+      assert.equal(scope.kind,'turso-v3-isolated-disposable');assert.equal(scope.maxBatches,128);assert.ok(Object.isFrozen(scope));
+      for(const value of [jwt,platform,newHost,testId])assert.ok(!JSON.stringify(scope).includes(value));
+      escapedBatch=sendBatch;
+      // Only the simulated local provider DB is pre-seeded in this test.
+      // Real hosted provisioning of this exact v3 schema is not implemented.
+      for(const x of sqliteV3FixtureSchema('turso',{generationBound:true}))local.prepare(x.sql).run(...x.params);
+      local.prepare('INSERT INTO ytmr_v3_fixture_identity VALUES(1,?,?)').run(scope.namespace,'Turso');
+      local.prepare('INSERT INTO ytmr_v3_fixture_generation VALUES(1,?,?,?)').run(scope.namespace,scope.generation,scope.databaseDigest);
+      const prior='9007199254740993',epoch='9007199254740994',migrationId='a'.repeat(64),transferId='b'.repeat(64),guard='ytmr_portable_writer_guard_v1';
+      local.prepare('UPDATE '+guard+' SET epoch=CAST(? AS INTEGER),revision=10').run(prior);
+      const native=sqliteV3Fixture({namespace:scope.namespace,provider:'Turso',fixtureGeneration:scope.generation,fixtureDatabaseDigest:scope.databaseDigest,runAtomic:atomic.turso(runHrana),readAuthority:async()=>null});
+      const {p}=await native.captureFixtureCheckpoint();local.prepare('UPDATE '+guard+' SET digest=?').run(p.digest);
+      const claim={namespace:scope.namespace,migrationId,epoch,transferId,target:'Turso',priorEpoch:prior,checkpoint:p};
+      const legacyEpoch=String(BigInt(prior)-1n),legacy={migrationId,witnessDigest:'1'.repeat(64),migrationWitnessDigest:'2'.repeat(64),retiredWitnessDigest:'3'.repeat(64),source:'Supabase',epoch:legacyEpoch,checkpoint:p};
+      const retirement={namespace:scope.namespace,migrationId,legacyWitnessDigest:legacy.witnessDigest,migrationWitnessDigest:legacy.migrationWitnessDigest,retiredWitnessDigest:legacy.retiredWitnessDigest,legacySource:legacy.source,legacyEpoch,retiredEpoch:prior,checkpoint:p,
+        floors:Object.fromEntries(['Neon','Supabase'].map(n=>[n,{epoch:prior,phase:'retired_v2:'+migrationId,checkpointDigest:p.digest,proofDigest:'4'.repeat(64)}]))};
+      let phase='pending';
+      const authority=()=>JSON.stringify({version:3,namespace:scope.namespace,index:'1',phase,epoch,owner:'Turso',legacy,retirement,checkpoint:p,transfer:{id:transferId,from:null,target:'Turso',priorEpoch:prior,checkpoint:p}});
+      escaped=createTursoV3FixtureTransport({scope,sendBatch,now:()=>at,readAuthority:async()=>authority(),reserve:async()=>true,quarantine,isQuarantined});
+      assert.equal(await escaped.verifySeal(prior,p),true);assert.equal(await escaped.activate(claim),true);phase='active';
+      const device={id:'1'.repeat(16),hash:'2'.repeat(64),token:'synthetic_device_token_12345678',created:1,lastSeen:2};
+      if(lostAck){await assert.rejects(escaped.invoke(claim,'insertDevice',[device]));assert.equal(escaped.status().state,'uncertain');
+        const before=httpBatches;await assert.rejects(escaped.invoke(claim,'insertDevice',[device]));await assert.rejects(escaped.inspect());
+        const reconstructed=createTursoV3FixtureTransport({scope,sendBatch,now:()=>at,readAuthority:async()=>authority(),reserve:async()=>true,quarantine,isQuarantined});
+        assert.equal(reconstructed.status().state,'uncertain');await assert.rejects(reconstructed.invoke(claim,'insertDevice',[device]));await assert.rejects(reconstructed.inspect());
+        await assert.rejects(sendBatch({steps:[{stmt:{sql:'SELECT 1'}}]},{timeoutMs:100,deadlineAt:at+100}));assert.equal(httpBatches,before);assert.equal(local.prepare('SELECT count(*) AS n FROM ytmr_devices_v1').get().n,1);await escaped.close();return false;}
+      await escaped.invoke(claim,'insertDevice',[device]);assert.deepEqual(await escaped.invoke(claim,'lookupDevice',[device.id]),device);
+      assert.equal(await escaped.freeze(claim),true);await escaped.close();return true;
+    }});
+  const result=await life.validate();assert.equal(result.status,lostAck?'blocked':'verified');assert.equal(result.cleanup,'verified');assert.equal(result.eligible,false);assert.equal(httpBatches,budget);assert.equal(result.batches,httpBatches);assert.equal(claimCount,1);assert.equal(f.exists(),false);
+  for(const value of [org,platform,newHost,testId,jwt])assert.ok(!JSON.stringify(result).includes(value));
+  const before=f.calls.length;await assert.rejects(escaped.inspect());await assert.rejects(escapedBatch({steps:[{stmt:{sql:'SELECT 1'}}]}));assert.equal(f.calls.length,before);
+});
+
+for(const hanging of [false,true])test('v3 delayed or hung permit stops before physical Hrana fetch: '+hanging,async()=>{
+  const {lifecycleV3}=require('./turso-isolated-preflight');
+  const f=fixture();let clock=at,signal,permits=0;
+  const life=lifecycleV3(env,{...f.testConfig,allowV3:true,now:()=>clock,
+    permitBatch:async(_scope,context)=>{permits++;signal=context.signal;if(hanging)return new Promise(()=>{});clock=at+101;return true;},
+    runSynthetic:async({sendBatch})=>{await assert.rejects(sendBatch({steps:[{stmt:{sql:'SELECT 1'}}]},{timeoutMs:100,deadlineAt:at+100}));return false;}});
+  const result=await life.validate();assert.equal(result.status,'blocked');assert.equal(result.cleanup,'verified');assert.equal(permits,1);assert.equal(signal.aborted,true);
+  assert.equal(f.calls.filter(([,host])=>host===newHost).length,0);assert.equal(f.exists(),false);
+});

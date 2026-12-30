@@ -2,11 +2,11 @@
 // Server-side opt-in test helper. No production routing or promotion authority.
 // All provider payloads and credentials are private; public summaries are fixed
 // enums and bounded aggregate counts only.
-const {randomBytes}=require('node:crypto');
+const {randomBytes,createHash}=require('node:crypto');
 const {endpoint}=require('./cloud-probes');
 const ROOT='https://api.turso.tech/v1';
 const references=Object.freeze({databases:100,storage_bytes:5000000000,rows_read:500000000,rows_written:10000000,bytes_synced:3000000000});
-const MAX_BODY=1024*1024,MAX_BATCH_BYTES=256*1024,MAX_BATCHES=24,MAX_SIZE=1048576,TTL_SECONDS=300;
+const MAX_BODY=1024*1024,MAX_BATCH_BYTES=256*1024,MAX_BATCHES=24,MAX_V3_BATCHES=128,MAX_SIZE=1048576,TTL_SECONDS=300;
 // Match the existing management client's bounded path-segment alphabet.
 // Exact provider identity checks below are still mandatory.
 const slug=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
@@ -314,7 +314,7 @@ function validToken(token,at){
 // restarts. The invoking service must authorize the action and control
 // deployment/signing separately. No management token reaches the test module.
 function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>randomBytes(16).toString('hex'),
-  claimAttempt=async()=>false,allowCreate=false,runSynthetic}={},batchLimit=MAX_BATCHES){
+  claimAttempt=async()=>false,allowCreate=false,runSynthetic,scopeMode='legacy'}={},batchLimit=MAX_BATCHES){
   const c=config(env);let flight=null,spent=false,report={status:'not_run',eligible:false};
   const status=()=>structuredClone(report);
   async function validate(){
@@ -325,7 +325,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         report={status:'deferred',reason:'creation_not_authorized',eligible:false};return status();
       }
       if(c.reason){report={status:'blocked',reason:c.reason,plan:'unknown',overages:'unknown',eligible:false,readyForIsolatedCheck:false};return status();}
-      const request=client(c,fetchImpl),snapshot=await inspect(c,request,now,batchLimit===36?100000:0);
+      const request=client(c,fetchImpl),snapshot=await inspect(c,request,now,scopeMode==='v3'?300000:batchLimit===36?100000:0);
       if(!snapshot.report.readyForIsolatedCheck){report=snapshot.report;return status();}
       const suffix=nonce();
       if(typeof suffix!=='string'||!/^[0-9a-f]{32}$/.test(suffix)){report={status:'blocked',reason:'invalid_nonce',eligible:false};return status();}
@@ -338,7 +338,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
       const path='/databases/'+name,absent=await request('GET',path);
       if(absent.status!=='not_found'){report={status:'blocked',reason:'candidate_absence_unconfirmed',eligible:false};return status();}
       let claimed=false;
-      try{claimed=await claimAttempt({operation:"turso-isolated-validation",attemptId:suffix})===true;}catch{}
+      try{claimed=await claimAttempt({operation:scopeMode==='v3'?"turso-isolated-v3-validation":"turso-isolated-validation",attemptId:suffix})===true;}catch{}
       if(!claimed){report={status:'deferred',reason:'durable_attempt_unavailable',eligible:false};return status();}
       spent=true;
       if(now()<snapshot.report.checkedAt||now()-snapshot.report.checkedAt>60000){
@@ -418,16 +418,33 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         const token=await request('POST',path+'/auth/tokens?expiration=5m&authorization=full-access');
         const jwt=token.body?.jwt;
         if(token.status!=='available'||!validToken(jwt,now())){reason='ephemeral_token_unconfirmed';return;}
+        const expiry=JSON.parse(Buffer.from(jwt.split('.')[1],'base64url').toString('utf8')).exp*1000;
+        const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+        // Metadata only. The data-plane bearer and provider endpoint remain
+        // confined to this exact independently verified lifecycle closure.
+        // principalScopeDigest is metadata-derived from the verified issuance endpoint and expiry, not a JWT claims proof.
+        const scope=scopeMode==='v3'?Object.freeze({version:1,kind:'turso-v3-isolated-disposable',provider:'Turso',
+          attemptId:digest(['attempt',suffix]),databaseDigest:digest(['database',fingerprint(expected)]),groupDigest:digest(['group',snapshot.group]),
+          inventoryDigest:digest(['inventory',...snapshot.dbs.map(fingerprint).sort()]),principalScopeDigest:digest(['database-full-access',expected.DbId,'5m',expiry]),
+          namespace:randomBytes(32).toString('hex'),generation:randomBytes(32).toString('hex'),issuedAt:now(),expiresAt:expiry,maxBatches:batchLimit}):null;
         open=true;
-        const sendBatch=batch=>{
-          if(!open||++batches>batchLimit||!batch||!Array.isArray(batch.steps)||batch.steps.length<1||batch.steps.length>32)
+        const sendBatch=(batch,options={})=>{
+          const requestedTimeout=options.timeoutMs??12000,deadlineAt=options.deadlineAt,checkedAt=now();
+          if(scopeMode==='v3'&&(!Number.isSafeInteger(deadlineAt)||deadlineAt<=checkedAt||deadlineAt>expiry||deadlineAt-checkedAt>10000))return Promise.reject(Error('Synthetic v3 deadline'));
+          const availableMs=Math.min(expiry-checkedAt,scopeMode==='v3'?deadlineAt-checkedAt:Infinity),timeoutMs=Math.min(requestedTimeout,availableMs);
+          if(!Number.isSafeInteger(requestedTimeout)||requestedTimeout<1||requestedTimeout>12000||!Number.isSafeInteger(timeoutMs)||timeoutMs<1)return Promise.reject(Error('Synthetic batch deadline'));
+          if(!open||scopeMode==='v3'&&batchOutcomeUnknown||++batches>batchLimit||!batch||!Array.isArray(batch.steps)||batch.steps.length<1||batch.steps.length>32)
             return Promise.reject(Error('Synthetic batch limit'));
           const payload=JSON.stringify({requests:[{type:'batch',batch},{type:'close'}]});
           if(Buffer.byteLength(payload)>MAX_BATCH_BYTES)return Promise.reject(Error('Synthetic batch limit'));
           const task=(async()=>{
             try{
+              // Permit/serialization may have taken time. Clamp from the
+              // absolute deadline immediately before actual HTTP dispatch.
+              const dispatchAt=now(),remaining=Math.min(timeoutMs,expiry-dispatchAt,scopeMode==='v3'?deadlineAt-dispatchAt:Infinity);
+              if(!Number.isSafeInteger(remaining)||remaining<1)throw Error('Synthetic batch deadline');
               const result=await fetchImpl('https://'+expected.Hostname+'/v2/pipeline',{method:'POST',redirect:'error',
-                signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:payload});
+                signal:AbortSignal.timeout(remaining),headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:payload});
               if(!result.ok||result.redirected)throw Error();
               const {results}=await bounded(result);
               if(results?.length!==2||results[0].type!=='ok'||results[0].response.type!=='batch'||results[1].type!=='ok')throw Error();
@@ -439,7 +456,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         try{
           // Trusted, reviewed fixed synthetic test code only. Return a boolean
           // so neither exception text nor provider credentials enter reports.
-          reason=await runSynthetic({sendBatch})===true&&batches>0&&batches<=batchLimit?'':'synthetic_test_unconfirmed';
+          reason=await runSynthetic(scope?{sendBatch,scope,quarantine:()=>{batchOutcomeUnknown=true;},isQuarantined:()=>batchOutcomeUnknown}:{sendBatch})===true&&batches>0&&batches<=batchLimit?'':'synthetic_test_unconfirmed';
         }catch{reason='synthetic_test_unconfirmed';}
       }finally{
         open=false;
@@ -479,7 +496,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
   }
   return {validate,status};
 }
-function lifecycle(env,options){return buildLifecycle(env,options,MAX_BATCHES);}
+function lifecycle(env,options){return buildLifecycle(env,{...options,scopeMode:'legacy'},MAX_BATCHES);}
 // Not connected to the live cloud manager. A future explicitly authorized
 // v2 proof supplies its exact durable claim; this wrapper only runs the
 // fixed combined application+fence test in a newly verified disposable DB.
@@ -495,4 +512,25 @@ function lifecycleV2(env,{fetchImpl,now,nonce,claimAttempt,allowV2=false,permitB
     {...result,tables:proof.tables,appBatches:proof.appBatches,fenceBatches:proof.fenceBatches,checks:proof.checks,fencing:proof.fencing,steps:proof.steps,bytes:proof.bytes}:result;
   return {validate:async()=>joined(await inner.validate()),status:()=>joined(inner.status())};
 }
-module.exports={preflight,preflightV2,lifecycle,lifecycleV2,references,MAX_BATCHES,MAX_SIZE};
+// Inactive v3 experiment entry; never imported by live manager. A separately
+// authorized durable attempt and caller-side quota reserve are mandatory.
+function lifecycleV3(env,{fetchImpl,now=Date.now,nonce,claimAttempt,allowV3=false,permitBatch,runSynthetic}={}){
+  return buildLifecycle(env,{fetchImpl,now,nonce,claimAttempt,scopeMode:'v3',
+    allowCreate:allowV3===true&&typeof claimAttempt==='function'&&typeof permitBatch==='function'&&typeof runSynthetic==='function',
+    runSynthetic:async({sendBatch,scope,quarantine,isQuarantined})=>{
+      let active=true,busy=false;
+      try{return await runSynthetic({scope,quarantine,isQuarantined,sendBatch:async(batch,options)=>{
+        const deadlineAt=options?.deadlineAt,at=now(),left=deadlineAt-at;
+        if(!active||busy||isQuarantined()||!Number.isSafeInteger(deadlineAt)||!Number.isSafeInteger(left)||left<1||left>10000||deadlineAt>scope.expiresAt)throw Error('Synthetic v3 quota or deadline unconfirmed');
+        busy=true;const ctl=new AbortController();let timer;
+        const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{ctl.abort();reject(Error('Synthetic v3 permit deadline'));},left);});
+        try{
+          const ok=await Promise.race([Promise.resolve().then(()=>permitBatch(scope,{signal:ctl.signal,deadlineAt})),timeout]);
+          const current=now();if(ok!==true||!active||isQuarantined()||current<at||current>=deadlineAt)throw Error('Synthetic v3 quota reserved or closed');
+          return await sendBatch(batch,options);
+        }finally{clearTimeout(timer);ctl.abort();busy=false;}
+      }});}
+      finally{active=false;}
+    }},MAX_V3_BATCHES);
+}
+module.exports={preflight,preflightV2,lifecycle,lifecycleV2,lifecycleV3,references,MAX_BATCHES,MAX_SIZE};
