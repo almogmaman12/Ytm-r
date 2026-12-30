@@ -14,16 +14,16 @@ function native(t,provider,authority,{seed={ytmr_ops_prefs_v1:[{scope,data:'{"ol
   for(const x of ddl.slice(migration(schemaVersion,dialect).length))db.exec(x.sql);
   db.prepare('INSERT INTO '+ID+' VALUES(1,?,?)').run(ns,provider);
   db.prepare('UPDATE '+GUARD+' SET epoch=CAST(? AS INTEGER),revision=CAST(? AS INTEGER)').run(priorEpoch,revision);
-  let loss=false,lossWhen=null,hook=null,count=0;
+  let loss=false,lossWhen=null,hook=null,count=0,offline=false;
   const emulate=async batch=>{
-    count++;if(hook){const fn=hook;hook=null;await fn(batch);}
+    count++;if(offline)throw Error('Synthetic source transport offline');if(hook){const fn=hook;hook=null;await fn(batch);}
     db.exec('BEGIN IMMEDIATE');let rows;
     try{rows=batch.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
     if(loss||lossWhen?.(batch)){loss=false;lossWhen=null;throw Error('Synthetic lost batch ACK');}return rows;
   };
   const binding={withSession(kind){assert.equal(kind,'first-primary');return {prepare(sql){return {sql,params:[],bind(...params){return {sql,params};}};},async batch(batch){return (await emulate(batch)).map(results=>({success:true,results}));}};}};
   async function hrana(payload){
-    count++;if(hook){const fn=hook;hook=null;await fn(payload);}
+    count++;if(offline)throw Error('Synthetic source transport offline');if(hook){const fn=hook;hook=null;await fn(payload);}
     const step_results=[],step_errors=[];
     const ok=c=>!c||c.type==='not'?!c||!ok(c.cond):!!step_results[c.step]&&!step_errors[c.step];
     for(const {condition,stmt} of payload.steps){
@@ -40,7 +40,7 @@ function native(t,provider,authority,{seed={ytmr_ops_prefs_v1:[{scope,data:'{"ol
   }
   const runAtomic=provider==='Turso'?atomic.turso(hrana):atomic.d1(binding);
   const make=()=>sqliteV3Fixture({namespace:ns,provider,runAtomic,readAuthority:authority});
-  return {db,make,adapter:make(),lose:()=>loss=true,loseWhen:fn=>lossWhen=fn,hook:fn=>hook=fn,count:()=>count};
+  return {db,make,adapter:make(),runAtomic,offline:v=>offline=v,lose:()=>loss=true,loseWhen:fn=>lossWhen=fn,hook:fn=>hook=fn,count:()=>count};
 }
 
 import test from 'node:test';
@@ -242,6 +242,78 @@ for(const selected of ['Neon','Supabase','Cloudflare D1','Turso'])test('full iso
   const final=JSON.parse(await nativeWitness.read());
   assert.equal(final.phase,'sealed');assert.equal(final.owner,selected);assert.equal(final.checkpoint.tables,18);
   assert.equal(await supabase.verifySeal(final.epoch,final.checkpoint),true);
+  // Independent canonical snapshot rehearsal, not an election: a native
+  // SQLite v3 owner seals after actual named service writes; capture through
+  // the existing source fence and current independent committed witness.
+  // A separate synthetic SQLite archive retains the complete canonical
+  // checkpoint while the original native source transport is unavailable.
+  // The destination remains a separately authorized non-electable shadow.
+  if(!pgSelected){
+    const checkpoints=(await import('./cloud-checkpoints.js')).default;
+    const sealedRaw=await make().runtimeReadOnlyWitness().read();assert.equal(sealedRaw,JSON.stringify(final));
+    const proof={ready:true,epoch:final.epoch,cursor:final.checkpoint.revision,digest:final.checkpoint.digest,schema:final.checkpoint.schema};
+    const confirm=async supplied=>{
+      if(!supplied||Object.keys(supplied).length!==Object.keys(proof).length||!Object.keys(proof).every(k=>Object.hasOwn(supplied,k)&&supplied[k]===proof[k]))return false;
+      return await make().runtimeReadOnlyWitness().read()===sealedRaw;
+    };
+    const sourceDialect=selected==='Turso'?'turso':'d1';
+    const saved=await recovery.captureSqliteSealed({provider:sourceDialect,runAtomic:f.runAtomic,proof,confirmSeal:confirm,budget:()=>true});
+    assert.equal(saved.data.rows.size,18);assert.equal(saved.data.digest,final.checkpoint.digest);
+    // Independently held local fixture archive, not real cloud storage.
+    // Serialize canonical row text without parsing embedded JSON or int64.
+    const archive=new DatabaseSync(':memory:');t.after(()=>archive.close());
+    archive.exec('CREATE TABLE snapshot(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL,digest TEXT NOT NULL)');
+    const body=JSON.stringify({proof:saved.proof,data:{...saved.data,rows:[...saved.data.rows].map(([name,rows])=>[name,[...rows]])}});
+    assert(Buffer.byteLength(body)<1024*1024);
+    archive.prepare('INSERT INTO snapshot VALUES(1,?,?)').run(body,sha(body));
+    function readArchive(){
+      const entry=archive.prepare('SELECT body,digest FROM snapshot WHERE id=1').get();
+      if(!entry||sha(entry.body)!==entry.digest)throw Error('Fixture archive digest mismatch');
+      const value=JSON.parse(entry.body);
+      value.data.rows=new Map(value.data.rows.map(([name,rows])=>[name,new Map(rows)]));
+      return value;
+    }
+    // A different provider's local SQLite shadow with a stale initial row.
+    const destinationDialect=selected==='Turso'?'d1':'turso';
+    const targetDb=new DatabaseSync(':memory:');t.after(()=>targetDb.close());
+    for(const x of [...migration(schemaVersion,destinationDialect),...checkpoints.provision()])targetDb.exec(x.sql);
+    const seed=statements(destinationDialect,'ytmr_devices_v1').upsert({id:device.id,data:JSON.stringify(device)});
+    targetDb.prepare(seed.sql).run(...seed.params);
+    const targetAtomic=async batch=>{
+      targetDb.exec('BEGIN IMMEDIATE');try{const result=batch.map(({sql,params})=>targetDb.prepare(sql).all(...params));targetDb.exec('COMMIT');return result;}
+      catch(e){targetDb.exec('ROLLBACK');throw e;}
+    };
+    const target=recovery.createSqliteRecoveryTarget({provider:destinationDialect,runAtomic:targetAtomic,authorize:identity=>identity.provider===destinationDialect&&identity.eligible===false});
+    const options={capture:async()=>readArchive(),confirm,target:target.target,authorizeTarget:identity=>identity.provider===destinationDialect&&identity.eligible===false,budget:()=>true};
+    const before=await checkpoints.inspect(target.target),beforeInventory=(await checkpoints.inventory(target.target)).digest;
+    survivorOnline=false;f.offline(true);
+    await assert.rejects(supabase.inspect(),/offline/);
+    const sourceCalls=f.count(),authorityBefore=A.raw,journalBefore=J.raw;
+    // Local archive integrity or independently committed authority loss
+    // blocks even this non-electable restoration; no alternate proof.
+    archive.prepare('UPDATE snapshot SET body=?').run(body+' ');
+    await assert.rejects(recovery.recoverPortable(options),/archive digest mismatch/);
+    archive.prepare('UPDATE snapshot SET body=?').run(body);
+    L.offline=true;
+    await assert.rejects(recovery.recoverPortable(options),/offline/);
+    L.offline=false;
+    assert.deepEqual(await checkpoints.inspect(target.target),before);assert.equal((await checkpoints.inventory(target.target)).digest,beforeInventory);
+    assert.equal(f.count(),sourceCalls);
+    const recovered=await recovery.recoverPortable(options);
+    assert.equal(recovered.eligible,false);assert.equal(recovered.mode,'shadow_recovery');
+    assert.equal(recovered.tables,18);assert.equal(recovered.digest,final.checkpoint.digest);
+    assert.equal((await checkpoints.inspect(target.target)).manifest.phase,'verified');
+    assert.equal((await checkpoints.inventory(target.target)).digest,final.checkpoint.digest);
+    const [[restoredDevice]]=await target.target.run([statements(destinationDialect,'ytmr_devices_v1').read({id:device.id})]);
+    assert.equal(JSON.parse(restoredDevice.data).calendar,true);
+    const [[restoredLayout]]=await target.target.run([statements(destinationDialect,'ytmr_phone_layout_v1').read({room})]);
+    assert.equal(JSON.parse(restoredLayout.layout).landing,'dashboard');
+    assert.equal((await recovery.recoverPortable(options)).batches,0);
+    assert.equal(f.count(),sourceCalls,'complete canonical restore performs no source transport access');
+    assert.equal(A.raw,authorityBefore);assert.equal(J.raw,journalBefore);
+    assert.equal(targetDb.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name=?").get(GUARD).n,0,'shadow never receives writer guard');
+  }
+
   assert.equal(oldReads,0);assert.equal(rawCalls,0);
 });
 
