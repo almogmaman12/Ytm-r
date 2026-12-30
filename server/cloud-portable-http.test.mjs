@@ -7,6 +7,9 @@ import http from 'node:http';
 import {servePortableHttp} from './cloud-portable-http.mjs';
 import ai from './ai-shares.js';
 import backup from './companion-backup.js';
+import relayRoutes from './relay-data-http.js';
+const {classifyRelayDataRequest,mayRequestRelayDataStartup,dispatchRelayDataRequest}=relayRoutes;
+const dispatch=(services,req,res)=>dispatchRelayDataRequest({route:classifyRelayDataRequest(req),services,req,res,calendarSecure:()=>true,notFound:()=>assert.fail('unexpected secure 404')});
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 function fixture(services={},final){let calls=0;return {productionEligible:false,get calls(){return calls;},async withServices(callback){calls++;const value=await callback(services);if(final)await final.promise;return value;}};}
@@ -100,7 +103,7 @@ test('cancelled queued scope never enters a handler; an already staged real head
 test('actual AI-share handler over loopback preserves privacy headers, conditional GET and HEAD; final proof failure withholds a valid prepared document',async t=>{
   const now=Date.now(),secret='x'.repeat(43),id='a'.repeat(32),row={room:'b'.repeat(64),id,config:{mode:'document',allowOffline:true,configVersion:'c'.repeat(32)},history:[{revision:1,content:{paragraphs:[{id:'fixture',text:'SECRET synthetic document שלום'}]},at:now}],synced:now};let confirmations=0,proof;
   const shares=ai.createAiShares(()=>assert.fail('raw query'),{schemaInitializer:async()=>{},isOnline:()=>true,operations:{readShareByHash:async()=>row,confirmShareAccess:async()=>{confirmations++;return true;}}});await shares.init();
-  const server=http.createServer((req,res)=>{void run(fixture({shares},proof),req,res,(s,q,r)=>s.shares.handle(q,r));});
+  const server=http.createServer((req,res)=>{void run(fixture({aiShares:shares},proof),req,res,dispatch);});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>{server.close(r);server.closeAllConnections();}));
   const url='http://127.0.0.1:'+server.address().port+'/ai/v1/'+secret+'?view=full';
   const success=await fetch(url),etag=success.headers.get('etag');assert.equal(success.status,200);assert.match(await success.text(),/SECRET synthetic document שלום/);assert.match(success.headers.get('cache-control'),/no-store/);assert.equal(success.headers.get('referrer-policy'),'no-referrer');assert.match(success.headers.get('x-robots-tag'),/noindex/);assert.ok(etag);
@@ -115,8 +118,24 @@ test('actual backup handler retains exact int64 wire JSON and security headers o
   const service=backup.createCompanionBackup(()=>assert.fail('raw query'),()=>secret,()=>true,{getCompanionBackup:async()=>{calls++;return [{envelope:'YWJj',updated}];}},{schemaInitializer:async()=>{}});await service.init();
   function makeRequest(suffix){const body=Buffer.from(JSON.stringify({action:'get',token})),ts=String(Date.now()),nonce='0'.repeat(31)+suffix,hash=createHash('sha256').update(body).digest('hex');
     const proof=createHmac('sha256',secret).update('companion-backup|'+ts+'|'+nonce+'|'+hash).digest('hex');
-    return Object.assign(Readable.from([body]),{method:'POST',headers:{'x-ytmr-time':ts,'x-ytmr-nonce':nonce,'x-ytmr-proof':proof}});}
-  const ok=response();assert.equal((await run(fixture({service}),makeRequest('1'),ok,(s,q,r)=>s.service.handle(q,r))).status,'sent');assert.equal(ok.events[0].status,200);assert.equal(bodyOf(ok),'{"envelope":"YWJj","updated":9223372036854775806}');assert.equal(ok.events[0].headers['Content-Type'],'application/json');
-  const proof=deferred(),bad=response(),runtime=fixture({service},proof),task=run(runtime,makeRequest('2'),bad,(s,q,r)=>s.service.handle(q,r));while(calls<2)await new Promise(r=>setImmediate(r));assert.equal(bad.events.length,0);proof.reject(Error('SECRET proof unavailable'));
+    return Object.assign(Readable.from([body]),{url:'/companion-backup/v1',method:'POST',headers:{'x-ytmr-time':ts,'x-ytmr-nonce':nonce,'x-ytmr-proof':proof}});}
+  const ok=response();assert.equal((await run(fixture({companionBackup:service}),makeRequest('1'),ok,dispatch)).status,'sent');assert.equal(ok.events[0].status,200);assert.equal(bodyOf(ok),'{"envelope":"YWJj","updated":9223372036854775806}');assert.equal(ok.events[0].headers['Content-Type'],'application/json');
+  const proof=deferred(),bad=response(),runtime=fixture({companionBackup:service},proof),task=run(runtime,makeRequest('2'),bad,dispatch);while(calls<2)await new Promise(r=>setImmediate(r));assert.equal(bad.events.length,0);proof.reject(Error('SECRET proof unavailable'));
   assert.equal((await task).status,'unavailable');fallback(bad);assert.doesNotMatch(JSON.stringify(bad.events),/YWJj|9223372036854775806/);assert.equal(calls,2);assert.equal(runtime.calls,1);
+});
+
+
+test('shared legacy data classification and shape-only startup rules preserve exact routing',()=>{
+ const ai='/ai/v1/'+'A'.repeat(43),backup='/companion-backup/v1',headers={'x-ytmr-time':'1700000000000','x-ytmr-nonce':'a'.repeat(32),'x-ytmr-proof':'b'.repeat(64)};
+ for(const [url,method,expected,wake] of [[ai,'GET','aiShares',true],[ai+'?view=full','HEAD','aiShares',true],[ai,'POST','aiShares',false],['/ai/v1/','GET','aiShares',false],[ai+'/other','GET','aiShares',false],[backup,'POST','companionBackup',true],[backup,'GET','companionBackup',false],[backup+'?x=1','POST',null,false],['/livez','GET',null,false],['/healthz','GET',null,false],['/ai/v1','GET',null,false]]){
+  const req={url,method,headers};const route=classifyRelayDataRequest(req);assert.equal(route,expected);assert.equal(mayRequestRelayDataStartup(route,req),wake);
+ }
+ const req={url:backup,method:'POST',headers:{...headers,'x-ytmr-proof':'bad'}};assert.equal(mayRequestRelayDataStartup('companionBackup',req),false);assert.equal(mayRequestRelayDataStartup('aiShares',req),false);
+});
+test('shared dispatcher rejects insecure AI without invoking any handler; no unrelated route can select a service',async()=>{
+ const req=request();req.url='/ai/v1/'+'A'.repeat(43);
+ const res=response();const services={aiShares:{handle:()=>assert.fail('insecure AI handler called')},companionBackup:{handle:()=>assert.fail('unrelated handler called')}};
+ const opts={route:classifyRelayDataRequest(req),services,req,res,calendarSecure:()=>false,notFound:r=>{r.writeHead(404,{'Cache-Control':'no-store'});r.end('Not found');}};
+ assert.equal((await run(fixture(services),req,res,(_s,_q,r)=>dispatchRelayDataRequest({...opts,res:r}))).status,'sent');assert.equal(res.events[0].status,404);assert.equal(bodyOf(res),'Not found');
+ assert.throws(()=>dispatchRelayDataRequest({...opts,route:'companionBackup'}),/unavailable/);
 });

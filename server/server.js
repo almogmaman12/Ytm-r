@@ -17,6 +17,7 @@ const {initializeLegacyRelayServices,closeRelaySockets,replaceCalendarSubscripti
 const {createCloudProbes}=require('./cloud-probes');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
 const {createServiceHealth}=require('./service-health');
+const {classifyRelayDataRequest,mayRequestRelayDataStartup,dispatchRelayDataRequest}=require('./relay-data-http');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
@@ -540,16 +541,16 @@ function handleHttp(req, res) {
 const server = http.createServer((req, res) => {
   relayTraffic.http(req.url);
   try {
-    if((!databaseReady||databaseRouter?.uncertain())&&(req.url.startsWith('/ai/v1/')||req.url==='/companion-backup/v1')){
-      const ai=/^\/ai\/v1\/[A-Za-z0-9_-]{43}(?:\?|$)/.test(req.url)&&['GET','HEAD'].includes(req.method);
-      const backup=req.url==='/companion-backup/v1'&&req.method==='POST'&&/^\d{13}$/.test(String(req.headers['x-ytmr-time']||''))&&
-        /^[a-f0-9]{32}$/.test(String(req.headers['x-ytmr-nonce']||''))&&/^[a-f0-9]{64}$/.test(String(req.headers['x-ytmr-proof']||''));
+    const dataRoute=classifyRelayDataRequest(req);
+    if((!databaseReady||databaseRouter?.uncertain())&&dataRoute){
       // Shape is not authorization; it only requests lazy database startup.
-      if((ai||backup)&&calendarSecure()&&!isBlocked(clientIp(req)))requestInitialization();
+      if(mayRequestRelayDataStartup(dataRoute,req)&&calendarSecure()&&!isBlocked(clientIp(req)))requestInitialization();
       return plain(res,503,'Temporarily unavailable',{'Cache-Control':'no-store','Retry-After':'30'});
     }
-    if(req.url.startsWith('/ai/v1/')){if(!calendarSecure()){plain(res,404,'Not found');return;}void aiShares.handle(req,res);return;}
-    if(req.url==='/companion-backup/v1'){void companionBackup.handle(req,res);return;}
+    if(dataRoute){
+      void dispatchRelayDataRequest({route:dataRoute,req,res,services:{aiShares,companionBackup},
+        calendarSecure,notFound:r=>plain(r,404,'Not found')});return;
+    }
     handleHttp(req, res);
   } catch {
     try { plain(res, 500, 'Server error'); } catch { /* already sent */ }
