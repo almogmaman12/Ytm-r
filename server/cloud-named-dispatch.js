@@ -7,7 +7,7 @@ const {checked}=require('./cloud-atomic');
 const providers=new Set(['Neon','Supabase','Cloudflare D1','Turso']);
 const methods=Object.freeze(Object.keys(operations('Neon',()=>{throw Error('Discovery only');})).sort());
 const allowed=new Set(methods);
-const stagedLayoutCapabilities=new WeakMap();
+const stagedLayoutCapabilities=new WeakMap(),stagedAlertCapabilities=new WeakMap();
 const dialect=provider=>['Neon','Supabase'].includes(provider)?'postgres':provider;
 // createShare uses unique constraints to try up to ten slots; each confirmed
 // empty result is followed by a readback before a different slot is tried.
@@ -62,16 +62,21 @@ function createNamedDispatch({serialize,select,dispatch,journal=null}={}){
   for(const name of methods)api[name]=(...args)=>invoke(name,args);
   // Narrow in-process capability, allocated only for an explicitly supplied
   // staged orchestrator. Not in .api, not a WS command or real owner grant.
-  let layoutJournal;
+  let layoutJournal,alertJournal;
   if(journal){
     layoutJournal=Object.freeze({submit:(request,context)=>{
       if(!request||!['layout-update','layout-create'].includes(request.type))return Promise.resolve(Object.freeze({status:'invalid_request',applicationAck:false,authorityGranted:false,productionEligible:false}));
       return invokeJournaled(request,context);
     },productionEligible:false});
     stagedLayoutCapabilities.set(layoutJournal,api);
+    alertJournal=Object.freeze({submit:(request,context)=>{
+      if(!request||request.type!=='alert-mark-read')return Promise.resolve(Object.freeze({status:'invalid_request',applicationAck:false,authorityGranted:false,productionEligible:false}));
+      return invokeJournaled(request,context);
+    },productionEligible:false});
+    stagedAlertCapabilities.set(alertJournal,api);
   }
-  return Object.freeze({invoke,invokeJournaled,api:Object.freeze(api),...(layoutJournal?{layoutJournal}:{})});
+  return Object.freeze({invoke,invokeJournaled,api:Object.freeze(api),...(layoutJournal?{layoutJournal,alertJournal}:{})});
 }
-module.exports={createNamedDispatch,methods,isStagedLayoutCapability:(value,api)=>!!value&&!!api&&stagedLayoutCapabilities.get(value)===api};
+module.exports={createNamedDispatch,methods,isStagedLayoutCapability:(value,api)=>!!value&&!!api&&stagedLayoutCapabilities.get(value)===api,isStagedAlertCapability:(value,api)=>!!value&&!!api&&stagedAlertCapabilities.get(value)===api};
 
 

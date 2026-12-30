@@ -74,3 +74,22 @@ The actual remote Turso SQL console data and constraint checks are described
 in [multi-cloud-turso-console-qualification.md](multi-cloud-turso-console-qualification.md).
 Dashboard batch behavior differed from the intended atomic Hrana API;
 qualification remains gated.
+
+## Explicit journal review inventory
+
+The current named registry contains 68 operations across all four dialects and
+the portable schema contains 18 tables indexed by nine service families.
+`cloud-journal-operation-inventory.test.js` asserts complete, non-overlapping
+review inventories against the actual registry and schema. New operations or
+tables require review instead of silently inheriting a classification. The
+inventory is test-only; it does not grant authorization, declare a provider
+certified, select operations for replay, or prove runtime coverage of each
+method. In particular `loadCalendar`, `loadNotificationKey`,
+`loadSubscriptions`, `readLayoutLease` and `confirmShareAccess` alter
+persistent state in their existing implementations; a read-shaped API name
+does not make it safe to use during a write outage. Every security/consent
+mutation, scoped mutation or background maintenance operation must retain its
+actual per-call authorization, fencing, receipt, ordering and conflict or
+retention guarantees. Only the three existing explicit synthetic journal
+types have the staged typed effect protocol; the underlying generic named
+operations are not thereby authorized for delayed replay.

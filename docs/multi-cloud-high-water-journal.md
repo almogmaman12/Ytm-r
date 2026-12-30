@@ -46,3 +46,15 @@ Tests exercise exact prior absence, stale predecessors even while the same row i
 Security/identity changes (device pairing, permission changes and revocation), document-share grants and revocation, calendar/push data, activity and listening history, encrypted Companion backups, notification preferences and destructive pruning each require their own authorization, retention and conflict semantics. They must not be treated as generic replayable operations. Optional telemetry may be deferred or skipped rather than create startup dependence. These constraints preserve existing live service behavior while the typed protocol is qualified; three local fixture types do not certify the nine production data services.
 
 The staged phone-layout service seam now binds an internal capability to the exact configured named dispatcher API. It is not exposed through ordinary operations or the existing public phone frame. Within this explicitly staged service instance, legacy saves and lease-mutating reads are refused, confirmed schema is required, large revisions preserve exact decimal strings, and the Cloud Manager path invalidates its per-room cache before attempts and does not fall back to replicas or cache uncertain staged outcomes. The existing default production service path is unchanged. This separation is per configured instance, not global write authority: any future activation must retire or fence all mixed ordinary writable callers and verify current schema generation, accepted-head and session admission before enabling it. The current phone frame provides a transient label rather than a stable operation ID, independently accepted base and expected revision. No public route, production acknowledgement, or real authority activation is introduced.
+
+The staged System Alerts boundary likewise accepts only the explicitly typed
+existing-row mark-read request through a capability bound to the identical
+named operations API. Its staged telemetry factory exposes only that method:
+ordinary system telemetry initialization, flush/prune, preference mutation
+and cached preference reads are not constructed or exposed. It verifies the
+existing schema before each attempt and passes the exact serialized intent
+and private authorization context to the journal. The normal telemetry
+factory remains unchanged. The local native regression confirms duplicate
+read-marker delivery does not duplicate writes and ambiguous native outcomes
+are not acknowledged. This is not a production API, global fence, or
+permission to queue arbitrary preference changes.

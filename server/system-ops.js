@@ -35,7 +35,37 @@ for(const [key,[,message]] of Object.entries(cloudEvents)){
   }
 }
 function feature(sql){const q=String(sql);if(/ytmr_ai_shares_v1/.test(q))return 'AI document sync';if(/ytmr_listening_/.test(q))return 'Listening statistics';if(/ytmr_device_activity_v1/.test(q))return 'Device activity';if(/ytmr_calendar_v1/.test(q))return 'Calendar';if(/ytmr_push_v1|ytmr_private_config_v1/.test(q))return 'Notifications';if(/ytmr_devices_v1|ytmr_migrations_v1/.test(q))return 'Paired devices';return 'Diagnostics / setup';}
-function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{}}={}){
+function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{},alertJournal=null}={}){
+ // Deliberately separate staged capability: normal telemetry initialization
+ // emits relay_started and flushes/prunes, and preference cache is not an
+ // authoritative journal base. Expose none of those methods in staged mode.
+ if(alertJournal!==null){
+  if(!raw||!operations||typeof schemaInitializer!=='function'||!require('./cloud-named-dispatch').isStagedAlertCapability(alertJournal,operations))throw Error('Staged alert capability unavailable');
+  const outcome=status=>Object.freeze({status,applicationAck:false,authorityGranted:false,productionEligible:false});
+  async function markReadJournaled(scope,readAt,request,context){
+   let intent;
+   try{
+    if(typeof scope!=='string'||!/^[0-9a-f]{64}$/.test(scope)||!Number.isSafeInteger(readAt)||readAt<=0||readAt>253402300739999||
+       !context||typeof context!=='object')return outcome('invalid_request');
+    const encoded=JSON.stringify(request);if(typeof encoded!=='string'||Buffer.byteLength(encoded)>1024*1024)return outcome('invalid_request');intent=JSON.parse(encoded);
+    if(!intent||typeof intent!=='object'||Array.isArray(intent)||Object.keys(intent).length!==4||
+       !['type','operation','expectedHead','time'].every(k=>Object.hasOwn(intent,k))||intent.type!=='alert-mark-read'||intent.time!==readAt)return outcome('invalid_request');
+    const op=intent.operation;
+    if(!op||op.scope!==scope||op.readAt!==readAt||typeof op.expectedDigest!=='string'||!/^[0-9a-f]{64}$/.test(op.expectedDigest))return outcome('invalid_request');
+   }catch{return outcome('invalid_request');}
+   try{if(await schemaInitializer()!==true)return outcome('unavailable_unqualified');}catch{return outcome('unavailable_unqualified');}
+   try{
+    const result=await alertJournal.submit(intent,context);
+    if(!result||result.applicationAck!==false||result.authorityGranted!==false||result.productionEligible!==false)return outcome('pending_confirmation');
+    const safe=['committed_fixture_verified','pending_confirmation','invalid_request','requires_conflict_resolution','unavailable_unqualified','admission_unconfirmed','authority_changed','qualification_changed','busy'];
+    return outcome(safe.includes(result.status)?result.status:'pending_confirmation');
+   }catch{return outcome('pending_confirmation');}
+  }
+  // No preference cache, telemetry init/flush, legacy mutation or public
+  // request route. A future globally fenced owner integration must explicitly
+  // provide accepted current head, digest, scope and independently admitted context.
+  return Object.freeze({markReadJournaled,mode:'staged-alert-read',productionEligible:false});
+ }
  if(operations&&['loadPreferences','setOpsPreferences','flushOps','pruneOps','readEvents','readLatency','readOpsBreakdown'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid ops operation adapter');
  let pending=[],local=[],samples=[],metrics=new Map(),flight=null,ready=false,lastPrune=0,dbState=null,failed=false;
  const prefs=new Map(),states=new Map(),lastEvent=new Map(),lastSample=new Map(),boot=id();
