@@ -273,3 +273,22 @@ Measure operation counts, retry/repair overhead, storage (including indexes),
 and egress before activation; budget examples are not measured actual usage.
 Do not change live quorum membership until old/new intersection and exact
 verified state transfer are demonstrated. Google alone must not be essential.
+
+### Logical journal revisions versus native revision counters
+
+Local native PostgreSQL tests give a concrete reason to keep these counters
+separate. For the existing-row `setOpsPreferences` upsert used by System
+Alerts mark-read, PostgreSQL statement triggers execute for INSERT and UPDATE;
+adding the exact atomic operation receipt advances the legacy source revision by
+three. The guarded layout update and its receipt use two increments instead.
+Neither increment count is the logical journal sequence (one decision for each
+operation), nor a promise about another database's physical revision semantics.
+
+Bind each typed effect to its exact source revision model, pre/post canonical
+inventory and receipt. Keep journal ordering independent of those native
+counters. Test the actual provider operation rather than predicting a generic
+increment. Do not materialize, return success or mark a replica eligible on a
+mismatched cursor. The new isolated PGlite/SQLite alert-read fixture demonstrates
+rollback on a deliberately incorrect cursor, exact full-state restoration to a
+non-electable shadow, and preservation of unrelated preferences/scopes. It does
+not establish production authority, a hosted durable journal or generic replay.
