@@ -293,3 +293,21 @@ test('optional background timers are idempotent, terminal, and cannot resurrect 
   for(const h of second.timer.callbacks)h.fn();
   assert.equal(second.timer.active.size,0);assert.equal(refreshCalls,1);assert.equal(probeCalls,0);
 });
+
+test('shadow advisory is included in existing status without attempting unavailable/disabled copy or provider request',async()=>{
+  const now=123456789;let probes=0,accesses=0;
+  for(const enabled of [false,true]){
+    const stores={};
+    for(const key of ['redis','kv','d1','turso','supabase']){
+      const s=stores[key]=budget(key,key,100,false,()=>now);
+      s.access=async()=>{accesses++;throw Error('Unexpected provider access');};
+    }
+    const manager=createManager({primary:{init:async()=>{},load:async()=>null},env:enabled?{CLOUD_PORTABLE_SHADOW_TURSO:'1'}:{},now:()=>now,stores,
+      probes:{probe:async()=>{probes++;return {providers:{}};}},serviceHealth:{probe:async()=>({neon:{status:'not_configured'}})}});
+    const result=(await manager.report()).resilience.shadow;
+    assert.deepEqual(result.advisory,{state:enabled?'adapter_unavailable':'disabled',observedAt:now,neverAttempted:true});
+    assert.equal(result.eligible,false);
+  }
+  assert.equal(probes,2,'same normal existing report health observation');
+  assert.equal(accesses,0);
+});

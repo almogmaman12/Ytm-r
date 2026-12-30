@@ -346,27 +346,41 @@
   .cloud-toggle input{inline-size:20px;block-size:20px;flex:none;accent-color:var(--accent)}
   /* Mobile-first control centre: concise overview, independent provider tiles,
      then native disclosure groups. No change to the actions inside them. */
-  .cloud-overview{gap:12px}
+  /* Header Back/Close remain available; hide only the duplicate sticky footer for the active Cloud Manager view. */
+  #settings[data-page="sub"]:has(#systemSec[open]:not([hidden]) #systemOwner[data-view="cloud"]:not([hidden]))>.sheetFoot{display:none}
+  #systemOwner[data-view="cloud"]:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px}
+  #systemOwner[data-view="cloud"] .relay-health-head{display:contents}
+  #systemOwner[data-view="cloud"] #systemViewTitle{display:none}
+  #systemOwner[data-view="cloud"] #systemRefresh{grid-row:1;grid-column:2;justify-self:end;min-block-size:44px}
+  #systemOwner[data-view="cloud"] #systemStatus{grid-row:1;grid-column:1;margin:0;min-inline-size:0;overflow-wrap:anywhere}
+  #systemOwner[data-view="cloud"] #systemResults{grid-column:1/-1;min-inline-size:0}
+  .cloud-overview{gap:10px}
   .cloud-hero{padding:14px;gap:9px}
   .cloud-hero-heading{align-items:flex-start}
   .cloud-hero-badges{display:flex;flex-direction:column;gap:5px;align-items:flex-end;max-inline-size:52%}
   .cloud-pill-warning{background:color-mix(in srgb,#dcae51 22%,var(--phone-panel));color:var(--ink)}
   .cloud-hero-restricted{border-color:color-mix(in srgb,#dcae51 60%,var(--studio-rule))}
-  .cloud-provider-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:8px}
+  .cloud-provider-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:8px}
   .cloud-provider-card[open]{grid-column:1/-1}
   #settings[data-page="sub"] details.cloud-provider-card>summary.cloud-card-summary,
   #settings[data-page="sub"] details.cloud-provider-card[open]>summary.cloud-card-summary{
-    display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;align-content:start;align-items:center;min-block-size:76px;
+    display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;align-content:start;align-items:center;min-block-size:84px;
     padding:8px 10px
   }
   .cloud-provider-card .cloud-card-summary>strong{grid-column:1;font-size:14px;line-height:1.25}
   .cloud-provider-card .cloud-card-summary>.cloud-pill{grid-column:1;justify-self:start;max-inline-size:100%;font-size:10px}
-  .cloud-provider-icon{grid-row:1;grid-column:2;justify-self:end;inline-size:19px;block-size:19px;color:var(--muted)}
+  .cloud-provider-icon{grid-row:1;grid-column:2;justify-self:end;inline-size:23px;block-size:23px;color:var(--muted)}
+  .cloud-brand-mark{background-repeat:no-repeat;background-position:center;background-size:contain;display:block}
+  .cloud-logo-neon{background-image:url(data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGcgY2xpcC1wYXRoPSJ1cmwoI2NsaXAwXzMyOV8xNDQ0NSkiPgo8cGF0aCBkPSJNNTcuMTEzIDcuMDE0MTVWNTcuNTUyNkwzNy41NTkyIDQwLjYwNzZWNTcuNTUyNkg3VjdMNTcuMTEzIDcuMDE0MTVaTTEzLjE0MjggNTEuNDE2OEgzMS40MTY0VjI3LjE0MzdMNTAuOTcwNSA0NC40MjM4VjEzLjE0ODJMMTMuMTQyOCAxMy4xMzczVjUxLjQxNjhaIiBmaWxsPSIjMzRENTlBIi8+CjwvZz4KPGRlZnM+CjxjbGlwUGF0aCBpZD0iY2xpcDBfMzI5XzE0NDQ1Ij4KPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSJ3aGl0ZSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPgo=)}
+  .cloud-logo-supabase{background-image:url(data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTA5IiBoZWlnaHQ9IjExMyIgdmlld0JveD0iMCAwIDEwOSAxMTMiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxwYXRoIGQ9Ik02My43MDc2IDExMC4yODRDNjAuODQ4MSAxMTMuODg1IDU1LjA1MDIgMTExLjkxMiA1NC45ODEzIDEwNy4zMTRMNTMuOTczOCA0MC4wNjI3TDk5LjE5MzUgNDAuMDYyN0MxMDcuMzg0IDQwLjA2MjcgMTExLjk1MiA0OS41MjI4IDEwNi44NTkgNTUuOTM3NEw2My43MDc2IDExMC4yODRaIiBmaWxsPSJ1cmwoI3BhaW50MF9saW5lYXIpIi8+CjxwYXRoIGQ9Ik02My43MDc2IDExMC4yODRDNjAuODQ4MSAxMTMuODg1IDU1LjA1MDIgMTExLjkxMiA1NC45ODEzIDEwNy4zMTRMNTMuOTczOCA0MC4wNjI3TDk5LjE5MzUgNDAuMDYyN0MxMDcuMzg0IDQwLjA2MjcgMTExLjk1MiA0OS41MjI4IDEwNi44NTkgNTUuOTM3NEw2My43MDc2IDExMC4yODRaIiBmaWxsPSJ1cmwoI3BhaW50MV9saW5lYXIpIiBmaWxsLW9wYWNpdHk9IjAuMiIvPgo8cGF0aCBkPSJNNDUuMzE3IDIuMDcxMDNDNDguMTc2NSAtMS41MzAzNyA1My45NzQ1IDAuNDQyOTM3IDU0LjA0MzQgNS4wNDFMNTQuNDg0OSA3Mi4yOTIySDkuODMxMTNDMS42NDAzOCA3Mi4yOTIyIC0yLjkyNzc1IDYyLjgzMjEgMi4xNjU1IDU2LjQxNzVMNDUuMzE3IDIuMDcxMDNaIiBmaWxsPSIjM0VDRjhFIi8+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9InBhaW50MF9saW5lYXIiIHgxPSI1My45NzM4IiB5MT0iNTQuOTc0IiB4Mj0iOTQuMTYzNSIgeTI9IjcxLjgyOTUiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KPHN0b3Agc3RvcC1jb2xvcj0iIzI0OTM2MSIvPgo8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzRUNGOEUiLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJwYWludDFfbGluZWFyIiB4MT0iMzYuMTU1OCIgeTE9IjMwLjU3OCIgeDI9IjU0LjQ4NDQiIHkyPSI2NS4wODA2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CjxzdG9wLz4KPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLW9wYWNpdHk9IjAiLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8L3N2Zz4K)}
+  .cloud-logo-turso{background-image:url(data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQxIiBoZWlnaHQ9IjI0MCIgdmlld0JveD0iMCAwIDI0MSAyNDAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxwYXRoIGQ9Ik0yMjAuMDM1IDgzLjYxQzIxNS4zNjUgNTUuNjcgMTkwLjg3NSAzNSAxOTAuODc1IDM1VjY1Ljc4TDE3Ni4zMzUgNjkuNTNMMTY3LjIyNSA1OC41NkwxNjIuNDE1IDY4LjAyQzE1Mi40OTUgNjUuMzIgMTM4LjgzNSA2My41OCAxMjAuMDQ1IDYzLjU4QzEwMS4yNTUgNjMuNTggODcuNTk0OSA2NS4zMyA3Ny42NzQ5IDY4LjAyTDcyLjg2NDkgNTguNTZMNjMuNzU0OSA2OS41M0w0OS4yMTQ5IDY1Ljc4VjM1QzQ5LjIxNDkgMzUgMjQuNzI0OSA1NS42NyAyMC4wNTQ5IDgzLjYxTDUyLjE5NDkgOTQuNzNDNTMuMjQ0OSAxMTQuMTYgNjEuOTg0OSAxNjYuNjEgNjQuNDg0OSAxNzEuMzdDNjcuMTQ0OSAxNzYuNDQgODEuMjY0OSAxOTAuOTMgOTIuMzE0OSAxOTYuNUM5Mi4zMTQ5IDE5Ni41IDk2LjMxNDkgMTkyLjI3IDk4Ljc1NDkgMTg4LjU0QzEwMS44NTUgMTkyLjE5IDExNy44NjUgMjA0Ljk5IDEyMC4wNTUgMjA0Ljk5QzEyMi4yNDUgMjA0Ljk5IDEzOC4yNTUgMTkyLjIgMTQxLjM1NSAxODguNTRDMTQzLjc5NSAxOTIuMjcgMTQ3Ljc5NSAxOTYuNSAxNDcuNzk1IDE5Ni41QzE1OC44NDUgMTkwLjkzIDE3Mi45NjUgMTc2LjQ0IDE3NS42MjUgMTcxLjM3QzE3OC4xMjUgMTY2LjYxIDE4Ni44NjUgMTE0LjE2IDE4Ny45MTUgOTQuNzNMMjIwLjA1NSA4My42MUgyMjAuMDM1Wk0xNzMuODQ1IDEyOC4zNUwxNTIuMDk1IDEzMC4yOUwxNTQuMDA1IDE1Ni45NkMxNTQuMDA1IDE1Ni45NiAxNDAuNzc1IDE2Ny45MSAxMjAuMDQ1IDE2Ny45MUM5OS4zMTQ5IDE2Ny45MSA4Ni4wODQ5IDE1Ni45NiA4Ni4wODQ5IDE1Ni45Nkw4Ny45OTQ5IDEzMC4yOUw2Ni4yNDQ5IDEyOC4zNUw2Mi41MjQ5IDk4LjMxTDk4LjU3NDkgMTEwLjc5TDk1Ljc3NDkgMTQ4LjE4QzEwMi40NzUgMTQ5Ljg4IDEwOS41MjUgMTUxLjU3IDEyMC4wNTUgMTUxLjU3QzEzMC41ODUgMTUxLjU3IDEzNy42MjUgMTQ5Ljg4IDE0NC4zMjUgMTQ4LjE4TDE0MS41MjUgMTEwLjc5TDE3Ny41NzUgOTguMzFMMTczLjg1NSAxMjguMzVIMTczLjg0NVoiIGZpbGw9IiM0RkY4RDIiLz4KPC9zdmc+Cg==)}
   #settings details.cloud-provider-card>summary.cloud-card-summary::after{grid-row:2;grid-column:2;align-self:center;justify-self:end;margin:0}
   .cloud-quick-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
   #settings .cloud-quick-button{min-inline-size:0;min-block-size:44px;padding:5px 6px;font-size:12px;font-weight:650;line-height:1.25;text-align:center;border:1px solid var(--studio-rule);border-radius:11px;background:var(--phone-panel);color:var(--ink)}
   #settings .cloud-quick-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .cloud-provider-meta{grid-column:1/-1;display:grid;gap:3px;min-inline-size:0;text-align:start}
+  .cloud-provider-meta .cloud-provider-quota:empty{display:none}
+  .cloud-provider-quota-basis{font-size:10px;color:var(--muted);font-weight:500}
   .cloud-provider-role,.cloud-provider-quota{color:var(--muted);font-size:11px;line-height:1.3}
   .cloud-provider-meta .cloud-meter{block-size:5px}
   .cloud-provider-unavailable .cloud-card-summary>.cloud-pill{background:color-mix(in srgb,#e87b78 22%,var(--phone-panel));color:var(--ink)}
@@ -374,7 +388,10 @@
   #settings[data-page="sub"] details.cloud-section-disclosure>summary.cloud-card-summary,
   #settings[data-page="sub"] details.cloud-section-disclosure[open]>summary.cloud-card-summary{min-block-size:54px;padding:10px 12px}
   .cloud-section-disclosure>summary>strong{font-size:15px}
-  .cloud-section-disclosure>.cloud-section-content{gap:9px;padding:10px}
+  .cloud-section-disclosure>.cloud-section-content{gap:8px;padding:10px}
+  #settings[data-page="sub"] .cloud-section-content details.cloud-card:not(.cloud-section-disclosure),#settings[data-page="sub"] .cloud-section-content details.cloud-card:not(.cloud-section-disclosure)[open]{border:0;border-block-start:1px solid var(--studio-rule);border-radius:0;background:transparent}
+  .cloud-section-content .cloud-card-body{border-block-start:0;padding-block-start:3px}
+  #settings[data-page="sub"] .cloud-section-content details.cloud-card>summary.cloud-card-summary{padding-inline:2px}
   @media(min-width:600px){.cloud-provider-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
   @media(prefers-reduced-motion:no-preference){.cloud-section-disclosure[open]>.cloud-section-content,.cloud-provider-card[open]>.cloud-card-body{animation:cloud-reveal .15s ease-out}}
   @keyframes cloud-reveal{from{opacity:.7;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}

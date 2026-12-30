@@ -51,6 +51,34 @@ async function provisionEmpty(target){
   if(await schemaState(target)!=='ready')throw Error('Shadow provisioning unverified');
 }
 
+// Pure, advisory observation of the existing optional-copy gates. It never
+// runs a provider call, advances a retry clock, or grants an election. The
+// next scheduler opportunity is not guaranteed even once these gates pass.
+function shadowAdvisory({shadow,now,stopped=false,authorityVerified=false,replicaUnavailable=false,
+  priority,qualification,qualificationBusy=false,witnessReserve=false,targetReserve=false,
+  sourceSealed=false,quietSeal=false,automaticBootstrap=false}={}){
+  const observedAt=Number.isSafeInteger(now)&&now>=0?now:null;
+  const neverAttempted=shadow?.lastAttempt===null;
+  const report=(state,extra={})=>({state,observedAt,neverAttempted,...extra});
+  if(!shadow||observedAt===null)return report('evidence_unavailable');
+  if(shadow.enabled!==true)return report('disabled');
+  if(shadow.reason==='adapter_unavailable')return report('adapter_unavailable');
+  if(stopped)return report('stopped');
+  if(!authorityVerified)return report('authority_unverified');
+  if(replicaUnavailable)return report('primary_replication_blocked');
+  if(shadow.busy===true)return report('shadow_running');
+  if(['archive_priority','backup_priority','application_validation_priority','maintenance_priority'].includes(priority))return report(priority);
+  if(qualification!=='verified')return report(qualificationBusy?'turso_validation_running':'turso_validation_unverified');
+  if(!witnessReserve)return report('witness_reserve_unconfirmed');
+  if(!targetReserve)return report('target_budget_reserved');
+  if(!sourceSealed)return report('source_not_sealed');
+  if(shadow.phase==='unprovisioned')return report(automaticBootstrap?'awaiting_scheduler':'owner_initialization_required');
+  const due=quietSeal&&shadow.phase==='verified'&&shadow.reason==='source_advanced'&&Number.isSafeInteger(shadow.lastAttempt)?
+    shadow.lastAttempt+THIRTY_MINUTES:shadow.nextCheck;
+  if(Number.isSafeInteger(due)&&due>now)return report('cooldown',{retryNotBefore:due});
+  return report(neverAttempted?'awaiting_first_attempt':'awaiting_scheduler');
+}
+
 function createShadowRuntime({enabled=false,target,router,budget=()=>false,reserveBudget=()=>true,sourceReady=()=>true,now=Date.now,log=()=>{},mirrorCaptured=opts=>mirror({...opts,sourceInventory:opts.from})}={}){
   let phase=enabled?'pending':'disabled',reason='',lastAttempt=null,lastVerified=null,flight=null,progress={},checkpoint,sourceAdvanced=false,attemptMetrics={targetBatches:0,sourcePages:0};
   function defer(cause){const changed=phase!=='deferred'||reason!==cause;phase='deferred';reason=cause;if(changed)log('Portable shadow deferred:',cause);}
@@ -143,4 +171,4 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,reser
     phase,reason,busy:!!flight,sourceAdvanced,lastAttempt,lastVerified,nextCheck:lastAttempt===null?null:lastAttempt+delay(),
     ...(checkpoint?{checkpoint:{...checkpoint}}:{}),progress:{...progress},attemptMetrics:{...attemptMetrics}})};
 }
-module.exports={schemaState,provisionEmpty,createShadowRuntime};
+module.exports={schemaState,provisionEmpty,createShadowRuntime,shadowAdvisory,MAX_TARGET_BATCHES_PER_RUN};

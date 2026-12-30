@@ -189,3 +189,33 @@ test('D1 provisioning requires its short-pattern physical schema; old DDL is nev
   await assert.rejects(provisionEmpty(old.adapter),/Shadow schema mismatch/);
   assert.equal((await inventory(d1.adapter)).digest,before);
 });
+
+test('advisory shadow gate reducer distinguishes never attempted, source and all observed maintenance deferrals without action or authority',()=>{
+  const {shadowAdvisory}=require('./cloud-shadow-runtime');
+  const now=10*3600000;
+  const shadow=Object.freeze({enabled:true,phase:'pending',reason:'',busy:false,lastAttempt:null,nextCheck:null});
+  const baseline=Object.freeze({shadow,now,authorityVerified:true,qualification:'verified',witnessReserve:true,targetReserve:true,sourceSealed:true});
+  const check=(override,state,extra={})=>assert.deepEqual(shadowAdvisory({...baseline,...override}),{state,observedAt:now,neverAttempted:(override.shadow||shadow).lastAttempt===null,...extra});
+  check({},'awaiting_first_attempt');
+  check({shadow:{...shadow,enabled:false}},'disabled');
+  check({shadow:{...shadow,phase:'blocked',reason:'adapter_unavailable'}},'adapter_unavailable');
+  check({stopped:true},'stopped');
+  check({authorityVerified:false},'authority_unverified');
+  check({replicaUnavailable:true},'primary_replication_blocked');
+  check({shadow:{...shadow,busy:true}},'shadow_running');
+  for(const priority of ['archive_priority','backup_priority','application_validation_priority','maintenance_priority'])check({priority},priority);
+  check({qualification:'blocked'},'turso_validation_unverified');
+  check({qualification:'not_run',qualificationBusy:true},'turso_validation_running');
+  check({witnessReserve:false},'witness_reserve_unconfirmed');
+  check({targetReserve:false},'target_budget_reserved');
+  check({sourceSealed:false},'source_not_sealed');
+  check({shadow:{...shadow,phase:'unprovisioned',lastAttempt:now-1000}},'owner_initialization_required');
+  check({shadow:{...shadow,phase:'unprovisioned',lastAttempt:now-1000},automaticBootstrap:true},'awaiting_scheduler');
+  check({shadow:{...shadow,lastAttempt:now-1000,nextCheck:now+1000}},'cooldown',{retryNotBefore:now+1000});
+  check({shadow:{...shadow,lastAttempt:now-1000,nextCheck:now+3600000,phase:'verified',reason:'source_advanced'},quietSeal:true},'cooldown',{retryNotBefore:now-1000+1800000});
+  check({shadow:{...shadow,lastAttempt:now-3600000,nextCheck:now+1,phase:'verified',reason:'source_advanced'},quietSeal:true},'awaiting_scheduler');
+  check({shadow:{...shadow,lastAttempt:now-1000,nextCheck:now}},'awaiting_scheduler');
+  assert.equal(shadowAdvisory({now}).state,'evidence_unavailable');
+  assert.equal(shadowAdvisory({...baseline,now:NaN}).state,'evidence_unavailable');
+  assert.deepEqual(shadow,{enabled:true,phase:'pending',reason:'',busy:false,lastAttempt:null,nextCheck:null});
+});

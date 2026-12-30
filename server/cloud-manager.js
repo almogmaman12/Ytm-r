@@ -232,7 +232,8 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   const shadowWitnessBudget=()=>{
     return stores.d1.witnessRowsReserveReady?.()===true;
   };
-  const shadow=require('./cloud-shadow-runtime').createShadowRuntime({enabled:shadowEnabled,target:shadowTarget,router:databaseRouter,now,
+  const {createShadowRuntime,shadowAdvisory,MAX_TARGET_BATCHES_PER_RUN}=require('./cloud-shadow-runtime');
+  const shadow=createShadowRuntime({enabled:shadowEnabled,target:shadowTarget,router:databaseRouter,now,
     budget:()=>validationReport.status==='verified'&&shadowWitnessBudget()&&tursoBudget(1,true),
     reserveBudget:count=>validationReport.status==='verified'&&shadowWitnessBudget()&&tursoBudget(count,true),sourceReady:()=>databaseRouter?.status()?.replication?.ready===true,log:(...args)=>console.log(...args)});
   let quietSealKey='',quietSealSince=null;
@@ -612,6 +613,20 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     if(query&&!deferReplicaWork()){void validateTurso();void validateRedis();void validateTursoPlan();void ensureSecondaryArchive();if(validationReport.status==='verified')void maintainShadow();void validateTursoApplication();void validateD1(providers.find(p=>p.name==='Cloudflare D1')?.metrics||[]);}
     const shadowReport={...shadow.status(),automaticBootstrap:shadowBootstrap};
     const liveCheckpoint=routing?.replication;
+    // Observe the same in-memory gates as maintainShadow / shadow.tick. Do
+    // not invoke maintainShadow, sourceQuiet, ensureSecondaryArchive, a
+    // provider probe, or any new maintenance from this status calculation.
+    const observedAt=now();
+    try{
+      shadowReport.advisory=shadowAdvisory({shadow:shadowReport,now:observedAt,stopped:background.stopped(),
+        authorityVerified:!!routing&&databaseRouter?.uncertain?.()===false,
+        replicaUnavailable:liveCheckpoint?.reason==='replica_unavailable',
+        priority:v2Admin.active()?'maintenance_priority':secondaryArchiveFlight?'archive_priority':appFlight?'application_validation_priority':backupFlight?'backup_priority':null,
+        qualification:validationReport.status,qualificationBusy:!!validationFlight,
+        witnessReserve:shadowEnabled&&shadowWitnessBudget(),targetReserve:shadowEnabled&&tursoBudget(MAX_TARGET_BATCHES_PER_RUN,true),
+        sourceSealed:liveCheckpoint?.ready===true,automaticBootstrap:shadowBootstrap,
+        quietSeal:liveCheckpoint?.ready===true&&quietSealKey===String(liveCheckpoint.epoch)+':'+String(liveCheckpoint.cursor)&&quietSealSince!==null&&observedAt-quietSealSince>=120000});
+    }catch{shadowReport.advisory=shadowAdvisory({now:observedAt});}
     if(shadowReport.checkpoint)shadowReport.stale=shadowReport.sourceAdvanced||!liveCheckpoint?.ready||String(liveCheckpoint.epoch)!==shadowReport.checkpoint.epoch||String(liveCheckpoint.cursor)!==shadowReport.checkpoint.cursor;
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
     monitor.inspect(providers,routing,shadowReport);

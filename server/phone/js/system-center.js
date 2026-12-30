@@ -220,7 +220,7 @@ function systemSelect(tab,alert=null){
   cloudAlertTarget=tab==='cloud'?cloudAlertDestination(alert):null;invalidateCloudPromotion();
   if(!systemTab)settingsSystemScroll=settingsBody.scrollTop;
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsSearch='';opsSeverity='all';opsReport=null;systemTab=tab;
-  $('systemMenu').hidden=true;$('systemOwner').hidden=tab==='updates';$('systemUpdateCard').hidden=tab!=='updates';
+  $('systemMenu').hidden=true;$('systemOwner').hidden=tab==='updates';$('systemOwner').setAttribute('data-view',tab);$('systemUpdateCard').hidden=tab!=='updates';
   $('settingsHeading').textContent=phoneT(systemTitles[tab]);$('settingsBreadcrumb').textContent=phoneT('Settings / System Center');$('closeSettings').textContent=phoneT('Back to System Center');$('systemViewTitle').textContent=phoneT(tab==='cloud'?'Cloud overview':systemTitles[tab]);settingsBody.scrollTop=0;
   if(tab==='updates')checkAppUpdate(false);else systemRequest();
 }
@@ -786,12 +786,18 @@ function cloudDraw(root,status,data){
       row(host,'Checkpoint age at report',elapsed);
     }else row(host,'Checkpoint age at report',phoneT('Unknown'));
   }
+  function replicationDuration(value){
+    if(!hasNumber(value)||value<1000)return duration(value);
+    const [unit,scale]=value>=3600000?['hour',3600000]:value>=60000?['minute',60000]:['second',1000];
+    return new Intl.NumberFormat(locale,{style:'unit',unit,unitDisplay:'short',maximumFractionDigits:1}).format(value/scale);
+  }
   function replicationAge(host,checkpoint){
     // The router reports pendingSince age while not ready, not a measured
     // replication delay. Never represent unknown freshness as zero.
-    row(host,checkpoint?.ready===true?'Replication lag':'Pending replication age',duration(checkpoint?.lagMs));
+    row(host,checkpoint?.ready===true?'Replication lag':'Pending replication age',replicationDuration(checkpoint?.lagMs));
   }
 
+  const replicationLabel=value=>value==='dirty'?phoneT('Waiting to sync'):label(value);
   const label=value=>{
     if(typeof value!=='string'||!value)return phoneT('Unknown');
     const words=value.replace(/_/g,' ');
@@ -930,7 +936,7 @@ function cloudDraw(root,status,data){
     if(!partial){
       row(recovery,'Ownership witness',label(resilience?.witness));
       row(recovery,'Database authority',label(resilience?.database));
-      row(recovery,'Synchronization status',label(replication?.state));
+      row(recovery,'Synchronization status',replicationLabel(replication?.state));
       if(replication?.reason)row(recovery,'Reason',label(replication.reason));
       row(recovery,'Pending database operations',integerCount(replication?.pendingOps));
       row(recovery,'Pending layout copies',integerCount(data.pending));
@@ -969,8 +975,8 @@ function cloudDraw(root,status,data){
   heroHeading.append(primary);
   const canPromote=Array.isArray(resilience?.adapters)&&resilience.adapters.some(adapter=>
     adapter?.role==='standby'&&adapter.name===replication?.target&&adapter.eligible===true);
-  const readiness=replication?.ready===true&&
-    (!resilience||(resilience.witness==='verified'&&resilience.mode==='normal'&&canPromote));
+  const readiness=replication?.ready===true&&resilience?.witness==='verified'&&
+    resilience?.database==='verified'&&resilience.mode==='normal'&&canPromote;
   const heroBadges=sysEl('div','cloud-hero-badges');
   heroBadges.append(sysEl('span','cloud-pill '+(readiness?'cloud-pill-good':'cloud-pill-muted'),
     phoneT(readiness?'Failover ready':'Failover not ready')));
@@ -984,13 +990,14 @@ function cloudDraw(root,status,data){
   if(resilience?.mode==='blocked'||resilience?.witness==='uncertain'||resilience?.database==='uncertain')hero.className+=' cloud-hero-restricted';
   if(replication){
     const route=[replication.source,replication.target].filter(Boolean).join(' → ');
-    hero.append(tagged('p','cloud-note',route));
+    if(route)row(hero,'Replication path',route);
     const facts=sysEl('div','cloud-facts');
     replicationAge(facts,replication);
     row(facts,'Tables in scope',integerCount(Array.isArray(replication.tables)?replication.tables.length:replication.tables));
     row(facts,'Pending layout copies',integerCount(data.pending));
     hero.append(facts);
     row(hero,'Last verified checkpoint',timestamp(replication.verifiedAt));
+    if(replication.state==='dirty'&&!readiness)note(hero,'Waiting for a fresh standby checkpoint. Automatic transfer is not yet confirmed.');
   }else note(hero,'Replication status is unavailable.');
   screen.append(hero);
   const quick=sysEl('nav','cloud-quick-nav');quick.setAttribute('aria-label',phoneT('Cloud sections'));
@@ -1002,7 +1009,7 @@ function cloudDraw(root,status,data){
   const providersSection=section('Providers');
   const providerGrid=sysEl('div','cloud-provider-grid');providersSection.append(providerGrid);
   drawServiceAvailability();
-  const replicaSection=section('Replication and failover','replication',label(replication?.state),readiness);
+  const replicaSection=section('Replication and failover','replication',replicationLabel(replication?.state),readiness);
 
   if(resilience){
     const topology=section('Cloud topology','topology',label(resilience.mode),readiness);
@@ -1057,7 +1064,8 @@ function cloudDraw(root,status,data){
         const key='topology:'+role+':'+adapter.name;
         if(seen.has(key))continue;
         seen.add(key);
-        const eligible=['primary','standby'].includes(role)&&resilience.witness==='verified'&&resilience.mode==='normal'&&adapter.eligible===true;
+        const eligible=['primary','standby'].includes(role)&&resilience.witness==='verified'&&resilience.mode==='normal'&&adapter.eligible===true&&
+          (role==='primary'?resilience.database==='verified':readiness&&adapter.name===replication?.target);
         const body=details(nodes,key,adapter.name,phoneT(roleLabel),role==='primary'&&eligible);
         body.parentElement.firstElementChild.setAttribute('aria-label',[adapter.name,phoneT(roleLabel),
           phoneT(role==='primary'?(eligible?'Verified':'Unverified'):(eligible?'Eligible':'Ineligible'))].join(' · '));
@@ -1317,6 +1325,11 @@ function cloudDraw(root,status,data){
       const body=details(advanced,'topology:redis-validation',phoneT('Redis queue validation'),label(redisValidation.status),false);
       note(body,'Redis capability does not establish durable emergency acknowledgement.');
       row(body,'Last verification',timestamp(redisValidation.checkedAt));
+      const reasons=['management_credentials_missing','database_identity_missing','resource_mismatch','free_plan_not_verified','plan_missing','eviction_not_disabled','eviction_metadata_missing','single_region_not_verified','database_not_active','auto_upgrade_not_disabled','quota_unavailable','command_reserve','storage_reserve','management_denied','management_rate_limited','management_resource_missing','management_unavailable','metadata_unavailable','data_token_missing','local_budget_missing','local_budget_pressure','local_budget_unverified','local_command_reserve','not_requested'];
+      const outerReason=reasons.includes(redisValidation.reason)?redisValidation.reason:redisValidation.status==='not_requested'?'not_requested':null;
+      if(outerReason)row(body,'Queue validation restriction',label(outerReason));
+      if(outerReason==='not_requested')note(body,'No durable queue validation was requested; cache connectivity is separate.');
+      if(outerReason==='eviction_not_disabled'&&redisValidation.metadata?.reason!=='eviction_not_disabled')note(body,'The provider can evict queue records; durable acknowledgements remain disabled.');
       if(redisValidation.metadata){
         row(body,'Provider configuration',phoneT(redisValidation.metadata.metadataVerified===true?'Verified':'Unverified'));
         row(body,'Queue quota verification',phoneT(redisValidation.metadata.quotaVerified===true?'Verified':'Unverified'));
@@ -1347,6 +1360,15 @@ function cloudDraw(root,status,data){
       row(body,'Automatic initialization',phoneT(shadow.automaticBootstrap===true?'Enabled':shadow.automaticBootstrap===false?'Disabled':'Unknown'));
       if(shadow.automaticBootstrap===true)note(body,'Deployment authorization permits automatic initialization only after quota and safety checks. Writer promotion remains disabled.');
       if(hasDate(shadow.lastAttempt))row(body,'Last synchronization attempt',timestamp(shadow.lastAttempt));
+      const advisory=shadow.advisory;
+      const advisoryLabels={disabled:'Synchronization disabled',adapter_unavailable:'Adapter unavailable',stopped:'Maintenance stopped',authority_unverified:'Current write authority is not verified',primary_replication_blocked:'Primary replication is not ready',shadow_running:'Shadow synchronization running',turso_validation_running:'Turso verification running',turso_validation_unverified:'Turso verification not confirmed',archive_priority:'Archive maintenance has priority',backup_priority:'Backup maintenance has priority',application_validation_priority:'Application verification has priority',maintenance_priority:'Other maintenance has priority',witness_reserve_unconfirmed:'Witness row-budget reserve unconfirmed',target_budget_reserved:'Target request safety reserve',source_not_sealed:'Waiting for a sealed checkpoint',cooldown:'Waiting for retry window',owner_initialization_required:'Owner initialization is required',awaiting_first_attempt:'Waiting for the first attempt',awaiting_scheduler:'Waiting for scheduled maintenance',evidence_unavailable:'Synchronization evidence unavailable'};
+      if(advisory&&Object.hasOwn(advisoryLabels,advisory.state)){
+        row(body,'Synchronization gate',phoneT(advisoryLabels[advisory.state]));
+        if(hasDate(advisory.observedAt))row(body,'Gate observed at',timestamp(advisory.observedAt));
+        if(advisory.neverAttempted===true)note(body,'No synchronization attempt has been recorded. A historical archive is not a current shadow copy.');
+        if(hasDate(advisory.retryNotBefore))row(body,'Earliest retry time',timestamp(advisory.retryNotBefore));
+        note(body,'The gate is an observation, not a schedule or a guarantee that the next attempt will run.');
+      }else if(shadow.phase==='pending'&&!hasDate(shadow.lastAttempt))note(body,'No synchronization attempt is reported; the current shadow copy is unverified.');
       if(shadow.progress&&typeof shadow.progress==='object'&&Object.keys(shadow.progress).length){
         const progress=shadow.progress;
         const card=sysEl('div','cloud-usage cloud-shadow-progress');
@@ -1410,7 +1432,7 @@ function cloudDraw(root,status,data){
   }
 
   if(replication){
-    const body=details(replicaSection,'replication',phoneT('Replication details'),label(replication.state),readiness);
+    const body=details(replicaSection,'replication',phoneT('Replication details'),replicationLabel(replication.state),readiness);
     row(body,'Failover readiness',phoneT(readiness?'Ready':'Not ready'));
     row(body,'Replication epoch',sequence(replication.epoch));
     row(body,'Replication cursor',sequence(replication.cursor));
@@ -1589,22 +1611,39 @@ function cloudDraw(root,status,data){
     panel.className+=' cloud-provider-card';
     if(provider.status==='unavailable')panel.className+=' cloud-provider-unavailable';
     const summary=panel.firstElementChild;
-    const iconName=provider.name==='Cloudflare KV'?'i-grip':['Upstash','Upstash Redis'].includes(provider.name)?'i-list':'i-lib';
-    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
-    icon.setAttribute('class','i cloud-provider-icon');icon.setAttribute('aria-hidden','true');
-    const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#'+iconName);icon.append(use);summary.append(icon);
+    const brandMarks={Neon:'neon',Supabase:'supabase',Turso:'turso'};
+    if(Object.hasOwn(brandMarks,provider.name)){
+      const mark=sysEl('span','cloud-provider-icon cloud-brand-mark cloud-logo-'+brandMarks[provider.name]);
+      mark.setAttribute('aria-hidden','true');summary.append(mark);
+    }else{
+      // Use neutral app symbols when third-party mark reuse is not established.
+      const iconName=provider.name==='Cloudflare KV'?'i-grip':['Upstash','Upstash Redis'].includes(provider.name)?'i-list':'i-lib';
+      const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      icon.setAttribute('class','i cloud-provider-icon');icon.setAttribute('aria-hidden','true');
+      const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#'+iconName);icon.append(use);summary.append(icon);
+    }
     const meta=sysEl('span','cloud-provider-meta');
     const role=resilience?.adapters?.find?.(a=>a?.name===provider.name)?.role||provider.role;
     if(typeof role==='string')meta.append(tagged('span','cloud-provider-role',label(role)));
-    const usagePreview=(Array.isArray(provider.metrics)?provider.metrics:[]).filter(m=>m&&m.source==='provider'&&m.limitSource==='provider'&&!m.partialScope&&hasNumber(m.used)&&hasNumber(m.limit)&&m.limit>0&&hasDate(m.at)&&m.at<=now&&now-m.at<=86400000&&(!hasDate(provider.nextRefreshAt)||provider.nextRefreshAt>=now)&&provider.deferred!==true&&connected&&Object.hasOwn(keys,m.key))
-      .sort((a,b)=>b.used/b.limit-a.used/a.limit)[0];
+    // Preview only a fresh, comparable provider or measured-storage sample.
+    // Published plan references remain explicitly distinguished from provider limits.
+    const usagePreview=(Array.isArray(provider.metrics)?provider.metrics:[]).filter(m=>m&&
+      (m.source==='provider'||(m.source==='measured'&&m.key==='storage'))&&!m.partialScope&&
+      ['database','account','project','branch'].includes(m.scope)&&m.limitScope===m.scope&&
+      hasNumber(m.used)&&hasNumber(m.limit)&&m.limit>0&&hasDate(m.at)&&m.at<=now&&now-m.at<=2*3600000&&
+      (!hasDate(m.resetAt)||m.resetAt>now)&&(!hasDate(provider.nextRefreshAt)||provider.nextRefreshAt>=now)&&
+      provider.deferred!==true&&connected&&Object.hasOwn(keys,m.key))
+      .sort((a,b)=>Number(b.limitSource==='provider')-Number(a.limitSource==='provider')||b.used/b.limit-a.used/a.limit)[0];
     if(usagePreview){
+      const reference=usagePreview.limitSource!=='provider',basis=phoneT(reference?'Free-tier reference':'Provider limit');
       const caption=phoneT(keys[usagePreview.key])+' · '+percent.format(usagePreview.used/usagePreview.limit);
-      const preview=sysEl('small','cloud-provider-quota',caption);preview.title=phoneT('Sample time')+' · '+timestamp(usagePreview.at);meta.append(preview);
-      bar(meta,usagePreview.used,usagePreview.limit,phoneT('Provider quota used')+' · '+phoneT(keys[usagePreview.key]));
+      const preview=sysEl('small','cloud-provider-quota',caption+' · ');
+      preview.append(sysEl('span','cloud-provider-quota-basis',reference?phoneT('Free-tier ref.'):basis));
+      preview.title=basis+' · '+phoneT('Sample time')+' · '+timestamp(usagePreview.at);meta.append(preview);
+      bar(meta,usagePreview.used,usagePreview.limit,basis+' · '+phoneT(keys[usagePreview.key]));
     }else if(['watch','critical'].includes(provider.providerPressure)){
       meta.append(sysEl('small','cloud-provider-quota',phoneT('Provider quota pressure')+' · '+label(provider.providerPressure)));
-    }
+    }else meta.append(sysEl('small','cloud-provider-quota-basis',phoneT('Quota not confirmed')));
     if(meta.children.length)summary.append(meta);
     row(body,'Role',label(provider.role));
     row(body,'Provider health',label(provider.status));

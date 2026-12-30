@@ -455,6 +455,7 @@ assert.match(results.textContent,/Durably queued 0.*Pending confirmation 2.*Requ
 refresh.onclick();
 receive({...report,resilience:undefined,history:[]});
 assert.match(results.textContent,/Detailed topology is unavailable on this relay version/);
+assert.doesNotMatch(results.textContent,/Failover ready/,'Legacy report cannot assert readiness without authority evidence');
 
 refresh.onclick();
 context.opsReceive({ type: 'ops_cloud', request: sent.at(-1).value.request, error: 'Cloud unavailable' });
@@ -610,16 +611,15 @@ button('Save schedule').onclick();assert.equal(sent.at(-1).value.scheduler.enabl
 receive({reportUnavailable:true,scheduler});
 assert.match(results.textContent,/Smart Relay Scheduler/);assert.equal(button('Save schedule').disabled,true);
 refresh.onclick();receive({reportUnavailable:true,scheduler,schedulerWritable:true});assert.equal(button('Save schedule').disabled,false);assert(!button('Promote Neon'));
-console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');
 
 // The new screen has only its status and provider tiles initially expanded.
 context.systemSelect('cloud');
 vm.runInContext('cloudOpenCards.clear()',context);
 const tiles=structuredClone(report);
-tiles.providers[0].metrics.push({key:'rows_read',source:'provider',limitSource:'provider',used:20,limit:100,at:Date.now()});
-tiles.providers[1].metrics.push({key:'rows_written',source:'provider',limitSource:'provider',used:1,limit:10,at:Date.now()-2*86400000});
-tiles.providers[2].metrics.push({key:'writes',source:'provider',limitSource:'provider',used:1,limit:10,at:Date.now()});
-tiles.providers[3].metrics[0].at=Date.now();tiles.providers[3].metrics[0].partialScope=true;
+tiles.providers[0].metrics.push({key:'rows_read',source:'provider',limitSource:'provider',scope:'account',limitScope:'account',used:20,limit:100,at:Date.now()});
+tiles.providers[1].metrics.push({key:'rows_written',source:'provider',limitSource:'provider',scope:'account',limitScope:'account',used:1,limit:10,at:Date.now()-2*86400000});
+tiles.providers[2].metrics.push({key:'writes',source:'provider',limitSource:'provider',scope:'account',limitScope:'account',used:1,limit:10,at:Date.now()});
+tiles.providers[3].metrics[0].at=Date.now();tiles.providers[3].metrics[0].partialScope=true;tiles.providers[3].metrics[0].limitScope='database';
 receive(tiles);
 const screen=results.children[0];
 assert(screen.children[0].className.includes('cloud-hero'));
@@ -640,3 +640,44 @@ const beforeGroups=sent.length;groups[0].open=true;groups[0].ontoggle();groups[0
 const css=require('node:fs').readFileSync(__dirname+'/phone/css/studio.css','utf8');
 assert.match(css,/\.cloud-provider-grid\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
 assert.match(css,/prefers-reduced-motion:reduce[^\n]*animation:none/);
+
+// Measured storage is comparable only to the same scope and the reference
+// must never be described as a provider-reported plan allowance.
+const detailed=structuredClone(tiles);
+detailed.providers[1].metrics=[{key:'storage',source:'measured',scope:'database',limitScope:'database',used:50,limit:500,at:Date.now()}];
+detailed.resilience.providerValidation.Redis.reason='eviction_not_disabled';
+detailed.resilience.shadow={provider:'Turso',phase:'pending',advisory:{state:'awaiting_first_attempt',observedAt:now,neverAttempted:true,retryNotBefore:now+10000}};
+detailed.replication.state='dirty';detailed.replication.ready=false;detailed.replication.lagMs=1000;
+refresh.onclick();receive(detailed);
+assert.match(results.textContent,/Waiting to sync/);
+assert.match(results.textContent,/Replication path Supabase → Neon.*Pending replication age 1 sec/);
+assert.match(results.textContent,/Waiting for a fresh standby checkpoint. Automatic transfer is not yet confirmed/);
+assert.match(results.textContent,/Queue validation restriction Eviction not disabled/);
+assert.match(results.textContent,/Synchronization gate Waiting for the first attempt.*No synchronization attempt has been recorded.*historical archive is not a current shadow copy.*Earliest retry time.*not a schedule or a guarantee/);
+const measuredGrid=descendants(results).find(n=>n.className==='cloud-provider-grid');
+assert.match(measuredGrid.children[1].firstElementChild.textContent,/Storage · 10%.*Free-tier ref\./);
+const currentMeter=descendants(measuredGrid.children[1].firstElementChild).find(n=>n.tag==='meter');
+assert.match(currentMeter.attrs['aria-label'],/Free-tier reference/);
+assert.equal(descendants(measuredGrid.children[0]).filter(n=>n.className?.includes('cloud-logo-neon')).length,1);
+assert.equal(descendants(measuredGrid.children[1]).filter(n=>n.className?.includes('cloud-logo-supabase')).length,1);
+assert.equal(descendants(measuredGrid.children[2]).filter(n=>n.className?.includes('cloud-brand-mark')).length,0);
+assert.equal(descendants(measuredGrid.children[3]).filter(n=>n.className?.includes('cloud-brand-mark')).length,0);
+const hashes=Object.fromEntries([...css.matchAll(/\.cloud-logo-(neon|supabase|turso)\{background-image:url\(data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)\)\}/g)].map(m=>[m[1],require('node:crypto').createHash('sha256').update(Buffer.from(m[2],'base64')).digest('hex')]));
+assert.equal(Object.keys(hashes).length,3);
+const provenance=require('node:fs').readFileSync(__dirname+'/../docs/cloud-manager-brand-assets.md','utf8');
+for(const hash of Object.values(hashes))assert(provenance.includes(hash));
+hebrew.detailed=detailed;hebrewRoot.textContent='';
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,detailed)',hebrew);
+assert.match(hebrewRoot.textContent,/ממתין לסנכרון/);
+assert.match(hebrewRoot.textContent,/מעבר אוטומטי טרם אומת/);
+assert.match(hebrewRoot.textContent,/חסם לאימות התור פינוי רשומות אינו מושבת/);
+assert.match(hebrewRoot.textContent,/תנאי לסנכרון ממתין לניסיון הראשון.*לא נרשם ניסיון סנכרון.*אינו עותק צל עדכני.*אינו לוח זמנים או הבטחה/);
+assert.match(hebrewRoot.textContent,/אחסון · 10%.*ייחוס חינם/);
+const malformed=structuredClone(detailed);
+malformed.resilience.shadow.advisory.state='untrusted-value-not-for-display';
+malformed.resilience.providerValidation.Redis.reason='private-raw-provider-text';
+refresh.onclick();receive(malformed);
+assert.doesNotMatch(results.textContent,/untrusted.value.not.for.display|private.raw.provider.text/);
+
+
+console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');
