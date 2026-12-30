@@ -16,10 +16,10 @@ const namespace='a'.repeat(64),sha=x=>createHash('sha256').update(x).digest('hex
 function store(t,domain,initial){
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('CREATE TABLE singleton(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL)');
   db.prepare('INSERT INTO singleton VALUES(1,?)').run(initial);
-  let calls=0,offline=false,fail=new Set(),lose=new Set();
+  let calls=0,reads=0,offline=false,fail=new Set(),lose=new Set();
   const read=()=>db.prepare('SELECT body FROM singleton WHERE id=1').get()?.body;
-  return {namespace,transport,failureDomain:domain,async read(){if(offline)throw Error('offline');return read();},async cas(a,b){if(offline)throw Error('offline');const n=++calls;if(fail.delete(n))throw Error('before commit');const changed=db.prepare('UPDATE singleton SET body=? WHERE id=1 AND body=?').run(b,a).changes===1;if(lose.delete(n))throw Error('lost ACK');return changed;},
-    get raw(){return read();},get calls(){return calls;},fail(n=calls+1){fail.add(n);},lose(n=calls+1){lose.add(n);},restore(x){db.prepare('UPDATE singleton SET body=? WHERE id=1').run(x);},remove(){db.exec('DELETE FROM singleton');},set offline(v){offline=v;}};
+  return {namespace,transport,failureDomain:domain,async read(){reads++;if(offline)throw Error('offline');return read();},async cas(a,b){if(offline)throw Error('offline');const n=++calls;if(fail.delete(n))throw Error('before commit');const changed=db.prepare('UPDATE singleton SET body=? WHERE id=1 AND body=?').run(b,a).changes===1;if(lose.delete(n))throw Error('lost ACK');return changed;},
+    get raw(){return read();},get calls(){return calls;},get reads(){return reads;},fail(n=calls+1){fail.add(n);},lose(n=calls+1){lose.add(n);},restore(x){db.prepare('UPDATE singleton SET body=? WHERE id=1').run(x);},remove(){db.exec('DELETE FROM singleton');},set offline(v){offline=v;}};
 }
 test('actual v1→v2 durable receipt, both independently retired PG floors and exact v3 genesis on the same row; deny wrong markers, competing proof and cold rollback',async t=>{
   const db={},pgs={};
@@ -202,6 +202,42 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   const denied=responseFixture();assert.equal((await servePortableHttp({runtime:again,...denied,handle(s,_q,r){r.writeHead(200,{'ETag':'synthetic-private'});r.end(JSON.stringify(s.ops.preference(token)));L.offline=true;}})).status,'unavailable');
   L.offline=false;assert.equal(denied.sent[0].status,503);assert.equal(denied.sent[1].body,'Service temporarily unavailable.');assert.equal(denied.sent[0].headers.ETag,undefined);
   assert.equal((await again.tick()).status,'active_fixture_verified');
+  // Maintenance uses the existing generation-scoped services without
+  // starting its own timers or reading a provider for keepalive/idle traffic.
+  await again.withServices(s=>{s.activity.record(token,device,'connected');s.system.transition(token,'pc',true);});
+  const beforeIdle=(await supabase.inspect()).revision;
+  const idleReads=[A.reads,L.reads,J.reads];
+  assert.deepEqual(await again.maintain('activity'),{status:'skipped'});
+  assert.deepEqual([A.reads,L.reads,J.reads],idleReads,'idle maintenance makes no authority read');
+  assert.equal((await supabase.inspect()).revision,beforeIdle);
+  const m1=again.maintain('activity',{genuineActivity:true});
+  const m2=again.maintain('activity',{genuineActivity:true});
+  assert.equal(m1,m2,'overlapping timer work is coalesced');
+  assert.deepEqual(await m1,{status:'verified'});
+  assert((await again.withServices(s=>s.activity.list(token))).some(e=>e.type==='connected'));
+  assert.deepEqual(await again.maintain('system',{genuineActivity:true}),{status:'verified'});
+  assert.deepEqual(await again.maintain('listening',{genuineActivity:true}),{status:'verified'});
+  // A lost acknowledgement is not success and the old generation's buffered
+  // telemetry is never copied/replayed into a fresh service registry.
+  await again.withServices(s=>s.activity.record(token,device,'disconnected'));
+  const beforeFlush=(await supabase.inspect()).revision;lost='invoke';
+  assert.deepEqual(await again.maintain('activity',{genuineActivity:true}),{status:'unconfirmed'});
+  assert.equal(again.status().status,'protected');
+  assert.equal((await supabase.inspect()).revision,String(BigInt(beforeFlush)+1n));
+  assert.deepEqual(await again.maintain('activity',{genuineActivity:true}),{status:'skipped'});
+  assert.equal((await supabase.inspect()).revision,String(BigInt(beforeFlush)+1n));
+  assert.equal((await again.tick()).status,'active_fixture_verified');
+  assert.equal((await again.withServices(s=>s.activity.list(token))).filter(e=>e.type==='disconnected').length,1);
+  // An old queued maintenance callback may not silently run against a rebuilt
+  // registry even when the provider and epoch happen to be unchanged.
+  let enterOld,releaseOld;const oldEntered=new Promise(r=>{enterOld=r;}),oldGate=new Promise(r=>{releaseOld=r;});
+  const oldScope=again.withServices(async()=>{enterOld();await oldGate;throw Error('synthetic scope failure');});
+  oldScope.catch(()=>{});await oldEntered;
+  const rebuilding=again.tick();
+  const staleWork=again.maintain('activity',{genuineActivity:true});
+  releaseOld();await assert.rejects(oldScope,/synthetic scope failure/);
+  assert.equal((await rebuilding).status,'active_fixture_verified');
+  assert.deepEqual(await staleWork,{status:'skipped'});
   // Admission is bounded; closing cannot reselect authority while an admitted
   // operation is still running. The existing operations finish exactly once.
   const bounded=makeRuntime({maxPending:2});assert.equal((await bounded.tick()).status,'active_fixture_verified');
@@ -216,6 +252,7 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   release();assert.equal((await first).push,true);assert.equal((await second).push,true);assert.equal(runs,2);
   assert.equal((await closed).reason,'runtime_closed');assert.equal(bounded.status().reason,'runtime_closed');
   await assert.rejects(bounded.tick(),/closing/);
+  assert.deepEqual(await bounded.maintain('activity',{genuineActivity:true}),{status:'skipped'});
   // Lost pinned lineage blocks the existing registry, even a cached service
   // result. No operation, candidate promotion or old PG fallback can occur.
   const beforeRevision=(await supabase.inspect()).revision;L.remove();let called=false;

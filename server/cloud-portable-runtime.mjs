@@ -152,6 +152,45 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
     }catch(e){open=false;s.valid=false;await drain(s,pending);drop('runtime_unconfirmed');throw e;}
     finally{open=false;s.scope=null;}});
   }
+  // Optional internal timer work belongs to the generation which admitted it.
+  // A stale callback queued behind recovery must not operate on the new registry,
+  // and liveness/idle traffic must not cause proof or persistence requests.
+  // No timer is installed by this fixture; the eventual host supplies due times.
+  const maintenanceFlights=new Map();
+  function maintain(kind,{genuineActivity=false}={}){
+    if(!['activity','listening','system'].includes(kind)||typeof genuineActivity!=='boolean')
+      return Promise.reject(Error('Invalid portable maintenance request'));
+    if(scopes.getStore())return Promise.reject(Error('Nested portable scope unavailable'));
+    const s=slot;
+    if(!genuineActivity||closing||!s?.valid||!s.services||report.status!=='active_fixture_verified')
+      return Promise.resolve({status:'skipped'});
+    const current=maintenanceFlights.get(kind);
+    if(current?.slot===s)return current.promise;
+    const promise=serial(async()=>{
+      if(slot!==s||!s.valid||!s.services)return {status:'skipped'};
+      try{
+        await access(async services=>{
+          if(kind==='activity'){
+            if(await services.activity.flush()!==true)throw Error('Activity flush unconfirmed');
+          }else if(kind==='listening'){
+            await services.listening.flush();
+            // Listening's legacy timer methods swallow errors. Named-operation
+            // failures still invalidate the scope; do not continue pruning.
+            if(!s.valid)throw Error('Listening flush unconfirmed');
+            await services.listening.prune();
+          }else{
+            if(await services.system.flush()!==true)throw Error('System flush unconfirmed');
+            if(await services.ops.flush()!==true)throw Error('Operations flush unconfirmed');
+          }
+        });
+        return {status:'verified'};
+      }catch{return {status:'unconfirmed'};}
+    }).catch(()=>({status:'skipped'})).finally(()=>{
+      if(maintenanceFlights.get(kind)?.promise===promise)maintenanceFlights.delete(kind);
+    });
+    maintenanceFlights.set(kind,{slot:s,promise});
+    return promise;
+  }
   return Object.freeze({productionEligible:false,tick:()=>serial(tick),withServices:callback=>serial(()=>access(callback)),
-    close,status:()=>structuredClone(closing&&report.reason!=='runtime_closed'?{status:'protected',reason:'runtime_closing',productionEligible:false}:report)});
+    maintain,close,status:()=>structuredClone(closing&&report.reason!=='runtime_closed'?{status:'protected',reason:'runtime_closing',productionEligible:false}:report)});
 }
