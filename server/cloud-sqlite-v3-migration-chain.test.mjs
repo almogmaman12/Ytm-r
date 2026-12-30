@@ -66,7 +66,7 @@ function store(t,domain,initial){
   return {namespace,transport,failureDomain:domain,async read(){reads++;if(offline)throw Error('offline');return read();},async cas(a,b){if(offline)throw Error('offline');const n=++calls;if(fail.delete(n))throw Error('before commit');const changed=db.prepare('UPDATE singleton SET body=? WHERE id=1 AND body=?').run(b,a).changes===1;if(lose.delete(n))throw Error('lost ACK');return changed;},
     get raw(){return read();},get calls(){return calls;},get reads(){return reads;},fail(n=calls+1){fail.add(n);},lose(n=calls+1){lose.add(n);},restore(x){db.prepare('UPDATE singleton SET body=? WHERE id=1').run(x);},remove(){db.exec('DELETE FROM singleton');},set offline(v){offline=v;}};
 }
-for(const selected of ['Cloudflare D1','Turso'])test('full isolated migration chain and nine services on '+selected,async t=>{
+for(const selected of ['Neon','Supabase','Cloudflare D1','Turso'])test('full isolated single-survivor migration chain, 18 canonical tables and nine services on '+selected,async t=>{
   const db={},pgs={};
   for(const name of ['Neon','Supabase']){
     const pg=pgs[name]=new PGlite();t.after(()=>pg.close());await pg.exec('CREATE SCHEMA ytmr_live');
@@ -146,23 +146,44 @@ for(const selected of ['Cloudflare D1','Turso'])test('full isolated migration ch
   // embedded PostgreSQL standby and the normal, lineage-gated independent
   // journal. There is no Neon adapter or old PG access after this point.
   assert.equal(JSON.parse(A.raw).owner,null);assert.notEqual(pending,committed);
-  const {createPendingVerifier}=await import('./cloud-witness-coordinator.mjs');
+  const {createPendingVerifier,createCoordinator}=await import('./cloud-witness-coordinator.mjs');
   const {createPortableRuntime}=await import('./cloud-portable-runtime.mjs');
-  let supabase,oldReads=0;
+  let supabase,oldReads=0,lost=null;
   const noLegacy=async()=>{oldReads++;throw Error('Legacy provider offline');};
   const nativeWitness=make().runtimeWitness(p=>createPendingVerifier({namespace,adapters:{[selected]:supabase},verifyRetirement:noLegacy})(p));
-  const f=native(t,selected,async()=>JSON.parse(await nativeWitness.read()),{priorEpoch:'8',revision:cp.revision,seed:{ytmr_devices_v1:[{id:device.id,data:JSON.stringify(device)}]}});
-  supabase=f.adapter;
-  const restored=await supabase.captureFixtureCheckpoint();assert.deepEqual(restored.p,cp);f.db.prepare('UPDATE '+GUARD+' SET digest=?').run(cp.digest);
+  const nativeOptions={priorEpoch:'8',revision:cp.revision,seed:{ytmr_devices_v1:[{id:device.id,data:JSON.stringify(device)}]}};
+  const authority=async()=>JSON.parse(await nativeWitness.read());
+  const pgSelected=selected==='Neon'||selected==='Supabase';
+  let f;
+  if(pgSelected){
+    const {pgV3Fixture}=await import('./cloud-pg-v3-fixture.mjs');
+    supabase=await pgV3Fixture({...nativeOptions,namespace,provider:selected,readAuthority:authority,
+      loseAck:kind=>{if(lost!==kind)return false;lost=null;return true;}});
+    t.after(()=>supabase.close());
+  }else{
+    f=native(t,selected,authority,nativeOptions);supabase=f.adapter;
+    const restored=await supabase.captureFixtureCheckpoint();assert.deepEqual(restored.p,cp);f.db.prepare('UPDATE '+GUARD+' SET digest=?').run(cp.digest);
+  }
+  assert.equal(cp.tables,18);
   assert.equal(await supabase.verifySeal('8',cp),true,'restored native canonical digest must exactly match migrated source');
   db.Neon.transaction=noLegacy;db.Supabase.transaction=noLegacy;
   const {default:calendar}=await import('./calendar-neon.js'),{Readable}=await import('node:stream');
   const room=calendar.roomKey(token),secret='synthetic-chain-secret';
   let rawCalls=0,at=Date.now();
   const chainOptions={namespace,authorityStore:A,legacyJournal:L,bootstrapJournal:J,legacyReceiptDigest:sha(committedLegacy),marker};
-  const adapters={[selected]:supabase};
+  // Every non-survivor has an explicitly unavailable transport boundary;
+  // the selected adapter is the actual native local fixture. No hosted
+  // service or production adapter is involved.
+  const names=['Neon','Supabase','Cloudflare D1','Turso'];
+  const methods=['inspect','verifySeal','activate','freeze','invoke','verifyActiveSchema'];
+  let survivorOnline=true,offlineDispatches=0;
+  const adapters=Object.fromEntries(names.map(name=>[name,Object.freeze({transport:supabase.transport,productionEligible:false,
+    ...Object.fromEntries(methods.map(method=>[method,(...args)=>{
+      if(name!==selected||!survivorOnline){offlineDispatches++;throw Error('Synthetic provider offline');}
+      return supabase[method](...args);
+    }]))})]));
   const makeRuntime=(options={})=>createPortableRuntime({chainOptions,adapters,
-    measure:async provider=>({provider,health:'healthy',quotaSource:'provider',quotaVerified:true,checkedAt:at,remainingFraction:.8,latencyMs:1}),
+    measure:async provider=>({provider,health:provider===selected&&survivorOnline?'healthy':'offline',quotaSource:'provider',quotaVerified:true,checkedAt:at,remainingFraction:.8,latencyMs:1}),
     id:()=> '9'.repeat(64),now:()=>at,cooldownMs:1000,pcCode:()=>secret,calendarSecure:()=>true,isOnline:()=>true,onRawQuery:()=>{rawCalls++;},...options});
   assert.throws(()=>createPortableRuntime({chainOptions,adapters:{[selected]:{...supabase,productionEligible:true}},measure:async()=>{},pcCode:()=>'',calendarSecure:()=>false}),/isolated/);
   const assembled=makeRuntime();assert.equal(assembled.productionEligible,false);
@@ -170,7 +191,7 @@ for(const selected of ['Cloudflare D1','Turso'])test('full isolated migration ch
   assert.equal((await assembled.tick()).reason,'cooldown');at+=1000;
   assert.equal((await assembled.tick()).reason,'selected_verified_candidate');assert.equal(JSON.parse(A.raw).phase,'pending');
   await assert.rejects(assembled.withServices(()=>assert.fail('pending registry exposed')),/unavailable/);
-  f.loseWhen(batch=>batch.some(x=>x.sql.startsWith('INSERT INTO '+RECEIPT)));assert.equal((await assembled.tick()).status,'active_fixture_verified');assert.equal(JSON.parse(A.raw).phase,'active');
+  if(pgSelected)lost='activate';else f.loseWhen(batch=>batch.some(x=>x.sql.startsWith('INSERT INTO '+RECEIPT)));assert.equal((await assembled.tick()).status,'active_fixture_verified');assert.equal(JSON.parse(A.raw).phase,'active');
   let escaped;
   await assembled.withServices(async s=>{
     assert.equal(Object.hasOwn(s,'rawQuery'),false);assert.equal(Object.hasOwn(s.system,'query'),false);
@@ -199,6 +220,28 @@ for(const selected of ['Cloudflare D1','Turso'])test('full isolated migration ch
   assert.equal(oldReads,0);assert.equal(rawCalls,0);
   await assembled.close();const cold=makeRuntime();assert.equal((await cold.tick()).status,'active_fixture_verified');
   await cold.withServices(async s=>{assert.equal((await s.cloudDevices.lookup(device.id)).calendar,true);assert.equal((await s.phoneLayout.load(room)).layout.landing,'dashboard');});
-  assert.equal(oldReads,0);await cold.close();
+  const beforeOutage=await supabase.inspect(),beforeAuthority=A.raw,beforeJournal=J.raw;
+  survivorOnline=false;
+  assert.equal((await cold.tick()).status,'protected');
+  for(const service of ['cloudDevices','cloudCalendar','activity','aiShares','companionBackup','phoneLayout','listening','system','ops'])
+    await assert.rejects(cold.withServices(s=>assert.fail(service+' exposed during full data outage')),/unavailable/);
+  await cold.close();
+  const afterRestart=makeRuntime();assert.equal((await afterRestart.tick()).status,'protected');
+  await assert.rejects(afterRestart.withServices(()=>assert.fail('cold full outage exposes registry')),/unavailable/);
+  assert.equal(A.raw,beforeAuthority);assert.equal(J.raw,beforeJournal);assert(offlineDispatches>0);
+  survivorOnline=true;at+=1000;
+  assert.deepEqual(await supabase.inspect(),beforeOutage);
+  assert.equal((await afterRestart.tick()).status,'active_fixture_verified');
+  await afterRestart.withServices(async s=>{assert.equal((await s.cloudDevices.lookup(device.id)).calendar,true);assert.equal((await s.phoneLayout.load(room)).layout.landing,'dashboard');});
+  await afterRestart.close();
+  // Verify a final canonical seal again after the same nine-service scenario;
+  // capture checks the actual complete portable schema, not synthetic rows
+  // standing in for tables. Empty real tables are part of the digest.
+  const coordinator=createCoordinator({namespace,witness:nativeWitness,adapters,verifyRetirement:noLegacy});
+  assert.equal((await coordinator.seal()).status,'sealed');
+  const final=JSON.parse(await nativeWitness.read());
+  assert.equal(final.phase,'sealed');assert.equal(final.owner,selected);assert.equal(final.checkpoint.tables,18);
+  assert.equal(await supabase.verifySeal(final.epoch,final.checkpoint),true);
+  assert.equal(oldReads,0);assert.equal(rawCalls,0);
 });
 

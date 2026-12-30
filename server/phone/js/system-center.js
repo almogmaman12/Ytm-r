@@ -884,10 +884,63 @@ function cloudDraw(root,status,data){
     return true;
   }
 
+
+  // Report policy and measured authority separately from live application
+  // operations. A verified database does not prove a downstream service.
+  function drawServiceAvailability(partial=false){
+    const host=section('Service availability');
+    const blocked=partial!==true&&(resilience?.mode==='blocked'||resilience?.witness==='uncertain'||resilience?.database==='uncertain');
+    const verified=partial!==true&&!blocked&&['normal','degraded'].includes(resilience?.mode)&&resilience?.witness==='verified'&&resilience?.database==='verified';
+    const gate=phoneT(blocked?'Restricted by cloud authority':verified?'Database prerequisite verified':'Not confirmed');
+    const conditional=phoneT('Conditional live access');
+    const list=sysEl('div','cloud-topology-status');
+    list.setAttribute('role','status');
+    row(list,'Basic playback',partial?phoneT('Not confirmed'):conditional);
+    row(list,'Connection diagnostics',partial?phoneT('Not confirmed'):conditional);
+    row(list,'Sign-in and paired devices',gate);
+    row(list,'Calendar and reminders',gate);
+    row(list,'Phone dashboard layout',gate);
+    row(list,'Listening history',gate);
+    row(list,'Document links and file access',gate);
+    row(list,'Sensitive settings and password recovery',gate);
+    row(list,'Companion backup',gate);
+    row(list,'Browser and PC controls',gate);
+    row(list,'Activity and notifications',gate);
+    row(list,'Persistent writes',gate);
+    host.append(list);
+    if(blocked)note(host,'Only existing secure owner sessions can use basic playback with a connected PC, connection diagnostics, and the allowed recovery checks. Database-dependent services remain restricted.');
+    if(verified)note(host,'Verified database access is a prerequisite, not a live test of these individual services. Device connectivity, permissions, and service checks still apply.');
+    note(host,'This report does not confirm which content is available in the phone cache or which operations were committed.');
+    const recovery=details(host,'service-recovery',phoneT('Synchronization and automatic recovery'),phoneT(partial?'Not confirmed':verified&&replication?.ready===true?'Checkpoint verified':'Recovery not confirmed'),false);
+    if(!partial){
+      row(recovery,'Ownership witness',label(resilience?.witness));
+      row(recovery,'Database authority',label(resilience?.database));
+      row(recovery,'Synchronization status',label(replication?.state));
+      if(replication?.reason)row(recovery,'Reason',label(replication.reason));
+      row(recovery,'Pending database operations',integerCount(replication?.pendingOps));
+      row(recovery,'Pending layout copies',integerCount(data.pending));
+      const recoveryPhase=['starting','verifying_authority','ready','degraded','failover'].includes(data.phase)?data.phase:'unknown';
+      row(recovery,'Automatic recovery phase',label(recoveryPhase));
+      if(recoveryPhase==='ready'&&!verified)note(recovery,'The reported router phase does not confirm restored database authority.');
+      const failure=data.failure;
+      if(failure&&typeof failure==='object'){
+        row(recovery,'Recovery restriction provider',['Neon','Supabase','D1','Cloudflare D1'].includes(failure.provider)?failure.provider:phoneT('Unknown'));
+        const stages=['witness_init','witness_load','witness_cas','guard_open','standby_guard','source_guard','startup','failover_target','checkpoint_source','checkpoint_target','warm_owner_guard','checkpoint_deferred','checkpoint'];
+        row(recovery,'Recovery restriction stage',label(stages.includes(failure.stage)?failure.stage:'unknown'));
+        const codes=['ECONNREFUSED','ETIMEDOUT','ECONNRESET','ENOTFOUND','WITNESS_INVALID','WITNESS_MISSING','PROVIDER_QUOTA_EXHAUSTED','RATE_LIMIT','AUTHORITY_MISMATCH','blocked'];
+        if(typeof failure.code==='string'&&(/^[0-9A-Z]{5}$/.test(failure.code)||codes.includes(failure.code)))row(recovery,'Recovery restriction code',failure.code);
+        if(['compute_limit','transfer_limit','storage_limit','connection_limit','resource_limit'].includes(failure.resource))row(recovery,'Resource restriction',label(failure.resource));
+      }
+
+      if(resilience?.queue?.enabled===false)note(recovery,'The emergency queue is disabled; rejected operations are not acknowledged as durably queued.');
+      if(replication?.ready!==true)note(recovery,'The relay retries recovery when its policy permits; no completion time is verified.');
+    }else note(recovery,'A full verified cloud report is required to assess synchronization, pending operations and recovery.');
+  }
   if(data.reportUnavailable===true){
     const panel=section('Cloud report unavailable');
     if(!renderPromotionOutcome(panel,data.promotionResult))status.textContent=data.scheduler?.configured&&!data.scheduler?.unavailable?(phoneLocale==='he'?'מצב המתזמן אומת; נתוני הענן אינם זמינים כרגע.':'Scheduler status verified; cloud report unavailable.'):phoneT('Cloud report unavailable');
     note(panel,'The full report is unavailable. Refresh Cloud Manager to verify the current database and synchronization before taking another action.');
+    drawServiceAvailability(true);
     if(data.scheduler?.configured)drawScheduler(data.schedulerWritable!==true);
     return;
   }
@@ -915,6 +968,7 @@ function cloudDraw(root,status,data){
     hero.append(facts);
   }else note(hero,'Replication status is unavailable.');
   screen.append(hero);
+  drawServiceAvailability();
 
   if(resilience){
     const topology=section('Cloud topology');

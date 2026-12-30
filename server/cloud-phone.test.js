@@ -124,7 +124,7 @@ const report = {
     tables: ['ytmr_devices_v1', 'ytmr_phone_layout_v1'], verifiedAt: now, lagMs: 1
   },
   resilience: {
-    witness: 'verified', mode: 'normal', fences: { verified: 18, total: 18 },
+    witness: 'verified', database:'verified', mode: 'normal', fences: { verified: 18, total: 18 },
     queue: { enabled: false, pending: 0 },
     providerValidation:{
       Turso:{status:'verified',eligible:false,checkedAt:now,batches:10,checks:{i64:true,rollback:true,cas:true,freshReadback:true},cleanup:'verified',
@@ -174,6 +174,8 @@ receive(report);
 assert.equal(results.textContent, '', 'A response cannot repopulate Cloud Manager after owner access is cleared');
 ownerCode = 'owner-code';
 receive(report);
+assert.match(results.textContent,/Service availability.*Basic playback Conditional live access.*Calendar and reminders Database prerequisite verified.*Document links and file access Database prerequisite verified.*Persistent writes Database prerequisite verified.*not a live test of these individual services/);
+assert.match(results.textContent,/Synchronization and automatic recovery Checkpoint verified.*Database authority Verified.*Synchronization status Ready.*Pending database operations —.*Pending layout copies 0/);
 assert.match(results.textContent, /Primary database Supabase.*Failover ready.*Replication lag 1 ms.*Tables in scope 2.*Pending layout copies 0/);
 assert.match(results.textContent, /Cloud topology.*Resilience mode Normal.*Ownership witness Verified.*Verified write fences 18 \/ 18/);
 assert.match(results.textContent, /Supabase Primary.*Writer ownership Verified.*Neon Standby.*Failover eligibility Eligible/);
@@ -304,6 +306,9 @@ for(const outcome of ['promoted','blocked','unconfirmed']){
   refresh.onclick();
   receive({...promotionReport,reportUnavailable:true,promotionResult:{status:outcome,target:'Neon'}});
   assert.match(results.textContent,/Cloud report unavailable.*Manual promotion result.*The full report is unavailable/);
+  assert.match(results.textContent,/Service availability.*Basic playback Not confirmed.*Sign-in and paired devices Not confirmed.*Persistent writes Not confirmed.*full verified cloud report is required/);
+  assert.doesNotMatch(results.textContent,/Database prerequisite verified/);
+
   assert.equal(descendants(results).filter(child=>child.tag==='button').length,0,'Partial report exposes no cloud mutation actions');
 }
 
@@ -411,13 +416,16 @@ receive({
   resilience: {...report.resilience,witness:'uncertain',mode:'blocked',fences:undefined},
   replication: {...report.replication,pendingOps:3,epoch:Number.MAX_SAFE_INTEGER+1},
   pending:undefined,
-  history: []
+  history: [],phase:'degraded',failure:{provider:'Neon',stage:'standby_guard',code:'53000',resource:'compute_limit'}
 });
 assert.match(results.textContent, /Failover not ready.*Resilience mode Blocked.*Ownership witness Ownership uncertain.*Coverage unavailable/);
 assert.match(results.textContent, /Writer ownership Unverified.*Failover eligibility Ineligible/);
 assert.match(results.textContent, /Pending layout copies —.*Replication epoch —.*Pending database operations 3/);
 assert.doesNotMatch(results.textContent, /Failover ready|Failover eligibility Eligible/);
 assert.match(results.textContent, /Some functions may be unavailable/);
+assert.match(results.textContent,/Service availability.*Basic playback Conditional live access.*Calendar and reminders Restricted by cloud authority.*Persistent writes Restricted by cloud authority.*existing secure owner sessions/);
+assert.match(results.textContent,/Synchronization and automatic recovery Recovery not confirmed.*Database authority Verified.*Pending database operations 3.*Pending layout copies —.*Automatic recovery phase Degraded.*Recovery restriction provider Neon.*Recovery restriction stage Standby guard.*Recovery restriction code 53000.*Resource restriction Compute limit/);
+
 assert.match(results.textContent,/Already authenticated owner phones may still use basic playback.*New sign-ins, guest commands, sensitive settings, documents, browser and PC controls, and persistent writes require verified database access/);
 assert(descendants(results).some(child=>child.className?.includes('cloud-topology-warning')));
 refresh.onclick();
@@ -472,6 +480,8 @@ const blockedHebrew=new Element('main');
 hebrew.blockedHebrew=blockedHebrew;
 vm.runInContext("cloudDraw(blockedHebrew,hebrewStatus,{...report,resilience:{...report.resilience,mode:'blocked',witness:'uncertain'}});",hebrew);
 assert.match(blockedHebrew.textContent,/טלפוני מנהל שכבר מחוברים ומאומתים.*כניסות חדשות, פקודות אורח/);
+assert.match(blockedHebrew.textContent,/זמינות שירותים.*נגינה בסיסית גישה חיה מותנית.*יומן ותזכורות מוגבל עקב הרשאת הענן.*שמירה מתמשכת מוגבל עקב הרשאת הענן.*סנכרון והתאוששות אוטומטית ההתאוששות לא אומתה/);
+
 
 assert.match(hebrewRoot.textContent,/מצב המחשוב במצב המתנה.*עדכון שימוש מוצלח אחרון.*בדיקת השימוש הבאה/);
 assert.match(hebrewRoot.textContent,/קצב הבקשות הוגבל.*שיעור השימוש ממכסת הייחוס 10%.*יתרה עד למכסת הייחוס 90,000 בקשות.*איפוס מכסה/);

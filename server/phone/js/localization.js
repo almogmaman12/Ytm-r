@@ -634,6 +634,62 @@ Object.assign(phoneHebrew,{
 
   'Matching catalog and subscription evidence does not reserve quota or authorize production writes.':'התאמה בין הקטלוג למנוי אינה שומרת מכסה ואינה מאשרת כתיבה בייצור.'
 });
+
+Object.assign(phoneHebrew,{
+  'Service availability':'זמינות שירותים',
+  'Restricted by cloud authority':'מוגבל עקב הרשאת הענן',
+  'Database prerequisite verified':'תנאי הגישה למסד הנתונים אומת',
+  'Not confirmed':'לא אומת',
+  'Conditional live access':'גישה חיה מותנית',
+  'Basic playback':'נגינה בסיסית',
+  'Connection diagnostics':'אבחון חיבור',
+  'Sign-in and paired devices':'התחברות ומכשירים מצומדים',
+  'Calendar and reminders':'יומן ותזכורות',
+  'Phone dashboard layout':'פריסת לוח הבקרה בטלפון',
+  'Document links and file access':'קישורי מסמכים וגישה לקבצים',
+  'Sensitive settings and password recovery':'הגדרות רגישות ושחזור סיסמה',
+  'Activity and notifications':'פעילות והתראות',
+  'Persistent writes':'שמירה מתמשכת',
+  'Only existing secure owner sessions can use basic playback with a connected PC, connection diagnostics, and the allowed recovery checks. Database-dependent services remain restricted.':'רק חיבורי מנהל מאובטחים שכבר קיימים יכולים להשתמש בנגינה בסיסית כשהמחשב מחובר, באבחון חיבור ובבדיקות ההתאוששות המותרות. שירותים שתלויים במסד הנתונים נותרו מוגבלים.',
+  'Verified database access is a prerequisite, not a live test of these individual services. Device connectivity, permissions, and service checks still apply.':'גישה מאומתת למסד הנתונים היא תנאי מוקדם, ולא בדיקה חיה של כל שירות. עדיין נדרשים חיבור המכשיר, הרשאות ובדיקות השירות.',
+  'This report does not confirm which content is available in the phone cache or which operations were committed.':'הדוח אינו מאשר איזה תוכן זמין במטמון הטלפון או אילו פעולות נשמרו.',
+  'Synchronization and automatic recovery':'סנכרון והתאוששות אוטומטית',
+  'Checkpoint verified':'נקודת הסנכרון אומתה',
+  'Recovery not confirmed':'ההתאוששות לא אומתה',
+  'Database authority':'הרשאת מסד הנתונים',
+  'Synchronization status':'מצב הסנכרון',
+  'Automatic recovery phase':'שלב ההתאוששות האוטומטית',
+  'The reported router phase does not confirm restored database authority.':'שלב הנתב המדווח אינו מאשר שהרשאת מסד הנתונים שוחזרה.',
+  'Listening history':'היסטוריית האזנה',
+  'Companion backup':'גיבוי היישום הנלווה',
+  'Recovery restriction provider':'ספק שבו נמצאה הגבלת ההתאוששות',
+  'Recovery restriction stage':'שלב שבו נמצאה הגבלת ההתאוששות',
+  'Recovery restriction code':'קוד הגבלת התאוששות',
+  'Resource restriction':'הגבלת משאב',
+  'Guard open':'פתיחת מחסום הבעלות',
+  'Standby guard':'מחסום עותק הכוננות',
+  'Source guard':'מחסום המקור',
+  'Startup':'אתחול',
+  'Failover target':'יעד המעבר',
+  'Checkpoint source':'מקור נקודת הסנכרון',
+  'Checkpoint target':'יעד נקודת הסנכרון',
+  'Warm owner guard':'מחסום כותב פעיל',
+  'Checkpoint deferred':'נקודת סנכרון נדחתה',
+  'Witness init':'אתחול עד הבעלות',
+  'Witness load':'טעינת עד הבעלות',
+  'Witness cas':'אימות והחלפה אטומית של עד הבעלות',
+  'Compute limit':'מגבלת מחשוב',
+  'Transfer limit':'מגבלת תעבורה',
+  'Storage limit':'מגבלת אחסון',
+  'Connection limit':'מגבלת חיבורים',
+  'Resource limit':'מגבלת משאבים',
+
+  'Verifying authority':'מאמת בעלות',
+  'Starting':'מתחיל',
+  'The emergency queue is disabled; rejected operations are not acknowledged as durably queued.':'תור החירום מושבת; פעולות שנדחו אינן מקבלות אישור שנשמרו בתור עמיד.',
+  'The relay retries recovery when its policy permits; no completion time is verified.':'הממסר מנסה להתאושש שוב כאשר המדיניות מאפשרת; לא אומת מועד השלמה.',
+  'A full verified cloud report is required to assess synchronization, pending operations and recovery.':'נדרש דוח ענן מלא ומאומת כדי להעריך סנכרון, פעולות ממתינות והתאוששות.'
+});
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;
   if(Object.hasOwn(phoneHebrew,value))return phoneHebrew[value];
