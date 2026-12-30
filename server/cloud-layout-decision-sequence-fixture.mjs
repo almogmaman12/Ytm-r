@@ -178,3 +178,20 @@ export function createIsolatedLayoutSequence({store,verifyHead,verifyAdmission,a
  return Object.freeze({append,lookup,captureHead,bindingDigest:d.bindingDigest,productionEligible:false,authorityGranted:false});
 }
 
+// Narrow fixture validation for native storage. No mutation or data access
+// beyond supplied canonical bytes. Both exact records must be rooted at the
+// explicitly provisioned seed; append cannot replace any existing prefix.
+export function validateIsolatedLayoutSequenceRecord(config,seed,raw){
+ const d=definition(config),initial=d.decode(seed.raw),current=d.decode(raw);
+ if(seed.productionEligible!==false||seed.bindingDigest!==d.bindingDigest||!eq(seed.binding,d.binding)||initial.row.entries.length!==0||
+    !eq(seed.head,initial.head)||initial.row.baseCipher!==current.row.baseCipher)throw err('invalid_seed');
+ return Object.freeze({bindingDigest:d.bindingDigest,head:current.head,entries:current.row.entries.length,productionEligible:false});
+}
+export function validateIsolatedLayoutSequenceAppend(config,seed,before,after){
+ const d=definition(config),a=d.decode(before),b=d.decode(after);
+ const first=validateIsolatedLayoutSequenceRecord(config,seed,before),last=validateIsolatedLayoutSequenceRecord(config,seed,after);
+ if(b.row.entries.length!==a.row.entries.length+1||a.row.entries.some((e,i)=>!eq(e,b.row.entries[i]))||
+    b.row.entries.at(-1).previousDigest!==a.head.digest)throw err('not_exact_append');
+ return Object.freeze({before:first.head,after:last.head,productionEligible:false});
+}
+
