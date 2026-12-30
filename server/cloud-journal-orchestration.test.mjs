@@ -14,6 +14,9 @@ import operations from './cloud-operations.js';
 import layoutReceipts from './cloud-receipts.js';
 import layouts from './phone-layout.js';
 import named from './cloud-named-dispatch.js';
+import serviceBinding from './cloud-service-binding.js';
+import cloudManager from './cloud-manager.js';
+import cloudStorage from './cloud-storage.js';
 import orchestration from './cloud-journal-orchestration.js';
 import {createIsolatedTypedEffectRegistry,isolatedTypedEffectNames} from './cloud-typed-effect-registry-fixture.mjs';
 import {createIsolatedTypedHistory,isolatedTypedHistorySeed,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
@@ -23,9 +26,9 @@ const scope='a'.repeat(64),owner='b'.repeat(64),namespace='c'.repeat(64),generat
 const first='12345678-1234-4234-8234-123456789abc',second='22345678-1234-4234-8234-123456789abc';
 const table='ytmr_ops_prefs_v1',receipts='ytmr_private_config_v1',layoutTable='ytmr_phone_layout_v1';
 const version='9007199254740993';
-const initialLayout=canonicalRow(layoutTable,{room:scope,layout:'{}',updated:version,lease_until:null});
 const otherLayout=canonicalRow(layoutTable,{room:'e'.repeat(64),layout:'{}',updated:'7',lease_until:null});
 const layoutInput={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
+const initialLayout=canonicalRow(layoutTable,{room:scope,layout:JSON.stringify({...layoutInput,density:'normal'}),updated:version,lease_until:null});
 const initial=canonicalRow(table,{scope,data:JSON.stringify({readAt:fixedTime-1000,push:true,documents:false,calendar:true})});
 const batch=q=>async list=>{const out=[];for(const {sql,params} of list)out.push(await q(sql,params));return out;};
 const terminalAck=x=>{assert.equal(x.applicationAck,false);assert.equal(x.authorityGranted,false);assert.equal(x.productionEligible,false);};
@@ -55,7 +58,7 @@ test('real named backend staged journal verifies accepted history and native rec
  db.exec('CREATE TABLE slot(id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL);CREATE TABLE reservation(op TEXT PRIMARY KEY,binding TEXT NOT NULL,id TEXT NOT NULL)');
  db.prepare('INSERT INTO slot VALUES(1,?)').run(seed.raw);
  const raw=()=>db.prepare('SELECT raw FROM slot WHERE id=1').get().raw;
- let pin=copy(seed.head),planned=null,journalWrites=0,reserveWrites=0,nativeWrites=0,legacyBatches=0,failNative=false,admissionDenied=false,changeAuthority=false,lease={provider:'Neon',epoch:'1'};
+ let pin=copy(seed.head),planned=null,journalWrites=0,reserveWrites=0,nativeWrites=0,legacyBatches=0,failNative=false,admissionDenied=false,changeAuthority=false,failLegacyLoad=false,lease={provider:'Neon',epoch:'1'};
  let gateRelease=null,gate=null,lateSignal=null,lateDoneResolve=null,lateDoneReject=null,lateDone=null;
  let delayNative=false;
  let tail=Promise.resolve();const serialize=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
@@ -149,9 +152,29 @@ test('real named backend staged journal verifies accepted history and native rec
    if(delaying)lateDoneResolve();
    throw Error('native commit ACK lost');
   }});
- const options={serialize,select:()=>lease,dispatch:async(l,b)=>{legacyBatches++;return src(q=>batch(q)(b));}};
+ const options={serialize,select:()=>lease,dispatch:async(l,b,name)=>{legacyBatches++;if(failLegacyLoad&&name==='loadLayout')throw Error('synthetic primary unavailable');return src(q=>batch(q)(b));}};
  const legacy=named.createNamedDispatch(options),service=named.createNamedDispatch({...options,journal:orchestrator});
- assert.deepEqual(Object.keys(service.api),Object.keys(legacy.api));assert.equal(service.api.invokeJournaled,undefined);
+ assert.deepEqual(Object.keys(service.api),Object.keys(legacy.api));assert.equal(service.api.invokeJournaled,undefined);assert.equal(legacy.layoutJournal,undefined);
+ const noRaw=async()=>{throw Error('unexpected raw query');};
+ const schemaInitializer=()=>src(async q=>{const guard=await postgres.guard(q);return guard.epoch===1&&guard.phase==='active'&&(await inventory(q)).rows.size===18;});
+ const appConfig={query:noRaw,operations:service.api,schemaInitializer,pcCode:()=>null,calendarSecure:()=>true,leases:false};
+ assert.throws(()=>serviceBinding.createApplicationServices({...appConfig,layoutJournal:{submit:async()=>({})}}),/Staged layout capability unavailable/);
+ assert.throws(()=>serviceBinding.createApplicationServices({...appConfig,leases:true,layoutJournal:service.layoutJournal}),/Staged layout capability unavailable/);
+ assert.throws(()=>serviceBinding.createApplicationServices({...appConfig,operations:legacy.api,layoutJournal:service.layoutJournal}),/Staged layout capability unavailable/);
+ const defaultPrimary=serviceBinding.createApplicationServices(appConfig).phoneLayout;
+ assert.equal(defaultPrimary.saveJournaled,undefined);
+ const stagedPrimary=serviceBinding.createApplicationServices({...appConfig,layoutJournal:service.layoutJournal}).phoneLayout;
+ assert.equal(typeof stagedPrimary.saveJournaled,'function');
+ let replicaCalls=0;
+ const stores={};for(const key of ['redis','kv','d1','turso','supabase']){
+  const s=stores[key]=cloudStorage.budget(key,key,100,true,()=>fixedTime);
+  s.access=async()=>{replicaCalls++;throw Error('staged cache forbidden');};
+ }
+ const manager=cloudManager.createManager({primary:stagedPrimary,query:noRaw,env:{CLOUD_BACKUP_KEY:'synthetic-layout-test'},now:()=>fixedTime,stores});
+ const ordinaryManager=cloudManager.createManager({primary:defaultPrimary,query:noRaw,env:{},now:()=>fixedTime,stores});
+ assert.equal(ordinaryManager.layout.saveJournaled,undefined);
+ await assert.rejects(manager.layout.save(scope,layoutInput),/Legacy layout save disabled/);
+ assert.equal(journalWrites,0);assert.equal(nativeWrites,0);assert.equal(legacyBatches,0);
  const request={type:'alert-mark-read',operation:intent(first,fixedTime,sha(initial.data)),expectedHead:copy(pin),time:fixedTime};
  const off=await legacy.invokeJournaled(request,context);assert.equal(off.status,'unavailable_unqualified');terminalAck(off);
  assert.equal((await service.api.loadPreferences()).length,1);assert.equal(legacyBatches,1);assert.equal(journalWrites,0);
@@ -169,7 +192,16 @@ test('real named backend staged journal verifies accepted history and native rec
  assert.equal(after.rows.get(receipts).size,1);
  const duplicate=await service.invokeJournaled(request,context);assert.equal(duplicate.status,'committed_fixture_verified');terminalAck(duplicate);
  assert.equal(nativeWrites,1);assert.equal(reserveWrites,1);assert.equal(journalWrites,1);
+ if(delayedLayout||createLayout){const loaded=await manager.layout.load(scope);assert.equal(replicaCalls,0);if(delayedLayout){assert.equal(loaded.updated,version);assert.equal(loaded.layout.density,'normal');}else assert.equal(loaded.layout,null);}
+ const legacyBeforeNext=legacyBatches;
  const nextTime=fixedTime+7000,next={type:createLayout?'layout-create':delayedLayout?'layout-update':'alert-mark-read',operation:createLayout?createLayoutIntent(second,nextTime):delayedLayout?layoutIntent(second,nextTime):intent(second,nextTime,sha(after.rows.get(table).get(JSON.stringify({scope})).value.data)),expectedHead:copy(pin),time:nextTime};
+ const invokeNext=(request=next,auth=context)=>delayedLayout||createLayout?manager.layout.saveJournaled(scope,layoutInput,request,auth):service.invokeJournaled(request,auth);
+ if(delayedLayout||createLayout){
+  const wrongScope=await manager.layout.saveJournaled('e'.repeat(64),layoutInput,next,context);assert.equal(wrongScope.status,'invalid_request');
+  const wrongLayout=await manager.layout.saveJournaled(scope,{...layoutInput,density:'normal'},next,context);assert.equal(wrongLayout.status,'invalid_request');
+  const noAuth=await invokeNext(next,{});assert.equal(noAuth.status,'admission_unconfirmed');
+  assert.equal(nativeWrites,1);assert.equal(journalWrites,1);assert.equal(reserveWrites,1);
+ }
  if(createLayout){
   assert.equal(after.rows.get(layoutTable).has(JSON.stringify({room:scope})),false);
   // A once-valid historical head cannot authorize new layout creation even
@@ -180,16 +212,16 @@ test('real named backend staged journal verifies accepted history and native rec
   assert.equal((await src(inventory)).digest,after.digest);
   assert.deepEqual(await src(q=>postgres.guard(q)),afterGuard);
   const invalid={...next,operation:{...next.operation,expectedVersion:version}};
-  assert.equal((await service.invokeJournaled(invalid,context)).status,'invalid_request');assert.equal(nativeWrites,1);
-  const cross=await service.invokeJournaled({...next,operation:createLayoutIntent(first,nextTime)},context);assert.equal(cross.status,'requires_conflict_resolution');terminalAck(cross);assert.equal(nativeWrites,1);assert.equal(journalWrites,1);
-  const completed=await service.invokeJournaled(next,context);assert.equal(completed.status,'committed_fixture_verified');terminalAck(completed);
+  assert.equal((await invokeNext(invalid)).status,'invalid_request');assert.equal(nativeWrites,1);
+  const cross=await invokeNext({...next,operation:createLayoutIntent(first,nextTime)});assert.equal(cross.status,'requires_conflict_resolution');terminalAck(cross);assert.equal(nativeWrites,1);assert.equal(journalWrites,1);
+  const completed=await invokeNext();assert.equal(completed.status,'committed_fixture_verified');terminalAck(completed);assert.equal(Object.hasOwn(completed,'updated'),false);assert.equal(Object.hasOwn(completed,'layout'),false);
   const final=await src(inventory),guard=await src(q=>postgres.guard(q));
   assert.equal(final.digest,pin.proof.digest);assert.equal(guard.revision,pin.proof.cursor);assert.equal(BigInt(guard.revision)-BigInt(afterGuard.revision),2n);
   const layout=final.rows.get(layoutTable).get(JSON.stringify({room:scope})).value;
   assert.equal(layout.updated,String(nextTime));assert.deepEqual(JSON.parse(layout.layout),layouts.cleanLayout(layoutInput));
   assert.deepEqual(final.rows.get(layoutTable).get(JSON.stringify({room:otherLayout.room})).value,otherLayout);
   assert.equal(final.rows.get(receipts).size,2);assert.equal(nativeWrites,2);assert.equal(journalWrites,2);assert.equal(reserveWrites,2);
-  const duplicate=await service.invokeJournaled(next,context);assert.equal(duplicate.status,'committed_fixture_verified');terminalAck(duplicate);assert.equal(nativeWrites,2);
+  const duplicate=await invokeNext();assert.equal(duplicate.status,'committed_fixture_verified');terminalAck(duplicate);assert.equal(nativeWrites,2);
   const latest=await history.capture(pin),r=createIsolatedTypedEffectRegistry({namespace,generation,scope,owner,epoch:'1',head:semantic(latest.head),fixtureTime:nextTime+7000,key:config.key});
   assert.throws(()=>r.derive('layout-create',latest.data,createLayoutIntent('32345678-1234-4234-8234-123456789abc',nextTime+7000)),/conflict/);
  }else{
@@ -201,18 +233,21 @@ test('real named backend staged journal verifies accepted history and native rec
   lateDone=new Promise((resolve,reject)=>{lateDoneResolve=resolve;lateDoneReject=reject;});
   delayNative=true;
  }else failNative=true;
- const uncertain=await service.invokeJournaled(next,context);assert.equal(uncertain.status,'pending_confirmation');terminalAck(uncertain);
+ const uncertain=await invokeNext();assert.equal(uncertain.status,'pending_confirmation');terminalAck(uncertain);assert.equal(Object.hasOwn(uncertain,'updated'),false);
  assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);
  assert.equal((await src(inventory)).digest,after.digest);assert.deepEqual(await src(q=>postgres.guard(q)),afterGuard);
  failNative=false;
  // The old native callback has not completed, but the named serial gate
  // was released. A new invocation must not reserve/dispatch again.
- const stillPending=await service.invokeJournaled(next,context);assert.equal(stillPending.status,'pending_confirmation');terminalAck(stillPending);
- assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);assert.equal(legacyBatches,1);
+ const stillPending=await invokeNext();assert.equal(stillPending.status,'pending_confirmation');terminalAck(stillPending);
+ assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);assert.equal(legacyBatches,legacyBeforeNext);
  if(delayedLayout){
+  // A pending native callback cannot poison or repopulate replica cache.
+  failLegacyLoad=true;await assert.rejects(manager.layout.load(scope),/synthetic primary unavailable/);failLegacyLoad=false;
+  assert.equal(replicaCalls,0);assert.equal(legacyBatches,legacyBeforeNext+1);
   assert.equal(lateSignal?.aborted,true);
   gateRelease();await lateDone;
-  const completed=await service.invokeJournaled(next,context);
+  const completed=await invokeNext();
   assert.equal(completed.status,'committed_fixture_verified');terminalAck(completed);
   const final=await src(inventory),guard=await src(q=>postgres.guard(q));
   assert.equal(final.digest,pin.proof.digest);assert.equal(guard.revision,pin.proof.cursor);assert.equal(BigInt(guard.revision)-BigInt(afterGuard.revision),2n);
@@ -226,9 +261,10 @@ test('real named backend staged journal verifies accepted history and native rec
  }
  // A different provider/dialect is not eligible for these measured PG
  // cursor models, even if the legacy dispatcher can compile its SQL.
- lease={provider:'Turso',epoch:'1'};const unavailable=await service.invokeJournaled(next,context);assert.equal(unavailable.status,'unavailable_unqualified');terminalAck(unavailable);
+ lease={provider:'Turso',epoch:'1'};const unavailable=await invokeNext();assert.equal(unavailable.status,'unavailable_unqualified');terminalAck(unavailable);
  assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);
 });
 }
+
 
 

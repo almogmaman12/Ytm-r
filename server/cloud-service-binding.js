@@ -24,7 +24,7 @@ function createTelemetryServices({query,operations=null,schemaInitializer=null,n
   });
 }
 function createApplicationServices({query,operations=null,schemaInitializer=null,now=Date.now,
-  pcCode,calendarSecure,leases=false,isOnline=()=>false}){
+  pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null}){
   const opts={operations,schemaInitializer,now};
   return Object.freeze({
     cloudDevices:query?createDeviceStore(query,operations,{schemaInitializer}):null,
@@ -32,7 +32,7 @@ function createApplicationServices({query,operations=null,schemaInitializer=null
     activity:createActivity(query,opts),
     aiShares:createAiShares(query,{...opts,isOnline}),
     companionBackup:createCompanionBackup(query,pcCode,calendarSecure,operations,{schemaInitializer}),
-    phoneLayout:createPhoneLayoutStore(query,{...opts,leases}),
+    phoneLayout:createPhoneLayoutStore(query,{...opts,leases,layoutJournal}),
     listening:createListeningStore(query,now,{...opts,schemaInitializer:schemaInitializer??undefined})
   });
 }
@@ -63,3 +63,4 @@ function createPortableServices({operations,telemetryOperations=operations,verif
   });
 }
 module.exports={createPortableServices,createApplicationServices,createTelemetryServices};
+

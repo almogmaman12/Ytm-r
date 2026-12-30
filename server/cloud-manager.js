@@ -366,6 +366,10 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       return result;
     }),
     load:room=>serial(room,async()=>{
+      // A staged mutation may finish after its local response timeout.
+      // Never cache an intermediate read or return an old replica in this
+      // explicitly staged service: the actual legacy path is unchanged.
+      if(typeof primary?.saveJournaled==='function'){records.delete(room);return primary.load(room);}
       const r=records.get(room);
       if(r&&now()>=r.at&&now()-r.at<5000){
         const cached=await read(r,[stores.redis,stores.kv]);
@@ -386,6 +390,15 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       }
     })
   };
+  // Explicit staged service path only. Existing phone_layout callers still
+  // use save(room,input). Invalidate verified replica cache before a staged
+  // attempt and NEVER publish its non-ACK status as confirmed layout data.
+  // A pending/failed staged attempt cannot fall back to a legacy write.
+  if(typeof primary?.saveJournaled==='function')layout.saveJournaled=(room,input,request,context)=>serial(room,async()=>{
+    const value=cleanLayout(input);
+    records.delete(room);
+    return primary.saveJournaled(room,value,request,context);
+  });
   async function saveChunks(path,value){
     const store=stores.turso;
     const manifestKey=digest('archive-manifest:'+path);
