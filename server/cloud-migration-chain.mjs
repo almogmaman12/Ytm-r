@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import migration from './cloud-witness-migration.js';
 import retirement from './cloud-witness-retirement.js';
 import {createWitnessBootstrap,createBootstrapRetirementVerifier} from './cloud-witness-bootstrap.mjs';
-import {wrapWitness,isolatedJournalTransportContract as transport} from './cloud-witness-journal.mjs';
+import {wrapWitness,createReadOnlyWitness,isolatedJournalTransportContract as transport} from './cloud-witness-journal.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const exact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
@@ -85,5 +85,8 @@ export function createMigrationChain({namespace,authorityStore,legacyJournal,boo
   function runtimeWitness(verifyPending){
     return wrapWitness({namespace,authorityStore:A,journalStore:J,verifyPending});
   }
-  return Object.freeze({retire,start:boot.start,recoverPending:boot.recoverPending,runtimeWitness,productionEligible:false});
+  // Only a committed journal/authority pair can authorize an ordinary read.
+  // Reuse exact legacy receipt/genesis gates around every store operation.
+  function runtimeReadOnlyWitness(){return createReadOnlyWitness({namespace,authorityStore:A,journalStore:J});}
+  return Object.freeze({retire,start:boot.start,recoverPending:boot.recoverPending,runtimeWitness,runtimeReadOnlyWitness,productionEligible:false});
 }

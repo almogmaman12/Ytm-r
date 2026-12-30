@@ -251,3 +251,44 @@ export function wrapWitness({namespace,authorityStore,journalStore,verifyPending
 export const isolatedJournalTransportContract=contract;
 
 export const validateAuthorityRecord=authority;
+
+// Strict read-only committed view. Unlike wrapWitness.read(), never finalizes,
+// claims or recovers a pending proposal. Use lineage-gated stores when a
+// migration chain exists; these strings alone do not establish authority.
+export function createReadOnlyWitness({namespace,authorityStore,journalStore,maxPending=16,timeoutMs=10000,now=Date.now,monotonicClock=()=>performance.now()}={}){
+  if(!hex(namespace)||![authorityStore,journalStore].every(x=>x?.namespace===namespace&&x.transport===contract&&
+       typeof x.failureDomain==='string'&&x.failureDomain.length>0&&typeof x.read==='function')||
+    authorityStore.failureDomain===journalStore.failureDomain||!Number.isSafeInteger(maxPending)||maxPending<1||maxPending>32||
+    !Number.isSafeInteger(timeoutMs)||timeoutMs<10||timeoutMs>10000||typeof now!=='function'||typeof monotonicClock!=='function')throw Error('Independent isolated read dependencies required');
+  let seen=null,tail=Promise.resolve(),pending=0,poisoned=false;
+  const failure=()=>Error('Journal read deadline unconfirmed');
+  function stamp(){const at=now(),mono=monotonicClock();if(!Number.isSafeInteger(at)||at<=0||!Number.isFinite(mono))throw failure();return {at,mono};}
+  async function journal(bounded){
+    const raw=await bounded(journalStore),state=journalRecord(raw,namespace);
+    if(seen)monotonic(seen,state);seen=state;
+    if(state.phase!=='committed')throw Error('Journal pending; read-only authority unavailable');
+    return {raw,state};
+  }
+  async function read(started,limit){
+    const remaining=()=>{const t=stamp(),wall=t.at-started.at,elapsed=t.mono-started.mono;
+      if(wall<0||elapsed<0||wall>=limit||elapsed>=limit)throw failure();
+      return Math.max(1,Math.floor(Math.min(limit-wall,limit-elapsed)));
+    };
+    let ctl,timer;
+    try{
+      if(poisoned)throw failure();
+      const ms=remaining();ctl=new AbortController();
+      const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{poisoned=true;ctl.abort();reject(failure());},ms);});
+      const bounded=async store=>{remaining();const value=await Promise.race([Promise.resolve().then(()=>store.read({signal:ctl.signal})),timeout]);remaining();return value;};
+      const first=await journal(bounded),raw=await bounded(authorityStore);authority(raw,namespace);
+      const last=await journal(bounded);remaining();
+      if(first.raw!==last.raw||raw!==last.state.committed.raw)throw Error('Journal / authority mismatch');
+      return raw;
+    }finally{clearTimeout(timer);ctl?.abort();}
+  }
+  return Object.freeze({namespace,transport:contract,productionEligible:false,read:({timeoutMs:limit=timeoutMs}={})=>{
+    if(poisoned||pending>=maxPending||!Number.isSafeInteger(limit)||limit<10||limit>timeoutMs)return Promise.reject(failure());
+    let started;try{started=stamp();}catch{return Promise.reject(failure());}
+    pending++;const p=tail.then(()=>read(started,limit));tail=p.catch(()=>{});return p.finally(()=>{pending--;});
+  }});
+}

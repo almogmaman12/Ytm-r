@@ -92,6 +92,8 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   await db.Supabase.transaction(q=>q("UPDATE ytmr_writer_guard SET digest=$1 WHERE id=1",[legacy.digest]));
   assert.equal((await make().recoverPending()).status,'committed');assert.equal(A.calls,authorityCalls);
   assert.equal(await wrap().read(),v3);
+  assert.equal(await make().runtimeReadOnlyWitness().read(),v3);
+  L.offline=true;await assert.rejects(make().runtimeReadOnlyWitness().read(),/offline/);L.offline=false;
   const committed=J.raw;
   L.restore(pendingLegacy);await assert.rejects(make().start(),/committed legacy/);await assert.rejects(make().recoverPending(),/committed legacy/);
   L.restore(committedLegacy);A.restore(retired);await assert.rejects(make().recoverPending(),/mismatch/);A.restore(v3);

@@ -147,3 +147,18 @@ test('all coordinator phase transitions individually journaled; changing receipt
   assert.equal(await f.make().read(),raw(sealed));
   assert.equal(f.J.state.committed.index,'5');assert.equal(f.J.state.sequence,'9');
 });
+
+test('read-only committed reader never finalizes a pending proposal or advances authority',async t=>{
+  const {createReadOnlyWitness}=await import('./cloud-witness-journal.mjs');
+  const f=fixture(t),read=createReadOnlyWitness({namespace,authorityStore:f.A,journalStore:f.J});
+  assert.equal(await read.read(),raw(initial));assert.equal(f.A.calls,0);assert.equal(f.J.calls,0);
+  f.A.fail();await assert.rejects(f.make().cas(raw(initial),raw(retired)),/unconfirmed/);
+  const before=f.A.calls,seq=f.J.raw;await assert.rejects(read.read(),/pending/);
+  assert.equal(f.A.calls,before);assert.equal(f.J.raw,seq);assert.equal(Object.hasOwn(read,'cas'),false);
+});
+test('read-only journal admission and deadline bound hung trusted hooks without touching authority',async()=>{
+  const {createReadOnlyWitness}=await import('./cloud-witness-journal.mjs');let journalCalls=0,authorityCalls=0;
+  const read=createReadOnlyWitness({namespace,maxPending:2,timeoutMs:20,authorityStore:{namespace,transport,failureDomain:'local-a',async read(){authorityCalls++;return raw(initial);}},journalStore:{namespace,transport,failureDomain:'local-j',async read(){journalCalls++;return new Promise(()=>{});}}});
+  const settled=await Promise.allSettled([read.read(),read.read(),read.read()]);assert(settled.every(x=>x.status==='rejected'));assert.equal(journalCalls,1);assert.equal(authorityCalls,0);
+  await assert.rejects(read.read(),/deadline/);assert.equal(journalCalls,1);
+});

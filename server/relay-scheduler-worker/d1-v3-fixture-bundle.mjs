@@ -18,8 +18,11 @@ const builtinBridge={name:'ytmr-worker-node-builtin-esm',setup(build){
     return {contents:'import * as native from '+id+'; export * from '+id+'; export default native.default ?? native;',loader:'js'};
   });
 }};
-export async function buildD1V3FixtureBundle(){
-  const b=await esbuild.build({stdin:{contents:"export { default } from './cloud-d1-v3-fixture-worker.mjs';",resolveDir:fileURLToPath(new URL('../',import.meta.url)),sourcefile:'d1-v3-worker-entry.mjs',loader:'js'},
+export async function buildD1V3FixtureBundle({journalRequired=false,localTestEntry=null}={}){
+  // This developer-only helper never deploys. A test entry is supplied only
+  // by local fixtures; journal-required production substitute is not enabled.
+  const contents=localTestEntry??(journalRequired?"export { default } from './cloud-d1-v3-journal-fixture-worker.mjs';":"export { default } from './cloud-d1-v3-fixture-worker.mjs';");
+  const b=await esbuild.build({stdin:{contents,resolveDir:fileURLToPath(new URL('../',import.meta.url)),sourcefile:'d1-v3-worker-entry.mjs',loader:'js'},
     bundle:true,write:false,format:'esm',platform:'node',target:'es2022',plugins:[builtinBridge],
     // The existing CJS atomic module also contains dormant PG/Turso paths;
     // do not bring a PostgreSQL driver into this D1-only Worker. Calling an

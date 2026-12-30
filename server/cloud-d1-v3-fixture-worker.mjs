@@ -4,7 +4,7 @@ import {sqliteV3Fixture,sqliteV3FixtureSchema} from './cloud-sqlite-v3-fixture.m
 import portable from './cloud-portable.js';
 import atomic from './cloud-atomic.js';
 import named from './cloud-named-dispatch.js';
-import {validateAuthorityRecord} from './cloud-witness-journal.mjs';
+import {validateAuthorityRecord,createReadOnlyWitness,isolatedJournalTransportContract} from './cloud-witness-journal.mjs';
 const {schemas,schemaVersion}=portable;
 const PATH='/v1/native-v3-fixture',DOMAIN='ytmr-d1-native-v3-fixture-v1',TARGET='Cloudflare D1';
 const MAX_BODY=32768,MAX_RESPONSE=262144,MAX_NATIVE_BATCHES=32,MAX_BATCH_ROWS=2048,MAX_BATCH_BYTES=1048576;
@@ -104,7 +104,8 @@ async function authenticate(request,c,at){
 }
 function requestBatches(c,clock,requestStarted,monoStarted){
   let count=0;
-  function time(){const at=clock(),elapsed=performance.now()-monoStarted;if(!positive(at)||at<c.start||at>=c.end||at<requestStarted||at-requestStarted>MAX_REQUEST_MS||!Number.isFinite(elapsed)||elapsed<0||elapsed>MAX_REQUEST_MS)throw invalid();return at;}
+  function time(){const at=clock(),elapsed=performance.now()-monoStarted;if(!positive(at)||at<c.start||at>=c.end||at<requestStarted||at-requestStarted>=MAX_REQUEST_MS||!Number.isFinite(elapsed)||elapsed<0||elapsed>=MAX_REQUEST_MS)throw invalid();return at;}
+  function remaining(){const at=time();return Math.floor(Math.min(MAX_REQUEST_MS-(at-requestStarted),MAX_REQUEST_MS-(performance.now()-monoStarted),c.end-at));}
   const run=(binding,shape,identity,params)=>async batch=>{
     time();if(++count>MAX_NATIVE_BATCHES||!Array.isArray(batch)||batch.length<1||batch.length>99)throw invalid();
     // Native D1 batch proves scope and exact schema inside each operation,
@@ -114,7 +115,7 @@ function requestBatches(c,clock,requestStarted,monoStarted){
     return rows.slice(1);
   };
   return {app:run(c.app,appShape,appIdentity,[c.namespace,c.generation]),control:run(c.control,controlShape,controlIdentity,[c.namespace,c.generation]),
-    authority:run(c.authority,authorityShape,authorityIdentity,[c.namespace,c.generation]),time};
+    authority:run(c.authority,authorityShape,authorityIdentity,[c.namespace,c.generation]),time,remaining};
 }
 async function admit(run,nonce,at){
   // No cleanup or nonce reuse during the bounded fixture window. This
@@ -124,14 +125,16 @@ async function admit(run,nonce,at){
     AND (SELECT count(*) FROM v3_fixture_requests WHERE accepted>=?)<${MAX_MINUTE} RETURNING nonce`,[nonce,at,at-60000])]);
   return rows.length===1&&rows[0].nonce===nonce;
 }
-async function readAuthority(run,namespace){
+async function readAuthorityRaw(run){
   // Independently seeded synthetic authority is READ ONLY from this Worker.
   // No route creates or changes authority, and no client claim supplies it.
   const [rows]=await run([op('SELECT raw FROM v3_fixture_authority_record WHERE id=1')]);
   if(rows.length!==1||typeof rows[0].raw!=='string'||utf8.encode(rows[0].raw).length>16384)throw invalid();
-  // Use the existing complete v3 authority/retirement tuple validator.
-  // This independently seeded test record is not a durable hosted journal.
-  const s=validateAuthorityRecord(rows[0].raw,namespace);
+  return rows[0].raw;
+}
+function parseAuthority(raw,namespace){
+  // The same complete v3 authority/retirement tuple validator is retained.
+  const s=validateAuthorityRecord(raw,namespace);
   if(s.phase==='migration_read_only')throw invalid();return s;
 }
 async function signedResponse(result,c,a){
@@ -141,10 +144,11 @@ async function signedResponse(result,c,a){
   const signature=toHex(await crypto.subtle.sign('HMAC',a.key,utf8.encode(d1V3ResponseCanonical(c.audience,c.namespace,c.generation,a.nonce,digest))));
   return new Response(body,{status:200,headers:{...headers,'x-ytmr-response-signature':signature}});
 }
-export function createD1V3FixtureWorker(clock=Date.now){
+export function createD1V3FixtureWorker(clock=Date.now,{journalReader=null}={}){
+  if(journalReader!==null&&typeof journalReader!=='function')throw invalid();
   return {async fetch(req,env){
     let c,a,url,requestStarted,monoStarted;
-    try{requestStarted=clock();monoStarted=performance.now();url=new URL(req.url);if(url.protocol!=='https:'||url.pathname!==PATH||url.search||req.method!=='POST'||env?.D1_V3_ENABLED!=='1')return reply(404,{error:'Not found'});c=config(env,requestStarted);if(!c)return reply(404,{error:'Not found'});
+    try{requestStarted=clock();monoStarted=performance.now();url=new URL(req.url);if(url.protocol!=='https:'||url.pathname!==PATH||url.search||req.method!=='POST'||env?.D1_V3_ENABLED!=='1'||journalReader===null&&env?.D1_V3_JOURNAL_ENABLED==='1')return reply(404,{error:'Not found'});c=config(env,requestStarted);if(!c)return reply(404,{error:'Not found'});
       if(req.headers.get('content-type')!=='application/json'||req.headers.has('content-encoding'))return reply(415,{error:'Invalid request'});
       a=await authenticate(req,c,clock());if(!a)return reply(401,{error:'Unauthorized'});if(!command(a.body,c.namespace))return reply(400,{error:'Invalid operation'});}
     catch{return reply(400,{error:'Invalid request'});}
@@ -160,7 +164,22 @@ export function createD1V3FixtureWorker(clock=Date.now){
       const nonceAt=runs.time();if(Math.abs(nonceAt-a.stamp)>MAX_SKEW)return reply(401,{error:'Unauthorized'});
       if(!await admit(runs.control,a.nonce,nonceAt))return reply(409,{error:'Replay or rate limit',productionEligible:false});
       await runs.app([op('SELECT 1 AS ok')]);await runs.authority([op('SELECT 1 AS ok')]);
-      const adapter=sqliteV3Fixture({namespace:c.namespace,provider:TARGET,runAtomic:runs.app,readAuthority:()=>readAuthority(runs.authority,c.namespace),fixtureGeneration:c.generation,
+      // Factory-only journal mode, never a request-selected mode. A required
+      // reader cannot fail over to the older synthetic raw authority path.
+      let readRaw=()=>readAuthorityRaw(runs.authority);
+      if(journalReader!==null){
+        const journal=journalReader({env,namespace:c.namespace,generation:c.generation});
+        if(!journal||journal.productionEligible!==false||Object.hasOwn(journal,'cas'))throw invalid();
+        const pair=createReadOnlyWitness({namespace:c.namespace,
+          authorityStore:Object.freeze({namespace:c.namespace,transport:isolatedJournalTransportContract,
+            failureDomain:'isolated-local-d1-authority',read:readRaw}),journalStore:journal,maxPending:1});
+        readRaw=()=>pair.read({timeoutMs:runs.remaining()});
+      }
+      const readAuthority=async()=>{runs.time();const raw=await readRaw();runs.time();return parseAuthority(raw,c.namespace);};
+      // The distinct journal-required variant checks even read-only protocol
+      // requests. It does not try to recover or finalise a pending journal.
+      const initial=journalReader!==null?JSON.stringify(await readAuthority()):null;
+      const adapter=sqliteV3Fixture({namespace:c.namespace,provider:TARGET,runAtomic:runs.app,readAuthority,fixtureGeneration:c.generation,
         captureLimits:{pageSize:64,maxPages:16,maxRows:1024,maxBytes:1048576,maxMs:5000}});
       const x=a.body;let result;
       switch(x.op){
@@ -172,10 +191,12 @@ export function createD1V3FixtureWorker(clock=Date.now){
         case 'invoke':result=await adapter.invoke(x.claim,x.name,x.args);break;
         default:throw invalid();
       }
-      runs.time();return await signedResponse(result,c,a);
+      if(journalReader!==null&&JSON.stringify(await readAuthority())!==initial)throw invalid();
+      runs.time();const response=await signedResponse(result,c,a);runs.time();return response;
     }catch{return reply(503,{error:'Fixture outcome unconfirmed',productionEligible:false});}
   }};
 }
 export const d1V3FixturePath=PATH;
 export default createD1V3FixtureWorker();
+
 

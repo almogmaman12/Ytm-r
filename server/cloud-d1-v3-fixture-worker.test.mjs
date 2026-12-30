@@ -140,3 +140,26 @@ test('request deadline before another native batch blocks late work and does not
   assert.equal(f.control.prepare('SELECT count(*) AS n FROM v3_fixture_requests').get().n,1);
 });
 
+
+test('a journal-required configuration cannot silently use the raw authority Worker entrypoint',async t=>{
+  const f=await fixture(t),before=f.counts();f.env.D1_V3_JOURNAL_ENABLED='1';
+  assert.equal((await f.fetchImpl(URL,signed({version:1,op:'inspect'}))).status,404);
+  assert.equal(f.counts().A,before.A);assert.equal(f.counts().C,before.C);assert.equal(f.counts().W,before.W);
+});
+test('journal-required read-only response is suppressed if the committed generation changes during native read',async t=>{
+  const f=await fixture(t);const {isolatedJournalTransportContract:transport}=await import('./cloud-witness-journal.mjs');
+  const pointer=state=>{const raw=JSON.stringify(state);return {index:state.index,epoch:state.epoch,digest:createHash('sha256').update(raw).digest('hex'),raw};};
+  const initial=JSON.parse(f.authority.prepare('SELECT raw FROM v3_fixture_authority_record').get().raw);
+  const changed={...initial,index:'2',phase:'active'};
+  const rec=(state,sequence)=>JSON.stringify({version:1,namespace:NS,sequence,phase:'committed',committed:pointer(state),proposal:null});
+  let journal=rec(initial,'1');
+  const worker=createD1V3FixtureWorker(()=>AT,{journalReader:()=>({namespace:NS,transport,failureDomain:'synthetic-independent-journal',productionEligible:false,read:async()=>journal})});
+  f.env.D1_V3_JOURNAL_ENABLED='1';
+  f.A.hookWhen(rows=>rows.some(r=>r.sql.startsWith('SELECT CAST(epoch AS TEXT)')),()=>{
+    f.authority.prepare('UPDATE v3_fixture_authority_record SET raw=?').run(JSON.stringify(changed));journal=rec(changed,'3');
+  });
+  const response=await worker.fetch(new Request(URL,signed({version:1,op:'inspect'})),f.env);
+  assert.equal(response.status,503);assert.equal(response.headers.get('x-ytmr-response-signature'),null);
+  assert.equal(f.app.prepare('SELECT phase,revision FROM '+GUARD).get().phase,'standby');
+  assert.equal(f.app.prepare('SELECT count(*) AS n FROM '+TICKET).get().n,0);
+});
