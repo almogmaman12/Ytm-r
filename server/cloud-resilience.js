@@ -1,4 +1,5 @@
 'use strict';
+const {pairedPermissionState}=require('./relay-device-auth');
 // The only authority is the D1 CAS witness. This report never grants access.
 function resilience(routing,shadow=null){
   const r=routing?.replication,witness=routing?.witness||'pending';
@@ -32,9 +33,7 @@ async function verifyGuestAuthority(guest,{lookup,active,profile,uncertain}){
   try{
     const current=await lookup(guest.id);
     if(uncertain())return 'unavailable';
-    if(!current||current.hash!==guest.hash||current.token!==guest.token||!active(guest))return 'removed';
-    if(current.paused!==guest.paused||current.calendar!==guest.calendar||profile(current)!==profile(guest))return 'changed';
-    return 'verified';
+    return pairedPermissionState(guest,current,active,profile);
   }catch{return 'unavailable';}
 }
 module.exports={resilience,emergencyAllowed,verifyGuestAuthority};

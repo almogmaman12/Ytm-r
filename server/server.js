@@ -18,6 +18,7 @@ const {createCloudProbes}=require('./cloud-probes');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
 const {createServiceHealth}=require('./service-health');
 const {classifyRelayDataRequest,mayRequestRelayDataStartup,dispatchRelayDataRequest}=require('./relay-data-http');
+const {pairedDeviceFromKey,pairedPermissionState}=require('./relay-device-auth');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
@@ -296,13 +297,7 @@ function newPairCode(token) {
   pairCodes.set(code, { token, exp: Date.now() + PAIR_TTL_MS });
   return code;
 }
-function deviceFromKey(key) {
-  const m = /^([0-9a-f]{16})\.([A-Za-z0-9_-]{20,64})$/.exec(String(key || ''));
-  const d = m && devices.get(m[1]);
-  if (!d) return null;
-  const a = Buffer.from(sha(m[2])), b = Buffer.from(d.hash);
-  return a.length === b.length && crypto.timingSafeEqual(a, b) ? d : null;
-}
+function deviceFromKey(key) { return pairedDeviceFromKey(devices,key); }
 const deviceList = (token) => [...devices.values()].filter((d) => d.token === token)
   .map((d) => ({ id:d.id,name:d.name||'Phone',created:d.created,ago:Date.now()-(d.lastSeen||d.created),paused:d.paused===true,calendar:d.calendar===true,profile:profileOf(d),online:[...(rooms.get(token)?.phones||[])].some(p=>p.dev===d&&p.readyState===1) }));
 // Sharing calendar data is explicitly granted by an owner, and never works while paused.
@@ -655,10 +650,9 @@ wss.on('connection', async (ws, info) => {
       try{
         const current=await cloudDevices.lookup(viaDevice.id);
         if(ws.readyState!==1)return;
-        if(!current||current.hash!==viaDevice.hash||current.token!==viaDevice.token||devices.get(viaDevice.id)!==viaDevice)
-          return ws.close(4005,'removed');
-        if(current.paused!==viaDevice.paused||current.calendar!==viaDevice.calendar||profileOf(current)!==profileOf(viaDevice))
-          return ws.close(1013,'permissions changed');
+        const result=pairedPermissionState(viaDevice,current,d=>devices.get(d.id)===d,profileOf);
+        if(result==='removed')return ws.close(4005,'removed');
+        if(result==='changed')return ws.close(1013,'permissions changed');
       }catch{return ws.close(1013,'authorization unavailable');}
     }
     if(viaDevice.paused===true){log(roomId(viaDevice.token),'paused paired device attempted to reconnect');pauseSocket(ws);return;}
