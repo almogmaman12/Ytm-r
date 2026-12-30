@@ -272,4 +272,56 @@ async function preflight(env,{fetchImpl=globalThis.fetch,now=Date.now,tokenKind=
     // complete visibility, all other usage, or successful deployment writes.
     deployReady:false};
 }
-module.exports={preflight,references,policySummary};
+
+// Narrow exact-resource candidate visibility adapter for the future native
+// assessment. It deliberately cannot prove Worker binding/deployment,
+// effective principal isolation, account-wide inventory or free entitlement
+// from this GET, so its observation remains partial and cannot qualify a
+// candidate. No default credential, resource selection, SQL, or writes.
+function d1NativeResourceDigests(account,database){
+  if(!validId(account,id)||!validId(database,uuid))throw Error('Invalid candidate identity');
+  const hash=x=>require('node:crypto').createHash('sha256').update(x).digest('hex');
+  return {accountDigest:hash('ytmr-native-d1-account-v1\0'+account.toLowerCase()),
+    databaseDigest:hash('ytmr-native-d1-database-v1\0'+account.toLowerCase()+'\0'+database.toLowerCase())};
+}
+function createD1NativeMetadataObserver({account,database,excludedDatabases,token,reserve,fetchImpl=globalThis.fetch,now=Date.now}={}){
+  const digests=d1NativeResourceDigests(account,database),{accountDigest,databaseDigest}=digests;
+  account=account.toLowerCase();database=database.toLowerCase();
+  if(!Array.isArray(excludedDatabases)||excludedDatabases.length<1||excludedDatabases.length>60||
+     excludedDatabases.some(x=>!validId(x,uuid))||new Set(excludedDatabases.map(x=>x.toLowerCase())).size!==excludedDatabases.length||
+     excludedDatabases.some(x=>x.toLowerCase()===database)||typeof token!=='string'||!token.length||token.length>4096||/[\r\n\0]/.test(token)||
+     typeof reserve!=='function'||typeof fetchImpl!=='function'||typeof now!=='function')throw Error('Candidate metadata scope unavailable');
+  const excluded=Object.freeze(excludedDatabases.map(x=>d1NativeResourceDigests(account,x).databaseDigest));
+  const hash=x=>require('node:crypto').createHash('sha256').update(x).digest('hex');
+  const valid=({provider,candidate,signal}={})=>provider==='Cloudflare D1'&&candidate?.provider===provider&&candidate.accountDigest===accountDigest&&candidate.databaseDigest===databaseDigest&&signal?.aborted===false;
+  const reserved=new WeakSet();
+  return Object.freeze({
+    async reserve(request){
+      if(!valid(request)||await reserve(request)!==true||!valid(request))return false;
+      reserved.add(request.signal);return true;
+    },
+    async observe(request){
+      if(!valid(request)||!reserved.delete(request.signal)||!Array.isArray(request.excludedLiveResourceDigests)||!excluded.every(x=>request.excludedLiveResourceDigests.includes(x)))return null;
+      const {candidate,signal}=request,started=now();if(!Number.isSafeInteger(started)||started<=0)return null;
+      try{
+        // Official exact D1 database metadata GET. Shares preflight's fixed
+        // API origin, strict ID/token validation, bounded decoder and redirect
+        // denial. No query endpoint or arbitrary URL accepted.
+        const response=await fetchImpl(ROOT+'/accounts/'+account+'/d1/database/'+database,{method:'GET',redirect:'error',
+          signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),headers:{Authorization:'Bearer '+token,'Accept':'application/json'}});
+        if(response.redirected||!response.ok||signal.aborted)return null;
+        const body=await jsonBounded(response),row=body?.result,at=now();
+        if(body?.success!==true||!validId(row?.uuid,uuid)||row.uuid.toLowerCase()!==database||
+           typeof row.name!=='string'||!row.name.length||row.name.length>128||!Number.isSafeInteger(at)||at<started||signal.aborted)return null;
+        // The candidate is visible under an authenticated precise GET. Echo
+        // the expected descriptor only as an unverified comparison context.
+        // Do not infer any missing full-scope proof from this single GET.
+        return {status:'partial',source:'authenticated_provider_metadata',observedAt:at,descriptor:{...candidate},
+          metadataDigest:hash(JSON.stringify({accountDigest,databaseDigest,name:row.name})),inventoryDigest:hash('unconfirmed-d1-inventory'),
+          nativeBindingVerified:false,principalScopeVerified:false,noUnrelatedAccess:false,freePlanVerified:false};
+      }catch{return null;}
+    }
+  });
+}
+
+module.exports={preflight,references,policySummary,d1NativeResourceDigests,createD1NativeMetadataObserver};

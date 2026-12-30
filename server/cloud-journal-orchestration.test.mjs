@@ -1,0 +1,196 @@
+// Actual backend dispatcher seam with existing typed registry/history and
+// isolated native PG alert mutation + atomic receipt. All proof callbacks
+// represent local synthetic fixture evidence, not hosted qualification.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {PGlite} from '@electric-sql/pglite';
+import {createHash} from 'node:crypto';
+import portable from './cloud-portable.js';
+import checkpoints from './cloud-checkpoints.js';
+import recovery from './cloud-portable-recovery.js';
+import postgres from './cloud-postgres.js';
+import operations from './cloud-operations.js';
+import layoutReceipts from './cloud-receipts.js';
+import layouts from './phone-layout.js';
+import named from './cloud-named-dispatch.js';
+import orchestration from './cloud-journal-orchestration.js';
+import {createIsolatedTypedEffectRegistry,isolatedTypedEffectNames} from './cloud-typed-effect-registry-fixture.mjs';
+import {createIsolatedTypedHistory,isolatedTypedHistorySeed,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
+const {schemaVersion,canonicalRow,statements}=portable;
+const sha=x=>createHash('sha256').update(x).digest('hex'),eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b),copy=v=>JSON.parse(JSON.stringify(v));
+const scope='a'.repeat(64),owner='b'.repeat(64),namespace='c'.repeat(64),generation='d'.repeat(64),fixedTime=1800000000000;
+const first='12345678-1234-4234-8234-123456789abc',second='22345678-1234-4234-8234-123456789abc';
+const table='ytmr_ops_prefs_v1',receipts='ytmr_private_config_v1',layoutTable='ytmr_phone_layout_v1';
+const version='9007199254740993';
+const initialLayout=canonicalRow(layoutTable,{room:scope,layout:'{}',updated:version,lease_until:null});
+const layoutInput={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
+const initial=canonicalRow(table,{scope,data:JSON.stringify({readAt:fixedTime-1000,push:true,documents:false,calendar:true})});
+const batch=q=>async list=>{const out=[];for(const {sql,params} of list)out.push(await q(sql,params));return out;};
+const terminalAck=x=>{assert.equal(x.applicationAck,false);assert.equal(x.authorityGranted,false);assert.equal(x.productionEligible,false);};
+const semantic=h=>({sequence:h.sequence,decisionDigest:h.decisionDigest,proof:h.proof});
+function intent(id,time,expectedDigest){const op={operationId:id,scope,owner,expectedDigest,readAt:time};return {...op,digest:sha('isolated-alert-mark-read-v1\0'+JSON.stringify(op))};}
+function layoutIntent(id,time){const op={operationId:id,scope,owner,expectedVersion:version,layout:layouts.cleanLayout(layoutInput)};return {...op,digest:sha('ytmr-cloud-outbox-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};}
+for(const delayedLayout of [false,true]){
+test('real named backend staged journal verifies accepted history and native receipt; '+(delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
+ assert.deepEqual(orchestration.supported,isolatedTypedEffectNames);
+ assert.throws(()=>orchestration.createJournalOrchestrator({mode:'hosted'}),/journal_unqualified/);
+ const pg=new PGlite();t.after(()=>pg.close());
+ const endpoint=postgres.endpoint('Neon',{async connect(){return {release(){},async query(sql,p){const text=typeof sql==='string'?sql:sql.text;if(text.startsWith('BEGIN;'))return pg.exec(text);return typeof sql==='string'?pg.query(sql,p):pg.query(sql.text,sql.values);}};}},()=>{});
+ await endpoint.init();await endpoint.transaction(async q=>{
+  for(const m of recovery.postgresRecoveryMigration())await q(m.sql);
+  for(const [n,row] of [[table,initial],[layoutTable,initialLayout]]){const {sql,params}=statements('postgres',n).upsert(row);await q(sql,params);}
+  await postgres.install(q,await postgres.schemaOf(q));
+  // Disposable PGlite-only deterministic clock, never production SQL. The
+  // native layout path really uses this exact clock/lease value.
+  await q(`CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE SQL VOLATILE AS $$ SELECT pg_catalog.to_timestamp(pg_catalog.current_setting('ytmr.fixture_clock_ms')::bigint/1000.0) $$`);
+ });
+ const src=fn=>endpoint.transaction(fn),inventory=q=>checkpoints.inventory({provider:'postgres',run:batch(q)});
+ const base=await src(inventory),g=await src(q=>postgres.guard(q));
+ const config={namespace,generation,scope,owner,epoch:'1',baseProof:{ready:true,epoch:'1',cursor:g.revision,digest:base.digest,schema:schemaVersion},firstTime:fixedTime,key:Buffer.alloc(32,8),maxEntries:2,maxBytes:4*1024*1024};
+ const seed=isolatedTypedHistorySeed(config,base),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec('CREATE TABLE slot(id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL);CREATE TABLE reservation(op TEXT PRIMARY KEY,binding TEXT NOT NULL,id TEXT NOT NULL)');
+ db.prepare('INSERT INTO slot VALUES(1,?)').run(seed.raw);
+ const raw=()=>db.prepare('SELECT raw FROM slot WHERE id=1').get().raw;
+ let pin=copy(seed.head),planned=null,journalWrites=0,reserveWrites=0,nativeWrites=0,legacyBatches=0,failNative=false,admissionDenied=false,changeAuthority=false,lease={provider:'Neon',epoch:'1'};
+ let gateRelease=null,gate=null,lateSignal=null,lateDoneResolve=null,lateDoneReject=null,lateDone=null;
+ let delayNative=false;
+ let tail=Promise.resolve();const serialize=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
+ const store={transport:isolatedTypedHistoryContract,productionEligible:false,bindingDigest:seed.bindingDigest,seedDigest:seed.seedDigest,
+  async read(){return raw();},async cas(before,after){
+   const h=JSON.parse(after).head;assert.deepEqual(semantic(h),planned);
+   const changed=db.prepare('UPDATE slot SET raw=? WHERE id=1 AND raw=?').run(after,before).changes===1;
+   if(changed){journalWrites++;pin=copy(h);} // synthetic acceptance oracle, not independent hosted proof
+   throw Error('journal ACK lost');
+  }};
+ const history=createIsolatedTypedHistory({config,seedRaw:seed.raw,store,
+  verifyHead:async r=>({...r,accepted:eq(r.head,pin)}),
+  verifyAdmission:async r=>({...r,allowed:r.scope===scope&&r.owner===owner}),
+  verifyCapture:async r=>({...r,allowed:eq(r.head,pin)})});
+ const acceptedRequests=new Map(),context=Object.freeze({syntheticOwner:true});
+ async function decisionRead(binding){
+  const h=await history.capture(pin),match=h.decisions.find(d=>d.operation.operationId===binding.operationId);
+  if(!match)return {binding,state:'absent_verified',decision:null};
+  const req=acceptedRequests.get(binding.operationId);
+  if(!req||!eq(req.binding,binding))return {binding,state:'conflict',decision:null};
+  return {binding,state:'accepted',decision:match};
+ }
+ async function reservationRead(binding){
+  const r=db.prepare('SELECT binding,id FROM reservation WHERE op=?').get(binding.operationId);
+  if(!r)return {binding,state:'unclaimed_verified',reservationId:null};
+  return eq(JSON.parse(r.binding),binding)?{binding,state:'claimed',reservationId:r.id}:{binding,state:'conflict',reservationId:null};
+ }
+ async function receiptRead(binding){
+  return src(async q=>{
+   const s=await inventory(q),guard=await postgres.guard(q);
+   const row=s.rows.get(receipts).get(JSON.stringify({name:(binding.type==='layout-update'?'layout-receipt:':'alert-read-fixture:')+binding.operationId}))?.value;
+   if(!row)return {binding,state:'absent_verified',nativeProof:null};
+   const r=await reservationRead(binding);
+   if(r.state!=='claimed'||sha(JSON.stringify(row))!==binding.receiptDigest||guard.revision!==binding.nativeCursor||s.digest!==binding.nativeDigest)return {binding,state:'conflict',nativeProof:null};
+   return {binding,state:'committed',nativeProof:{provider:binding.provider,epoch:binding.epoch,decisionDigest:binding.decisionDigest,receiptDigest:binding.receiptDigest,cursor:guard.revision,digest:s.digest,reservationId:r.reservationId}};
+  });
+ }
+ const verify=(read,fields)=>async r=>{const x=await read(r.binding);return {...r,verified:x.state===r.state&&fields.every(k=>eq(x[k],r[k]))};};
+ const orchestrator=orchestration.createJournalOrchestrator({mode:'staged',
+  qualify:async l=>({mode:'staged',provider:l.provider,epoch:l.epoch,qualificationId:'f'.repeat(64),eligible:false}),
+  admit:async(r,a)=>{if(changeAuthority&&r.phase==='journal_append')lease={provider:'Neon',epoch:'2'};return {...r,allowed:!admissionDenied&&a===context&&r.binding.scope===scope&&r.binding.owner===owner};},
+  readDecision:decisionRead,confirmDecision:async r=>{const x=await decisionRead(r.binding);return {...r,verified:x.state===r.state&&(x.decision?.decisionDigest??null)===r.decisionDigest};},
+  appendDecision:async(binding,request)=>{
+   const prior=await history.capture(pin),r=createIsolatedTypedEffectRegistry({namespace,generation,scope,owner,epoch:'1',head:semantic(prior.head),fixtureTime:request.time,key:config.key});
+   const expected=r.derive(request.type,prior.data,request.operation);
+   planned={sequence:expected.logicalSequence,decisionDigest:expected.decisionDigest,proof:expected.proof};
+   acceptedRequests.set(binding.operationId,{binding:copy(binding),request:copy(request)});
+   const out=await history.append(request);assert.equal(out.status,'decided_fixture');
+   throw Error('outer journal ACK lost');
+  },
+  readReceipt:receiptRead,confirmReceipt:verify(receiptRead,['nativeProof']),
+  readReservation:reservationRead,confirmReservation:verify(reservationRead,['reservationId']),
+  reserve:async(binding,id)=>{
+   db.prepare('INSERT INTO reservation VALUES(?,?,?)').run(binding.operationId,JSON.stringify(binding),id);reserveWrites++;
+   throw Error('reservation ACK lost');
+  },
+  materialize:async(binding,d,reservationId,ctx)=>{
+   nativeWrites++;
+   const r=await reservationRead(binding);assert.equal(r.state,'claimed');assert.equal(r.reservationId,reservationId);
+   const prep=acceptedRequests.get(binding.operationId).request;
+   const delaying=delayNative;
+   if(delaying){delayNative=false;lateSignal=ctx.signal;await gate;assert.equal(ctx.signal.aborted,true,'local timeout signalled abort but did not cancel ignored callback');}
+   try{await src(async q=>{
+    const guard=await postgres.guard(q),before=await inventory(q);
+    assert.equal(guard.epoch,1);assert.equal(guard.phase,'active');
+    assert.equal(guard.revision,prep.expectedHead.proof.cursor);assert.equal(before.digest,prep.expectedHead.proof.digest);
+    await q("SELECT set_config('ytmr.writer_epoch','1',true)");
+    if(d.type==='alert-mark-read'){
+     await operations.operations('Neon',batch(q)).setOpsPreferences(scope,d.effect.after.data);
+     if(failNative)throw Error('native transaction rolled back, reply uncertain');
+     await q('INSERT INTO ytmr_private_config_v1(name,data) VALUES ($1,$2::jsonb)',[d.effect.receipt.name,d.effect.receipt.data]);
+    }else{
+     assert.equal(d.type,'layout-update');
+     await q("SELECT set_config('ytmr.fixture_clock_ms',$1,true)",[String(prep.time)]);
+     await q('SET LOCAL search_path=public,pg_catalog');
+     const [clock]=await q('SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint::text AS ms');assert.equal(clock.ms,String(prep.time));
+     const api=layoutReceipts.layoutReceipts({fenced:fn=>fn(q),read:(sql,p)=>q(sql,p),authorizeLocked:async(q,p)=>{const x=await postgres.guard(q);return p.scope===scope&&p.owner===owner&&x.epoch===1&&x.phase==='active';}});
+     assert.deepEqual(await api.applyLayoutOnce(d.operation),d.effect.result);
+    }
+    const after=await postgres.guard(q);assert.equal(after.revision,d.proof.cursor);assert.equal((await inventory(q)).digest,d.proof.digest);
+   });}catch(e){if(delaying)lateDoneReject(e);throw e;}
+   if(delaying)lateDoneResolve();
+   throw Error('native commit ACK lost');
+  }});
+ const options={serialize,select:()=>lease,dispatch:async(l,b)=>{legacyBatches++;return src(q=>batch(q)(b));}};
+ const legacy=named.createNamedDispatch(options),service=named.createNamedDispatch({...options,journal:orchestrator});
+ assert.deepEqual(Object.keys(service.api),Object.keys(legacy.api));assert.equal(service.api.invokeJournaled,undefined);
+ const request={type:'alert-mark-read',operation:intent(first,fixedTime,sha(initial.data)),expectedHead:copy(pin),time:fixedTime};
+ const off=await legacy.invokeJournaled(request,context);assert.equal(off.status,'unavailable_unqualified');terminalAck(off);
+ assert.equal((await service.api.loadPreferences()).length,1);assert.equal(legacyBatches,1);assert.equal(journalWrites,0);
+ const refused=await service.invokeJournaled({...request,type:'setOpsPreferences'},context);assert.equal(refused.status,'invalid_request');terminalAck(refused);
+ assert.equal((await service.invokeJournaled(request,{})).status,'admission_unconfirmed');assert.equal(journalWrites,0);
+ admissionDenied=true;assert.equal((await service.invokeJournaled(request,context)).status,'admission_unconfirmed');admissionDenied=false;
+ changeAuthority=true;const changed=await service.invokeJournaled(request,context);assert.equal(changed.status,'authority_changed');terminalAck(changed);assert.equal(journalWrites,0);
+ changeAuthority=false;lease={provider:'Neon',epoch:'1'};
+ const committed=await service.invokeJournaled(request,context);
+ assert.equal(committed.status,'committed_fixture_verified');terminalAck(committed);
+ assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(nativeWrites,1);assert.equal(legacyBatches,1);
+ const after=await src(inventory),afterGuard=await src(q=>postgres.guard(q));
+ assert.equal(after.digest,pin.proof.digest);assert.equal(afterGuard.revision,pin.proof.cursor);assert.equal(BigInt(afterGuard.revision)-BigInt(g.revision),3n);
+ assert.deepEqual(JSON.parse(after.rows.get(table).get(JSON.stringify({scope})).value.data),{...JSON.parse(initial.data),readAt:fixedTime});
+ assert.equal(after.rows.get(receipts).size,1);
+ const duplicate=await service.invokeJournaled(request,context);assert.equal(duplicate.status,'committed_fixture_verified');terminalAck(duplicate);
+ assert.equal(nativeWrites,1);assert.equal(reserveWrites,1);assert.equal(journalWrites,1);
+ const nextTime=fixedTime+7000,next={type:delayedLayout?'layout-update':'alert-mark-read',operation:delayedLayout?layoutIntent(second,nextTime):intent(second,nextTime,sha(after.rows.get(table).get(JSON.stringify({scope})).value.data)),expectedHead:copy(pin),time:nextTime};
+ if(delayedLayout){
+  // Ignore the child abort intentionally, as a native network/DB callback
+  // may complete after its local response deadline. A separate test gate
+  // makes the late write deterministic instead of relying on sleeps.
+  gate=new Promise(resolve=>{gateRelease=resolve;});
+  lateDone=new Promise((resolve,reject)=>{lateDoneResolve=resolve;lateDoneReject=reject;});
+  delayNative=true;
+ }else failNative=true;
+ const uncertain=await service.invokeJournaled(next,context);assert.equal(uncertain.status,'pending_confirmation');terminalAck(uncertain);
+ assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);
+ assert.equal((await src(inventory)).digest,after.digest);assert.deepEqual(await src(q=>postgres.guard(q)),afterGuard);
+ failNative=false;
+ // The old native callback has not completed, but the named serial gate
+ // was released. A new invocation must not reserve/dispatch again.
+ const stillPending=await service.invokeJournaled(next,context);assert.equal(stillPending.status,'pending_confirmation');terminalAck(stillPending);
+ assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);assert.equal(legacyBatches,1);
+ if(delayedLayout){
+  assert.equal(lateSignal?.aborted,true);
+  gateRelease();await lateDone;
+  const completed=await service.invokeJournaled(next,context);
+  assert.equal(completed.status,'committed_fixture_verified');terminalAck(completed);
+  const final=await src(inventory),guard=await src(q=>postgres.guard(q));
+  assert.equal(final.digest,pin.proof.digest);assert.equal(guard.revision,pin.proof.cursor);assert.equal(BigInt(guard.revision)-BigInt(afterGuard.revision),2n);
+  assert.deepEqual(final.rows.get(table).get(JSON.stringify({scope})).value,after.rows.get(table).get(JSON.stringify({scope})).value);
+  const layout=final.rows.get(layoutTable).get(JSON.stringify({room:scope})).value;
+  assert.deepEqual(JSON.parse(layout.layout),layouts.cleanLayout(layoutInput));assert.equal(layout.updated,'9007199254740994');
+  assert.equal(final.rows.get(receipts).size,2);
+  assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);
+ }
+ // A different provider/dialect is not eligible for these measured PG
+ // cursor models, even if the legacy dispatcher can compile its SQL.
+ lease={provider:'Turso',epoch:'1'};const unavailable=await service.invokeJournaled(next,context);assert.equal(unavailable.status,'unavailable_unqualified');terminalAck(unavailable);
+ assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);
+});
+}
+

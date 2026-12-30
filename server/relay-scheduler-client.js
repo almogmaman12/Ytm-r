@@ -115,7 +115,14 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
   }
   function usefulActivity(report,at){
     if(report?.settings?.enabled!==true)return false;
-    if(['active','backoff'].includes(report.state))return true;
+    if(['active','backoff'].includes(report.state)){
+      // The cached report may outlive an observed active window. A socket
+      // heartbeat after that boundary is not a reason to post another signed
+      // suppression notice during scheduled sleep. The existing 15-minute
+      // status reconciliation still observes changed operator settings.
+      return report.settings.alwaysAwake===true||!Number.isSafeInteger(report.nextSleepAt)||
+        report.nextSleepAt<=0||at<report.nextSleepAt;
+    }
     // One notice shortly before prewake allows the alarm to avoid a probe
     // when the relay is already receiving authenticated client traffic.
     return report.state==='sleep'&&Number.isSafeInteger(report.nextWakeAt)&&report.nextWakeAt-at<=300000;

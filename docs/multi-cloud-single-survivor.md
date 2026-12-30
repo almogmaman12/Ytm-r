@@ -292,3 +292,21 @@ mismatched cursor. The new isolated PGlite/SQLite alert-read fixture demonstrate
 rollback on a deliberately incorrect cursor, exact full-state restoration to a
 non-electable shadow, and preservation of unrelated preferences/scopes. It does
 not establish production authority, a hosted durable journal or generic replay.
+
+### Provider organization correlation (December 30, 2026 observation)
+
+The authenticated Turso dashboard showed the announcement “Turso is now part
+of Supabase” and linked to its terms. Treat Supabase and Turso as potentially
+correlated administrative, organization and policy failure domains. This is not
+proof that their technical data planes share the same outage boundary: exact
+infrastructure, credential, quota, control and recovery independence still
+need to be demonstrated before either is counted as an independent control
+voter under a whole-provider failure model. Cloudflare D1, KV, Workers and DO
+likewise cannot be counted as independent Cloudflare-wide failure domains.
+
+The same dashboard confirmed Starter Free, no payment method, a $0.00 next
+invoice and measured usage of approximately 965.27K/500M rows read, 35.78K/10M
+rows written, 11.35MB/5GB storage and zero sync bytes. The authenticated D1
+account dashboard reported 2/10 databases, 913/5M daily reads, 198/100k daily
+writes and 151.55kB/5GB storage. These are point-in-time account observations,
+not reserved capacity, durable write acknowledgment or hosted qualification.

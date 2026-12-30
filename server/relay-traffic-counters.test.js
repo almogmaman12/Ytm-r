@@ -31,3 +31,47 @@ test('diagnostic is confined to existing request handlers and existing heartbeat
  assert.equal((server.match(/relayTraffic\.http\(/g)||[]).length,1);assert.equal((server.match(/relayTraffic\.upgrade\(/g)||[]).length,1);
  assert(degraded.includes("observeTraffic=()=>{}"));
 });
+
+test('routine frames are reported independently without calling possible user work idle',()=>{
+ let t=0;const c=createTrafficCounters(()=>t);
+ for(const [role,type] of [['native','ping'],['native','native_snapshot'],['native','ai_share_sync'],['native','document_changed'],['agent','caps'],['agent','calendar_snapshot'],['pc','state'],['pc','ytqueue'],['pc','command_receipt'],['phone','cmd'],['phone','ping']])c.frame(role,true,type);
+ c.frame('native',false,'native_snapshot');
+ t=WINDOW_MS;const r=c.report();
+ assert.deepEqual(r.authenticatedTraffic.native,{heartbeat:1,periodic_snapshot:1,other_or_possible_work:2});
+ assert.deepEqual(r.authenticatedTraffic.agent,{heartbeat:0,periodic_snapshot:1,other_or_possible_work:1});
+ assert.deepEqual(r.authenticatedTraffic.pc,{heartbeat:0,periodic_snapshot:2,other_or_possible_work:1});
+ assert.deepEqual(r.authenticatedTraffic.phone,{heartbeat:1,periodic_snapshot:0,other_or_possible_work:1});
+ assert.equal(r.ws.unknown.unknown,1);
+});
+
+test('session sampling is fixed-size, excludes unjoined/paused/revoked sockets and never retains identifiers',()=>{
+ const {sampleRoomSessions}=require('./relay-traffic-counters');
+ const joined={readyState:1,joined:true,secret:'PRIVATE_SESSION_SECRET'};
+ const rooms=new Map([
+  ['PRIVATE_ROOM_TOKEN',{pc:joined,agent:joined,native:joined,lastState:{playing:true,title:'PRIVATE_TRACK_TITLE'},nativePending:{id:'PRIVATE_PENDING_ID'},
+     phones:new Set([joined,{...joined,dev:{active:true,token:'PRIVATE_DEVICE_TOKEN'}},{...joined,dev:{active:false}},{...joined,pauseNotified:true},{...joined,joined:false},{...joined,readyState:3}])}],
+  ['SECOND_PRIVATE_ROOM',{pc:joined,phones:new Set(),settingsPending:{id:'PRIVATE_REQUEST_ID'}}],
+  ['CLOSED_PRIVATE_ROOM',{pc:{...joined,readyState:3},lastState:{playing:true},phones:new Set()}]
+ ]);
+ const report=sampleRoomSessions(rooms.values(),{deviceActive:dev=>dev.active===true,protectedConnectionPresent:true,knownPendingReceipts:3});
+ assert.deepEqual(report,{phone:2,pc:2,agent:1,native:1,pcPlayingReported:1,pcStateMissing:1,knownPendingRooms:2,knownPendingReceipts:3,protectedConnectionPresent:1});
+ let t=0;const c=createTrafficCounters(()=>t);c.observeSessions({...report,private:'PRIVATE_EXTRA_FIELD'});
+ c.observeSessions(sampleRoomSessions([]));t=WINDOW_MS;const r=c.report();
+ assert.equal(r.sessionSamples.count,2);
+ assert.deepEqual(r.sessionSamples.peak,report);
+ assert.equal(r.sessionSamples.latest.phone,0);
+ assert(!JSON.stringify(r).includes('PRIVATE'));
+ t+=WINDOW_MS;c.observeSessions(sampleRoomSessions([]));assert.equal(c.report(),null,'empty session samples do not generate log entries');
+});
+test('observed sample peaks do not assert inactivity, and malformed or oversized input stays safe',()=>{
+ const {sampleRoomSessions}=require('./relay-traffic-counters');let t=0;const c=createTrafficCounters(()=>t);
+ c.observeSessions({phone:1}); // missing fixed fields
+ c.observeSessions({...sampleRoomSessions([]),phone:MAX+1});
+ c.observeSessions({...sampleRoomSessions([]),native:-1});
+ t=WINDOW_MS;const r=c.report();
+ assert.equal(r.sessionSamples.count,1);assert.equal(r.sessionSamples.peak.phone,MAX);assert.equal(r.saturated,true);
+ assert(!Object.hasOwn(r.sessionSamples,'idle'));
+ const source=fs.readFileSync(__dirname+'/server.js','utf8');
+ assert.equal((source.match(/relayTraffic\.observeSessions\(/g)||[]).length,1,'one observation in existing heartbeat');
+ assert.match(source,/Passive evidence of open sessions and known work; never an idle\/sleep gate/);
+});

@@ -162,3 +162,21 @@ test('queued suppression rechecks newer force-pause and sleep state before outgo
   next='sleep';const sleeping=c.configure(defaults);await new Promise(r=>setImmediate(r));pending();assert.equal((await sleeping).state,'sleep');assert.equal((await c.status()).state,'sleep');
   at+=300000;c.activity();await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['status','configure','status','configure']);
 });
+
+test('cached active/backoff report cannot send a routine activity notice beyond its known sleep boundary',async()=>{
+  for(const initial of ['active','backoff']){
+    const sleep=Date.parse('2026-12-26T23:00:00Z'),wake=sleep+9*3600000;
+    let at=sleep-300000,extended=false;
+    const calls=[],c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
+      calls.push(JSON.parse(req.body).action);
+      const active=at<sleep||extended;
+      return new Response(JSON.stringify({settings:defaults,state:active?initial:'sleep',nextSleepAt:active?(extended?wake:sleep):wake+15*3600000,nextWakeAt:wake,history:[]}));
+    },()=>at);
+    const tick=async()=>{c.activity();await new Promise(r=>setImmediate(r));};
+    await tick();assert.deepEqual(calls,['status','activity']);
+    at=sleep;await tick();at+=300000;await tick();
+    assert.deepEqual(calls,['status','activity'],'known sleep boundary suppresses stale active notices');
+    at+=300000;await tick();assert.deepEqual(calls,['status','activity','status'],'existing 15-minute observation still reconciles');
+    extended=true;at+=900000;await tick();assert.deepEqual(calls,['status','activity','status','status','activity'],'verified changed schedule restores active suppression notices');
+  }
+});

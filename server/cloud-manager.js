@@ -51,8 +51,12 @@ function secondaryArchiveDue({configured,primary,secondary,busy,now,lastAttempt,
 function createManager({notify=()=>{},databaseRouter,primary,query,probes,serviceHealth,optionalActivity=()=>true,
   // This is only the archive acquisition boundary, not an authority or
   // application-router switch. No environment flag enables it.
-  archiveMode='legacy',portableArchiveSource,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now),backgroundClock}){
+  archiveMode='legacy',portableArchiveSource,nativeEvidenceConfiguration,nativeMetadataObservers,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now),backgroundClock}){
   const background=createBackgroundTimers(backgroundClock);
+  const nativeEvidence=require('./cloud-native-evidence-assessment').createNativeEvidenceAssessment({
+    configuration:nativeEvidenceConfiguration,observers:nativeMetadataObservers,now,
+    canObserve:()=>!background.stopped()&&!deferReplicaWork()
+  });
   if(!['legacy','portable'].includes(archiveMode)||archiveMode==='legacy'&&portableArchiveSource!==undefined)throw Error('Explicit archive mode required');
   const portableArchive=archiveMode==='portable';
   const portableArchiveConfigured=portableArchive&&!!portableArchiveSource&&
@@ -587,6 +591,8 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     if(action==='sync')void Promise.resolve(databaseRouter?.tick(true)).then(()=>background.stopped()||deferReplicaWork()?null:shadow.sync()).catch(()=>{});
     if(action==='shadow_initialize'&&!deferReplicaWork()&&!databaseRouter?.uncertain())void shadow.initialize();
     if(action==='verify'&&!deferReplicaWork()){void verify();void validateTurso(true);void validateRedis(true);void validateD1([],true);void validateTursoPlan(true);}
+    // Explicit owner verify only. No provider request without separately configured evidence.
+    if(action==='verify'&&query&&!deferReplicaWork())void nativeEvidence.refresh().catch(()=>{});
     if(action==='backup')void backup(true);
     if(action==='verify')void usage.refresh().catch(()=>{});
     return sample();
@@ -630,7 +636,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     if(shadowReport.checkpoint)shadowReport.stale=shadowReport.sourceAdvanced||!liveCheckpoint?.ready||String(liveCheckpoint.epoch)!==shadowReport.checkpoint.epoch||String(liveCheckpoint.cursor)!==shadowReport.checkpoint.cursor;
     const pending=[...records.values()].reduce((n,r)=>n+r.pending.size,0);
     monitor.inspect(providers,routing,shadowReport);
-    return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing,shadowReport),shadow:shadowReport,providerValidation:{D1:{...d1Validation,...(d1ValidationFlight?{status:'running'}:{})},Turso:{...validationReport,...(validationFlight?{status:'running'}:{}),isolatedPreflight:{...isolatedPreflight,...(planFlight?{status:'running'}:{})},isolatedApplication:{...isolatedApplication,...(appFlight?{status:'running'}:{})}},Redis:{...redisValidation,...(redisValidationFlight?{status:'running'}:{})}}},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
+    return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing,shadowReport),shadow:shadowReport,nativeQualification:nativeEvidence.view(),providerValidation:{D1:{...d1Validation,...(d1ValidationFlight?{status:'running'}:{})},Turso:{...validationReport,...(validationFlight?{status:'running'}:{}),isolatedPreflight:{...isolatedPreflight,...(planFlight?{status:'running'}:{})},isolatedApplication:{...isolatedApplication,...(appFlight?{status:'running'}:{})}},Redis:{...redisValidation,...(redisValidationFlight?{status:'running'}:{})}}},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
   return {layout,report,start,stopBackground:background.stop,backup,runIsolatedTursoV2:()=>v2Admin.run(),refreshRecovery:()=>background.stopped()?Promise.resolve():usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
 }

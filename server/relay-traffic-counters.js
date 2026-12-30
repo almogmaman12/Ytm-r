@@ -4,6 +4,18 @@
 const ROLES=['pc','phone','agent','native','unknown'];
 const HTTP=['liveness','readiness','ota','shell','document','backup','other'];
 const CLASSES=['heartbeat','control','other','unknown'];
+const PASSIVE=['heartbeat','periodic_snapshot','other_or_possible_work'];
+const SESSIONS=['phone','pc','agent','native','pcPlayingReported','pcStateMissing','knownPendingRooms','knownPendingReceipts','protectedConnectionPresent'];
+// These are observed message forms, not proof of idleness or user intent.
+// State and snapshot messages can be emitted during genuine active playback;
+// AI share synchronization and document notifications are intentionally not
+// classified as passive, even when polled in the background.
+function passiveClass(role,type){
+  if(type==='ping'||type==='pong')return 'heartbeat';
+  if(role==='pc'&&['state','ytqueue','version'].includes(type)||
+     role==='agent'&&type==='caps'||role==='native'&&type==='native_snapshot')return 'periodic_snapshot';
+  return 'other_or_possible_work';
+}
 const MAX=1_000_000,WINDOW_MS=600_000;
 const roleOf=(role,joined)=>joined===true&&ROLES.slice(0,-1).includes(role)?role:'unknown';
 function httpClass(url){
@@ -18,9 +30,33 @@ function httpClass(url){
   return 'other';
 }
 function messageClass(type){return type==='ping'||type==='pong'?'heartbeat':type==='cmd'?'control':typeof type==='string'?'other':'unknown';}
+// Sample only current in-memory relay relationships, with no DB or socket I/O.
+// Reported playback state may be old; an open client can also be active outside
+// this observation. These counts must never gate authentication or shutdown.
+function sampleRoomSessions(rooms,{deviceActive=()=>false,protectedConnectionPresent=false,knownPendingReceipts=0}={}){
+  const result=Object.fromEntries(SESSIONS.map(k=>[k,0]));
+  result.protectedConnectionPresent=protectedConnectionPresent===true?1:0;
+  result.knownPendingReceipts=Number.isSafeInteger(knownPendingReceipts)&&knownPendingReceipts>=0?Math.min(MAX,knownPendingReceipts):0;
+  const open=ws=>ws?.readyState===1&&ws.joined===true&&!ws.pauseNotified;
+  const inc=key=>{result[key]=Math.min(MAX,result[key]+1);};
+  for(const room of rooms){
+    if(!room||typeof room!=='object')continue;
+    for(const role of ['pc','agent','native'])if(open(room[role]))inc(role);
+    for(const phone of room.phones||[])if(open(phone)&&(!phone.dev||deviceActive(phone.dev)))inc('phone');
+    if(open(room.pc)){
+      if(room.lastState?.playing===true)inc('pcPlayingReported');
+      else if(typeof room.lastState?.playing!=='boolean')inc('pcStateMissing');
+    }
+    if(['nativePending','tabsPending','settingsPending','filesPending','aiSyncPending'].some(key=>!!room[key]))inc('knownPendingRooms');
+  }
+  return result;
+}
 function createTrafficCounters(now=Date.now){
-  const fresh=()=>({http:Object.fromEntries(HTTP.map(k=>[k,0])),upgrade:0,
-    ws:Object.fromEntries(ROLES.map(r=>[r,Object.fromEntries(CLASSES.map(k=>[k,0]))]))});
+  const zero=keys=>Object.fromEntries(keys.map(k=>[k,0]));
+  const fresh=()=>({http:zero(HTTP),upgrade:0,
+    ws:Object.fromEntries(ROLES.map(r=>[r,zero(CLASSES)])),
+    authenticatedTraffic:Object.fromEntries(ROLES.slice(0,-1).map(r=>[r,zero(PASSIVE)])),
+    sessionSamples:{count:0,peak:zero(SESSIONS),latest:zero(SESSIONS)}});
   let c=fresh(),start=now(),seen=false,saturated=false;
   function inc(target,key){
     seen=true;if(target[key]>=MAX){saturated=true;return;}target[key]++;
@@ -30,6 +66,20 @@ function createTrafficCounters(now=Date.now){
   function frame(role,joined,type){
     const r=roleOf(role,joined);
     inc(c.ws[r],r==='unknown'?'unknown':messageClass(type));
+    if(r!=='unknown')inc(c.authenticatedTraffic[r],passiveClass(r,type));
+  }
+  function observeSessions(sample){
+    // Called only from the existing heartbeat. Copy finite aggregates only,
+    // never raw connection, room, playback, or request objects.
+    if(!sample||typeof sample!=='object'||!SESSIONS.every(k=>Number.isSafeInteger(sample[k])&&sample[k]>=0))return;
+    const vals=Object.fromEntries(SESSIONS.map(k=>[k,Math.min(MAX,sample[k])]));
+    if(SESSIONS.some(k=>sample[k]>MAX))saturated=true;
+    if(c.sessionSamples.count<MAX)c.sessionSamples.count++;else saturated=true;
+    c.sessionSamples.latest=vals;
+    for(const k of SESSIONS)c.sessionSamples.peak[k]=Math.max(c.sessionSamples.peak[k],vals[k]);
+    // Do not log otherwise empty windows; zero samples/peaks are not proof
+    // Render slept or that no user activity occurred between observations.
+    if(SESSIONS.some(k=>vals[k]>0))seen=true;
   }
   function report(){
     const at=now();if(at<start){c=fresh();start=at;seen=false;saturated=false;return null;}
@@ -37,6 +87,6 @@ function createTrafficCounters(now=Date.now){
     const result=seen?{windowSeconds:Math.min(86400,Math.floor((at-start)/1000)),saturated,...c}:null;
     c=fresh();start=at;seen=false;saturated=false;return result;
   }
-  return Object.freeze({http,upgrade,frame,report});
+  return Object.freeze({http,upgrade,frame,observeSessions,report});
 }
-module.exports={createTrafficCounters,httpClass,messageClass,MAX,WINDOW_MS};
+module.exports={createTrafficCounters,httpClass,messageClass,passiveClass,sampleRoomSessions,MAX,WINDOW_MS};

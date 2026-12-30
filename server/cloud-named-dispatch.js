@@ -17,8 +17,8 @@ function validateLease(value){
     !/^[1-9][0-9]{0,18}$/.test(value.epoch)||BigInt(value.epoch)>9223372036854775807n)throw Error('Named database authority unavailable');
   return Object.freeze({provider:value.provider,epoch:value.epoch});
 }
-function createNamedDispatch({serialize,select,dispatch}={}){
-  if(![serialize,select,dispatch].every(x=>typeof x==='function'))throw Error('Invalid named dispatcher');
+function createNamedDispatch({serialize,select,dispatch,journal=null}={}){
+  if(![serialize,select,dispatch].every(x=>typeof x==='function')||journal!==null&&!require('./cloud-journal-orchestration').isJournalOrchestrator(journal))throw Error('Invalid named dispatcher');
   async function invoke(name,args){
     if(typeof name!=='string'||!allowed.has(name)||!Array.isArray(args))throw Error('Unknown named operation');
     return serialize(async()=>{
@@ -42,8 +42,24 @@ function createNamedDispatch({serialize,select,dispatch}={}){
       return adapter[name](...args);
     });
   }
+  // Explicit internal typed journal request only. Legacy named operations
+  // do not have stable intent IDs and cannot be inferred to be journal-safe.
+  // Existing router passes no journal, and sees the exact same legacy API.
+  // No fallback to legacy SQL after any journal attempt.
+  async function invokeJournaled(request,context){
+    if(!journal)return Object.freeze({status:'unavailable_unqualified',applicationAck:false,authorityGranted:false,productionEligible:false});
+    let intent;
+    try{const raw=JSON.stringify(request);if(typeof raw!=='string'||Buffer.byteLength(raw)>1024*1024)throw Error('Invalid request');intent=JSON.parse(raw);}
+    catch{return Object.freeze({status:'invalid_request',applicationAck:false,authorityGranted:false,productionEligible:false});}
+    return serialize(async()=>{
+      let initial;try{initial=validateLease(await select());}
+      catch{return Object.freeze({status:'unavailable_unqualified',applicationAck:false,authorityGranted:false,productionEligible:false});}
+      return journal.execute(initial,intent,context,async()=>validateLease(await select()));
+    });
+  }
   const api=Object.create(null);
   for(const name of methods)api[name]=(...args)=>invoke(name,args);
-  return Object.freeze({invoke,api:Object.freeze(api)});
+  return Object.freeze({invoke,invokeJournaled,api:Object.freeze(api)});
 }
 module.exports={createNamedDispatch,methods};
+

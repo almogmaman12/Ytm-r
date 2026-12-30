@@ -304,9 +304,13 @@ test('shadow advisory is included in existing status without attempting unavaila
     }
     const manager=createManager({primary:{init:async()=>{},load:async()=>null},env:enabled?{CLOUD_PORTABLE_SHADOW_TURSO:'1'}:{},now:()=>now,stores,
       probes:{probe:async()=>{probes++;return {providers:{}};}},serviceHealth:{probe:async()=>({neon:{status:'not_configured'}})}});
-    const result=(await manager.report()).resilience.shadow;
+    const report=(await manager.report()).resilience;
+    const result=report.shadow;
     assert.deepEqual(result.advisory,{state:enabled?'adapter_unavailable':'disabled',observedAt:now,neverAttempted:true});
     assert.equal(result.eligible,false);
+    assert.equal(report.nativeQualification['Cloudflare D1'].status,'not_configured');
+    assert.equal(report.nativeQualification.Turso.reason,'candidate_not_configured');
+    assert.equal(report.nativeQualification.Turso.productionEligible,false);
   }
   assert.equal(probes,2,'same normal existing report health observation');
   assert.equal(accesses,0);

@@ -236,7 +236,8 @@ const databaseRouter=require('./cloud-router').createRouter(process.env,stores,h
 let databaseReady=!databaseRouter;
 const startup=require('./relay-recovery').recoveryState();
 const relayScheduler=require('./relay-scheduler-client').client();
-const relayTraffic=require('./relay-traffic-counters').createTrafficCounters();
+const {createTrafficCounters,sampleRoomSessions}=require('./relay-traffic-counters');
+const relayTraffic=createTrafficCounters();
 const degradedPlayback=require('./degraded-playback').createDegradedPlayback({ownerCode:accessCode,pcCode,proofOk,isBlocked,noteBadCode,onActivity:()=>{requestInitialization();relayScheduler.activity();},observeTraffic:relayTraffic.frame,log:console.log});
 let requestInitialization=()=>{};
 function relayAvailability(){
@@ -1649,6 +1650,10 @@ const activityTimer=setInterval(()=>{if(shuttingDown||!databaseReady||databaseRo
 const heartbeat = setInterval(() => {
   if(shuttingDown)return;
   // Existing timer only; no extra traffic, storage, or empty-window logs.
+  // Passive evidence of open sessions and known work; never an idle/sleep gate.
+  relayTraffic.observeSessions(sampleRoomSessions(rooms.values(),{
+    deviceActive,protectedConnectionPresent:degradedPlayback.active(),knownPendingReceipts:remoteReceipts.size
+  }));
   const traffic=relayTraffic.report();if(traffic)console.log('Relay traffic aggregate:',JSON.stringify(traffic));
   wss.clients.forEach((ws) => {
     if (!ws.isAlive) return ws.terminate();
