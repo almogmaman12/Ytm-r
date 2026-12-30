@@ -52,14 +52,12 @@ jobs:
           import {writeFile} from 'node:fs/promises';
           import {join} from 'node:path';
           import {prepareD1HostedRehearsal} from './server/relay-scheduler-worker/d1-v3-hosted-rehearsal.mjs';
-          try {
-            const a=JSON.parse(process.env.YTMR_ISOLATED_APPROVAL||'');
-            if(a.githubRunId!==process.env.GITHUB_RUN_ID||a.githubSha!==process.env.GITHUB_SHA||a.githubAction!==process.env.PHASE||a.githubWorkflowRef!==process.env.GITHUB_WORKFLOW_REF||process.env.GITHUB_RUN_ATTEMPT!=='1')throw Error();
-            const p=await prepareD1HostedRehearsal({namespace:a.namespace,generation:a.generation});
-            if(a.planDigest!==p.planDigest)throw Error();
+          import {isolatedPreflight} from './server/relay-scheduler-worker/d1-isolated-preflight.mjs';
+          const status=await isolatedPreflight({env:process.env,regenerate:prepareD1HostedRehearsal,persist:async(p,a)=>{
             await writeFile(join(process.env.OP_DIR,'plan.json'),JSON.stringify(p),{mode:0o600});
             await writeFile(join(process.env.OP_DIR,'approval.json'),JSON.stringify(a),{mode:0o600});
-          }catch{process.exitCode=1;}
+          }});
+          if(status!=='ok'){console.error('Isolated preflight: '+status);process.exitCode=1;}
           NODE
           unset YTMR_ISOLATED_APPROVAL
           node server/relay-scheduler-worker/d1-v3-hosted-operator-cli.mjs "$PHASE" "$dir/plan.json" "$dir/approval.json" "$dir"
