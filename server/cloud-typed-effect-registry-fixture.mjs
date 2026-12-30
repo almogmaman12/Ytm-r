@@ -1,12 +1,12 @@
 // Closed typed registry for ONE prospective synthetic journal step.
-// Reuses the two independently tested typed effect implementations. It is
+// Reuses the explicit independently measured typed effect implementations. It is
 // neither a runtime dispatcher nor an authority/authorization, persistence,
 // replay, or hosted-qualification mechanism. The caller supplies a pinned
 // synthetic predecessor; chain-level acceptance/durability is not proved.
 import {createHash} from 'node:crypto';
 import manager from './cloud-manager.js';
 import portable from './cloud-portable.js';
-import {isolatedLayoutSequenceStep} from './cloud-journal-first-layout-decision-fixture.mjs';
+import {isolatedLayoutSequenceStep,isolatedLayoutCreateStep} from './cloud-journal-first-layout-decision-fixture.mjs';
 import {createIsolatedAlertReadEffect} from './cloud-alert-read-effect-fixture.mjs';
 const {schemaVersion,schemas}=portable;
 const names=Object.keys(schemas).sort();
@@ -18,13 +18,15 @@ const exact=(x,ks)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).le
 const MAX=1024*1024,MAX_CIPHER=Math.ceil(MAX*4/3)+64;
 const compare=([a],[b])=>a<b?-1:a>b?1:0;
 const err=code=>Object.assign(Error(code),{code});
-export const isolatedTypedEffectNames=Object.freeze(['layout-update','alert-mark-read']);
-// Only actual measured existing-row legacy PostgreSQL statement-fence cases:
+export const isolatedTypedEffectNames=Object.freeze(['layout-update','alert-mark-read','layout-create']);
+// Only measured legacy PostgreSQL statement-fence cases:
 // layout UPDATE plus receipt INSERT = 2. Alert existing-row UPSERT fires
 // INSERT + UPDATE statement triggers plus receipt INSERT = 3.
+// Initial layout INSERT plus receipt INSERT = 2 on exact absence.
 // Never use these counters for another engine or a different row operation.
 const models=Object.freeze({'layout-update':Object.freeze({model:'legacy-postgres-layout-update',delta:2n}),
- 'alert-mark-read':Object.freeze({model:'legacy-postgres-existing-upsert',delta:3n})});
+ 'alert-mark-read':Object.freeze({model:'legacy-postgres-existing-upsert',delta:3n}),
+ 'layout-create':Object.freeze({model:'legacy-postgres-layout-create',delta:2n})});
 function pack(data){
  if(!exact(data,['rows','digests','digest','count']))throw err('invalid_inventory');
  const rows=data.rows;if(!(rows instanceof Map)||rows.size!==names.length||!Number.isSafeInteger(data.count)||data.count<0||data.count>256)throw err('invalid_inventory');
@@ -70,12 +72,14 @@ export function createIsolatedTypedEffectRegistry(config={}){
    // not expand this registry to the sequence's expired-lease fixture path.
    if(d.effect.before.lease_until!==null)throw err('unsupported_prior_lease');
    d={...d,data:unpack(d.data)};
+  }else if(type==='layout-create'){
+   d=isolatedLayoutCreateStep(typedConfig,packed,input);d={...d,data:unpack(d.data)};
   }else{
    d=createIsolatedAlertReadEffect(typedConfig).effect(unpack(packed),input);
   }
   // Now the prior canonical inventory has been validated by typed effect.
   const prior=unpack(packed).rows.get('ytmr_private_config_v1');
-  for(const prefix of ['layout-receipt:','alert-read-fixture:'])if(prior.has(JSON.stringify({name:prefix+opId})))throw err('operation_id_seen');
+  for(const prefix of ['layout-receipt:','alert-read-fixture:','layout-create-fixture:'])if(prior.has(JSON.stringify({name:prefix+opId})))throw err('operation_id_seen');
   const expected=BigInt(proof.cursor)+models[type].delta;
   if(expected>9223372036854775807n||!exact(d.proof,['ready','epoch','cursor','digest','schema'])||d.proof.ready!==true||d.proof.epoch!==epoch||
  d.proof.cursor!==expected.toString()||!hex(d.proof.digest)||d.proof.schema!==schemaVersion||d.data.digest!==d.proof.digest||
@@ -103,4 +107,5 @@ export function createIsolatedTypedEffectRegistry(config={}){
  // operation, promotes a provider, or performs I/O.
  return Object.freeze({binding,bindingDigest,derive,verify,seal,open,productionEligible:false});
 }
+
 

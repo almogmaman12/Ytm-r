@@ -39,7 +39,7 @@ test('closed registry composes the two proven effects without equating logical s
  // Copy/pin original key and head fields, not shared mutable caller views.
  config.head.proof.cursor='9';config.key.fill(9);
  const op=layoutOp(),d=r.derive('layout-update',base,op);
- assert.deepEqual(isolatedTypedEffectNames,['layout-update','alert-mark-read']);assert(Object.isFrozen(isolatedTypedEffectNames));
+ assert.deepEqual(isolatedTypedEffectNames,['layout-update','alert-mark-read','layout-create']);assert(Object.isFrozen(isolatedTypedEffectNames));
  assert.equal(d.logicalSequence,'1');assert.deepEqual(d.nativeCursor,{model:'legacy-postgres-layout-update',before:'12',after:'14'});
  assert.equal(d.proof.cursor,'14');assert.equal(d.previousDecisionDigest,r.binding.head.decisionDigest);
  assert.equal(d.productionEligible,false);assert.equal(d.authorityGranted,false);assert.equal(d.applicationAck,false);
@@ -87,4 +87,5 @@ test('registry refuses types, scopes, stale predecessors, wrong native cursors a
  assert.throws(()=>createIsolatedTypedEffectRegistry(inputConfig({...head,sequence:'8'})),/invalid_binding/);
  assert.deepEqual(Object.keys(r).sort(),['binding','bindingDigest','derive','open','productionEligible','seal','verify'].sort());
 });
+
 

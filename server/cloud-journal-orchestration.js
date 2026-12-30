@@ -9,9 +9,9 @@
 // established by a JavaScript callback or a fixture receipt.
 const {createHash,randomUUID}=require('node:crypto');
 const {schemaVersion}=require('./cloud-portable');
-const supported=Object.freeze(['layout-update','alert-mark-read']);
+const supported=Object.freeze(['layout-update','alert-mark-read','layout-create']);
 const instances=new WeakSet();
-const models=Object.freeze({'layout-update':{model:'legacy-postgres-layout-update',delta:2n},'alert-mark-read':{model:'legacy-postgres-existing-upsert',delta:3n}});
+const models=Object.freeze({'layout-update':{model:'legacy-postgres-layout-update',delta:2n},'alert-mark-read':{model:'legacy-postgres-existing-upsert',delta:3n},'layout-create':{model:'legacy-postgres-layout-create',delta:2n}});
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
@@ -27,13 +27,15 @@ const proof=(p,epoch)=>exact(p,['ready','epoch','cursor','digest','schema'])&&p.
 const headValid=(h,epoch)=>exact(h,['sequence','decisionDigest','proof','recordDigest'])&&dec(h.sequence)&&BigInt(h.sequence)<9223372036854775807n&&hex(h.decisionDigest)&&hex(h.recordDigest)&&proof(h.proof,epoch);
 const operationShape={
  'layout-update':['operationId','scope','owner','expectedVersion','layout','digest','expiresAt'],
- 'alert-mark-read':['operationId','scope','owner','expectedDigest','readAt','digest']
+ 'alert-mark-read':['operationId','scope','owner','expectedDigest','readAt','digest'],
+ 'layout-create':['operationId','scope','owner','expectedVersion','layout','digest','expiresAt']
 };
 function requestOf(value,lease){
  if(!exact(value,['type','operation','expectedHead','time'])||typeof value.type!=='string'||!Object.hasOwn(operationShape,value.type)||
  !headValid(value.expectedHead,lease.epoch)||!Number.isSafeInteger(value.time)||value.time<=0||value.time>253402300739999||
  !exact(value.operation,operationShape[value.type]))throw error('invalid_request');
  const op=value.operation;
+ if(value.type==='layout-create'&&op.expectedVersion!==null)throw error('invalid_request');
  if(!uuid(op.operationId)||![op.scope,op.owner,op.digest].every(hex))throw error('invalid_request');
  const raw=JSON.stringify(value);if(Buffer.byteLength(raw)>MAX)throw error('invalid_request');
  return JSON.parse(raw);
@@ -50,7 +52,7 @@ function decisionOf(input,request,lease){
  BigInt(input.nativeCursor.after)!==BigInt(input.nativeCursor.before)+models[request.type].delta||
  !proof(input.proof,lease.epoch)||input.proof.cursor!==input.nativeCursor.after||
  !exact(input.effect,['before','after','receipt','result'])||!exact(input.effect.receipt,['name','data'])||
- input.effect.receipt.name!==(request.type==='layout-update'?'layout-receipt:':'alert-read-fixture:')+request.operation.operationId||
+ input.effect.receipt.name!==(request.type==='layout-update'?'layout-receipt:':request.type==='layout-create'?'layout-create-fixture:':'alert-read-fixture:')+request.operation.operationId||
  typeof input.effect.receipt.data!=='string'||!input.data||input.data.digest!==input.proof.digest||
  input.applicationAck!==false||input.authorityGranted!==false||input.productionEligible!==false)throw error('journal_conflict');
  const raw=JSON.stringify(input);if(Buffer.byteLength(raw)>MAX)throw error('journal_conflict');
@@ -218,4 +220,5 @@ function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecisi
 }
 const isJournalOrchestrator=value=>instances.has(value);
 module.exports={createJournalOrchestrator,isJournalOrchestrator,supported};
+
 

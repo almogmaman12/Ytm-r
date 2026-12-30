@@ -118,6 +118,33 @@ function definition({namespace,generation,scope,owner,epoch,expectedVersion,fixt
 // requires a null prior lease. Only a canonical previously expired lease
 // at the separately pinned synthetic admission time is considered in a
 // sequence; no production clock, native mutation or authority involved.
+// Separate initial-row creation effect, not the existing update replay path.
+// Native named saveLayoutIfCurrent(scope,input,null) uses DB time; this
+// isolated prospective model pins deterministic synthetic DB time and exact
+// absence. Production clock reservation/admission is not implemented here.
+export function isolatedLayoutCreateStep(config,packed,input){
+ const {namespace,generation,scope,owner,epoch,fixtureTime,baseProof,key:secret}=config||{};
+ if(![namespace,generation,scope,owner].every(hex)||new Set([namespace,generation,scope,owner]).size!==4||!dec(epoch)||epoch==='0'||
+ !Number.isSafeInteger(fixtureTime)||fixtureTime<=0||fixtureTime>253402300739999||
+ !exact(baseProof,['ready','epoch','cursor','digest','schema'])||baseProof.ready!==true||baseProof.epoch!==epoch||!dec(baseProof.cursor)||BigInt(baseProof.cursor)>MAX_INT-2n||
+ !hex(baseProof.digest)||baseProof.schema!==schemaVersion||!Buffer.isBuffer(secret)||secret.length!==32)throw err('invalid_binding');
+ if(!exact(input,['operationId','scope','owner','expectedVersion','layout','digest','expiresAt'])||!uuid(input.operationId)||input.scope!==scope||input.owner!==owner||
+ input.expectedVersion!==null||input.expiresAt!==fixtureTime+60000||!hex(input.digest))throw err('invalid_operation');
+ const intent={operationId:input.operationId,scope,owner,expectedVersion:null,layout:layouts.cleanLayout(input.layout)};
+ const operation={...intent,digest:sha('isolated-layout-create-intent-v1\0'+JSON.stringify(intent)),expiresAt:fixtureTime+60000};
+ if(JSON.stringify(operation)!==JSON.stringify(input))throw err('invalid_operation');
+ const base=unpack(packed);if(base.digest!==baseProof.digest)throw err('invalid_base');
+ const layoutId=JSON.stringify({room:scope}),receiptName='layout-create-fixture:'+operation.operationId;
+ if(base.rows.get(layoutTable).has(layoutId)||base.rows.get(receiptTable).has(JSON.stringify({name:receiptName})))throw err('conflict');
+ const version=String(fixtureTime),leaseUntil=new Date(fixtureTime+6000).toISOString().replace(/Z$/,'000Z');
+ const next=canonicalRow(layoutTable,{room:scope,layout:JSON.stringify(intent.layout),updated:version,lease_until:leaseUntil});
+ const result={operationId:operation.operationId,scope,owner,expectedVersion:null,digest:operation.digest,status:'applied_fixture',version};
+ const receipt=canonicalRow(receiptTable,{name:receiptName,data:JSON.stringify(result)});
+ const rows=new Map([...base.rows].map(([n,r])=>[n,new Map(r)]));
+ for(const [n,r] of [[layoutTable,next],[receiptTable,receipt]])rows.get(n).set(key(n,r),{value:r,digest:sha(JSON.stringify(r))});
+ const data=body(rows),proof={ready:true,epoch,cursor:String(BigInt(baseProof.cursor)+2n),digest:data.digest,schema:schemaVersion};
+ return {operation,proof,effect:{before:null,after:next,receipt,result},data:pack(data)};
+}
 export function isolatedLayoutSequenceBase(config,packed){return definition(config).sequenceBase(packed);}
 export function isolatedLayoutSequenceStep(config,packed,operation){return definition(config).sequenceStep(packed,operation);}
 export function isolatedLayoutDecisionSeed(config,base){const d=definition(config);return Object.freeze({binding:d.binding,bindingDigest:d.bindingDigest,raw:d.seed(base),productionEligible:false});}
@@ -195,4 +222,5 @@ export function createIsolatedLayoutDecision({store,verifyBase,verifyAdmission,t
  }
  return Object.freeze({decide,lookup,bindingDigest:d.bindingDigest,productionEligible:false,authorityGranted:false});
 }
+
 
