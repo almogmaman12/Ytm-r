@@ -307,10 +307,10 @@
   .cloud-card-summary{cursor:pointer;min-block-size:44px;padding:6px 12px;box-sizing:border-box;list-style:none}
   .cloud-card-summary::-webkit-details-marker{display:none}
   .cloud-card-summary>strong{margin-inline-end:auto;min-inline-size:0;font-size:14px}
-  .cloud-card-summary::after{content:'';inline-size:6px;block-size:6px;border-inline-end:2px solid var(--muted);border-block-end:2px solid var(--muted);transform:rotate(45deg);flex:none;margin-inline-start:4px;transition:transform .15s ease}
-  .cloud-card[open]>.cloud-card-summary::after{transform:rotate(225deg)}
-  [dir=rtl] .cloud-card-summary::after{transform:rotate(-45deg)}
-  [dir=rtl] .cloud-card[open]>.cloud-card-summary::after{transform:rotate(135deg)}
+  #settings details.cloud-card>summary.cloud-card-summary::after{content:'';font-size:0;inline-size:6px;block-size:6px;border-inline-end:2px solid var(--muted);border-block-end:2px solid var(--muted);transform:rotate(45deg);flex:none;margin-inline-start:4px;transition:transform .15s ease}
+  #settings details.cloud-card[open]>summary.cloud-card-summary::after{transform:rotate(225deg)}
+  #settings [dir=rtl] details.cloud-card>summary.cloud-card-summary::after{transform:rotate(-45deg)}
+  #settings [dir=rtl] details.cloud-card[open]>summary.cloud-card-summary::after{transform:rotate(135deg)}
   .cloud-card-summary:focus-visible,.cloud-toggle:focus-within{outline:2px solid var(--accent);outline-offset:-3px;border-radius:10px}
   .cloud-card-body{padding:10px 12px 12px;border-block-start:1px solid var(--studio-rule)}
   .cloud-data-row{align-items:baseline;min-inline-size:0;font-size:12px}
@@ -344,7 +344,42 @@
   .cloud-toggle{min-block-size:44px;border-block-end:1px solid var(--studio-rule);font-size:13px}
   .cloud-toggle:last-child{border:0}
   .cloud-toggle input{inline-size:20px;block-size:20px;flex:none;accent-color:var(--accent)}
-  @media(prefers-reduced-motion:reduce){.cloud-card-summary::after{transition:none}}
+  /* Mobile-first control centre: concise overview, independent provider tiles,
+     then native disclosure groups. No change to the actions inside them. */
+  .cloud-overview{gap:12px}
+  .cloud-hero{padding:14px;gap:9px}
+  .cloud-hero-heading{align-items:flex-start}
+  .cloud-hero-badges{display:flex;flex-direction:column;gap:5px;align-items:flex-end;max-inline-size:52%}
+  .cloud-pill-warning{background:color-mix(in srgb,#dcae51 22%,var(--phone-panel));color:var(--ink)}
+  .cloud-hero-restricted{border-color:color-mix(in srgb,#dcae51 60%,var(--studio-rule))}
+  .cloud-provider-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:8px}
+  .cloud-provider-card[open]{grid-column:1/-1}
+  #settings[data-page="sub"] details.cloud-provider-card>summary.cloud-card-summary,
+  #settings[data-page="sub"] details.cloud-provider-card[open]>summary.cloud-card-summary{
+    display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;align-content:start;align-items:center;min-block-size:76px;
+    padding:8px 10px
+  }
+  .cloud-provider-card .cloud-card-summary>strong{grid-column:1;font-size:14px;line-height:1.25}
+  .cloud-provider-card .cloud-card-summary>.cloud-pill{grid-column:1;justify-self:start;max-inline-size:100%;font-size:10px}
+  .cloud-provider-icon{grid-row:1;grid-column:2;justify-self:end;inline-size:19px;block-size:19px;color:var(--muted)}
+  #settings details.cloud-provider-card>summary.cloud-card-summary::after{grid-row:2;grid-column:2;align-self:center;justify-self:end;margin:0}
+  .cloud-quick-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  #settings .cloud-quick-button{min-inline-size:0;min-block-size:44px;padding:5px 6px;font-size:12px;font-weight:650;line-height:1.25;text-align:center;border:1px solid var(--studio-rule);border-radius:11px;background:var(--phone-panel);color:var(--ink)}
+  #settings .cloud-quick-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .cloud-provider-meta{grid-column:1/-1;display:grid;gap:3px;min-inline-size:0;text-align:start}
+  .cloud-provider-role,.cloud-provider-quota{color:var(--muted);font-size:11px;line-height:1.3}
+  .cloud-provider-meta .cloud-meter{block-size:5px}
+  .cloud-provider-unavailable .cloud-card-summary>.cloud-pill{background:color-mix(in srgb,#e87b78 22%,var(--phone-panel));color:var(--ink)}
+  #settings[data-page="sub"] details.cloud-section-disclosure,#settings[data-page="sub"] details.cloud-section-disclosure[open]{border-radius:14px}
+  #settings[data-page="sub"] details.cloud-section-disclosure>summary.cloud-card-summary,
+  #settings[data-page="sub"] details.cloud-section-disclosure[open]>summary.cloud-card-summary{min-block-size:54px;padding:10px 12px}
+  .cloud-section-disclosure>summary>strong{font-size:15px}
+  .cloud-section-disclosure>.cloud-section-content{gap:9px;padding:10px}
+  @media(min-width:600px){.cloud-provider-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  @media(prefers-reduced-motion:no-preference){.cloud-section-disclosure[open]>.cloud-section-content,.cloud-provider-card[open]>.cloud-card-body{animation:cloud-reveal .15s ease-out}}
+  @keyframes cloud-reveal{from{opacity:.7;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}
+  @media(prefers-reduced-motion:reduce){#settings details.cloud-card>summary.cloud-card-summary::after{transition:none}.cloud-section-content,.cloud-provider-card>.cloud-card-body{animation:none}}
+
 
 /* Smart Relay Scheduler: compact, native time controls and RTL-safe rows. */
 .scheduler-form{display:grid;gap:10px;padding-block:8px}

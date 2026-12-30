@@ -62,7 +62,7 @@ const context = vm.createContext({
   $: element,
   document: {
     querySelectorAll: selector => selector === '[data-system-tab]' ? [menuEntry] : [],
-    createElement: tag => new Element(tag)
+    createElement: tag => new Element(tag),createElementNS: (_ns,tag)=>new Element(tag)
   },
   getToken: () => 'test-room',
   getCode: () => ownerCode,
@@ -363,7 +363,7 @@ refresh.onclick();receive(report);
 assert(descendants(results).some(child=>child.tag==='meter'&&child.value===91&&child.max===100));
 assert(descendants(results).some(child=>child.className==='cloud-chart-bars'&&child.children.length===2));
 const findCard=text=>descendants(results).find(child=>child.tag==='details'&&child.textContent.startsWith(text));
-const neonCard=findCard('Neon Connected Role');
+const neonCard=descendants(results).find(child=>child.tag==='details'&&child.className?.includes('cloud-provider-card')&&child.firstElementChild.textContent.startsWith('Neon Connected'));
 assert.equal(neonCard.open,false);
 const neonTopology=findCard('Neon Standby Failover eligibility');
 neonTopology.open=true;
@@ -383,7 +383,7 @@ assert.equal(sent.at(-1).value.action,'preferences');
 assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1).value.preferences)),{quota:true});
 receive({...report,notifications:{...report.notifications,quota:true}});
 assert.equal(descendants(results).find(child=>child.tag==='input').checked,true);
-assert.equal(findCard('Neon Connected Role').open,true);
+assert.equal(findCard('Neon Connected').open,true);
 assert.equal(findCard('Neon Standby Failover eligibility').open,true);
 
 for (const [text, action] of [['Sync now', 'sync'], ['Verify replicas', 'verify'], ['Run backup', 'backup']]) {
@@ -465,7 +465,7 @@ assert.match(results.textContent, /No routing events recorded\./,'A failed refre
 const hebrewRoot=new Element('main');
 const hebrewStatus=new Element('p');
 const hebrew=vm.createContext({localStorage:{getItem:()=> 'he'},report,hebrewRoot,hebrewStatus,
-  document:{createElement:tag=>new Element(tag)}});
+  document:{createElement:tag=>new Element(tag),createElementNS:(_ns,tag)=>new Element(tag)}});
 vm.runInContext(localization+
   scriptSection('function sysEl(', 'function nativeAction(')+
   scriptSection('function opsButton(', 'function opsAction(')+
@@ -542,6 +542,7 @@ function alertCard(event,expected,fixture=report){
   assert.equal(picked.length,1);
   assert.match(picked[0].firstElementChild.textContent,expected);
   assert.equal(picked[0].open,true);
+  for(let parent=picked[0].parentElement;parent;parent=parent.parentElement){if(parent.tag==='details')assert.equal(parent.open,true,'Alert opens every ancestor disclosure');}
   assert.equal(picked[0].firstElementChild.focused,true);
 }
 alertCard({kind:'cloud_quota_critical',provider:'Neon'},/^Neon/);
@@ -610,3 +611,32 @@ receive({reportUnavailable:true,scheduler});
 assert.match(results.textContent,/Smart Relay Scheduler/);assert.equal(button('Save schedule').disabled,true);
 refresh.onclick();receive({reportUnavailable:true,scheduler,schedulerWritable:true});assert.equal(button('Save schedule').disabled,false);assert(!button('Promote Neon'));
 console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');
+
+// The new screen has only its status and provider tiles initially expanded.
+context.systemSelect('cloud');
+vm.runInContext('cloudOpenCards.clear()',context);
+const tiles=structuredClone(report);
+tiles.providers[0].metrics.push({key:'rows_read',source:'provider',limitSource:'provider',used:20,limit:100,at:Date.now()});
+tiles.providers[1].metrics.push({key:'rows_written',source:'provider',limitSource:'provider',used:1,limit:10,at:Date.now()-2*86400000});
+tiles.providers[2].metrics.push({key:'writes',source:'provider',limitSource:'provider',used:1,limit:10,at:Date.now()});
+tiles.providers[3].metrics[0].at=Date.now();tiles.providers[3].metrics[0].partialScope=true;
+receive(tiles);
+const screen=results.children[0];
+assert(screen.children[0].className.includes('cloud-hero'));
+assert.equal(screen.children[1].className,'cloud-quick-nav');
+assert.equal(screen.children[2].className,'cloud-section');
+const grid=descendants(screen).find(n=>n.className==='cloud-provider-grid');
+assert.equal(grid.children.length,tiles.providers.length);
+assert(grid.children.every(n=>n.open===false));
+const groups=descendants(screen).filter(n=>n.className?.includes('cloud-section-disclosure'));
+assert(groups.length>=8&&groups.every(n=>n.open===false));
+const shortcuts=screen.children[1];assert.equal(shortcuts.children.length,3);const beforeShortcut=sent.length;shortcuts.children[0].onclick();assert.equal(sent.length,beforeShortcut);assert(groups.some(n=>n.open&&n.firstElementChild.textContent.startsWith('Service availability')));
+const tileMeters=grid.children.map(tile=>descendants(tile.firstElementChild).filter(n=>n.tag==='meter').length);
+assert.deepEqual(tileMeters,[1,0,0,0],'Miniature meter requires fresh exact provider-reported quota evidence, no partial/old/offline values');
+assert.match(grid.children[0].firstElementChild.textContent,/Rows read · 20%/);
+// Opening and closing groups does not send any server action.
+const beforeGroups=sent.length;groups[0].open=true;groups[0].ontoggle();groups[0].open=false;groups[0].ontoggle();assert.equal(sent.length,beforeGroups);
+// CSS preserves mobile/RTL geometry and motion preference; real Chromium fixture also checks layout.
+const css=require('node:fs').readFileSync(__dirname+'/phone/css/studio.css','utf8');
+assert.match(css,/\.cloud-provider-grid\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+assert.match(css,/prefers-reduced-motion:reduce[^\n]*animation:none/);

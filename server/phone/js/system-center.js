@@ -221,7 +221,7 @@ function systemSelect(tab,alert=null){
   if(!systemTab)settingsSystemScroll=settingsBody.scrollTop;
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsSearch='';opsSeverity='all';opsReport=null;systemTab=tab;
   $('systemMenu').hidden=true;$('systemOwner').hidden=tab==='updates';$('systemUpdateCard').hidden=tab!=='updates';
-  $('settingsHeading').textContent=phoneT(systemTitles[tab]);$('settingsBreadcrumb').textContent=phoneT('Settings / System Center');$('closeSettings').textContent=phoneT('Back to System Center');$('systemViewTitle').textContent=phoneT(systemTitles[tab]);settingsBody.scrollTop=0;
+  $('settingsHeading').textContent=phoneT(systemTitles[tab]);$('settingsBreadcrumb').textContent=phoneT('Settings / System Center');$('closeSettings').textContent=phoneT('Back to System Center');$('systemViewTitle').textContent=phoneT(tab==='cloud'?'Cloud overview':systemTitles[tab]);settingsBody.scrollTop=0;
   if(tab==='updates')checkAppUpdate(false);else systemRequest();
 }
 function systemRequest(live=false,action,preferences){
@@ -799,7 +799,13 @@ function cloudDraw(root,status,data){
   };
   function tagged(tag,cls,text){const result=sysEl(tag,cls,text);result.dir='auto';return result;}
   function note(host,text){host.append(sysEl('p','cloud-note',phoneT(text)));}
-  function section(title){
+  function section(title,groupKey=null,summaryValue='',good=false){
+    if(groupKey){
+      const body=details(screen,'group:'+groupKey,phoneT(title),summaryValue,good);
+      body.parentElement.className+=' cloud-section-disclosure';
+      body.className+=' cloud-section-content';
+      return body;
+    }
     const panel=sysEl('section','cloud-section');
     sysTitle(panel,title);screen.append(panel);
     return panel;
@@ -853,6 +859,16 @@ function cloudDraw(root,status,data){
     panel.append(body);host.append(panel);detailCards.set(key,{panel,summary});
     return body;
   }
+  // Expand parent disclosures before focusing an alert or cross-link target.
+  function openCloudCard(key,focus=true){
+    const card=detailCards.get(key);if(!card)return;
+    for(let node=card.panel;node&&node!==screen;node=node.parentElement){
+      if((node.tagName||node.tag||'').toLowerCase()!=='details')continue;
+      node.open=true;
+      for(const [id,target] of detailCards)if(target.panel===node)cloudOpenCards.add(id);
+    }
+    if(focus){card.summary.focus({preventScroll:true});card.panel.scrollIntoView({block:'nearest'});}
+  }
   function events(host,entries,empty,render){
     const queue=Array.isArray(entries)?entries.filter(e=>e&&hasDate(e.at)).sort((a,b)=>b.at-a.at).slice(0,12):[];
     if(!queue.length)note(host,empty);
@@ -868,12 +884,11 @@ function cloudDraw(root,status,data){
   const replication=data.replication;
   const resilience=data.resilience;
   const providers=Array.isArray(data.providers)?data.providers.filter(p=>p&&typeof p.name==='string'):[];
-  const providerCards=new Map();
   status.textContent=hasDate(data.sampledAt??data.checkedAt)?phoneT('Last refreshed')+' · '+timestamp(data.sampledAt??data.checkedAt):phoneT('Cloud Manager');
   function renderPromotionOutcome(host,outcome){
     if(!outcome||!['promoted','blocked','unconfirmed'].includes(outcome.status))return false;
     const panel=details(host,'manual-promotion-result',phoneT('Manual promotion result'),label(outcome.status),false);
-    panel.parentElement.open=true;
+    openCloudCard('manual-promotion-result',false);
     status.textContent=phoneT('Manual promotion result')+' · '+label(outcome.status);
 
     if(['Neon','Supabase'].includes(outcome.target))row(panel,'Promotion target',outcome.target);
@@ -888,10 +903,10 @@ function cloudDraw(root,status,data){
   // Report policy and measured authority separately from live application
   // operations. A verified database does not prove a downstream service.
   function drawServiceAvailability(partial=false){
-    const host=section('Service availability');
     const blocked=partial!==true&&(resilience?.mode==='blocked'||resilience?.witness==='uncertain'||resilience?.database==='uncertain');
     const verified=partial!==true&&!blocked&&['normal','degraded'].includes(resilience?.mode)&&resilience?.witness==='verified'&&resilience?.database==='verified';
     const gate=phoneT(blocked?'Restricted by cloud authority':verified?'Database prerequisite verified':'Not confirmed');
+    const host=section('Service availability','services',gate,verified);
     const conditional=phoneT('Conditional live access');
     const list=sysEl('div','cloud-topology-status');
     list.setAttribute('role','status');
@@ -937,6 +952,7 @@ function cloudDraw(root,status,data){
     }else note(recovery,'A full verified cloud report is required to assess synchronization, pending operations and recovery.');
   }
   if(data.reportUnavailable===true){
+    cloudAlertTarget=null;
     const panel=section('Cloud report unavailable');
     if(!renderPromotionOutcome(panel,data.promotionResult))status.textContent=data.scheduler?.configured&&!data.scheduler?.unavailable?(phoneLocale==='he'?'מצב המתזמן אומת; נתוני הענן אינם זמינים כרגע.':'Scheduler status verified; cloud report unavailable.'):phoneT('Cloud report unavailable');
     note(panel,'The full report is unavailable. Refresh Cloud Manager to verify the current database and synchronization before taking another action.');
@@ -949,15 +965,23 @@ function cloudDraw(root,status,data){
   const hero=sysEl('section','cloud-hero');
   const heroHeading=sysEl('div','cloud-hero-heading');
   const primary=sysEl('div','cloud-primary');
-  primary.append(sysEl('small','',phoneT('Primary database')),tagged('strong','',data.primary||phoneT('Unknown')));
+  primary.append(sysEl('small','',phoneT(resilience?.witness==='verified'&&resilience?.database==='verified'?'Primary database':'Reported primary database')),tagged('strong','',data.primary||phoneT('Unknown')));
   heroHeading.append(primary);
   const canPromote=Array.isArray(resilience?.adapters)&&resilience.adapters.some(adapter=>
     adapter?.role==='standby'&&adapter.name===replication?.target&&adapter.eligible===true);
   const readiness=replication?.ready===true&&
     (!resilience||(resilience.witness==='verified'&&resilience.mode==='normal'&&canPromote));
-  heroHeading.append(sysEl('span','cloud-pill '+(readiness?'cloud-pill-good':'cloud-pill-muted'),
+  const heroBadges=sysEl('div','cloud-hero-badges');
+  heroBadges.append(sysEl('span','cloud-pill '+(readiness?'cloud-pill-good':'cloud-pill-muted'),
     phoneT(readiness?'Failover ready':'Failover not ready')));
+  if(resilience&&['normal','degraded','blocked','read_only','emergency'].includes(resilience.mode)){
+    const modeVerified=resilience.mode==='normal'&&resilience.witness==='verified'&&resilience.database==='verified';
+    const restricted=resilience.mode!=='normal'||resilience.witness==='uncertain'||resilience.database==='uncertain';
+    heroBadges.append(sysEl('span','cloud-pill '+(modeVerified?'cloud-pill-good':restricted?'cloud-pill-warning':'cloud-pill-muted'),label(resilience.mode)));
+  }
+  heroHeading.append(heroBadges);
   hero.append(heroHeading);
+  if(resilience?.mode==='blocked'||resilience?.witness==='uncertain'||resilience?.database==='uncertain')hero.className+=' cloud-hero-restricted';
   if(replication){
     const route=[replication.source,replication.target].filter(Boolean).join(' → ');
     hero.append(tagged('p','cloud-note',route));
@@ -966,12 +990,22 @@ function cloudDraw(root,status,data){
     row(facts,'Tables in scope',integerCount(Array.isArray(replication.tables)?replication.tables.length:replication.tables));
     row(facts,'Pending layout copies',integerCount(data.pending));
     hero.append(facts);
+    row(hero,'Last verified checkpoint',timestamp(replication.verifiedAt));
   }else note(hero,'Replication status is unavailable.');
   screen.append(hero);
+  const quick=sysEl('nav','cloud-quick-nav');quick.setAttribute('aria-label',phoneT('Cloud sections'));
+  for(const [title,key,full] of [['Services','group:services','Service availability'],['Sync & recovery','group:replication','Replication and failover'],['Scheduler','group:scheduler','Smart Relay Scheduler']]){
+    const link=sysEl('button','cloud-quick-button',phoneT(title));link.type='button';
+    link.setAttribute('aria-label',phoneT(full));link.onclick=()=>openCloudCard(key);quick.append(link);
+  }
+  screen.append(quick);
+  const providersSection=section('Providers');
+  const providerGrid=sysEl('div','cloud-provider-grid');providersSection.append(providerGrid);
   drawServiceAvailability();
+  const replicaSection=section('Replication and failover','replication',label(replication?.state),readiness);
 
   if(resilience){
-    const topology=section('Cloud topology');
+    const topology=section('Cloud topology','topology',label(resilience.mode),readiness);
     const modes={normal:'Normal',degraded:'Degraded',blocked:'Blocked',read_only:'Read only',emergency:'Emergency'};
     const witnessStates={verified:'Verified',uncertain:'Ownership uncertain',pending:'Pending'};
     const mode=Object.hasOwn(modes,resilience.mode)?phoneT(modes[resilience.mode]):phoneT('Unknown');
@@ -1053,12 +1087,7 @@ function cloudDraw(root,status,data){
         if(providers.some(provider=>provider.name===adapter.name)){
           const actions=sysEl('div','ops-actions cloud-actions');
           opsButton(actions,'Provider details',()=>{
-            const card=providerCards.get(adapter.name);
-            if(!card)return;
-            card.panel.open=true;
-            cloudOpenCards.add('provider:'+adapter.name);
-            card.summary.focus({preventScroll:true});
-            card.panel.scrollIntoView({block:'nearest'});
+            openCloudCard('provider:'+adapter.name);
           });
           body.append(actions);
         }
@@ -1088,9 +1117,10 @@ function cloudDraw(root,status,data){
     if(resilience.queue?.reason==='durability_unverified')
       note(queue,'Emergency queue durability is not verified; operations are not acknowledged as durably queued.');
 
+    const advanced=resilience.providerValidation||resilience.shadow?section('Advanced provider verification','advanced',phoneT('Safety evidence')):topology;
     const validation=resilience.providerValidation?.Turso;
     if(validation&&typeof validation==='object'){
-      const body=details(topology,'topology:turso-validation',phoneT('Turso transaction validation'),label(validation.status),validation.status==='verified');
+      const body=details(advanced,'topology:turso-validation',phoneT('Turso transaction validation'),label(validation.status),validation.status==='verified');
       note(body,'Synthetic provider validation is not permission to become the primary database.');
       row(body,'Last verification',timestamp(validation.checkedAt));
       row(body,'Failover eligibility',phoneT('Ineligible'));
@@ -1212,7 +1242,7 @@ function cloudDraw(root,status,data){
     }
     const d1Validation=resilience.providerValidation?.D1??resilience.providerValidation?.['Cloudflare D1'];
     if(d1Validation&&typeof d1Validation==='object'){
-      const body=details(topology,'topology:d1-validation',phoneT('Cloudflare D1 capability preflight'),label(d1Validation.status),false);
+      const body=details(advanced,'topology:d1-validation',phoneT('Cloudflare D1 capability preflight'),label(d1Validation.status),false);
       note(body,'Synthetic provider validation is not permission to become the primary database.');
       row(body,'Failover eligibility',phoneT('Ineligible'));
       row(body,'Last verification',timestamp(d1Validation.checkedAt));
@@ -1284,7 +1314,7 @@ function cloudDraw(root,status,data){
     }
     const redisValidation=resilience.providerValidation?.Redis;
     if(redisValidation&&typeof redisValidation==='object'){
-      const body=details(topology,'topology:redis-validation',phoneT('Redis queue validation'),label(redisValidation.status),false);
+      const body=details(advanced,'topology:redis-validation',phoneT('Redis queue validation'),label(redisValidation.status),false);
       note(body,'Redis capability does not establish durable emergency acknowledgement.');
       row(body,'Last verification',timestamp(redisValidation.checkedAt));
       if(redisValidation.metadata){
@@ -1309,7 +1339,7 @@ function cloudDraw(root,status,data){
     const shadow=resilience.shadow;
     if(shadow&&typeof shadow==='object'){
       const historical=shadow.phase==='verified'&&(shadow.sourceAdvanced===true||shadow.reason==='source_advanced');
-      const body=details(topology,'topology:shadow',phoneT('Portable shadow copy'),
+      const body=details(advanced,'topology:shadow',phoneT('Portable shadow copy'),
         historical?phoneT('Verified historical'):label(shadow.phase),shadow.phase==='verified'&&shadow.stale===false&&!historical);
       row(body,'Provider',shadow.provider==='turso'?'Turso':typeof shadow.provider==='string'?shadow.provider:'—');
       row(body,'Failover eligibility',phoneT('Ineligible'));
@@ -1376,10 +1406,9 @@ function cloudDraw(root,status,data){
       if(hasDate(recovery.updatedAt))row(body,'Last refreshed',timestamp(recovery.updatedAt));
     }
   }else{
-    note(section('Cloud topology'),'Detailed topology is unavailable on this relay version.');
+    note(section('Cloud topology','topology',phoneT('Unknown')),'Detailed topology is unavailable on this relay version.');
   }
 
-  const replicaSection=section('Replication and failover');
   if(replication){
     const body=details(replicaSection,'replication',phoneT('Replication details'),label(replication.state),readiness);
     row(body,'Failover readiness',phoneT(readiness?'Ready':'Not ready'));
@@ -1465,9 +1494,11 @@ function cloudDraw(root,status,data){
   replicaSection.append(replicaActions);
 
   function drawScheduler(readOnly=false){
-  const schedulerSection=section(phoneLocale==='he'?'לוח זמני שרת חכם':'Smart Relay Scheduler');
   const scheduler=data.scheduler;
   const schedText=(en,he)=>phoneLocale==='he'?he:en;
+  const stateNames={disabled:['Disabled','כבוי'],sleep:['Scheduled sleep','שינה מתוזמנת'],active:['Active period','זמן פעילות'],backoff:['Waiting to retry','ממתין לניסיון נוסף'],budget_reserved:['Quota reserve','שמירה על מכסה'],workspace_paused:['Workspace safety pause','השהיית בטיחות של סביבת העבודה'],unknown:['Unknown','לא ידוע']};
+  const stateLabel=scheduler?.configured===true&&!scheduler.unavailable&&scheduler.settings?stateNames[scheduler.state]||stateNames.unknown:stateNames.unknown;
+  const schedulerSection=section(schedText('Smart Relay Scheduler','לוח זמני שרת חכם'),'scheduler',schedText(...stateLabel));
   const schedDate=value=>Number.isFinite(value)&&value>0?new Intl.DateTimeFormat(phoneLocale==='he'?'he-IL':'en-GB',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'short'}).format(new Date(value)):schedText('Unknown','לא ידוע');
   if(!scheduler?.configured){
     note(schedulerSection,schedText('The external scheduler is not deployed or verified. Automatic keep-alive is disabled; normal app use still wakes the relay.','מתזמן הענן עדיין לא נפרס או אומת. שמירה אוטומטית על זמינות כבויה; שימוש רגיל עדיין מעיר את השרת.'));
@@ -1475,8 +1506,6 @@ function cloudDraw(root,status,data){
     note(schedulerSection,schedText('The external scheduler is not responding. Refresh to verify its settings before changing them.','מתזמן הענן אינו מגיב. רענן כדי לאמת את ההגדרות לפני שינוי.'));
   }else{
     const cfg=scheduler.settings;
-    const stateNames={disabled:['Disabled','כבוי'],sleep:['Scheduled sleep','שינה מתוזמנת'],active:['Active period','זמן פעילות'],backoff:['Waiting to retry','ממתין לניסיון נוסף'],budget_reserved:['Quota reserve','שמירה על מכסה'],workspace_paused:['Workspace safety pause','השהיית בטיחות של סביבת העבודה'],unknown:['Unknown','לא ידוע']};
-    const stateLabel=stateNames[scheduler.state]||stateNames.unknown;
     row(schedulerSection,schedText('Scheduler state','מצב המתזמן'),schedText(...stateLabel));
     row(schedulerSection,schedText('Planned next wake','התעוררות מתוכננת הבאה'),schedDate(scheduler.nextWakeAt));
     row(schedulerSection,schedText('Planned next sleep','שינה מתוכננת הבאה'),schedDate(scheduler.nextSleepAt));
@@ -1545,7 +1574,6 @@ function cloudDraw(root,status,data){
   }
   drawScheduler();
 
-  const providersSection=section('Providers');
   if(!providers.length)note(providersSection,'Provider status is unavailable.');
   const keys={
     transfer:'Network transfer',peak_storage:'Peak namespace storage today',compute:'Compute',storage:'Storage',rows_read:'Rows read',rows_written:'Rows written',
@@ -1556,9 +1584,28 @@ function cloudDraw(root,status,data){
   const scopes={database:'Database scope',account:'Account scope',project:'Project scope',branch:'Branch scope'};
   for(const provider of providers){
     const connected=['connected','verified'].includes(provider.status);
-    const body=details(providersSection,'provider:'+provider.name,provider.name,label(provider.status),connected);
+    const body=details(providerGrid,'provider:'+provider.name,provider.name,label(provider.status),connected);
     const panel=body.parentElement;
-    providerCards.set(provider.name,{panel,summary:panel.firstElementChild});
+    panel.className+=' cloud-provider-card';
+    if(provider.status==='unavailable')panel.className+=' cloud-provider-unavailable';
+    const summary=panel.firstElementChild;
+    const iconName=provider.name==='Cloudflare KV'?'i-grip':['Upstash','Upstash Redis'].includes(provider.name)?'i-list':'i-lib';
+    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    icon.setAttribute('class','i cloud-provider-icon');icon.setAttribute('aria-hidden','true');
+    const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#'+iconName);icon.append(use);summary.append(icon);
+    const meta=sysEl('span','cloud-provider-meta');
+    const role=resilience?.adapters?.find?.(a=>a?.name===provider.name)?.role||provider.role;
+    if(typeof role==='string')meta.append(tagged('span','cloud-provider-role',label(role)));
+    const usagePreview=(Array.isArray(provider.metrics)?provider.metrics:[]).filter(m=>m&&m.source==='provider'&&m.limitSource==='provider'&&!m.partialScope&&hasNumber(m.used)&&hasNumber(m.limit)&&m.limit>0&&hasDate(m.at)&&m.at<=now&&now-m.at<=86400000&&(!hasDate(provider.nextRefreshAt)||provider.nextRefreshAt>=now)&&provider.deferred!==true&&connected&&Object.hasOwn(keys,m.key))
+      .sort((a,b)=>b.used/b.limit-a.used/a.limit)[0];
+    if(usagePreview){
+      const caption=phoneT(keys[usagePreview.key])+' · '+percent.format(usagePreview.used/usagePreview.limit);
+      const preview=sysEl('small','cloud-provider-quota',caption);preview.title=phoneT('Sample time')+' · '+timestamp(usagePreview.at);meta.append(preview);
+      bar(meta,usagePreview.used,usagePreview.limit,phoneT('Provider quota used')+' · '+phoneT(keys[usagePreview.key]));
+    }else if(['watch','critical'].includes(provider.providerPressure)){
+      meta.append(sysEl('small','cloud-provider-quota',phoneT('Provider quota pressure')+' · '+label(provider.providerPressure)));
+    }
+    if(meta.children.length)summary.append(meta);
     row(body,'Role',label(provider.role));
     row(body,'Provider health',label(provider.status));
     if(hasDate(data.checkedAt))row(body,'Health probe batch time',timestamp(data.checkedAt));
@@ -1580,8 +1627,8 @@ function cloudDraw(root,status,data){
     if(hasDate(provider.blockedUntil)&&provider.blockedUntil>Date.now())row(body,'Requests paused until',timestamp(provider.blockedUntil));
     if(hasDate(provider.verifiedAt))row(body,'Replica verified',timestamp(provider.verifiedAt));
 
+    const quotaDetails=details(body,'quota:'+provider.name,phoneT('Provider usage'));
     const usage=sysEl('div','cloud-usage');
-    usage.append(sysEl('h5','',phoneT('Provider usage')));
     const metrics=Array.isArray(provider.metrics)?provider.metrics.filter(m=>m&&Object.hasOwn(keys,m.key)):[];
     if(!metrics.some(m=>hasNumber(m.used)))note(usage,'Provider usage data unavailable');
     for(const metric of metrics){
@@ -1619,7 +1666,7 @@ function cloudDraw(root,status,data){
       chart(group,metric.history,'Usage history');
       usage.append(group);
     }
-    body.append(usage);
+    quotaDetails.append(usage);
 
     if(hasNumber(provider.limit)&&provider.limit>0){
       const budget=sysEl('div','cloud-usage');
@@ -1630,14 +1677,15 @@ function cloudDraw(root,status,data){
       if(['normal','watch','critical'].includes(provider.pressure))row(budget,'Budget pressure',label(provider.pressure));
       if(hasDate(provider.exhaustAt))row(budget,'Estimated exhaustion',timestamp(provider.exhaustAt));
       chart(budget,provider.history,'Relay request history');
-      body.append(budget);
+      quotaDetails.append(budget);
     }
   }
-  note(providersSection,'Provider usage and relay request budgets use separate measurements. Free tier limits are shown for reference.');
-  note(providersSection,'Per-table storage is not reported by Cloud Manager. Missing table totals are not zero.');
+  const methodology=details(providersSection,'quota-methodology',phoneT('Quota measurements'));
+  note(methodology,'Provider usage and relay request budgets use separate measurements. Free tier limits are shown for reference.');
+  note(methodology,'Per-table storage is not reported by Cloud Manager. Missing table totals are not zero.');
 
 
-  const backupSection=section('Encrypted backup');
+  const backupSection=section('Encrypted backup','backup',label(data.backupStatus),data.backupStatus==='verified');
   row(backupSection,'Latest backup',[label(data.backupStatus),data.backupTarget,timestamp(data.backupAt)].filter(Boolean).join(' · '));
   if(data.backupCopies&&typeof data.backupCopies==='object'){
     for(const target of ['Supabase','Turso']){
@@ -1687,7 +1735,7 @@ function cloudDraw(root,status,data){
   events(details(backupSection,'backups',phoneT('Backup history')),data.backups,'No backups recorded.',
     e=>[label(e.status),e.target]);
 
-  const recovery=section('Cache and recovery');
+  const recovery=section('Cache and recovery','history');
   const cache=sysEl('div','cloud-facts');
   row(cache,'Cache hits',count(data.hits));
   row(cache,'Cache misses',count(data.misses));
@@ -1698,13 +1746,13 @@ function cloudDraw(root,status,data){
   events(details(recovery,'routing',phoneT('Routing history')),data.history,'No routing events recorded.',
     e=>[label(e.kind),[[e.from,e.to].filter(Boolean).join(' → '),e.reason?label(e.reason):''].filter(Boolean).join(' · ')]);
 
-  const notifications=section('Notification preferences');
+  const notifications=section('Notification preferences','notifications');
   const options={quota:'Quota warnings',provider:'Provider outages',sync:'Synchronization failures',routing:'Failover and failback',backup:'Backup failures'};
   const notificationBody=details(notifications,'notifications',phoneT('Cloud notifications'));
   if(cloudAlertTarget){
     const key=cloudAlertTarget.find(item=>detailCards.has(item));
     cloudAlertTarget=null;
-    if(key){const {panel,summary}=detailCards.get(key);panel.open=true;cloudOpenCards.add(key);summary.focus({preventScroll:true});panel.scrollIntoView({block:'nearest'});}
+    if(key)openCloudCard(key);
   }
   if(!data.notifications){note(notificationBody,'Notification preferences unavailable');return;}
   for(const [key,title] of Object.entries(options)){
