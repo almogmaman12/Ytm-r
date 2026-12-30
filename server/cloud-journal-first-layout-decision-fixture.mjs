@@ -63,10 +63,11 @@ function definition({namespace,generation,scope,owner,epoch,expectedVersion,fixt
   const expected={...intent,digest:sha('ytmr-cloud-outbox-intent-v1\0'+JSON.stringify(intent)),expiresAt:fixtureTime+60000};
   if(JSON.stringify(expected)!==JSON.stringify(op))throw err('invalid_operation');return expected;
  }
- function createDecision(base,op){
+ function createDecision(base,op,{expiredLeaseAllowed=false}={}){
   op=operation(op);const layoutId=JSON.stringify({room:scope}),receiptName='layout-receipt:'+op.operationId,receiptId=JSON.stringify({name:receiptName});
   const prior=base.rows.get(layoutTable).get(layoutId)?.value;
-  if(!prior||prior.updated!==op.expectedVersion||prior.lease_until!==null||base.rows.get(receiptTable).has(receiptId))throw err('conflict');
+  const admissionTimestamp=new Date(fixtureTime).toISOString().replace(/Z$/,'000Z');
+  if(!prior||prior.updated!==op.expectedVersion||(prior.lease_until!==null&&(!expiredLeaseAllowed||prior.lease_until>admissionTimestamp))||base.rows.get(receiptTable).has(receiptId))throw err('conflict');
   // Exact synthetic bounded clock only: wide expected version > fixtureTime.
   // Existing live layoutReceipts uses clock_timestamp and is NOT replayed here.
   const nextVersion=String(BigInt(prior.updated)+1n),leaseUntil=new Date(fixtureTime+6000).toISOString().replace(/Z$/,'000Z');
@@ -109,10 +110,16 @@ function definition({namespace,generation,scope,owner,epoch,expectedVersion,fixt
   if(Buffer.byteLength(payload)>maxBytes)throw err('capacity');
   return JSON.stringify({...row,phase:'decided',operationId:op.operationId,operationDigest:op.digest,cipher:crypt.seal(payload,context(op))});
  }
- return {binding,bindingDigest,operation,decode,seed,next};
+ return {binding,bindingDigest,operation,decode,seed,next,sequenceStep:(_packed,op)=>{const base=unpack(_packed);if(base.digest!==proof.digest)throw err('invalid_base');return createDecision(base,op,{expiredLeaseAllowed:true});},sequenceBase:_packed=>{const base=unpack(_packed);if(base.digest!==proof.digest)throw err('invalid_base');return pack(base);}};
 }
 // Explicit provisioning record only. No database create/open or automatic
 // reseeding when existing state is missing/unavailable.
+// Narrow pure sequence-fixture helpers. Existing one-slot decide still
+// requires a null prior lease. Only a canonical previously expired lease
+// at the separately pinned synthetic admission time is considered in a
+// sequence; no production clock, native mutation or authority involved.
+export function isolatedLayoutSequenceBase(config,packed){return definition(config).sequenceBase(packed);}
+export function isolatedLayoutSequenceStep(config,packed,operation){return definition(config).sequenceStep(packed,operation);}
 export function isolatedLayoutDecisionSeed(config,base){const d=definition(config);return Object.freeze({binding:d.binding,bindingDigest:d.bindingDigest,raw:d.seed(base),productionEligible:false});}
 export function createIsolatedLayoutDecision({store,verifyBase,verifyAdmission,timeoutMs=8000,maxDecisionBytes=MAX_BYTES,...config}={}){
  const d=definition(config);
