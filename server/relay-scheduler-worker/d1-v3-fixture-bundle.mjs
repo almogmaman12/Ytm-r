@@ -24,6 +24,9 @@ export async function buildD1V3FixtureBundle({journalRequired=false,journalStore
   // by local fixtures; journal-required production substitute is not enabled.
   const contents=localTestEntry??(journalStore?"export { default, JournalFixture } from './relay-scheduler-worker/journal-do-fixture.mjs';":journalRequired?"export { default } from './cloud-d1-v3-journal-fixture-worker.mjs';":"export { default } from './cloud-d1-v3-fixture-worker.mjs';");
   const b=await esbuild.build({stdin:{contents,resolveDir:fileURLToPath(new URL('../',import.meta.url)),sourcefile:'d1-v3-worker-entry.mjs',loader:'js'},
+    // Pin esbuild's file-label/module-ID basis; identical inputs must produce
+    // identical bytes when invoked from the repository root or fixture directory.
+    absWorkingDir:fileURLToPath(new URL('./',import.meta.url)),
     bundle:true,write:false,format:'esm',platform:'node',target:'es2022',plugins:[builtinBridge],
     // The existing CJS atomic module also contains dormant PG/Turso paths;
     // do not bring a PostgreSQL driver into this D1-only Worker. Calling an

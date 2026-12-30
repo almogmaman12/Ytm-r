@@ -29,3 +29,14 @@ test('offline journal-store bundle runs locally without exposing provisioning or
     await assert.rejects(store.read(),/unconfirmed/);
   }finally{await mf.dispose();}
 });
+
+
+test('the exact artifact and full rehearsal descriptor are independent of caller working directory',async()=>{
+  const {execFile}=await import('node:child_process');const {promisify}=await import('node:util');
+  const {fileURLToPath}=await import('node:url');const run=promisify(execFile);
+  const fixtureUrl=new URL('./d1-v3-hosted-rehearsal.mjs',import.meta.url).href;
+  const script=`const {prepareD1HostedRehearsal}=await import(${JSON.stringify(fixtureUrl)});const plan=await prepareD1HostedRehearsal({namespace:'a'.repeat(64),generation:'b'.repeat(64)});console.log(JSON.stringify({planDigest:plan.planDigest,bundleDigest:plan.descriptor.bundleDigest}));`;
+  const options={timeout:15000};
+  const [a,b]=await Promise.all([run(process.execPath,['--input-type=module','-e',script],{...options,cwd:fileURLToPath(new URL('../../',import.meta.url))}),run(process.execPath,['--input-type=module','-e',script],{...options,cwd:fileURLToPath(new URL('./',import.meta.url))})]);
+  assert.deepEqual(JSON.parse(a.stdout),JSON.parse(b.stdout));assert.match(JSON.parse(a.stdout).planDigest,/^[0-9a-f]{64}$/);
+});
