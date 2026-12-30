@@ -4,6 +4,9 @@
 // production ownership, native fencing, a writer lease or dirty recovery.
 import {createHash,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
+import {closeSync,openSync,lstatSync,realpathSync} from 'node:fs';
+import {basename,dirname,join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {isolatedGenesisVoterEmpty} from './cloud-quorum-genesis-pin.mjs';
 import {checkTransition,validateAuthorityRecord} from './cloud-witness-journal.mjs';
 const DOMAINS=['Cloudflare','Supabase','Turso'],MAX=9223372036854775807n;
@@ -45,14 +48,15 @@ function definition({namespace,generation,voters,genesisRaw,legacyReceiptDigest,
  return {ordered,membershipDigest,pinDigest,slot,candidate,state,empty,matchesProof};
 }
 // Holds actual native SQLite transactions, no generic SQL or mutable DB
-// object exposed. Each in-memory store is a fixture simulation of durable
-// identity; restarting an adapter/proposer is not a process/disk durability test.
-export function createIsolatedDecreeAcceptor({domain,...config}={}){
- const d=definition(config);
- if(!DOMAINS.includes(domain))throw unavailable();
- const db=new DatabaseSync(':memory:');
- db.exec('CREATE TABLE decree(id INTEGER PRIMARY KEY CHECK(id=1), raw TEXT NOT NULL)');
- db.prepare('INSERT INTO decree VALUES(1,?)').run(d.empty(domain));
+// object exposed. In-memory stores simulate durable identities; the separate
+// persistent fixture tests process restart only, not hosted durability.
+const decreeSchema='CREATE TABLE decree(id INTEGER PRIMARY KEY CHECK(id=1), raw TEXT NOT NULL)';
+function seed(db,d,domain){
+ db.exec('BEGIN IMMEDIATE');
+ try{db.exec(decreeSchema);db.prepare('INSERT INTO decree VALUES(1,?)').run(d.empty(domain));db.exec('COMMIT');}
+ catch(e){db.exec('ROLLBACK');throw e;}
+}
+function nativeAcceptor(db,d,domain){
  const get=()=>db.prepare('SELECT raw FROM decree WHERE id=1').get()?.raw;
  let closed=false,lost=null,offline=false;
  function transact(kind,b,value){
@@ -83,6 +87,46 @@ export function createIsolatedDecreeAcceptor({domain,...config}={}){
   async accept(b,value){return transact('accept',b,value);}
  });
  return Object.freeze({adapter,loseNextAck(kind){if(!['prepare','accept'].includes(kind))throw unavailable();lost=kind;},offline(v){offline=v===true;},close(){if(!closed){closed=true;db.close();}},productionEligible:false});
+}
+export function createIsolatedDecreeAcceptor({domain,...config}={}){
+ const d=definition(config);
+ if(!DOMAINS.includes(domain))throw unavailable();
+ const db=new DatabaseSync(':memory:');
+ try{seed(db,d,domain);return nativeAcceptor(db,d,domain);}catch(e){db.close();throw e;}
+}
+// Explicit, synthetic process-restart fixture only. No caller-selected DB
+// name/URL, no fallback to empty on resume, no auto-provisioning from missing
+// or damaged state. The private temporary directory and local process are
+// trusted; this is not a defense against concurrent privileged file tampering.
+export function createIsolatedPersistentDecreeAcceptor({domain,directory,mode,...config}={}){
+ const d=definition(config);
+ if(!DOMAINS.includes(domain)||!['initialize','resume'].includes(mode)||typeof directory!=='string')throw unavailable();
+ const dir=realpathSync(directory),root=realpathSync(tmpdir()),st=lstatSync(directory);
+ const posix=process.platform!=='win32';
+ if(st.isSymbolicLink()||!st.isDirectory()||dirname(dir)!==root||!/^ytmr-decree-[A-Za-z0-9]{6}$/.test(basename(dir))||
+    (posix&&((st.mode&0o077)!==0||st.uid!==process.getuid())))throw unavailable();
+ const path=join(dir,domain+'.sqlite');
+ if(mode==='initialize'){
+  // Exclusive initial creation; never truncate an existing vote.
+  const fd=openSync(path,'wx',0o600);closeSync(fd);
+ }
+ const f=lstatSync(path);
+ if(!f.isFile()||f.isSymbolicLink()||f.nlink!==1||f.size>1024*1024||(mode==='resume'&&f.size<100)||
+    (posix&&((f.mode&0o077)!==0||f.uid!==process.getuid())))throw unavailable();
+ const db=new DatabaseSync(path);
+ try{
+  if(mode==='initialize'){db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;');seed(db,d,domain);}
+  const inventory=db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all();
+  if(inventory.length!==1||inventory[0].type!=='table'||inventory[0].name!=='decree'||inventory[0].sql!==decreeSchema)
+   throw unavailable();
+  const rows=db.prepare('SELECT id,raw FROM decree').all();
+  if(rows.length!==1||rows[0].id!==1)throw unavailable();
+  d.state(rows[0].raw,domain);
+  if(db.prepare('PRAGMA integrity_check(1)').get().integrity_check!=='ok')throw unavailable();
+  db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;');
+  if(db.prepare('PRAGMA journal_mode').get().journal_mode!=='delete'||db.prepare('PRAGMA synchronous').get().synchronous!==2)throw unavailable();
+  return nativeAcceptor(db,d,domain);
+ }catch(e){db.close();throw e;}
 }
 export function createIsolatedSingleDecree({acceptors,verifyRetired,verifyGenesisPin,timeoutMs=8000,...config}={}){
  const d=definition(config);
@@ -171,4 +215,5 @@ export function createIsolatedSingleDecree({acceptors,verifyRetired,verifyGenesi
  }
  return Object.freeze({propose,productionEligible:false,authorityGranted:false});
 }
+
 
