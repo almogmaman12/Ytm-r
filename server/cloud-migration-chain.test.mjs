@@ -94,6 +94,21 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   assert.equal(await wrap().read(),v3);
   assert.equal(await make().runtimeReadOnlyWitness().read(),v3);
   L.offline=true;await assert.rejects(make().runtimeReadOnlyWitness().read(),/offline/);L.offline=false;
+  const {createIsolatedGenesisPin,isolatedGenesisVoterEmpty,isolatedGenesisVoterContract}=await import('./cloud-quorum-genesis-pin.mjs');
+  const generation='d'.repeat(64),voters=['Cloudflare','Supabase','Turso'].map((domain,i)=>({domain,id:String(i+1).repeat(64)}));
+  const pinStores=Object.fromEntries(voters.map(v=>{
+    const empty=isolatedGenesisVoterEmpty({namespace,generation,voters,domain:v.domain}),local=store(t,v.domain,empty);
+    return [v.domain,{...local,namespace,generation,membershipDigest:JSON.parse(empty).membershipDigest,voterId:v.id,
+      failureDomain:v.domain,transport:isolatedGenesisVoterContract,productionEligible:false}];
+  }));
+  const lineageReader=make();
+  assert.deepEqual(await lineageReader.readPinnedGenesisFixture(),{genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker});
+  const genesisPin=createIsolatedGenesisPin({namespace,generation,voters,stores:pinStores,genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,verifyRetired:()=>lineageReader.readPinnedGenesisFixture()});
+  assert.equal((await genesisPin.pin()).status,'genesis_pinned_fixture');
+  assert.equal((await genesisPin.verify()).authorityGranted,false);
+  L.offline=true;assert.equal((await genesisPin.verify()).status,'blocked');L.offline=false;
+  assert.equal(A.calls,authorityCalls,'inert quorum pins do not change actual migrated authority');
+  assert.equal(A.raw,v3);
   const committed=J.raw;
   L.restore(pendingLegacy);await assert.rejects(make().start(),/committed legacy/);await assert.rejects(make().recoverPending(),/committed legacy/);
   L.restore(committedLegacy);A.restore(retired);await assert.rejects(make().recoverPending(),/mismatch/);A.restore(v3);

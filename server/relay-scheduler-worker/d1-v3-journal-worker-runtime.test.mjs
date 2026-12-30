@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {sqliteV3Fixture,sqliteV3FixtureSchema} from '../cloud-sqlite-v3-fixture.mjs';
 import {createD1V3FixtureClient} from '../cloud-d1-v3-fixture-client.mjs';
-import {d1V3FixturePath,d1V3ControlFixtureDDL,d1V3AuthorityFixtureDDL} from '../cloud-d1-v3-fixture-worker.mjs';
+import {d1V3JournalFixturePath,d1V3ControlFixtureDDL,d1V3AuthorityFixtureDDL} from '../cloud-d1-v3-fixture-worker.mjs';
 import atomic from '../cloud-atomic.js';
 import {journalFixtureName} from '../cloud-d1-v3-journal-fixture-worker.mjs';
 import {localJournalStore} from './journal-do-fixture.mjs';
@@ -18,7 +18,7 @@ import {buildD1V3FixtureBundle} from './d1-v3-fixture-bundle.mjs';
 
 const NS='a'.repeat(64),GEN='b'.repeat(64),KEY='c'.repeat(64),MIG='d'.repeat(64),TRANSFER='e'.repeat(64);
 const PRIOR='9007199254740993',EPOCH='9007199254740994',AUDIENCE='local-d1-v3-journal-worker';
-const WORKER_URL='https://local-v3-journal.example.workers.dev'+d1V3FixturePath;
+const WORKER_URL='https://local-v3-journal.example.workers.dev'+d1V3JournalFixturePath;
 const DEVICE={id:'1'.repeat(16),hash:'2'.repeat(64),token:'synthetic_device_token_12345678',created:1,lastSeen:2};
 const GUARD='ytmr_portable_writer_guard_v1',TICKET='ytmr_portable_writer_ticket_v1';
 const op=(sql,params=[])=>({sql,params}),raw=JSON.stringify,sha=x=>createHash('sha256').update(x).digest('hex');
@@ -60,7 +60,7 @@ test('actual bundled D1 HTTP Worker requires authenticated committed independent
    cas:async(a,b)=>{const [r]=await authorityRun([op('UPDATE v3_fixture_authority_record SET raw=? WHERE id=1 AND raw=? RETURNING id',[b,a])]);return r.length===1&&r[0].id===1;}};
   const ns=await mf.getDurableObjectNamespace('JOURNAL','journal-store'),id=ns.idFromName(journalFixtureName(NS,GEN)),stub=ns.get(id);
   const J=localJournalStore({namespace:NS,stub,rootKey,nonceFactory:()=>randomBytes(32).toString('hex')});
-  const c=createD1V3FixtureClient({url:WORKER_URL,audience:AUDIENCE,namespace:NS,generation:GEN,key:KEY,budget:{reserve:async()=>true},fetchImpl:(u,i)=>mf.dispatchFetch(u,i)});
+  const c=createD1V3FixtureClient({url:WORKER_URL,audience:AUDIENCE,namespace:NS,generation:GEN,key:KEY,journalRequired:true,budget:{reserve:async cost=>{assert.deepEqual(cost,{workerRequests:1,nativeBatches:32,journalReads:24});return true;}},fetchImpl:(u,i)=>mf.dispatchFetch(u,i)});
   // Synthetic authority is valid but no journal: no raw fallback.
   await assert.rejects(c.activate(claim));assert.deepEqual((await appRun([op('SELECT phase FROM '+GUARD)]))[0],[{phase:'standby'}]);
   const j0={version:1,namespace:NS,sequence:'1',phase:'committed',committed:pointer(pending),proposal:null};

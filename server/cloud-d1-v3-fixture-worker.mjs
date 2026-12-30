@@ -6,9 +6,10 @@ import atomic from './cloud-atomic.js';
 import named from './cloud-named-dispatch.js';
 import {validateAuthorityRecord,createReadOnlyWitness,isolatedJournalTransportContract} from './cloud-witness-journal.mjs';
 const {schemas,schemaVersion}=portable;
-const PATH='/v1/native-v3-fixture',DOMAIN='ytmr-d1-native-v3-fixture-v1',TARGET='Cloudflare D1';
+const PATH='/v1/native-v3-fixture',JOURNAL_PATH='/v1/native-v3-journal-fixture',DOMAIN='ytmr-d1-native-v3-fixture-v1',TARGET='Cloudflare D1';
 const MAX_BODY=32768,MAX_RESPONSE=262144,MAX_NATIVE_BATCHES=32,MAX_BATCH_ROWS=2048,MAX_BATCH_BYTES=1048576;
 const MAX_REQUESTS=64,MAX_MINUTE=8,MAX_WINDOW=30*60000,MAX_SKEW=90000,MAX_REQUEST_MS=10000;
+export const maxFixtureJournalReads=24;
 const HEX=/^[a-f0-9]{64}$/,AUD=/^[a-z0-9-]{8,64}$/;
 const hex=x=>typeof x==='string'&&HEX.test(x),int=x=>typeof x==='string'&&/^(0|[1-9]\d{0,18})$/.test(x)&&BigInt(x)<=9223372036854775807n;
 const positive=x=>Number.isSafeInteger(x)&&x>0;
@@ -82,8 +83,8 @@ function config(env,at){
   if(bindings.some(b=>typeof b?.withSession!=='function')||new Set(bindings).size!==3)return null;
   return {namespace,generation,key,audience,start,end,app:bindings[0],control:bindings[1],authority:bindings[2]};
 }
-export const d1V3RequestCanonical=(audience,namespace,generation,stamp,nonce,digest)=>[DOMAIN,audience,namespace,generation,'POST',PATH,stamp,nonce,digest].join('\n');
-export const d1V3ResponseCanonical=(audience,namespace,generation,nonce,digest)=>[DOMAIN,audience,namespace,generation,'response',PATH,nonce,digest].join('\n');
+export const d1V3RequestCanonical=(audience,namespace,generation,stamp,nonce,digest,path=PATH)=>[DOMAIN,audience,namespace,generation,'POST',path,stamp,nonce,digest].join('\n');
+export const d1V3ResponseCanonical=(audience,namespace,generation,nonce,digest,path=PATH)=>[DOMAIN,audience,namespace,generation,'response',path,nonce,digest].join('\n');
 async function boundedRequest(req){
   const length=req.headers.get('content-length');
   if(length!==null&&(!/^\d{1,6}$/.test(length)||Number(length)>MAX_BODY)||!req.body)throw invalid();
@@ -92,12 +93,12 @@ async function boundedRequest(req){
   finally{reader.releaseLock();}
   const bytes=new Uint8Array(size);let i=0;for(const b of chunks){bytes.set(b,i);i+=b.byteLength;}return bytes;
 }
-async function authenticate(request,c,at){
+async function authenticate(request,c,at,path){
   const stamp=request.headers.get('x-ytmr-timestamp'),nonce=request.headers.get('x-ytmr-nonce'),signature=request.headers.get('x-ytmr-signature');
   if(!/^\d{13}$/.test(stamp||'')||Math.abs(at-Number(stamp))>MAX_SKEW||Number(stamp)<c.start||Number(stamp)>=c.end||!hex(nonce)||!hex(signature))return null;
   const bytes=await boundedRequest(request),digest=toHex(await crypto.subtle.digest('SHA-256',bytes));
   const key=await crypto.subtle.importKey('raw',unhex(c.key),{name:'HMAC',hash:'SHA-256'},false,['verify','sign']);
-  if(!await crypto.subtle.verify('HMAC',key,unhex(signature),utf8.encode(d1V3RequestCanonical(c.audience,c.namespace,c.generation,stamp,nonce,digest))))return null;
+  if(!await crypto.subtle.verify('HMAC',key,unhex(signature),utf8.encode(d1V3RequestCanonical(c.audience,c.namespace,c.generation,stamp,nonce,digest,path))))return null;
   const raw=new TextDecoder('utf-8',{fatal:true}).decode(bytes),body=JSON.parse(raw);
   if(JSON.stringify(body)!==raw)return null; // duplicate fields/noncanonical input
   return {body,nonce,key,stamp:Number(stamp)};
@@ -137,20 +138,21 @@ function parseAuthority(raw,namespace){
   const s=validateAuthorityRecord(raw,namespace);
   if(s.phase==='migration_read_only')throw invalid();return s;
 }
-async function signedResponse(result,c,a){
+async function signedResponse(result,c,a,path){
   const body=JSON.stringify({version:1,op:a.body.op,nonce:a.nonce,result:result===undefined?null:result,productionEligible:false});
   const bytes=utf8.encode(body);if(bytes.byteLength>MAX_RESPONSE)throw invalid();
   const digest=toHex(await crypto.subtle.digest('SHA-256',bytes));
-  const signature=toHex(await crypto.subtle.sign('HMAC',a.key,utf8.encode(d1V3ResponseCanonical(c.audience,c.namespace,c.generation,a.nonce,digest))));
+  const signature=toHex(await crypto.subtle.sign('HMAC',a.key,utf8.encode(d1V3ResponseCanonical(c.audience,c.namespace,c.generation,a.nonce,digest,path))));
   return new Response(body,{status:200,headers:{...headers,'x-ytmr-response-signature':signature}});
 }
 export function createD1V3FixtureWorker(clock=Date.now,{journalReader=null}={}){
   if(journalReader!==null&&typeof journalReader!=='function')throw invalid();
+  const path=journalReader===null?PATH:JOURNAL_PATH;
   return {async fetch(req,env){
     let c,a,url,requestStarted,monoStarted;
-    try{requestStarted=clock();monoStarted=performance.now();url=new URL(req.url);if(url.protocol!=='https:'||url.pathname!==PATH||url.search||req.method!=='POST'||env?.D1_V3_ENABLED!=='1'||journalReader===null&&env?.D1_V3_JOURNAL_ENABLED==='1')return reply(404,{error:'Not found'});c=config(env,requestStarted);if(!c)return reply(404,{error:'Not found'});
+    try{requestStarted=clock();monoStarted=performance.now();url=new URL(req.url);if(url.protocol!=='https:'||url.pathname!==path||url.search||req.method!=='POST'||env?.D1_V3_ENABLED!=='1'||journalReader===null&&env?.D1_V3_JOURNAL_ENABLED==='1')return reply(404,{error:'Not found'});c=config(env,requestStarted);if(!c)return reply(404,{error:'Not found'});
       if(req.headers.get('content-type')!=='application/json'||req.headers.has('content-encoding'))return reply(415,{error:'Invalid request'});
-      a=await authenticate(req,c,clock());if(!a)return reply(401,{error:'Unauthorized'});if(!command(a.body,c.namespace))return reply(400,{error:'Invalid operation'});}
+      a=await authenticate(req,c,clock(),path);if(!a)return reply(401,{error:'Unauthorized'});if(!command(a.body,c.namespace))return reply(400,{error:'Invalid operation'});}
     catch{return reply(400,{error:'Invalid request'});}
     try{
       // Body streaming and HMAC verification are asynchronous. Recheck the
@@ -170,9 +172,14 @@ export function createD1V3FixtureWorker(clock=Date.now,{journalReader=null}={}){
       if(journalReader!==null){
         const journal=journalReader({env,namespace:c.namespace,generation:c.generation});
         if(!journal||journal.productionEligible!==false||Object.hasOwn(journal,'cas'))throw invalid();
+        let reads=0;
+        const boundedJournal=Object.freeze({...journal,read:async options=>{
+          runs.time();if(++reads>maxFixtureJournalReads)throw invalid();
+          const raw=await journal.read(options);runs.time();return raw;
+        }});
         const pair=createReadOnlyWitness({namespace:c.namespace,
           authorityStore:Object.freeze({namespace:c.namespace,transport:isolatedJournalTransportContract,
-            failureDomain:'isolated-local-d1-authority',read:readRaw}),journalStore:journal,maxPending:1});
+            failureDomain:'isolated-local-d1-authority',read:readRaw}),journalStore:boundedJournal,maxPending:1});
         readRaw=()=>pair.read({timeoutMs:runs.remaining()});
       }
       const readAuthority=async()=>{runs.time();const raw=await readRaw();runs.time();return parseAuthority(raw,c.namespace);};
@@ -192,11 +199,12 @@ export function createD1V3FixtureWorker(clock=Date.now,{journalReader=null}={}){
         default:throw invalid();
       }
       if(journalReader!==null&&JSON.stringify(await readAuthority())!==initial)throw invalid();
-      runs.time();const response=await signedResponse(result,c,a);runs.time();return response;
+      runs.time();const response=await signedResponse(result,c,a,path);runs.time();return response;
     }catch{return reply(503,{error:'Fixture outcome unconfirmed',productionEligible:false});}
   }};
 }
 export const d1V3FixturePath=PATH;
+export const d1V3JournalFixturePath=JOURNAL_PATH;
 export default createD1V3FixtureWorker();
 
 

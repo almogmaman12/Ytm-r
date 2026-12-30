@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,createHmac} from 'node:crypto';
-import {createD1V3FixtureWorker,d1V3FixturePath,d1V3RequestCanonical,d1V3ControlFixtureDDL,d1V3AuthorityFixtureDDL} from './cloud-d1-v3-fixture-worker.mjs';
+import {createD1V3FixtureWorker,d1V3FixturePath,d1V3JournalFixturePath,d1V3RequestCanonical,d1V3ControlFixtureDDL,d1V3AuthorityFixtureDDL} from './cloud-d1-v3-fixture-worker.mjs';
 import {createD1V3FixtureClient} from './cloud-d1-v3-fixture-client.mjs';
 import {sqliteV3Fixture,sqliteV3FixtureSchema} from './cloud-sqlite-v3-fixture.mjs';
 import atomic from './cloud-atomic.js';
@@ -47,9 +47,9 @@ async function fixture(t){
   return {app,control,authority,A,C,W,env,phase,claim,make,counts,fetchImpl,setClock:x=>clock=x,restart:()=>worker=createD1V3FixtureWorker(()=>clock)};
 }
 let nonceCounter=0;
-function signed(body,{key=KEY,namespace=NS,stamp=AT,nonce=(++nonceCounter).toString(16).padStart(64,'0'),raw}={}){
+function signed(body,{key=KEY,namespace=NS,stamp=AT,nonce=(++nonceCounter).toString(16).padStart(64,'0'),raw,path=d1V3FixturePath}={}){
   const payload=raw??JSON.stringify(body),digest=createHash('sha256').update(payload).digest('hex');
-  const signature=createHmac('sha256',Buffer.from(key,'hex')).update(d1V3RequestCanonical(AUDIENCE,namespace,GEN,String(stamp),nonce,digest)).digest('hex');
+  const signature=createHmac('sha256',Buffer.from(key,'hex')).update(d1V3RequestCanonical(AUDIENCE,namespace,GEN,String(stamp),nonce,digest,path)).digest('hex');
   return {method:'POST',headers:{'Content-Type':'application/json','x-ytmr-timestamp':String(stamp),'x-ytmr-nonce':nonce,'x-ytmr-signature':signature},body:payload};
 }
 test('authenticated D1 v3 protocol end-to-end via real SQLite first-primary batch, restart and exact independent authority',async t=>{
@@ -158,8 +158,17 @@ test('journal-required read-only response is suppressed if the committed generat
   f.A.hookWhen(rows=>rows.some(r=>r.sql.startsWith('SELECT CAST(epoch AS TEXT)')),()=>{
     f.authority.prepare('UPDATE v3_fixture_authority_record SET raw=?').run(JSON.stringify(changed));journal=rec(changed,'3');
   });
-  const response=await worker.fetch(new Request(URL,signed({version:1,op:'inspect'})),f.env);
+  const journalURL=new globalThis.URL(d1V3JournalFixturePath,URL);
+  const wrong=await worker.fetch(new Request(journalURL,signed({version:1,op:'inspect'})),f.env);assert.equal(wrong.status,401);
+  const response=await worker.fetch(new Request(journalURL,signed({version:1,op:'inspect'},{path:d1V3JournalFixturePath})),f.env);
   assert.equal(response.status,503);assert.equal(response.headers.get('x-ytmr-response-signature'),null);
   assert.equal(f.app.prepare('SELECT phase,revision FROM '+GUARD).get().phase,'standby');
   assert.equal(f.app.prepare('SELECT count(*) AS n FROM '+TICKET).get().n,0);
+});
+
+test('journal-required client reserves a separate bounded journal allowance before dispatch',async t=>{
+ const f=await fixture(t),before=f.counts().network;
+ assert.throws(()=>f.make({journalRequired:true}));assert.throws(()=>f.make({url:new globalThis.URL(d1V3JournalFixturePath,URL).href}));
+ const c=f.make({url:new globalThis.URL(d1V3JournalFixturePath,URL).href,journalRequired:true,budget:{reserve:async cost=>{assert.deepEqual(cost,{workerRequests:1,nativeBatches:32,journalReads:24});return false;}}});
+ await assert.rejects(c.inspect());assert.equal(f.counts().network,before);
 });

@@ -88,5 +88,17 @@ export function createMigrationChain({namespace,authorityStore,legacyJournal,boo
   // Only a committed journal/authority pair can authorize an ordinary read.
   // Reuse exact legacy receipt/genesis gates around every store operation.
   function runtimeReadOnlyWitness(){return createReadOnlyWitness({namespace,authorityStore:A,journalStore:J});}
-  return Object.freeze({retire,start:boot.start,recoverPending:boot.recoverPending,runtimeWitness,runtimeReadOnlyWitness,productionEligible:false});
+  // Isolated exact immutable genesis proof. Both legacy and independently
+  // committed v3 journal are checked; no new native writes or promotion.
+  async function readPinnedGenesisFixture(){
+    const first=await readReceipt();
+    const genesisRaw=await runtimeReadOnlyWitness().read(),s=parse(genesisRaw,16384);
+    if(s.version!==3||s.namespace!==namespace||s.phase!=='retired_read_only'||s.index!=='1'||sha(genesisRaw)!==pin.afterDigest)
+      throw Error('Exact committed genesis unavailable');
+    assertLineage(genesisRaw,first);
+    const last=await readReceipt();
+    if(last.raw!==first.raw)throw Error('Legacy receipt changed');
+    return Object.freeze({genesisRaw,legacyReceiptDigest:sha(last.raw),bootstrapMarker:JSON.stringify(pin)});
+  }
+  return Object.freeze({retire,start:boot.start,recoverPending:boot.recoverPending,runtimeWitness,runtimeReadOnlyWitness,readPinnedGenesisFixture,productionEligible:false});
 }
