@@ -279,3 +279,62 @@ test('SIGTERM during cold initialization cannot publish readiness or start backg
   assert.match(output,/FIXTURE INIT COMPLETED/);
   assert.doesNotMatch(output,/FIXTURE UNEXPECTED|System Center 2\.0 ready/);
 });
+
+test('actual startup retries lost authority before readiness and skips uncertain shutdown writes',async t=>{
+  const os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-retry-ready-'));
+  const preload=path.join(dir,'fixture.cjs');
+  fs.writeFileSync(preload,`
+    let uncertain=true,attempt=0;
+    require(${JSON.stringify(path.join(__dirname,'cloud-router.js'))}).createRouter=()=>({
+      init:async()=>{attempt++;uncertain=false;console.log('FIXTURE BOOT',attempt);},
+      uncertain:()=>uncertain,status:()=>({database:uncertain?'uncertain':'verified'}),
+      query:async()=>{throw Error('unexpected SQL');},named:()=>new Proxy({},{get:()=>async()=>{throw Error('unexpected operation');}}),
+      start:()=>{console.log('FIXTURE ROUTER START',attempt);setTimeout(()=>{uncertain=true;console.log('FIXTURE WARM AUTHORITY LOST');},1500);},stopBackground:()=>{}
+    });
+    require(${JSON.stringify(path.join(__dirname,'cloud-manager.js'))}).createManager=()=>({
+      layout:{},prepare:async()=>{},start:()=>console.log('FIXTURE MANAGER START',attempt),
+      stopBackground:()=>{},recoveryQuota:()=>null,refreshRecovery:async()=>{},recoveryMeasurements:()=>({})
+    });
+    const binding=require(${JSON.stringify(path.join(__dirname,'cloud-service-binding.js'))});
+    const app=binding.createApplicationServices,telemetry=binding.createTelemetryServices;
+    binding.createApplicationServices=(...args)=>{
+      const result=app(...args);
+      for(const kind of ['activity','listening'])result[kind].flush=async()=>{console.log('FIXTURE SHUTDOWN FLUSH',kind);return true;};
+      return result;
+    };
+    binding.createTelemetryServices=(...args)=>{
+      const result=telemetry(...args);
+      result.system.stop=async()=>{console.log('FIXTURE SHUTDOWN FLUSH system');};
+      result.ops.flush=async()=>{console.log('FIXTURE SHUTDOWN FLUSH ops');return true;};
+      return result;
+    };
+    require(${JSON.stringify(path.join(__dirname,'relay-service-startup.js'))}).initializeLegacyRelayServices=async()=>{
+      if(attempt===1){uncertain=true;console.log('FIXTURE AUTHORITY LOST');}
+    };
+    const http=require('node:http'),listen=http.Server.prototype.listen;
+    http.Server.prototype.listen=function(...args){this.once('listening',()=>console.log('FIXTURE PORT',this.address().port));return listen.apply(this,args);};
+  `);
+  const proc=cp.spawn(process.execPath,['--require',preload,path.join(__dirname,'server.js')],{cwd:dir,
+    env:{PATH:process.env.PATH||'',PORT:'0',ACCESS_CODE:'synthetic-test-only',PC_CODE:'synthetic-pc-only',DEVICES_FILE:path.join(dir,'devices.json'),CALENDAR_CACHE_FILE:path.join(dir,'calendar.json')},
+    stdio:['ignore','pipe','pipe']});
+  t.after(()=>{proc.kill();fs.rmSync(dir,{recursive:true,force:true});});
+  let output='';proc.stdout.on('data',v=>output+=v);proc.stderr.on('data',v=>output+=v);
+  const waitFor=async re=>{for(let i=0;i<900;i++){const m=output.match(re);if(m)return m;await new Promise(r=>setTimeout(r,10));}throw Error('fixture log missing: '+output);};
+  const port=Number((await waitFor(/FIXTURE PORT (\d+)/))[1]),get=p=>fetch('http://127.0.0.1:'+port+p);
+  assert.equal((await get('/ai/v1/'+'a'.repeat(43))).status,503);
+  await waitFor(/Cloud startup blocked/);
+  assert.equal((await get('/healthz')).status,503);
+  assert.doesNotMatch(output,/FIXTURE (ROUTER|MANAGER) START 1|System Center 2\.0 ready/);
+  await waitFor(/FIXTURE ROUTER START 2/);
+  assert.equal((await get('/healthz')).status,200);
+  assert.match(output,/FIXTURE MANAGER START 2/);
+  assert.equal(output.match(/FIXTURE BOOT /g).length,2);
+  await waitFor(/FIXTURE WARM AUTHORITY LOST/);
+  assert.equal((await get('/healthz')).status,503);
+  const exited=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('fixture shutdown timed out')),10000);
+    proc.once('exit',(code,signal)=>{clearTimeout(timer);resolve({code,signal});});});
+  proc.kill('SIGTERM');
+  assert.deepEqual(await exited,{code:0,signal:null});
+  assert.doesNotMatch(output,/FIXTURE SHUTDOWN FLUSH/);
+});

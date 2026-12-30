@@ -57,4 +57,17 @@ async function closeRelaySockets(wss,{waitMs=500,clock=globalThis}={}){
     return graceful;
   }finally{clock.clearTimeout(timer);}
 }
-module.exports={initializeLegacyRelayServices,initializePortableRelayServices,closeRelaySockets};
+// Only publish a newly loaded subscription set once all rows have been
+// processed. A startup retry must not retain a subscription revoked after a
+// previous partial initialization; an unavailable load must not look empty.
+function replaceCalendarSubscriptions(target,rows,push,now=Date.now){
+  if(!Array.isArray(rows))throw Error('Calendar subscriptions unconfirmed');
+  const next=new Map(),cutoff=now()-86400000;
+  for(const row of rows){
+    if(!row||!push.endpoint(row.url)||!/^[0-9a-f]{64}$/.test(row.roomKey))continue;
+    const sent=new Map(Object.entries(row.sent||{}).filter(([key,at])=>/^[0-9a-f]{64}$/.test(key)&&Number.isFinite(at)&&at>cutoff));
+    next.set(row.url,{roomKey:row.roomKey,sent,pending:new Set(),keys:push.subscriptionKeys(row.keys)});
+  }
+  target.clear();for(const [url,value] of next)target.set(url,value);
+}
+module.exports={initializeLegacyRelayServices,initializePortableRelayServices,closeRelaySockets,replaceCalendarSubscriptions};

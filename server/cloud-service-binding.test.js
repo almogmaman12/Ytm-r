@@ -159,3 +159,35 @@ test('shutdown WebSocket drain keeps a bounded persistence window, with no grace
     assert.equal(termination,graceful?0:1);
   }
 });
+
+test('calendar subscription startup retry replaces a revoked endpoint and never publishes an incomplete load',()=>{
+  const {replaceCalendarSubscriptions}=require('./relay-service-startup');
+  const push=require('./calendar-push'),now=1700000000000,scope='a'.repeat(64);
+  const removed='https://fcm.googleapis.com/fcm/send/old-fixture',kept='https://fcm.googleapis.com/fcm/send/new-fixture';
+  const marker='c'.repeat(64),target=new Map();
+  replaceCalendarSubscriptions(target,[{url:removed,roomKey:scope},{url:kept,roomKey:scope,sent:{[marker]:now}}],push,()=>now);
+  assert.equal(target.size,2);assert.equal(target.get(kept).sent.get(marker),now);
+  assert.throws(()=>replaceCalendarSubscriptions(target,null,push),/unconfirmed/);
+  assert.equal(target.size,2);
+  replaceCalendarSubscriptions(target,[{url:kept,roomKey:scope,sent:{[marker]:now}}],push,()=>now);
+  assert.equal(target.size,1);assert(!target.has(removed));
+  assert.equal(target.get(kept).sent.get(marker),now);
+  replaceCalendarSubscriptions(target,[],push,()=>now);assert.equal(target.size,0);
+});
+
+test('calendar cache startup retry re-reads authoritative snapshots without reviving missing data or writing deletes',async()=>{
+  const {createCalendarCache}=require('./calendar-cache'),{roomKey}=require('./calendar-neon');
+  const now=1700000000000,first='fixture-one',second='fixture-two';
+  let rows=[[roomKey(first),{at:now,items:[{title:'Old'}]}],[roomKey(second),{at:now,items:[{title:'Kept'}]}]],fail=false,writes=0;
+  const cloud={loadSnapshots:async()=>{if(fail)throw Error('fixture unavailable');return structuredClone(rows);},
+    writeSnapshot:async()=>{writes++;throw Error('unexpected reload write');}};
+  const cache=createCalendarCache('unused',{cloud,now:()=>now});
+  await cache.init();assert.equal(cache.get(first).items[0].title,'Old');
+  fail=true;await assert.rejects(cache.init(),/unavailable/);assert.equal(cache.get(first).items[0].title,'Old');
+  fail=false;rows=[rows[1]];await cache.init();
+  assert.equal(cache.get(first),null);assert.equal(cache.get(second).items[0].title,'Kept');
+  await cache.flush();assert.equal(writes,0);
+  cache.put(second,{at:now+1,items:[{title:'Pending'}]});
+  await cache.flush();await assert.rejects(cache.init(),/pending changes/);
+  assert.equal(cache.get(second).items[0].title,'Pending');assert.equal(writes,1);
+});

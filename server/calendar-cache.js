@@ -42,9 +42,24 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
   }
   async function init(){
     if(!cloud)return;
+    // Startup retries are full reloads, not merges. Never resurrect a
+    // snapshot removed from the database after an earlier startup attempt.
+    // Do not discard a pending live update to reload a snapshot.
+    if(inflight||dirty.size)throw Error('Calendar cache has pending changes');
     const rows=await cloud.loadSnapshots(now());
-    for(const [k,c] of rows)if(/^[0-9a-f]{64}$/.test(k)&&valid(c)){data.set(k,c);saved.set(k,c);}
-    prune();cloudDirty();
+    if(!Array.isArray(rows)||inflight||dirty.size)throw Error('Calendar cache reload unconfirmed');
+    const next=new Map();
+    for(const row of rows){
+      if(!Array.isArray(row)||row.length!==2)throw Error('Calendar cache reload unconfirmed');
+      const [k,c]=row;
+      if(/^[0-9a-f]{64}$/.test(k)&&valid(c))next.set(k,c);
+    }
+    while(next.size>MAX_ROOMS)next.delete(next.keys().next().value);
+    // Load does not itself create a pending write/delete, even when a
+    // previous cache contained entries no longer present in the result.
+    data.clear();saved.clear();failedKeys.clear();
+    for(const [k,c] of next){data.set(k,c);saved.set(k,c);}
+    lastWriteOk=true;
   }
   function persist(){
     if(cloud){cloudDirty();void flush();return;}

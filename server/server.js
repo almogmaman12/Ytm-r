@@ -13,7 +13,7 @@ const {createCalendarCache,TTL:CAL_CACHE_TTL}=require('./calendar-cache');
 const {neonQuery}=require('./neon-store');
 const {roomKey,hashKey}=require('./calendar-neon');
 const {createApplicationServices,createTelemetryServices}=require('./cloud-service-binding');
-const {initializeLegacyRelayServices,closeRelaySockets}=require('./relay-service-startup');
+const {initializeLegacyRelayServices,closeRelaySockets,replaceCalendarSubscriptions}=require('./relay-service-startup');
 const {createCloudProbes}=require('./cloud-probes');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
 const {createServiceHealth}=require('./service-health');
@@ -1687,9 +1687,11 @@ if (require.main === module) {
     const httpClosed=new Promise(resolve=>server.close(resolve));
     const wsClosed=closeRelaySockets(wss);
     void Promise.all([httpClosed,wsClosed]).then(async()=>{
-      if(databaseReady){
+      const canPersist=()=>databaseReady&&!databaseRouter?.uncertain();
+      if(canPersist()){
         await Promise.allSettled([calendarCache.flush(),subscriptionTail,activity.flush(),listening.flush()]);
-        await system.stop();ops.emit(null,'relay_stopped');await ops.flush();
+        if(canPersist())await system.stop();
+        if(canPersist()){ops.emit(null,'relay_stopped');await ops.flush();}
       }
       process.exit(0);
     }).catch(()=>{/* The bounded process shutdown deadline still applies. */});
@@ -1699,16 +1701,21 @@ if (require.main === module) {
   process.on('SIGINT', shutdown);
 
   async function start(){
-    const check=()=>{if(shuttingDown)throw Error('Relay startup stopped');};
+    let authorityEstablished=false;
+    const check=()=>{
+      if(shuttingDown)throw Error('Relay startup stopped');
+      if(authorityEstablished&&databaseRouter?.uncertain())throw Error('Relay startup authority unconfirmed');
+    };
     check();startup.verifying();
     if(databaseRouter){
       await databaseRouter.init();
+      authorityEstablished=true;
       check();startup.initializing();
       await cloudManager.prepare();
     }
     check();await initializeLegacyRelayServices({cloudDevices,cloudCalendar,listening,aiShares,companionBackup,activity,system,ops,phoneLayout:primaryLayout},{
       existingDevices:[...devices.values()],
-      shouldContinue:()=>!shuttingDown,
+      shouldContinue:()=>{check();return true;},
       onDevices:saved=>{
         devices.clear();for(const d of saved)devices.set(d.id,d);
         console.log('Neon paired-phone persistence ready ('+devices.size+' devices).');
@@ -1718,11 +1725,7 @@ if (require.main === module) {
         check();await push.initPersistent(cloudCalendar);
         check();pushKeyId=hashKey(push.publicKey);
         const rows=await cloudCalendar.loadSubscriptions(pushKeyId);
-        check();for(const row of rows){
-          if(!push.endpoint(row.url)||!/^[0-9a-f]{64}$/.test(row.roomKey))continue;
-          const sent=new Map(Object.entries(row.sent||{}).filter(([key,at])=>/^[0-9a-f]{64}$/.test(key)&&Number.isFinite(at)&&at>Date.now()-86400000));
-          calendarSubscriptions.set(row.url,{roomKey:row.roomKey,sent,pending:new Set(),keys:push.subscriptionKeys(row.keys)});
-        }
+        check();replaceCalendarSubscriptions(calendarSubscriptions,rows,push);
         console.log('Neon calendar cache and notification persistence ready ('+calendarSubscriptions.size+' subscriptions).');
       },
       onOptionalFailure:service=>console.warn(service==='listening'?'Listening statistics unavailable; playback will continue.':'AI document sharing persistence unavailable; other services will continue.')
