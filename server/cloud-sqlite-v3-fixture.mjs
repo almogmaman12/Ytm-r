@@ -11,7 +11,7 @@ const {schemas,schemaVersion,migration,statements,canonicalRow}=portable;
 const {GUARD,TICKET,fenceMigration,guardedBatch}=fencing;
 const {operations}=registry;
 const names=Object.keys(schemas).sort(),allowed=new Set(dispatch.methods);
-const ID='ytmr_v3_fixture_identity',RECEIPT='ytmr_v3_fixture_receipt';
+const ID='ytmr_v3_fixture_identity',RECEIPT='ytmr_v3_fixture_receipt',GENERATION='ytmr_v3_fixture_generation';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const int=x=>typeof x==='string'&&/^(0|[1-9]\d{0,18})$/.test(x)&&BigInt(x)<=9223372036854775807n;
 const exact=(x,k)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(a=>Object.hasOwn(x,a));
@@ -22,26 +22,31 @@ const receipt=c=>({namespace:c.namespace,migrationId:c.migrationId,epoch:c.epoch
 const claim=s=>({namespace:s.namespace,migrationId:s.legacy?.migrationId,epoch:s.epoch,transferId:s.transfer?.id,target:s.owner,priorEpoch:s.transfer?.priorEpoch,checkpoint:s.transfer?.checkpoint});
 const validClaim=(c,namespace,provider)=>exact(c,['namespace','migrationId','epoch','transferId','target','priorEpoch','checkpoint'])&&c.namespace===namespace&&hex(c.migrationId)&&int(c.epoch)&&hex(c.transferId)&&c.target===provider&&int(c.priorEpoch)&&BigInt(c.epoch)===BigInt(c.priorEpoch)+1n&&cpValid(c.checkpoint);
 const identityDDL=op('CREATE TABLE '+ID+' (id INTEGER PRIMARY KEY CHECK(id=1),namespace TEXT NOT NULL,provider TEXT NOT NULL)');
+const generationDDL=op('CREATE TABLE '+GENERATION+' (id INTEGER PRIMARY KEY CHECK(id=1),namespace TEXT NOT NULL,generation TEXT NOT NULL CHECK(length(generation)=64))');
 const receiptDDL=op('CREATE TABLE '+RECEIPT+' (id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL CHECK(json_valid(raw)))');
 // Explicit synthetic schema bootstrap helper; not called by adapter.
-export function sqliteV3FixtureSchema(provider){
-  if(!['d1','turso'].includes(provider))throw Error('Invalid fixture provider');
-  return [...migration(schemaVersion,provider),...fenceMigration(),identityDDL,receiptDDL];
+export function sqliteV3FixtureSchema(provider,{generationBound=false}={}){
+  if(!['d1','turso'].includes(provider)||typeof generationBound!=='boolean'||generationBound&&provider!=='d1')throw Error('Invalid fixture provider');
+  return [...migration(schemaVersion,provider),...fenceMigration(),identityDDL,receiptDDL,...(generationBound?[generationDDL]:[])];
 }
-export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,captureLimits={}}={}){
+export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,captureLimits={},fixtureGeneration=null}={}){
   if(!hex(namespace)||!['Cloudflare D1','Turso'].includes(provider)||typeof runAtomic!=='function'||typeof readAuthority!=='function')throw Error('Isolated fixture dependencies required');
   const dialect=provider==='Cloudflare D1'?'d1':'turso';
+  const generationBound=fixtureGeneration!==null;
+  if(generationBound&&(dialect!=='d1'||!hex(fixtureGeneration)||fixtureGeneration===namespace))throw Error('Invalid fixture generation');
   const {pageSize=128,maxPages=256,maxRows=32768,maxBytes=16*1024*1024,maxMs=30000,allowRead=()=>true,clock=()=>performance.now()}=captureLimits;
   if([[pageSize,512],[maxPages,256],[maxRows,32768],[maxBytes,16*1024*1024],[maxMs,30000]].some(([n,max])=>!Number.isSafeInteger(n)||n<1||n>max)||typeof allowRead!=='function'||typeof clock!=='function')throw Error('Invalid capture bounds');
-  const schema=new Map(sqliteV3FixtureSchema(dialect).filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
+  const schema=new Map(sqliteV3FixtureSchema(dialect,{generationBound}).filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
     const m=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? (?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);return [m[1]||m[2],sql.replace(' IF NOT EXISTS','')];
   }));
   let tail=Promise.resolve();
   const serial=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
   const run=async batch=>{
-    const out=await runAtomic(atomic.checked(batch));
-    if(!Array.isArray(out)||out.length!==batch.length||!out.every(Array.isArray))throw Error('Atomic outcome unconfirmed');
-    return out;
+    if(generationBound&&batch.length>98)throw Error('Generation-bound batch limit');
+    const bound=generationBound?[op("SELECT CASE WHEN EXISTS(SELECT 1 FROM "+GENERATION+" WHERE id=1 AND namespace=?1 AND generation=?2) THEN 1 ELSE json_extract('generation mismatch','$') END AS valid",[namespace,fixtureGeneration]),...batch]:batch;
+    const out=await runAtomic(atomic.checked(bound));
+    if(!Array.isArray(out)||out.length!==bound.length||!out.every(Array.isArray)||generationBound&&(out[0].length!==1||Number(out[0][0].valid)!==1))throw Error('Atomic outcome unconfirmed');
+    return generationBound?out.slice(1):out;
   };
   const guardQueries=[op('SELECT CAST(epoch AS TEXT) AS epoch,CAST(revision AS TEXT) AS revision,phase,digest FROM '+GUARD+' WHERE id=1'),op('SELECT CAST(count(*) AS TEXT) AS n FROM '+TICKET),op('SELECT raw FROM '+RECEIPT+' WHERE id=1'),op('SELECT namespace,provider FROM '+ID+' WHERE id=1')];
   function guard([g,t,r,i]){
@@ -72,7 +77,7 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
     if([...schema.keys()].some(n=>!seen.has(n)))throw Error('Incomplete schema');
   }
   async function guardedRead(batch){
-    if(!Array.isArray(batch)||batch.length>92)throw Error('Read batch limit');
+    if(!Array.isArray(batch)||batch.length>(generationBound?90:92))throw Error('Read batch limit');
     const rows=await run([...guardQueries,...batch,...guardQueries]),before=guard(rows.slice(0,4)),after=guard(rows.slice(-4));
     if(!eq(before,after))throw Error('Read fence changed');
     return {g:before,rows:rows.slice(4,-4)};
@@ -135,7 +140,7 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
       }
       // GuardedBatch opens and closes its own ticket. Our additional exact
       // identity/receipt assertion precedes ticket creation in the SAME batch.
-      if(batch.length>96)throw Error('Mutation batch limit'); // 3 ticket statements plus one exact receipt assertion
+      if(batch.length>(generationBound?94:96))throw Error('Mutation batch limit'); // 3 ticket statements plus one exact receipt assertion
       const wrapped=async b=>{const rows=await run([assertActive(c),...b]);if(rows[0].length!==1||Number(rows[0][0].valid)!==1)throw Error('Receipt assertion unconfirmed');return rows.slice(1);};
       const result=await guardedBatch({epoch:c.epoch,runAtomic:wrapped})(batch);
       active(await inspect(),c);await authority(c,'active');return result;

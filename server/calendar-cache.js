@@ -2,7 +2,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
-const TTL=14*86400000, MAX_ROOMS=100;
+const TTL=14*86400000, MAX_ROOMS=100, DELETE_CONFIRM_TTL=10*60000, MAX_DELETE_CONFIRMATIONS=1000;
 function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Calendar cache write failed; retaining memory copy.'),cloud=null,onStatus=()=>{}}={}){
   const data=new Map();
   const key=token=>crypto.createHash('sha256').update('ytmr-calendar-v1\0'+token).digest('hex');
@@ -10,7 +10,7 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
   function prune(){let dirty=false;for(const [k,c] of data)if(!valid(c)){data.delete(k);dirty=true;}while(data.size>MAX_ROOMS){data.delete(data.keys().next().value);dirty=true;}return dirty;}
   if(!cloud)try{const rows=JSON.parse(io.readFileSync(file,'utf8'));for(const row of Array.isArray(rows)?rows:[]){if(!Array.isArray(row))continue;const [k,c]=row;if(/^[0-9a-f]{64}$/.test(k)&&valid(c))data.set(k,{...c,items:c.items.slice(0,80)});}prune();}catch{}
   let lastWriteOk=true;
-  const dirty=new Map(),saved=new Map(),failedKeys=new Set();
+  const dirty=new Map(),saved=new Map(),failedKeys=new Set(),confirmedDeletes=new Map();
   let inflight=null;
   // Only write changed content or refresh the durable timestamp every hour.
   // Queue changes per room; retry on failure without falling back to a temporary disk.
@@ -32,7 +32,14 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
         try{await cloud.writeSnapshot(k,c);}
         catch{if(lastWriteOk)warn();lastWriteOk=false;if(!failedKeys.has(k)){failedKeys.add(k);onStatus(k,false);}return false;}
         if(failedKeys.delete(k))onStatus(k,true);
-        if(c)saved.set(k,c);else saved.delete(k);
+        if(c){saved.set(k,c);confirmedDeletes.delete(k);}
+        else{
+          saved.delete(k);
+          // Absence from the capped cache is NOT proof of absence in storage.
+          // Only a confirmed durable delete can suppress repeated disabled frames.
+          confirmedDeletes.delete(k);confirmedDeletes.set(k,now());
+          while(confirmedDeletes.size>MAX_DELETE_CONFIRMATIONS)confirmedDeletes.delete(confirmedDeletes.keys().next().value);
+        }
         if(dirty.get(k)===c)dirty.delete(k);
         lastWriteOk=true;
       }
@@ -57,7 +64,7 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
     while(next.size>MAX_ROOMS)next.delete(next.keys().next().value);
     // Load does not itself create a pending write/delete, even when a
     // previous cache contained entries no longer present in the result.
-    data.clear();saved.clear();failedKeys.clear();
+    data.clear();saved.clear();failedKeys.clear();confirmedDeletes.clear();
     for(const [k,c] of next){data.set(k,c);saved.set(k,c);}
     lastWriteOk=true;
   }
@@ -77,9 +84,16 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
     if(valid(previous)&&(previous.at>value.at||(!value.items.length&&previous.items.length&&value.emptyConfirmed!==true)))return false;
     const snapshot={type:'calendar',status:'cached',at:value.at,items:value.items.slice(0,80).map(x=>({...x,live:false})),emptyConfirmed:value.emptyConfirmed===true};
     if(JSON.stringify(previous)===JSON.stringify(snapshot)){if(!lastWriteOk)persist();return true;}
-    data.delete(k);data.set(k,snapshot);prune();persist();return true;
+    confirmedDeletes.delete(k);data.delete(k);data.set(k,snapshot);prune();persist();return true;
   }
-  function remove(token){const k=key(token);if(cloud){data.delete(k);dirty.set(k,null);persist();}else if(data.delete(k))persist();}
+  function remove(token){
+    const k=key(token);
+    if(cloud){
+      const hadData=data.delete(k),confirmed=confirmedDeletes.get(k),at=now();
+      if(!hadData&&!saved.has(k)&&!dirty.has(k)&&!failedKeys.has(k)&&confirmed!==undefined&&at>=confirmed&&at-confirmed<DELETE_CONFIRM_TTL)return;
+      dirty.set(k,null);persist();
+    }else if(data.delete(k))persist();
+  }
   function sweep(){if(prune()||!lastWriteOk||dirty.size)persist();}
   function diagnostics(token){
     const k=key(token),current=get(token),durable=saved.get(k);

@@ -249,3 +249,5 @@ export function wrapWitness({namespace,authorityStore,journalStore,verifyPending
     recoverPending:options=>serial(()=>recoverPending(options)),productionEligible:false});
 }
 export const isolatedJournalTransportContract=contract;
+
+export const validateAuthorityRecord=authority;

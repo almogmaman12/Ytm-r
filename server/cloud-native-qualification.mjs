@@ -22,7 +22,7 @@ const hash=x=>createHash('sha256').update(x).digest('hex');
 const equal=(a,b)=>canonical(a)===canonical(b);
 export function nativeQualificationSchemaDigest(provider){
   if(!Object.hasOwn(CONTRACT,provider))throw Error('Unknown provider');
-  return hash(JSON.stringify(sqliteV3FixtureSchema(provider==='Turso'?'turso':'d1')));
+  return hash(JSON.stringify(sqliteV3FixtureSchema(provider==='Turso'?'turso':'d1',{generationBound:provider==='Cloudflare D1'})));
 }
 const resources=['databaseDigest','deploymentDigest','bindingDigest','principalScopeDigest'];
 const descriptor=x=>exact(x,['provider','contract',...DIGESTS])&&Object.hasOwn(CONTRACT,x.provider)&&x.contract===CONTRACT[x.provider]&&DIGESTS.every(k=>isHash(x[k]))&&
