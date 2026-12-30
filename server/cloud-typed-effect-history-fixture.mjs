@@ -1,0 +1,206 @@
+// Isolated bounded typed journal sequence. The injected store is a separate
+// exact raw CAS contract, not the layout-only native sequence store. Caller
+// fixture proofs must be independently qualified; this does not provide live
+// ownership, authorization, distributed durability, or application ACK.
+import {createHash} from 'node:crypto';
+import manager from './cloud-manager.js';
+import portable from './cloud-portable.js';
+import {createIsolatedTypedEffectRegistry,isolatedTypedEffectNames} from './cloud-typed-effect-registry-fixture.mjs';
+const {schemaVersion,schemas,canonicalRow}=portable;
+const names=Object.keys(schemas).sort(),MAX_BYTES=4*1024*1024,MAX_PAYLOAD=1024*1024,MAX_CIPHER=2*1024*1024;
+const sha=x=>createHash('sha256').update(x).digest('hex');
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const cursor=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(x)&&BigInt(x)<=9223372036854775807n;
+const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
+const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const err=code=>Object.assign(Error(code),{code});
+const sort=([a],[b])=>a<b?-1:a>b?1:0;
+const clock=x=>Number.isSafeInteger(x)&&x>0&&x<=253402300739999;
+const validType=t=>typeof t==='string'&&isolatedTypedEffectNames.includes(t);
+const proofValid=(p,epoch)=>exact(p,['ready','epoch','cursor','digest','schema'])&&p.ready===true&&p.epoch===epoch&&cursor(p.cursor)&&hex(p.digest)&&p.schema===schemaVersion;
+export const isolatedTypedHistoryContract='isolated-typed-effect-history-exact-cas-v1';
+function inventory(data,packed=false){
+ if(!exact(data,['rows','digests','digest','count'])||!exact(data.digests,names)||!Number.isSafeInteger(data.count)||data.count<0||data.count>256||!hex(data.digest))throw err('invalid_inventory');
+ let rows=data.rows;
+ if(packed){
+  if(!Array.isArray(rows)||rows.length!==names.length||!rows.every((v,i)=>Array.isArray(v)&&v.length===2&&v[0]===names[i]&&Array.isArray(v[1])&&v[1].length<=256&&v[1].every(r=>Array.isArray(r)&&r.length===2)&&new Map(v[1]).size===v[1].length))throw err('invalid_inventory');
+  rows=new Map(rows.map(([n,r])=>[n,new Map(r)]));
+ }
+ if(!(rows instanceof Map)||rows.size!==names.length)throw err('invalid_inventory');
+ const out=new Map(),digests={};let count=0,bytes=0;
+ for(const n of names){
+  const table=rows.get(n);if(!(table instanceof Map)||table.size>256)throw err('invalid_inventory');
+  const copy=new Map();
+  for(const [id,r] of [...table].sort(sort)){
+   if(!exact(r,['value','digest'])||!hex(r.digest))throw err('invalid_inventory');
+   const v=canonicalRow(n,r.value),s=JSON.stringify(v);
+   if(id!==JSON.stringify(Object.fromEntries(schemas[n].keys.map(k=>[k,v[k]])))||!eq(v,r.value)||sha(s)!==r.digest||++count>256||(bytes+=Buffer.byteLength(s))>MAX_PAYLOAD)throw err('invalid_inventory');
+   copy.set(id,{value:v,digest:r.digest});
+  }
+  digests[n]=sha(JSON.stringify([...copy].map(([k,v])=>[k,v.digest])));
+  if(digests[n]!==data.digests[n])throw err('invalid_inventory');
+  out.set(n,copy);
+ }
+ const digest=sha(JSON.stringify([schemaVersion,digests]));
+ if(count!==data.count||digest!==data.digest)throw err('invalid_inventory');
+ return {rows:out,digests,digest,count};
+}
+const pack=data=>({...data,rows:[...data.rows].map(([n,r])=>[n,[...r]])});
+const semantic=h=>({sequence:h.sequence,decisionDigest:h.decisionDigest,proof:h.proof});
+const validHead=(h,epoch)=>exact(h,['sequence','decisionDigest','proof','recordDigest'])&&typeof h.sequence==='string'&&/^[0-8]$/.test(h.sequence)&&hex(h.decisionDigest)&&hex(h.recordDigest)&&proofValid(h.proof,epoch);
+function definition(config={}){
+ if(!exact(config,['namespace','generation','scope','owner','epoch','baseProof','firstTime','key','maxEntries','maxBytes']))throw err('invalid_binding');
+ const {namespace,generation,scope,owner,epoch,baseProof,firstTime,key,maxEntries,maxBytes}=config;
+ if(![namespace,generation,scope,owner].every(hex)||new Set([namespace,generation,scope,owner]).size!==4||epoch!=='1'||!proofValid(baseProof,epoch)||
+ !clock(firstTime)||!Buffer.isBuffer(key)||key.length!==32||!Number.isSafeInteger(maxEntries)||maxEntries<2||maxEntries>8||!Number.isSafeInteger(maxBytes)||maxBytes<1024||maxBytes>MAX_BYTES)throw err('invalid_binding');
+ const proof=Object.freeze({ready:true,epoch,cursor:baseProof.cursor,digest:baseProof.digest,schema:schemaVersion});
+ const binding=Object.freeze({namespace,generation,scope,owner,epoch,baseProof:proof,firstTime,maxEntries,maxBytes,nativeFamily:'legacy-postgres-fixture'});
+ const bindingDigest=sha(JSON.stringify(binding)),secret=Buffer.from(key),codec=manager.codec(secret);
+ const rootContext='isolated-typed-history-root:'+bindingDigest;
+ const rootHead=seedCipher=>({sequence:'0',decisionDigest:sha(JSON.stringify(['semantic-root',bindingDigest,seedCipher,proof])),proof,recordDigest:sha(JSON.stringify(['physical-root',bindingDigest,seedCipher,proof]))});
+ const registry=(head,time)=>createIsolatedTypedEffectRegistry({namespace,generation,scope,owner,epoch,head:semantic(head),fixtureTime:time,key:secret});
+ const context=h=>'isolated-typed-history-entry:'+bindingDigest+':'+sha(JSON.stringify(h));
+ function seed(base){
+  const data=pack(inventory(base));
+  if(data.digest!==proof.digest)throw err('invalid_base');
+  const payload=JSON.stringify(data);if(Buffer.byteLength(payload)>MAX_PAYLOAD)throw err('capacity');
+  const seedCipher=codec.seal(payload,rootContext),head=rootHead(seedCipher);
+  const raw=JSON.stringify({version:1,bindingDigest,seedCipher,entries:[],head});
+  if(Buffer.byteLength(raw)>maxBytes)throw err('capacity');
+  return {raw,head};
+ }
+ function decode(raw,expectedCipher){
+  if(typeof raw!=='string'||Buffer.byteLength(raw)>maxBytes)throw err('invalid_record');
+  const row=JSON.parse(raw);
+  if(JSON.stringify(row)!==raw||!exact(row,['version','bindingDigest','seedCipher','entries','head'])||row.version!==1||row.bindingDigest!==bindingDigest||
+   typeof row.seedCipher!=='string'||row.seedCipher.length>MAX_CIPHER||(expectedCipher!==undefined&&row.seedCipher!==expectedCipher)||!Array.isArray(row.entries)||row.entries.length>maxEntries)throw err('invalid_record');
+  const payload=codec.open(row.seedCipher,rootContext).toString();if(Buffer.byteLength(payload)>MAX_PAYLOAD)throw err('capacity');
+  let data=inventory(JSON.parse(payload),true),head=rootHead(row.seedCipher),time=firstTime;
+  if(JSON.stringify(pack(data))!==payload||data.digest!==proof.digest)throw err('invalid_base');
+  const history=[],seen=new Set();
+  for(const [i,e] of row.entries.entries()){
+   if(!exact(e,['sequence','previousRecordDigest','type','time','operationId','operationDigest','cipher','recordDigest'])||
+    e.sequence!==String(i+1)||e.previousRecordDigest!==head.recordDigest||!validType(e.type)||!clock(e.time)||e.time<time||(i>0&&e.time===time)||
+    !uuid(e.operationId)||seen.has(e.operationId)||!hex(e.operationDigest)||typeof e.cipher!=='string'||e.cipher.length>MAX_CIPHER||!hex(e.recordDigest))throw err('invalid_record');
+   const header={sequence:e.sequence,previousRecordDigest:e.previousRecordDigest,type:e.type,time:e.time,operationId:e.operationId,operationDigest:e.operationDigest};
+   if(sha(JSON.stringify({...header,cipher:e.cipher}))!==e.recordDigest)throw err('invalid_record');
+   const opened=JSON.parse(codec.open(e.cipher,context(header)).toString());
+   if(!exact(opened,['operation','decision'])||opened.operation.operationId!==e.operationId||opened.operation.digest!==e.operationDigest)throw err('invalid_record');
+   const decision=registry(head,e.time).open(e.type,data,opened.operation,opened.decision);
+   if(decision.logicalSequence!==e.sequence||decision.previousDecisionDigest!==head.decisionDigest||decision.nativeCursor.before!==head.proof.cursor||
+    decision.productionEligible!==false||decision.applicationAck!==false||decision.authorityGranted!==false)throw err('invalid_record');
+   const before=head;data=inventory(decision.data,true);
+   head={sequence:e.sequence,decisionDigest:decision.decisionDigest,proof:decision.proof,recordDigest:e.recordDigest};
+   history.push({before,head,type:e.type,time:e.time,operation:decision.operation,decision});
+   time=e.time;seen.add(e.operationId);
+  }
+  if(!eq(head,row.head))throw err('invalid_record');
+  return {row,head,data,history,time};
+ }
+ function next(state,type,time,op){
+  if(state.history.length>=maxEntries)throw err('capacity');
+  if(!validType(type)||!clock(time)||time<state.time||(state.history.length&&time===state.time)||!uuid(op?.operationId)||!hex(op?.digest))throw err('invalid_operation');
+  const r=registry(state.head,time),decision=r.derive(type,state.data,op),inner=r.seal(type,state.data,op);
+  const canonical=JSON.stringify({operation:decision.operation,decision:inner});
+  if(Buffer.byteLength(canonical)>Math.floor(MAX_CIPHER*3/4)-64)throw err('capacity');
+  const header={sequence:decision.logicalSequence,previousRecordDigest:state.head.recordDigest,type,time,operationId:decision.operation.operationId,operationDigest:decision.operation.digest};
+  const cipher=codec.seal(canonical,context(header)),recordDigest=sha(JSON.stringify({...header,cipher}));
+  if(cipher.length>MAX_CIPHER)throw err('capacity');
+  const head={sequence:header.sequence,decisionDigest:decision.decisionDigest,proof:decision.proof,recordDigest};
+  const raw=JSON.stringify({...state.row,entries:[...state.row.entries,{...header,cipher,recordDigest}],head});
+  if(Buffer.byteLength(raw)>maxBytes)throw err('capacity');
+  // Prevalidate the exact candidate before any CAS.
+  decode(raw,state.row.seedCipher);
+  return raw;
+ }
+ return {binding,bindingDigest,seed,decode,next};
+}
+export function isolatedTypedHistorySeed(config,base){
+ const d=definition(config),s=d.seed(base);
+ return Object.freeze({binding:d.binding,bindingDigest:d.bindingDigest,raw:s.raw,seedDigest:sha(s.raw),head:s.head,productionEligible:false});
+}
+export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,timeoutMs=8000}={}){
+ const d=definition(config),seed=d.decode(seedRaw);
+ if(seed.history.length||!store||store.transport!==isolatedTypedHistoryContract||store.productionEligible!==false||
+  store.bindingDigest!==d.bindingDigest||store.seedDigest!==sha(seedRaw)||typeof store.read!=='function'||typeof store.cas!=='function'||
+  ![verifyHead,verifyAdmission,verifyCapture].every(fn=>typeof fn==='function')||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000)throw err('invalid_store');
+ const read=store.read.bind(store),cas=store.cas.bind(store),attempted=new Set();
+ let observed=seed,poison=false,busy=false;
+ const result=(status,extra={})=>({status,applicationAck:false,authorityGranted:false,productionEligible:false,...extra});
+ function observe(raw){
+  let s;try{s=d.decode(raw,seed.row.seedCipher);}catch{poison=true;throw err('history_conflict');}
+  if(s.row.entries.length<observed.row.entries.length||observed.row.entries.some((e,i)=>!eq(e,s.row.entries[i]))){poison=true;throw err('history_conflict');}
+  observed=s;return s;
+ }
+ async function boundedWork(fn){
+  if(busy||poison)throw err(poison?'history_conflict':'busy');busy=true;
+  const start=performance.now(),controller=new AbortController();let timer;
+  const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(err('deadline'));},timeoutMs);});
+  const bounded=async call=>{
+   if(performance.now()-start>=timeoutMs)throw err('deadline');
+   const child=new AbortController(),began=performance.now(),cap=Math.max(10,Math.floor(timeoutMs/10));let alarm;
+   const cancel=()=>child.abort();controller.signal.addEventListener('abort',cancel,{once:true});
+   const limit=new Promise((_,reject)=>{alarm=setTimeout(()=>{child.abort();reject(err('deadline'));},cap);});
+   try{const out=await Promise.race([Promise.resolve().then(()=>call({signal:child.signal})),deadline,limit]);
+    if(performance.now()-start>=timeoutMs||performance.now()-began>=cap)throw err('deadline');return out;
+   }finally{clearTimeout(alarm);controller.signal.removeEventListener('abort',cancel);child.abort();}
+  };
+  try{return await fn(bounded);}finally{clearTimeout(timer);controller.abort();busy=false;}
+ }
+ // Proof callbacks receive private copies, no mutable internal record
+ // references. They represent independent fixture evidence, not authority.
+ async function requireProof(fn,request,flag,bounded){
+  const plain=JSON.stringify(request),reply=await bounded(ctx=>fn(JSON.parse(plain),ctx));
+  if(!exact(reply,[...Object.keys(request),flag])||reply[flag]!==true||!Object.keys(request).every(k=>eq(reply[k],request[k])))throw err(flag==='accepted'?'head_unconfirmed':'admission_unconfirmed');
+ }
+ const accept=(h,purpose,b)=>requireProof(verifyHead,{bindingDigest:d.bindingDigest,head:h,purpose},'accepted',b);
+ const admission=(h,prior,type,time,op,purpose,b)=>requireProof(verifyAdmission,{bindingDigest:d.bindingDigest,head:h,prior,type,time,operationId:op.operationId,operationDigest:op.digest,scope:d.binding.scope,owner:d.binding.owner,purpose},'allowed',b);
+ const same=(e,type,time,op,prior)=>e.type===type&&e.time===time&&eq(e.operation,op)&&eq(e.before,prior);
+ async function append(input={}){
+  let op,prior,expectedHead,type,time,operation;
+  try{if(!exact(input,['expectedHead','type','time','operation']))throw err('invalid_operation');
+   ({expectedHead,type,time,operation}=input);
+   if(!validType(type)||!clock(time)||!uuid(operation?.operationId)||!hex(operation?.digest)||operation.scope!==d.binding.scope||operation.owner!==d.binding.owner||!validHead(expectedHead,d.binding.epoch))throw err('invalid_operation');
+   const raw=JSON.stringify(operation);if(Buffer.byteLength(raw)>MAX_PAYLOAD)throw err('capacity');
+   op=JSON.parse(raw);prior=JSON.parse(JSON.stringify(expectedHead));
+  }catch{return result('invalid_operation');}
+  let dispatched=false;
+  try{return await boundedWork(async b=>{
+   const beforeRaw=await b(read),before=observe(beforeRaw),existing=before.history.find(x=>x.operation.operationId===op.operationId);
+   const finish=async(state,found)=>{
+    if(!found||!same(found,type,time,op,prior))return result('conflict');
+    await accept(state.head,'read',b);await admission(state.head,prior,type,time,op,'read',b);await accept(state.head,'read',b);
+    // Return an exact logical receipt/head only, not full private state
+    // or application/native authority.
+    return result('decided_fixture',{head:JSON.parse(JSON.stringify(state.head)),decisionHead:JSON.parse(JSON.stringify(found.head))});
+   };
+   if(existing)return finish(before,existing);
+   if(!eq(before.head,prior))return result('conflict');
+   await accept(before.head,'append',b);await admission(before.head,prior,type,time,op,'append',b);
+   if(attempted.has(before.head.recordDigest))return result('pending_confirmation');
+   let next;try{next=d.next(before,type,time,op);}catch(e){return result(e.code==='capacity'?'capacity':'invalid_operation');}
+   await accept(before.head,'append',b);await admission(before.head,prior,type,time,op,'append',b);
+   // One dispatch per exact observed predecessor. Abort/deadline does not
+   // prove cancellation: a late native CAS may still commit.
+   attempted.add(before.head.recordDigest);dispatched=true;
+   try{await b(ctx=>cas(beforeRaw,next,ctx));}catch{}
+   const after=observe(await b(read)),found=after.history.find(x=>x.operation.operationId===op.operationId);
+   if(!found)return result(after.head.recordDigest===before.head.recordDigest?'pending_confirmation':'conflict');
+   return finish(after,found);
+  });}catch(e){return result(e.code==='history_conflict'?'history_conflict':dispatched||e.code==='head_unconfirmed'?'pending_confirmation':e.code||'unavailable');}
+ }
+ async function capture(expectedHead){
+  if(!validHead(expectedHead,d.binding.epoch))throw err('invalid_head');
+  const pinned=JSON.parse(JSON.stringify(expectedHead));
+  return boundedWork(async b=>{
+   await accept(pinned,'capture',b);await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:pinned,purpose:'capture'},'allowed',b);
+   const s=observe(await b(read));
+   if(!eq(s.head,pinned))throw err('head_unconfirmed');
+   await accept(s.head,'capture',b);await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:s.head,purpose:'capture'},'allowed',b);await accept(s.head,'capture',b);
+   return {head:JSON.parse(JSON.stringify(s.head)),data:inventory(s.data),decisions:s.history.map(e=>JSON.parse(JSON.stringify(e.decision))),eligible:false,applicationAck:false,authorityGranted:false,productionEligible:false};
+  });
+ }
+ return Object.freeze({append,capture,productionEligible:false,bindingDigest:d.bindingDigest});
+}
+
