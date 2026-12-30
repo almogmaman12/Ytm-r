@@ -267,6 +267,7 @@ function drawSuggest() {
   const box = $('suggest');
   const text = $('q').value.trim();
   box.textContent = '';
+  if(collectionProtected()){box.hidden=true;return;}
   const hist = getHistory();
   let rows;
   if (!text) rows = hist.map((t) => ({ t, h: true }));
@@ -299,6 +300,7 @@ function drawSuggest() {
   box.hidden = !rows.length;
 }
 function renderSuggest(m) {
+  if(collectionProtected()||!collectionCacheIdentity())return;
   suggested = { query: m.query, items: m.items || [] };
   if (document.activeElement === $('q')) drawSuggest();
 }
@@ -307,7 +309,7 @@ $('q').addEventListener('input', () => {
   drawSuggest();
   clearTimeout(suggestTimer);
   const text = $('q').value.trim();
-  if (text.length < 2) return;
+  if (collectionProtected()||text.length < 2) return;
   suggestTimer = setTimeout(() => cmd('suggest', text), 250);
 });
 $('q').addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== $('q')) $('suggest').hidden = true; }, 200));

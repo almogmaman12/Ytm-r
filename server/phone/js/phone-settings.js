@@ -122,10 +122,11 @@ let phonePins=new Set();try{const a=JSON.parse(phoneRead('pins','[]'));if(Array.
 function phoneDrawRecent(section,m){
   const wrap=$('libRecent'),list=$('libRecentItems');list.textContent='';wrap.hidden=true;
   if(section!=='home'&&section!=='history')return;
-  const source=section==='history'?m:(libCache.history||storedLib('history'));
+  const source=section==='history'?m:storedLib('history');
+  if(collectionProtected()&&!authorizedRecoveryLibrary(source))return;
   const tracks=(source?.items||[]).filter(r=>r.kind==='song'&&r.videoId).slice(0,12);if(!tracks.length)return;
   wrap.hidden=false;
-  for(const r of tracks){const b=document.createElement('button'),art=document.createElement('div'),title=document.createElement('strong'),sub=document.createElement('small');b.className='recent-card';b.type='button';art.className='th';if(r.thumb)art.style.backgroundImage=cssUrl(r.thumb);title.textContent=r.title;sub.textContent=r.subtitle||'';b.append(art,title,sub);b.onclick=()=>{buzz();if(cmd('play_video',r.videoId)){toast('Starting '+r.title);setView('playing');}};list.append(b);}
+  for(const r of tracks){const b=document.createElement('button'),art=document.createElement('div'),title=document.createElement('strong'),sub=document.createElement('small');b.className='recent-card';b.type='button';art.className='th';if(r.thumb)art.style.backgroundImage=cssUrl(r.thumb);title.textContent=r.title;sub.textContent=r.subtitle||'';b.append(art,title,sub);b.disabled=collectionProtected();b.onclick=()=>{buzz();if(cmd('play_video',r.videoId)){toast('Starting '+r.title);setView('playing');}};list.append(b);}
 }
 function phonePinnedOrder(items){return [...items].sort((a,b)=>Number(phonePins.has(b.playlistId))-Number(phonePins.has(a.playlistId)));}
 function phoneLibraryRow(r){const li=itemRow(r);if(!r.playlistId||!['playlist','album'].includes(r.kind))return li;const pin=actionButton('i-pin','Pin collection on this phone',()=>{if(phonePins.has(r.playlistId))phonePins.delete(r.playlistId);else if(phonePins.size<80)phonePins.add(r.playlistId);phoneWrite('pins',JSON.stringify([...phonePins]));if(phoneLibSnapshot)drawLibrary(phoneLibSnapshot);});pin.classList.add('pin-btn');pin.setAttribute('aria-pressed',String(phonePins.has(r.playlistId)));pin.setAttribute('aria-label',phonePins.has(r.playlistId)?'Unpin collection':'Pin collection');li.append(pin);return li;}
@@ -268,7 +269,7 @@ new MutationObserver(()=>{if($('studioDlg').open)studioSync();$('settingsCalenda
 new MutationObserver(()=>{$('settingsCalendar').hidden=$('calendarBtn').hidden;}).observe($('calendarBtn'),{attributes:true,attributeFilter:['hidden']});
 $('settingsCalendar').hidden=$('calendarBtn').hidden;
 function phoneSetPaused(paused){
-  if(paused){commandDisconnect();commandClearFeedback();connectionCheckDisconnect();if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded(true);}
+  if(paused){collectionInvalidateLibrary();commandDisconnect();commandClearFeedback();connectionCheckDisconnect();if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded(true);}
   if(paused){
     phonePaused=true;rememberPause(true);$('status').textContent='Device paused';$('waking').classList.remove('on');
     $('app').hidden=true;$('glow').hidden=true;

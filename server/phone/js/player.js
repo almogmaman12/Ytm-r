@@ -190,8 +190,9 @@ $('srcChip').onclick = () => { buzz(); openSiteSheet(); };
 
 let wantPlaylist = false, phonePlaylistTarget=null;
 function openPlaylistPick(target=null) {
+  if(collectionProtected())return;
   if(target)phonePlaylistTarget=target;
-  const lib = libCache.playlists || storedLib('playlists');
+  const lib = storedLib('playlists');
   if (!lib) {
     if (!cmd('library', 'playlists')) {phonePlaylistTarget=null;return;}
     wantPlaylist = true; toast('Loading your playlists…');

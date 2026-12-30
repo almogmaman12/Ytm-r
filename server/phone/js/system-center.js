@@ -1780,7 +1780,7 @@ function mixBuild(groups,site='ytm'){
 }
 function mixSources(){
   const groups=[currentResults,phoneBrowse?.items,...[...browseCache.values()].map(x=>x.items)];
-  for(const section of ['history','home','playlists','albums']){const m=libCache[section]||storedLib(section);if(m){groups.push(m.items);for(const shelf of m.shelves||[])groups.push(shelf.items);}}
+  for(const section of ['history','home','playlists','albums']){const m=storedLib(section);if(m){groups.push(m.items);for(const shelf of m.shelves||[])groups.push(shelf.items);}}
   return mixBuild(groups,last?.site==='yt'?'yt':'ytm');
 }
 function mixVisible(){const source=$('mixSource').value;return mixCandidates.filter(r=>source==='all'||(source==='collections'?r.collection:!r.collection));}
@@ -1797,7 +1797,7 @@ function mixDraw(){
   if(!mixCandidates.length){const p=document.createElement('p');p.className='small';p.textContent='Open Library, search for music or browse a playlist first, then come back.';root.append(p);}
 }
 function mixOpen(){
-  if(phonePaused||!token||mixRunning)return;mixCandidates=mixSources();mixSelected.clear();$('mixSource').value='all';$('mixStatus').textContent='';mixDraw();$('mixDlg').showModal();
+  if(collectionProtected()||phonePaused||!token||mixRunning)return;mixCandidates=mixSources();mixSelected.clear();$('mixSource').value='all';$('mixStatus').textContent='';mixDraw();$('mixDlg').showModal();
 }
 $('libMix').onclick=mixOpen;$('playerMix').onclick=mixOpen;
 $('mixSource').onchange=mixDraw;

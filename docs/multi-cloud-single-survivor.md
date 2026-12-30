@@ -221,3 +221,49 @@ capability is unverified. A green global relay indicator is not evidence of
 all nine services' readiness. Keep current UI, localization, quotas and owner
 security. Existing service visibility can be improved using truthful status
 already supplied; any additional live capability requires separate real proof.
+
+## Optional additional Google failure domain (research only)
+
+Firestore Standard on Firebase Spark is a plausible additional coordination-only
+candidate: Google documents serializable transactions at commit time and strong
+reads; no credit card is required for Spark's eligible features. Official free
+quota is one database per project, 1 GiB stored, 50,000 reads/day, 20,000 writes/day,
+20,000 deletes/day and 10 GiB outbound/month; managed backups/PITR/restore/clone
+are not included. Avoid linking Cloud Billing, which upgrades to Blaze. Limits,
+actual workload and independent recovery evidence must be evaluated before use.
+https://firebase.google.com/docs/firestore/transaction-data-contention
+https://firebase.google.com/docs/firestore/understand-reads-writes-scale
+https://firebase.google.com/docs/firestore/quotas
+https://firebase.google.com/docs/projects/billing/firebase-pricing-plans
+
+No Google Cloud/Firebase service or new credentials were created. An existing
+Google account does not prove project availability or authorize transfer of
+application data. Require separate approved resource scope, least privilege,
+qualified transaction/restart/quota semantics and exact durable evidence. An
+additional control domain alone neither proves independence of its underlying
+infrastructure nor enables arbitrary whole-provider loss; membership changes
+must preserve intersection and cannot be used to evade an unresolved legacy
+authority. For example, a rigorously qualified five-domain majority could
+survive two independent control-domain failures, not arbitrary three. Do not
+activate any provider or transfer production data based on this research.
+
+User authorized conditional Spark integration after fit is established; no
+billing activation, provider-wide scope, or production payload transfer.
+The five logical candidates (Cloudflare, Neon, Supabase, Turso, Google) are not
+five proven independent physical domains. Supabase lists AWS regions, Neon
+lists AWS deployments, and Turso documents AWS infrastructure; the actual
+project/region/control-plane correlation has not been verified. Treat shared
+failure domains conservatively. https://supabase.com/docs/guides/platform/regions
+https://neon.com/faqs/create-new-neon-project
+https://turso.tech/blog/turso-aws-out-of-beta
+
+If testing eventually warrants a dedicated project, use the existing Google
+account, an explicitly approved empty project on Spark, Firestore Standard,
+locked production rules and a least-privilege server service identity for that
+isolated project. Server SDKs are governed by IAM, not mobile security rules.
+No billing link, no paid features, no credential in chat/source, no actual
+financial or user payload. https://firebase.google.com/docs/firestore/security/iam
+Measure operation counts, retry/repair overhead, storage (including indexes),
+and egress before activation; budget examples are not measured actual usage.
+Do not change live quorum membership until old/new intersection and exact
+verified state transfer are demonstrated. Google alone must not be essential.

@@ -19,11 +19,11 @@ function cssUrl(u) {
   return 'url("' + String(u).replace(/["\\\n\r()]/g, (c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')) + '")';
 }
 const getDevice = () => { try { const d = localStorage.getItem('device'); return d && /^[0-9a-f]{16}\.[A-Za-z0-9_-]{20,64}$/.test(d) ? d : ''; } catch { return ''; } };
-function setDevice(d) { try { if(d!==getDevice())localStorage.removeItem('paused_device');d ? localStorage.setItem('device', d) : localStorage.removeItem('device'); } catch {} }
+function setDevice(d) { const before=getDevice();try { if(d!==before)localStorage.removeItem('paused_device');d ? localStorage.setItem('device', d) : localStorage.removeItem('device'); } catch {} if(before!==getDevice())collectionCredentialsChanged(); }
 function pausedDeviceId(){return !getToken()&&getDevice()?getDevice().split('.')[0]:'';}
 function rememberedPause(){try{const id=pausedDeviceId();return !!id&&localStorage.getItem('paused_device')===id;}catch{return false;}}
 function rememberPause(paused){try{const id=pausedDeviceId();if(paused&&id)localStorage.setItem('paused_device',id);else localStorage.removeItem('paused_device');}catch{}}
-function setToken(t) { try { t ? localStorage.setItem('token', t) : localStorage.removeItem('token'); } catch {} }
+function setToken(t) { const before=getToken();try { t ? localStorage.setItem('token', t) : localStorage.removeItem('token'); } catch {} if(before!==getToken())collectionCredentialsChanged(); }
 function buzz() { try { if (localStorage.getItem('phone_haptics')!=='0' && navigator.vibrate) navigator.vibrate(8); } catch {} }
 function fmt(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 function toast(msg, action) {

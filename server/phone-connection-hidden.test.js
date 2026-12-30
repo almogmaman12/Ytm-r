@@ -5,9 +5,13 @@ function fixture(){
  let seq=0;
  const c={document:{hidden:false,addEventListener:(n,fn)=>events.document[n]=fn},window:{addEventListener:(n,fn)=>events.window[n]=fn},navigator:{onLine:true},location:{protocol:'https:',host:'fixture.invalid'},token:'fictional',phonePaused:false,ws:null,retry:1000,retryTimer:null,phoneConnectTimer:null,phoneProbeTimer:null,lastRx:Date.now(),AbortController,Date,
    fetch:async(_url,opts)=>{requests.push(opts);return {ok:true,headers:{get:()=> 'application/json'},json:async()=>({state:'degraded',retryAfterSeconds:60})};},
-   setTimeout:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq},clearTimeout:id=>{timers.delete(id);clears.push(id);},setInterval:(fn,ms)=>intervals.push({fn,ms}),getToken:()=> 'fictional',getDevice:()=>null,
+   setTimeout:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq},clearTimeout:id=>{timers.delete(id);clears.push(id);},setInterval:(fn,ms)=>intervals.push({fn,ms}),getToken:()=>c.storedToken,getDevice:()=>c.storedDevice,storedToken:'fictional',storedDevice:null,storedCode:'test-code',commandIdentity:()=> (c.storedToken||c.storedDevice)+'|'+c.storedCode,collectionProtected:()=>false,collectionHideLibrary(){},collectionInvalidateLibrary(){},collectionClearSearch(){},
    WebSocket:class{constructor(url){this.url=url;this.readyState=0;this.sent=[];sockets.push(this)}send(v){this.sent.push(v)}close(){this.closed=true;this.readyState=3;}},
-   $:()=>({classList:{remove(){},add(){}},style:{}}),localStorage:{getItem:()=> 'test-code'},phoneLocale:'en'};
+   $:()=>({classList:{remove(){},add(){}},style:{},dataset:{}}),localStorage:{
+     getItem:k=>k==='code'?c.storedCode:k==='token'?c.storedToken:k==='device'?c.storedDevice:'',
+     setItem:(k,v)=>{if(k==='code')c.storedCode=v;if(k==='token')c.storedToken=v;if(k==='device')c.storedDevice=v;},
+     removeItem:k=>{if(k==='code')c.storedCode='';if(k==='token')c.storedToken=null;if(k==='device')c.storedDevice=null;}
+   },phoneLocale:'en',wasOnline:false,passwordUiLeave(){},directStop(){},commandDisconnect(){},connectionCheckDisconnect(){},dashboardResetConnection(){},renderPlaybackIndicator(){},relayHealthDisconnected(){},systemDisconnected(){},calendarDisconnect(){}};
  vm.createContext(c);vm.runInContext(src,c);return {c,events,intervals,timers,sockets,requests,clears,fn:name=>vm.runInContext(name,c)};
 }
 test('hidden disconnected PWA performs no new WS, status fetch, wake tick, online retry, or pageshow retry',async()=>{
@@ -51,4 +55,52 @@ test('late aborted readiness response cannot overwrite foreground probe or its r
  assert.equal(f.fn('relayStatus'),'unknown');assert.equal(f.fn('relayProbeAt'),0);assert(f.fn('relayProbe'));
  finishNew({ok:true,headers:{get:()=> 'application/json'},json:async()=>({state:'degraded',retryAfterSeconds:60})});await fresh;
  assert.equal(f.fn('relayStatus'),'degraded');assert.equal(f.fn('relayProbeDelay'),60000);
+});
+
+test('old global token cannot open a socket under a new stored room identity',()=>{
+ const f=fixture();f.c.storedToken='different-room';
+ f.fn('connect()');assert.equal(f.sockets.length,0);
+ f.c.token='different-room';f.fn('connect()');assert.equal(f.sockets.length,1);
+ assert.equal(new URL(f.sockets[0].url).searchParams.get('token'),'different-room');
+ assert.equal(f.sockets[0].collectionIdentity,'different-room|test-code');
+});
+test('storage identity changes and late frames cannot update old room collections or relabel the socket',()=>{
+ const f=fixture();const cleared=[];const received=[];
+ f.c.collectionInvalidateLibrary=()=>cleared.push('library');f.c.collectionClearSearch=()=>cleared.push('search');f.c.renderLibrary=m=>received.push(m);
+ f.fn('connect()');const socket=f.sockets[0];socket.readyState=1;socket.phoneAuthed=true;
+ socket.onmessage({data:JSON.stringify({type:'library',items:['fixture-A']})});assert.equal(received.length,1);
+ f.c.storedToken='different-room';f.events.window.storage({key:'token'});
+ assert(socket.closed);assert.deepEqual(cleared,['library','search']);
+ socket.onmessage({data:JSON.stringify({type:'library',items:['old fixture']})});assert.equal(received.length,1);
+ assert.equal(socket.collectionIdentity,'fictional|test-code');
+});
+test('challenge proof is bound to exact opened room and access code, and pending proof discarded on context change',async()=>{
+ const f=fixture(),encoded=[];let release;
+ f.c.TextEncoder=TextEncoder;
+ f.c.crypto={subtle:{importKey:async(_kind,bytes)=>{encoded.push(new TextDecoder().decode(bytes));return {}},sign:async(_kind,_key,bytes)=>{encoded.push(new TextDecoder().decode(bytes));return new Promise(resolve=>release=resolve)}}};
+ f.fn('connect()');const sock=f.sockets[0];sock.readyState=1;
+ const promise=f.fn("answerChallenge(ws,'synthetic-nonce')");
+ await new Promise(setImmediate);assert.deepEqual(encoded,['test-code','fictional|phone|synthetic-nonce']);
+ f.c.storedCode='different-code';release(new Uint8Array([1,2]));await promise;
+ assert.equal(sock.sent.length,0);
+});
+
+test('same-tab token, device and code setters invalidate all collection state before reconnect',()=>{
+ const core=fs.readFileSync(__dirname+'/phone/js/core.js','utf8');
+ const setterSource=core.slice(core.indexOf('function setDevice('),core.indexOf('function pausedDeviceId('))+core.slice(core.indexOf('function setToken('),core.indexOf('function buzz('));
+ for(const [change,key,expected] of [["setToken(null)",'storedToken',null],["setToken('changed-room')",'storedToken','changed-room'],["setDevice('changed-device')",'storedDevice','changed-device'],["setCode('changed-code')",'storedCode','changed-code']]){
+  const f=fixture(),cleared=[];f.c.collectionInvalidateLibrary=()=>cleared.push('library');f.c.collectionClearSearch=()=>cleared.push('search');
+  vm.runInContext(setterSource,f.c);f.fn('connect()');const socket=f.sockets[0];socket.readyState=1;socket.phoneAuthed=true;
+  f.fn(change);assert.equal(f.c[key],expected);assert.deepEqual(cleared,['library','search'],change);
+  // A dormant device setting is still cleared from UI, but the active owner socket may remain if its exact tuple is unchanged.
+  if(key!=='storedDevice')assert(socket.closed,change);
+ }
+});
+test('drop clears collections when socket context differs or is absent, but preserves proven same-context reconnect',()=>{
+ for(const [mode,expected] of [['matching',[]],['changed',['library','search']],['missing',['library','search']]]){
+  const f=fixture(),cleared=[];f.c.collectionInvalidateLibrary=()=>cleared.push('library');f.c.collectionClearSearch=()=>cleared.push('search');
+  if(mode!=='missing'){f.fn('connect()');f.sockets[0].readyState=1;f.sockets[0].phoneAuthed=true;}
+  if(mode==='changed')f.c.storedCode='new-code';
+  f.fn('drop()');assert.deepEqual(cleared,expected,mode);
+ }
 });

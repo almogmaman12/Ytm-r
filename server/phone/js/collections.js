@@ -255,6 +255,7 @@ let searchKind = 'song', currentResults = [], prevSearch = null, autoArtist = ''
 const queryText = (q) => String(q).replace(/^(song|album|artist|playlist)\|/, '');
 
 function renderResults(m) {
+  if(collectionProtected()||!collectionCacheIdentity())return;
   if(phoneBrowse&&m.query===phoneBrowse.query){browseReceive(m);return;}
   if(String(m.query).startsWith('open:'))return;
   if (m.query !== lastQuery) return;   // an answer to an older search
@@ -296,6 +297,7 @@ function openArtist(r){
   openBrowsePage({...r,kind,browseId:id},'open:'+id,'open',id,/^(UC|MPREb_|VL)[A-Za-z0-9_-]{4,60}$/.test(id||''));
 }
 function openBrowsePage(r,query,command,value,supported=true){
+  if(collectionProtected())return;
   if(phoneBrowse&&view==='search'){
     if(phoneBrowse.query===query){if(command==='related')browseFetch();return;}
     phoneBrowse.scroll=window.scrollY;browseStack.push(phoneBrowse);if(browseStack.length>15)browseStack.shift();
@@ -306,6 +308,7 @@ function openBrowsePage(r,query,command,value,supported=true){
   setView('search');$('v-search').dataset.browse='on';$('browsePage').hidden=false;browseDraw();window.scrollTo(0,0);browseFetch();
 }
 function browseFetch(){
+  if(collectionProtected())return;
   const p=phoneBrowse;if(!p)return;clearTimeout(browseTimer);
   if(!p.supported){p.error='This collection can be played but its tracks cannot be opened by the current connection.';p.loading=false;browseDraw();return;}
   if(p.command==='related'){p.r.subtitle=last?.title?'Inspired by '+last.title:'Discover more music';p.r.thumb=last?.art||'';p.sourceKey=phoneTrackKey();p.items=[];p.loaded=false;p.cached=false;}
@@ -368,64 +371,111 @@ document.querySelectorAll('#kinds .chip').forEach((b) => {
 let libSection = 'home';
 const libCache = {};
 let libTimer = null;
+// Recovery can only display an already authorized, fresh owner snapshot in this page.
+// Never trust legacy persistent cache entries as proof of a room's authorization.
+const LIB_RECOVERY_TTL=10*60000,libraryAuthorization=new WeakMap();
+let collectionProtecting=false,libraryRecoveryTimer=null;
+function collectionProtected(){return collectionProtecting||ws?.relayDegraded===true;}
+function collectionCacheIdentity(){return !phonePaused&&(getToken()||getDevice())&&ws?.phoneAuthed===true&&ws.readyState===1&&ws.collectionIdentity===commandIdentity()&&phoneContextMatches(ws)?ws.collectionIdentity:'';}
+function collectionOwnerIdentity(){return getToken()&&getCode()&&!getDevice()?collectionCacheIdentity():'';}
+function authorizedRecoveryLibrary(m){
+  const identity=collectionOwnerIdentity(),now=Date.now();
+  return !!identity&&ws?.relayDegraded===true&&!!m&&libraryAuthorization.get(m)===identity&&Number.isFinite(m.at)&&m.at<=now&&now-m.at<LIB_RECOVERY_TTL;
+}
+function collectionPruneRecovery(){
+  clearTimeout(libraryRecoveryTimer);
+  for(const section of Object.keys(libCache))if(!authorizedRecoveryLibrary(libCache[section]))delete libCache[section];
+  const expiry=Math.min(...Object.values(libCache).map(m=>m.at+LIB_RECOVERY_TTL));
+  if(Number.isFinite(expiry))libraryRecoveryTimer=setTimeout(()=>{if(collectionProtected())loadLibrary(false);},Math.max(1,expiry-Date.now()));
+}
 function collectionUnavailable(kind,cached=false){
-  if(ws?.relayDegraded){
+  if(collectionProtected()){
     if(kind==='search')return phoneLocale==='he'?'החיפוש אינו זמין במצב ניגון מוגן.':'Search is unavailable in protected playback.';
-    return cached?(phoneLocale==='he'?'מציג את הספרייה השמורה · רענון לאחר התאוששות':'Showing saved library · refresh after recovery'):(phoneLocale==='he'?'הספרייה אינה זמינה במצב ניגון מוגן.':'Library is unavailable in protected playback.');
+    return cached?(phoneLocale==='he'?'מציג את הספרייה השמורה · לקריאה בלבד · רענון לאחר התאוששות':'Showing saved library · read only · refresh after recovery'):(phoneLocale==='he'?'הספרייה אינה זמינה במצב ניגון מוגן.':'Library is unavailable in protected playback.');
   }
   return cached?'Showing saved library · PC offline':'Not connected to your PC yet.';
 }
 function collectionLeaveProtected(){
+  collectionProtecting=false;clearTimeout(libraryRecoveryTimer);$('libMix').disabled=false;
   const label=phoneLocale==='he'?'החיפוש אינו זמין במצב ניגון מוגן.':'Search is unavailable in protected playback.';
   if($('searchMsg').textContent===label)$('searchMsg').textContent='';
 }
+function collectionInvalidateLibrary(){for(const section of Object.keys(libCache))delete libCache[section];collectionHideLibrary();}
+function collectionHideLibrary(){
+  clearTimeout(libTimer);phoneLibSnapshot=null;
+  for(const id of ['libList','libCount','libRecentItems'])$(id).textContent='';
+  $('libRecent').hidden=true;$('libMsg').textContent=collectionUnavailable('library');
+}
+function collectionClearSearch(){
+  clearTimeout(searchTimer);clearTimeout(suggestTimer);
+  browseReset();browseCache.clear();currentResults=[];lastQuery='';prevSearch=null;autoArtist='';suggested={query:'',items:[]};
+    for(const id of ['results','searchResultCount','suggest'])$(id).textContent='';
+    for(const id of ['suggest','backBtn','artistRadioBtn','searchEmpty'])$(id).hidden=true;
+    wantPlaylist=false;phonePlaylistTarget=null;mixCancel=true;mixCandidates=[];mixSelected.clear();
+    if($('mixDlg').open)$('mixDlg').close();
+    if($('picker').open&&phonePickType==='Add this song to…')$('picker').close();
+    if($('trackActions').open)$('trackActions').close();
+}
 function collectionEnterProtected(){
-  clearTimeout(searchTimer);clearTimeout(libTimer);
-  if(view==='search')$('searchMsg').textContent=collectionUnavailable('search');
-  if(view==='library')$('libMsg').textContent=collectionUnavailable('library',!!phoneLibSnapshot);
+  const entering=!collectionProtecting;collectionProtecting=true;
+  clearTimeout(searchTimer);clearTimeout(libTimer);clearTimeout(suggestTimer);
+  if(entering)collectionClearSearch();
+  $('searchMsg').textContent=collectionUnavailable('search');$('libMix').disabled=true;
+  loadLibrary(false);
 }
 const LIB_KEY = 'lib_';
 function storedLib(section) {
-  try { const j = JSON.parse(localStorage.getItem(LIB_KEY + section) || 'null'); return j && j.items && !j.error ? j : null; } catch { return null; }
+  // Historical unscoped storage cannot prove which room supplied a cache.
+  // Keep it untouched for existing settings/data; only return bound in-page snapshots.
+  const m=libCache[section],identity=collectionCacheIdentity();
+  if(collectionProtected())return authorizedRecoveryLibrary(m)?m:null;
+  return identity&&m&&libraryAuthorization.get(m)===identity&&Number.isFinite(m.at)&&m.at<=Date.now()&&Date.now()-m.at<LIB_RECOVERY_TTL?m:null;
 }
 // Shows what was loaded last time at once and refreshes it quietly in the background, so the
 // Library feels instant even while the relay or the PC is slow to answer.
 function loadLibrary(force) {
   clearTimeout(libTimer);
   const section = libSection;
-  const stale = force && !ws?.relayDegraded ? null : (libCache[section] || storedLib(section));
+  if(collectionProtected()){
+    collectionPruneRecovery();
+    const snapshot=libCache[section];
+    if(snapshot){drawLibrary(snapshot);$('libMsg').textContent=collectionUnavailable('library',true);}
+    else{collectionHideLibrary();$('libMsg').textContent=collectionUnavailable('library');}
+    return;
+  }
+  const stale = force ? null : storedLib(section);
   if (stale) {
     drawLibrary(stale);
     const fresh = libCache[section] && Date.now() - (libCache[section].at || 0) < 10 * 60000 && section !== 'history' && section !== 'home';
-    if(ws?.relayDegraded){$('libMsg').textContent=collectionUnavailable('library',true);return;}
-    if (fresh) return;
+    if (fresh) {$('libMsg').textContent=phoneLocale==='he'?'מציג ספרייה שנשמרה בהפעלה זו':'Showing saved library from this session';return;}
     if(cmd('library',section))$('libMsg').textContent='Showing saved library · refreshing…';else $('libMsg').textContent=collectionUnavailable('library',true);
     return;
   }
   $('libList').textContent = '';$('libCount').textContent='';phoneLibSnapshot=null;phoneDrawRecent(section);
   $('libMsg').textContent = 'Loading…';
-  if(ws?.relayDegraded){$('libMsg').textContent=collectionUnavailable('library');return;}
   if (!cmd('library', section)) { $('libMsg').textContent = collectionUnavailable('library'); return; }
   // A command can be lost while the PC reconnects, so ask once more before giving up.
   libTimer = setTimeout(() => {
-    if (libSection !== section) return;
+    if (libSection !== section||collectionProtected()||!collectionCacheIdentity()) return;
     if (!cmd('library', section)) { $('libMsg').textContent = collectionUnavailable('library'); return; }
     libTimer = setTimeout(() => { $('libMsg').textContent = ws?.relayDegraded?collectionUnavailable('library'):'No response. Check that YouTube Music is open on the PC.'; }, 12000);
   }, 5000);
 }
 function renderLibrary(m) {
+  if(collectionProtected()||!collectionCacheIdentity())return;
+  m.at=Date.now();libraryAuthorization.set(m,collectionCacheIdentity());
   if (!m.error) {
-    m.at = Date.now();
     libCache[m.section] = m;
-    try { const j = JSON.stringify(m); if (j.length < 400000) localStorage.setItem(LIB_KEY + m.section, j); } catch {}
+    // No new unscoped persistent library snapshots.
   }
   if (wantPlaylist && m.section === 'playlists') { wantPlaylist = false; if (!m.error) openPlaylistPick(); else {phonePlaylistTarget=null;toast("Couldn't load your playlists: " + m.error);} }
   if (m.section !== libSection) { if(libSection==='home'&&m.section==='history')phoneDrawRecent('home');return; }
   clearTimeout(libTimer);
-  if (m.error && libCache[m.section]) { $('libMsg').textContent='Showing saved library · refresh failed';return; }   // keep showing the old list if a quiet refresh fails
+  if (m.error && storedLib(m.section)) { $('libMsg').textContent='Showing saved library · refresh failed';return; }   // keep showing the old list if a quiet refresh fails
   drawLibrary(m);
 }
 function drawLibrary(m) {
+  if(collectionProtected()?!authorizedRecoveryLibrary(m):!collectionCacheIdentity()||libraryAuthorization.get(m)!==collectionCacheIdentity()||!Number.isFinite(m.at)||m.at>Date.now()||Date.now()-m.at>=LIB_RECOVERY_TTL)return;
   phoneLibSnapshot=m;phoneDrawRecent(m.section,m);
   const list = $('libList');$('libCount').textContent=!m.error&&m.items?.length?m.items.length+' items':'';list.classList.toggle('grid-library',phoneLibraryGrid);
   list.textContent = '';
@@ -439,11 +489,11 @@ function drawLibrary(m) {
       li.setAttribute('role', 'presentation');
       li.textContent = sh.title;
       list.append(li);
-      for (const r of phonePinnedOrder(sh.items)) list.append(phoneLibraryRow(r));
+      for (const r of phonePinnedOrder(sh.items)) list.append(collectionProtected()?trackRow(r,null,null):phoneLibraryRow(r));
     }
     return;
   }
-  for (const r of phonePinnedOrder(m.items)) list.append(phoneLibraryRow(r));
+  for (const r of phonePinnedOrder(m.items)) list.append(collectionProtected()?trackRow(r,null,null):phoneLibraryRow(r));
 }
 document.querySelectorAll('#libTabs .chip').forEach((b) => {
   b.onclick = () => {
@@ -453,14 +503,14 @@ document.querySelectorAll('#libTabs .chip').forEach((b) => {
     loadLibrary(false);
   };
 });
-$('libRefresh').onclick = () => { buzz(); if(ws?.relayDegraded){loadLibrary(false);return;} delete libCache[libSection]; loadLibrary(true); };
+$('libRefresh').onclick = () => { buzz(); if(collectionProtected()){loadLibrary(false);return;} delete libCache[libSection]; loadLibrary(true); };
 
 $('searchForm').onsubmit = (e) => {
   e.preventDefault();
   const q = $('q').value.trim();
   if (!q) return;
   clearTimeout(searchTimer);
-  if(ws?.relayDegraded){$('searchMsg').textContent=collectionUnavailable('search');return;}
+  if(collectionProtected()){$('searchMsg').textContent=collectionUnavailable('search');return;}
   if(phoneBrowse)browseReset();
   $('q').blur();$('musicSearchClear').hidden=false;
   remember(q);

@@ -105,21 +105,31 @@ function setPc(online, wake, version, agoMs, why, helper, yt) {
 /* ---------- access code, device name ---------- */
 let needCode = false;
 const getCode = () => { try { return localStorage.getItem('code') || ''; } catch { return ''; } };
-function setCode(c) { try { c ? localStorage.setItem('code', c) : localStorage.removeItem('code'); } catch {} }
+function setCode(c) { const before=getCode();try { c ? localStorage.setItem('code', c) : localStorage.removeItem('code'); } catch {} if(before!==getCode())collectionCredentialsChanged(); }
 const getName = () => { try { return localStorage.getItem('deviceName') || ''; } catch { return ''; } };
 function sendName() {
   const n = getName();
   if (n && ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'name', name: n }));
 }
+function phoneConnectionContext(){
+  const owner=getToken(),device=owner?'':getDevice(),loginToken=owner|| (device?'paired':null);
+  if(!loginToken||token!==loginToken)return null;
+  return {owner:owner||'',device:device||'',loginToken,code:getCode()||''};
+}
+function phoneContextMatches(sock){
+  const expected=sock.phoneContext,actual=phoneConnectionContext();
+  return !!expected&&!!actual&&expected.owner===actual.owner&&expected.device===actual.device&&expected.loginToken===actual.loginToken&&expected.code===actual.code;
+}
 async function answerChallenge(sock, nonce) {
-  const code = getCode();
+  if(!phoneContextMatches(sock))return;
+  const {code,loginToken}=sock.phoneContext;
   if (!code) { needCode = true; askCode(''); return; }
   try {
     const enc = new TextEncoder();
     const key = await crypto.subtle.importKey('raw', enc.encode(code), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${token}|phone|${nonce}`));
+    const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${loginToken}|phone|${nonce}`));
     const proof = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
-    if (ws === sock && sock.readyState === 1) sock.send(JSON.stringify({ type: 'auth', proof, name: getName() }));
+    if (ws === sock && sock.readyState === 1 && phoneContextMatches(sock)) sock.send(JSON.stringify({ type: 'auth', proof, name: getName() }));
   } catch {
     toast('This page must be opened over https to use an access code.');
   }
@@ -137,10 +147,11 @@ function connect() {
   if (document.hidden || !token || navigator.onLine===false) return;
   if (ws && ws.readyState <= 1) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const dev = !getToken() && getDevice();
-  const sock = new WebSocket(`${proto}://${location.host}/ws?role=phone&${dev ? 'device=' + encodeURIComponent(dev) : 'token=' + encodeURIComponent(token)+'&recovery=1'}`);
+  const context=phoneConnectionContext();
+  if(!context){collectionInvalidateLibrary();collectionClearSearch();return;}
+  const sock = new WebSocket(`${proto}://${location.host}/ws?role=phone&${context.device ? 'device=' + encodeURIComponent(context.device) : 'token=' + encodeURIComponent(context.owner)+'&recovery=1'}`);
   ws = sock;
-  sock.phoneAuthed=false;sock.phoneStarted=Date.now();
+  sock.phoneAuthed=false;sock.phoneStarted=Date.now();sock.phoneContext=context;sock.collectionIdentity=(context.owner||context.device)+'|'+context.code;
   clearTimeout(phoneConnectTimer);
   phoneConnectTimer=setTimeout(()=>{if(ws===sock&&!sock.phoneAuthed&&!needCode){try{sock.close();}catch{}}},60000);
   // Each handler ignores sockets we have already replaced, so an old connection can never
@@ -152,6 +163,7 @@ function connect() {
   };
   sock.onmessage = (ev) => {
     if (ws !== sock) return;
+    if(!phoneContextMatches(sock)){collectionInvalidateLibrary();collectionClearSearch();try{sock.close();}catch{}return;}
     lastRx = Date.now();
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if(m.type==='device_paused'&&m.paused===true){phoneSetPaused(true);return;}
@@ -201,14 +213,14 @@ function connect() {
     else if(m.type==='calendar_access'){calendarAuth(m);}
     else if (m.type === 'calendar_push') $('calendarPushStatus').textContent = m.message;
     else if(m.type==='device_profile'){showPairedProfile(m.profile);toast('Your music permission profile changed.');}
-    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.relayDegraded=m.degraded===true;sock.directGuarded=m.guarded===true&&m.calendar===true&&!!getToken();sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);if(sock.relayDegraded){collectionEnterProtected();const saved=calendarEnterProtected();if(view==='pc')pcRequest();if(view==='dashboard')dashboardDraw();toast(phoneLocale==='he'?(saved?'מצב מוגן: ניגון ועותק היומן האחרון זמינים לקריאה.':'מצב מוגן: ניגון בסיסי וגישה ישירה ל-Google Calendar זמינים.'):(saved?'Protected recovery: playback and your previously saved calendar view are available.':'Protected recovery: basic playback and a direct Google Calendar shortcut are available.'));return;}collectionLeaveProtected();sendName();calendarAuth(m);notificationRoute();if($('app').dataset.pc==='on'){cmd('block_list');if(view==='library')loadLibrary(false);}checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
+    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.relayDegraded=m.degraded===true;sock.directGuarded=m.guarded===true&&m.calendar===true&&!!getToken();sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);if(sock.relayDegraded){collectionEnterProtected();const saved=calendarEnterProtected();if(view==='pc')pcRequest();if(view==='dashboard')dashboardDraw();toast(phoneLocale==='he'?(saved?'מצב מוגן: ניגון ועותק היומן האחרון זמינים לקריאה.':'מצב מוגן: ניגון בסיסי וגישה ישירה ל-Google Calendar זמינים.'):(saved?'Protected recovery: playback and your previously saved calendar view are available.':'Protected recovery: basic playback and a direct Google Calendar shortcut are available.'));return;}collectionLeaveProtected();sendName();calendarAuth(m);notificationRoute();if($('app').dataset.pc==='on')cmd('block_list');if(view==='library')loadLibrary(false);checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
     passwordUiLeave();
     directStop(false);commandDisconnect();connectionCheckDisconnect();clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;dashboardResetConnection();clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
-    $('app').dataset.pc = 'off';renderPlaybackIndicator();
-    if(ev.code===4008){phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
+    $('app').dataset.pc = 'off';renderPlaybackIndicator();if(collectionProtected())collectionEnterProtected();else collectionHideLibrary();
+    if(ev.code===4008){collectionInvalidateLibrary();phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
     calendarDisconnect(ev.code===4003||ev.code===4005);
     if (ev.code === 4005) {
       // This phone was removed (or signed out): forget the key and go back to the start screen.
@@ -219,6 +231,7 @@ function connect() {
       return;
     }
     if (ev.code === 4003) {
+      collectionInvalidateLibrary();collectionClearSearch();
       // The relay wants an access code and we have none, or it was wrong. Retrying can't help.
       const wrong = ev.reason === 'wrong code';
       if (wrong) setCode(null);
@@ -239,7 +252,8 @@ function drop() {
   passwordUiLeave();
   directStop();commandDisconnect();connectionCheckDisconnect();
   const s = ws;
-  ws = null;wasOnline=false;dashboardResetConnection();$('app').dataset.pc='off';renderPlaybackIndicator();
+  if(!s||s.phoneAuthed!==true||!phoneContextMatches(s)){collectionInvalidateLibrary();collectionClearSearch();}
+  ws = null;if(collectionProtected())collectionEnterProtected();else collectionHideLibrary();wasOnline=false;dashboardResetConnection();$('app').dataset.pc='off';renderPlaybackIndicator();
   clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;
   relayHealthDisconnected();systemDisconnected();calendarDisconnect(false);
   clearTimeout(retryTimer);
@@ -264,7 +278,9 @@ function probe() {
 // Pause only background reconnect/readiness probes; never close a working
 // socket or cancel an in-flight authenticated control/document request.
 function resumeForegroundConnection(){
-  if(document.hidden||navigator.onLine===false||!token)return;
+  if(document.hidden)return;
+  if(collectionProtected())loadLibrary(false);
+  if(navigator.onLine===false||!token)return;
   relayProbeAt=0;
   if(phonePaused){clearTimeout(retryTimer);retryTimer=setTimeout(connect,20000);return;}
   probe();
@@ -279,3 +295,10 @@ window.addEventListener('pageshow',resumeForegroundConnection);
 window.addEventListener('online',resumeForegroundConnection);
 window.addEventListener('offline',()=>{if(!token)return;drop();$('status').textContent='No internet connection';});
 
+
+// Same-tab storage writes do not dispatch a storage event. Credential setters call this too.
+function collectionCredentialsChanged(){
+  collectionInvalidateLibrary();collectionClearSearch();if(collectionProtected())collectionEnterProtected();
+  if(ws&&!phoneContextMatches(ws)){try{ws.close();}catch{}}
+}
+window.addEventListener('storage',e=>{if(e.key===null||['token','device','code'].includes(e.key))collectionCredentialsChanged();});
