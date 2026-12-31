@@ -27,8 +27,12 @@ function createTelemetryServices({query,operations=null,schemaInitializer=null,n
   });
 }
 function createApplicationServices({query,operations=null,schemaInitializer=null,now=Date.now,
-  pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null}){
+  pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null,calendarJournal=null}){
   const opts={operations,schemaInitializer,now};
+  if(calendarJournal!==null){
+    if(layoutJournal!==null)throw Error('Staged service capabilities must remain separate');
+    return Object.freeze({cloudCalendar:createCalendarCloud(query,operations,{schemaInitializer,calendarJournal})});
+  }
   // Do not construct unrelated legacy writers when using an explicitly
   // staged layout capability, matching the alert-only staged factory.
   if(layoutJournal!==null)return Object.freeze({

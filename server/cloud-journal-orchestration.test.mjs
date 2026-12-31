@@ -221,7 +221,7 @@ test('real named backend staged journal verifies accepted history and native rec
  const orchestrator=orchestration.createJournalOrchestrator(orchestratorOptions);
  const options={serialize,select:()=>lease,dispatch:async(l,b,name)=>{legacyBatches++;if(failLegacyLoad&&name==='loadLayout')throw Error('synthetic primary unavailable');return src(q=>batch(q)(b));}};
  const legacy=named.createNamedDispatch(options),service=named.createNamedDispatch({...options,journal:orchestrator});
- assert.deepEqual(Object.keys(service.api),Object.keys(legacy.api));assert.equal(service.api.invokeJournaled,undefined);assert.equal(legacy.layoutJournal,undefined);assert.equal(legacy.alertJournal,undefined);
+ assert.deepEqual(Object.keys(service.api),Object.keys(legacy.api));assert.equal(service.api.invokeJournaled,undefined);assert.equal(legacy.layoutJournal,undefined);assert.equal(legacy.alertJournal,undefined);assert.equal(legacy.calendarJournal,undefined);
  const noRaw=async()=>{throw Error('unexpected raw query');};
  const schemaInitializer=()=>src(async q=>{const guard=await postgres.guard(q);return guard.epoch===1&&guard.phase==='active'&&(await inventory(q)).rows.size===18;});
  const appConfig={query:noRaw,operations:service.api,schemaInitializer,pcCode:()=>null,calendarSecure:()=>true,leases:false};
@@ -242,6 +242,15 @@ test('real named backend staged journal verifies accepted history and native rec
  const unverifiedAlerts=serviceBinding.createTelemetryServices({...telemetryConfig,alertJournal:service.alertJournal,schemaInitializer:()=>false}).ops;
  const defaultPrimary=serviceBinding.createApplicationServices(appConfig).phoneLayout;
  assert.equal(defaultPrimary.saveJournaled,undefined);
+ assert.throws(()=>serviceBinding.createApplicationServices({...appConfig,calendarJournal:{submit:async()=>({})}}),/Staged calendar capability unavailable/);
+ assert.throws(()=>serviceBinding.createApplicationServices({...appConfig,calendarJournal:service.calendarJournal,operations:legacy.api}),/Staged calendar capability unavailable/);
+ assert.throws(()=>serviceBinding.createApplicationServices({...appConfig,calendarJournal:service.alertJournal}),/Staged calendar capability unavailable/);
+ assert.throws(()=>serviceBinding.createApplicationServices({...appConfig,calendarJournal:service.calendarJournal,layoutJournal:service.layoutJournal}),/must remain separate/);
+ const stagedCalendarServices=serviceBinding.createApplicationServices({...appConfig,calendarJournal:service.calendarJournal});
+ assert.deepEqual(Object.keys(stagedCalendarServices),['cloudCalendar']);
+ const stagedCalendar=stagedCalendarServices.cloudCalendar;
+ assert.deepEqual(Object.keys(stagedCalendar).sort(),['mode','productionEligible','writeSnapshotJournaled']);
+ const unverifiedCalendar=serviceBinding.createApplicationServices({...appConfig,calendarJournal:service.calendarJournal,schemaInitializer:()=>false}).cloudCalendar;
  const stagedApplication=serviceBinding.createApplicationServices({...appConfig,layoutJournal:service.layoutJournal});
  assert.deepEqual(Object.keys(stagedApplication),['phoneLayout']);
  const stagedPrimary=stagedApplication.phoneLayout;
@@ -364,7 +373,7 @@ test('real named backend staged journal verifies accepted history and native rec
  if(delayedLayout||createLayout){const loaded=await manager.layout.load(scope);assert.equal(replicaCalls,0);if(delayedLayout){assert.equal(loaded.updated,version);assert.equal(loaded.layout.density,'normal');}else assert.equal(loaded.layout,null);}
  const legacyBeforeNext=legacyBatches;
  const nextTime=fixedTime+7000,next={type:calendarRefresh?'calendar-refresh':createLayout?'layout-create':delayedLayout?'layout-update':'alert-mark-read',operation:calendarRefresh?calendarIntent(second,nextTime):createLayout?createLayoutIntent(second,nextTime):delayedLayout?layoutIntent(second,nextTime):intent(second,nextTime,sha(after.rows.get(table).get(JSON.stringify({scope})).value.data)),expectedHead:copy(pin),time:nextTime};
- const invokeNext=(request=next,auth=context)=>calendarRefresh?service.invokeJournaled(request,auth):delayedLayout||createLayout?manager.layout.saveJournaled(scope,layoutInput,request,auth):alertIntent(request,auth);
+ const invokeNext=(request=next,auth=context)=>calendarRefresh?stagedCalendar.writeSnapshotJournaled(scope,request.operation.snapshot,request,auth):delayedLayout||createLayout?manager.layout.saveJournaled(scope,layoutInput,request,auth):alertIntent(request,auth);
  if(delayedLayout||createLayout){
   const wrongScope=await manager.layout.saveJournaled('e'.repeat(64),layoutInput,next,context);assert.equal(wrongScope.status,'invalid_request');
   const wrongLayout=await manager.layout.saveJournaled(scope,{...layoutInput,density:'normal'},next,context);assert.equal(wrongLayout.status,'invalid_request');
@@ -377,7 +386,18 @@ test('real named backend staged journal verifies accepted history and native rec
  if(calendarRefresh){
   assert.equal((await invokeNext({...next,operation:calendarIntent(second,nextTime,{expectedVersion:String(nextTime)})})).status,'invalid_request');
   assert.equal((await invokeNext(next,{})).status,'admission_unconfirmed');
-  const unauthorized=await invokeNext({...next,operation:calendarIntent(second,nextTime,{scope:'e'.repeat(64)})});assert.equal(unauthorized.status,'admission_unconfirmed');
+  const unauthorized=await invokeNext({...next,operation:calendarIntent(second,nextTime,{scope:'e'.repeat(64)})});assert.equal(unauthorized.status,'invalid_request');
+  assert.equal((await stagedCalendar.writeSnapshotJournaled('e'.repeat(64),next.operation.snapshot,next,context)).status,'invalid_request');
+  assert.equal((await stagedCalendar.writeSnapshotJournaled(scope,null,next,context)).status,'invalid_request');
+  assert.equal((await stagedCalendar.writeSnapshotJournaled(scope,{...next.operation.snapshot,items:[]},next,context)).status,'invalid_request');
+  assert.equal((await stagedCalendar.writeSnapshotJournaled(scope,{...next.operation.snapshot,at:nextTime+1},next,context)).status,'invalid_request');
+  const changedSnapshot={...next.operation.snapshot,items:[{...next.operation.snapshot.items[0],title:'Different synthetic appointment'}]};
+  assert.equal((await stagedCalendar.writeSnapshotJournaled(scope,changedSnapshot,next,context)).status,'invalid_request');
+  assert.equal((await stagedCalendar.writeSnapshotJournaled(scope,next.operation.snapshot,{...next,toJSON:()=>({...next,operation:{...next.operation,snapshot:changedSnapshot}})},context)).status,'invalid_request');
+  assert.equal((await stagedCalendar.writeSnapshotJournaled(scope,next.operation.snapshot,{...next,toJSON:()=>({...next,operation:{...next.operation,scope:'e'.repeat(64)}})},context)).status,'invalid_request');
+  assert.equal((await stagedCalendar.writeSnapshotJournaled(scope,next.operation.snapshot,{...next,toJSON:()=>({...next,type:'layout-update'})},context)).status,'invalid_request');
+  assert.equal((await service.calendarJournal.submit({...next,toJSON:()=>({...next,type:'layout-update'})},context)).status,'invalid_request');
+  assert.equal((await unverifiedCalendar.writeSnapshotJournaled(scope,next.operation.snapshot,next,context)).status,'unavailable_unqualified');
   assert.equal(journalWrites,1);assert.equal(nativeWrites,1);assert.equal(reserveWrites,1);
   const wrongBase=await invokeNext({...next,operation:calendarIntent(second,nextTime,{expectedDigest:'0'.repeat(64)})});assert.equal(wrongBase.status,'pending_confirmation');terminalAck(wrongBase);
   assert.equal(journalWrites,1);assert.equal(nativeWrites,1);assert.equal(reserveWrites,1);

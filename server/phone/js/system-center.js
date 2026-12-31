@@ -209,8 +209,16 @@ function connectionCheckNativeReceive(m){
 }
 $('connectionCheckRun').onclick=connectionCheckStart;
 function systemDisconnected(){
+  opsUnconfirmedView=null;
   cloudAlertTarget=null;invalidateCloudPromotion();
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;$('systemRefresh').disabled=false;$('systemResults').textContent='';$('systemStatus').textContent=typeof ws!=='undefined'&&ws?.relayDegraded?(phoneLocale==='he'?'מצב חירום מוגן; נתוני הענן אינם זמינים עד להתאוששות.':'Protected recovery; cloud data unavailable until recovery.'):'Disconnected. Refresh after reconnecting.';
+}
+let opsUnconfirmedView=null;
+const opsUnconfirmedLabel='Cloud change not confirmed. Values shown may be from before the request. Do not repeat until independently verified.';
+function opsUnconfirmedHere(){return !!opsUnconfirmedView&&!!getToken()&&!!getCode()&&opsUnconfirmedView.tab===systemTab&&opsUnconfirmedView.identity===commandIdentity();}
+function opsMarkUnconfirmed(){
+  if(!getToken()||!getCode())return;
+  opsUnconfirmedView={tab:systemTab,identity:commandIdentity()};$('systemStatus').textContent=phoneT(opsUnconfirmedLabel);
 }
 const systemTitles={native:'Windows status',overview:'Notifications',history:'Connection history',analytics:'Connection analytics',usage:'Database usage',optimization:'Neon optimization',cloud:'Cloud Manager',logs:'Live relay logs',security:'Security monitor',report:'Diagnostic report',updates:'App updates'};
 let cloudPromotionControl=null;
@@ -218,6 +226,7 @@ function invalidateCloudPromotion(){
   if(cloudPromotionControl){cloudPromotionControl.disabled=true;cloudPromotionControl=null;}
 }
 function systemShowMenu(restore=false){
+  opsUnconfirmedView=null;
   cloudAlertTarget=null;invalidateCloudPromotion();
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsReport=null;systemTab='';
   $('systemMenu').hidden=false;$('systemOwner').hidden=true;$('systemUpdateCard').hidden=true;
@@ -229,6 +238,7 @@ function systemShowMenu(restore=false){
 function systemOpen(){settingsSystemScroll=0;systemShowMenu();checkAppUpdate(false);}
 function systemSelect(tab,alert=null){
   if(!systemTitles[tab]||(tab!=='updates'&&(!getToken()||!getCode())))return;
+  opsUnconfirmedView=null;
   cloudAlertTarget=tab==='cloud'?cloudAlertDestination(alert):null;invalidateCloudPromotion();
   if(!systemTab)settingsSystemScroll=settingsBody.scrollTop;
   clearTimeout(systemTimer);systemId='';opsPendingAction='';opsData=null;opsSearch='';opsSeverity='all';opsReport=null;systemTab=tab;
@@ -246,7 +256,7 @@ function systemRequest(live=false,action,preferences){
   if(!opsLive&&(systemTab!=='cloud'||!opsData))$('systemResults').textContent='';
   const cloudParams=systemTab==='cloud'?{action,...(action==='preferences'?{preferences}:{}),...(action==='shadow_initialize'?{confirmation:preferences===true}:{}),...(action==='promote'?{promotion:preferences}:{}),...(action==='scheduler_configure'?{scheduler:preferences}:{})}:{};
   if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive,...cloudParams})){systemDisconnected();return;}
-  systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;$('systemStatus').textContent=phoneT(action==='promote'?'Promotion not confirmed. Refresh to verify the active database before trying again.':action==='scheduler_configure'?(phoneLocale==='he'?'שינוי לוח הזמנים לא אומת. רענן לפני ניסיון חוזר.':'Schedule change not confirmed. Refresh to verify before retrying.'):'No response. Try again.');},25000);
+  systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;if(action==='preferences'){opsMarkUnconfirmed();return;}$('systemStatus').textContent=phoneT(action==='promote'?'Promotion not confirmed. Refresh to verify the active database before trying again.':action==='scheduler_configure'?(phoneLocale==='he'?'שינוי לוח הזמנים לא אומת. רענן לפני ניסיון חוזר.':'Schedule change not confirmed. Refresh to verify before retrying.'):'No response. Try again.');},25000);
 }
 $('systemRefresh').onclick=()=>systemRequest();
 document.querySelectorAll('[data-system-tab]').forEach(b=>b.onclick=()=>{systemSelect(b.dataset.systemTab);buzz();});
@@ -652,10 +662,14 @@ function systemReceive(m){
 /* System Center 2.0 owner-only views */
 function opsMetric(root,pairs){const g=sysEl('div','system-metrics');for(const [label,value] of pairs){const c=sysEl('div','system-metric');c.append(sysEl('small','',phoneT(label)),sysEl('strong','',phoneT(String(value))));g.append(c);}root.append(g);}
 function opsButton(root,label,fn){const b=sysEl('button','secondary',phoneT(label));b.type='button';b.onclick=fn;root.append(b);return b;}
-function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return;systemId=reqId();opsPendingAction=command;$('systemRefresh').disabled=true;$('systemStatus').textContent='Saving…';if(!rawCmd('ops_'+command,{request:systemId,...value})){systemDisconnected();return;}clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;$('systemStatus').textContent='No response. Refresh to try again.';},20000);}
+function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return;systemId=reqId();opsPendingAction=command;$('systemRefresh').disabled=true;$('systemStatus').textContent='Saving…';if(!rawCmd('ops_'+command,{request:systemId,...value})){systemDisconnected();return;}clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;opsMarkUnconfirmed();},20000);}
+function validOpsPrefs(p){return !!p&&typeof p==='object'&&!Array.isArray(p)&&Number.isSafeInteger(p.readAt)&&p.readAt>=0&&['push','calendar','documents'].every(k=>typeof p[k]==='boolean');}
 function opsReceive(m){
   if(!getToken()||(systemTab==='cloud'&&!getCode())||m.request!==systemId||m.type!=='ops_'+(opsPendingAction||systemTab))return;
   clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
+  if(m.outcome==='pending_confirmation'||(opsPendingAction&&!m.error&&(m.outcome!==undefined||!validOpsPrefs(m.data?.prefs)))){
+    if(systemTab==='cloud')invalidateCloudPromotion();opsPendingAction='';opsMarkUnconfirmed();return;
+  }
   if(m.error){if(systemTab==='cloud')invalidateCloudPromotion();opsPendingAction='';$('systemStatus').textContent=phoneT(m.error);return;}
   if(opsPendingAction){opsPendingAction='';if(opsData)opsData.prefs=m.data.prefs;opsDraw();return;}
   const data=m.data||{};
@@ -682,6 +696,7 @@ function opsDraw(){
     const events=Array.isArray(d.events)?d.events.filter(e=>e&&typeof e==='object'&&Number.isFinite(e.at)):[],p=d.prefs||{},unread=events.filter(e=>e.at>(p.readAt||0)).length;
     status.textContent=unread+' unread · last 30 days · '+(d.mode==='neon'?'Saved in Neon':'Session only');
     opsMetric(root,[['Unread alerts',unread],['System push',p.push?'On':'Off']]);
+    if(opsUnconfirmedHere())root.append(sysEl('p','relay-health-caption',phoneT(opsUnconfirmedLabel)));
     const a=sysEl('div','ops-actions');opsButton(a,'Mark all read',()=>opsAction('mark_read'));opsButton(a,p.push?'Disable push alerts':'Enable push alerts',()=>opsAction('push',{enabled:!p.push}));root.append(a);
     sysTitle(root,'Background notification preferences');
     const preferences=sysEl('div','ops-actions');
@@ -1922,6 +1937,7 @@ function cloudDraw(root,status,data){
     cloudAlertTarget=null;
     if(key)openCloudCard(key);
   }
+  if(opsUnconfirmedHere())note(notificationBody,opsUnconfirmedLabel);
   if(!data.notifications){note(notificationBody,'Notification preferences unavailable');return;}
   for(const [key,title] of Object.entries(options)){
     const toggle=sysEl('label','cloud-toggle');

@@ -66,6 +66,7 @@ const context = vm.createContext({
   },
   getToken: () => 'test-room',
   getCode: () => ownerCode,
+  commandIdentity:()=>ownerCode?'test-room|'+ownerCode:'',
   localStorage: { getItem: () => 'en' },
   dateTime: value => String(value),
   rawCmd: (cmd, value) => { sent.push({ cmd, value }); return true; },
@@ -468,6 +469,7 @@ const hebrewStatus=new Element('p');
 const hebrew=vm.createContext({localStorage:{getItem:()=> 'he'},report,hebrewRoot,hebrewStatus,
   document:{createElement:tag=>new Element(tag),createElementNS:(_ns,tag)=>new Element(tag)}});
 vm.runInContext(localization+
+  scriptSection('let opsUnconfirmedView=null;', 'const systemTitles=')+
   scriptSection('function sysEl(', 'function nativeAction(')+
   scriptSection('function opsButton(', 'function opsAction(')+
   scriptSection('const cloudOpenCards=', "setInterval(()=>{if(systemTab==='")+
@@ -790,3 +792,26 @@ assert.match(hebrewRoot.textContent,/נתוני השוואה זמינים.*תח�
 assert.match(hebrewRoot.textContent,/נפח נתוני סנכרון מאומת.*נתוני שורות שהועתקו.*לא נמדדה תעבורת פרוטוקול/);
 
 console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');
+
+context.systemSelect('overview');
+context.opsReceive({type:'ops_overview',request:sent.at(-1).value.request,data:{prefs:{push:true,readAt:123,calendar:true,documents:true},events:[],mode:'neon'}});
+context.opsAction('push',{enabled:false});
+let uncertainBefore=sent.length;
+context.opsReceive({type:'ops_push',request:sent.at(-1).value.request,outcome:'pending_confirmation'});
+assert.match(element('systemStatus').textContent,/not confirmed/);
+assert.equal(vm.runInContext('opsData.prefs.push',context),true);
+context.opsDraw();assert.match(results.textContent,/not confirmed/);assert.equal(sent.length,uncertainBefore);
+context.systemRequest();
+context.opsReceive({type:'ops_overview',request:sent.at(-1).value.request,data:{prefs:{push:true},events:[],mode:'neon'}});
+assert.match(results.textContent,/not confirmed/,'A refresh does not prove the original write committed');
+ownerCode='other-owner-code';assert.equal(vm.runInContext('opsUnconfirmedHere()',context),false);ownerCode='owner-code';
+context.systemDisconnected();assert.equal(vm.runInContext('opsUnconfirmedHere()',context),false);
+assert.match(vm.runInContext("phoneT('Cloud change not confirmed. Values shown may be from before the request. Do not repeat until independently verified.')",hebrew),/שינוי הענן לא אומת/);
+console.log('PASS: unconfirmed owner preferences preserve prior values, survive redraw and do not replay');
+
+context.systemSelect('overview');
+context.opsReceive({type:'ops_overview',request:sent.at(-1).value.request,data:{prefs:{push:true,readAt:123,calendar:true,documents:true},events:[],mode:'neon'}});
+context.opsAction('push',{enabled:false});
+context.opsReceive({type:'ops_push',request:sent.at(-1).value.request,data:{prefs:{}}});
+assert.match(element('systemStatus').textContent,/not confirmed/);
+assert.equal(vm.runInContext('opsData.prefs.push',context),true);

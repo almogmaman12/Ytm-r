@@ -36,7 +36,7 @@ function recoveryDashboard(){
   function fn(name,next){return src.slice(src.indexOf('function '+name+'('),src.indexOf(next,src.indexOf('function '+name+'(')));}
   const start=src.slice(src.indexOf('const DASH_CARDS='),src.indexOf('let dashboardPrefs;'));
   const gates=src.slice(src.indexOf('const dashboardOwner='),src.indexOf('function dashboardResetConnection'));
-  vm.runInContext(start+'\nlet dashboardPrefs=dashboardDefaults(),dashboardCloudJob=null,dashboardCloudTimer=null;\nconst dashboardCardNodes=cards,dashboardActionNodes=actions;\n'+gates+fn('dashboardRun','const dashboardCardNodes=')+fn('dashboardDraw','function dashboardSave')+fn('dashboardCloudUI','function dashboardCloudReset')+fn('dashboardCloudRequest','function dashboardCloudReceive')+fn('dashboardCloudReset','function dashboardCloudRequest'),ctx);
+  vm.runInContext(start+'\nlet dashboardPrefs=dashboardDefaults(),dashboardCloudJob=null,dashboardCloudTimer=null;\nconst dashboardCardNodes=cards,dashboardActionNodes=actions;\n'+gates+fn('dashboardRun','const dashboardCardNodes=')+fn('dashboardDraw','function dashboardSave')+fn('dashboardCloudUI','function dashboardCloudReset')+fn('dashboardCloudRequest','function dashboardCloudReceive')+fn('dashboardCloudReset','function dashboardCloudRequest')+fn('dashboardCloudReceive',"$('dashCloudSave').onclick"),ctx);
   return {ctx,run:code=>vm.runInContext(code,ctx),$,cards,actions,calls};
 }
 {
@@ -62,3 +62,28 @@ function recoveryDashboard(){
   ctx.ws.relayDegraded=false;ctx.dashboardNative=null;ctx.phoneLocale='en';run('dashboardDraw();dashboardCloudUI()');assert.equal($('dashCloudSave').disabled,false);assert.equal($('dashCloudLoad').disabled,false);assert.equal($('dashCloudStatus').textContent,'');assert.equal(actions.get('site').disabled,false);assert.equal(cards.get('calendar').b.hidden,true);
 }
 console.log('PASS: protected dashboard read-only calendar/Google fallback, explicit stale status, safe action gating, Hebrew and recovery');
+
+{
+  const {ctx,run,$,calls}=recoveryDashboard();ctx.ws.relayDegraded=false;
+  run('dashboardCloudRequest("save");dashboardCloudReceive({request:"request-1",outcome:"pending_confirmation"})');
+  assert.match($('dashCloudStatus').textContent,/not confirmed/);
+  assert.doesNotMatch($('dashCloudStatus').textContent,/Saved to cloud/);
+  assert.equal(calls.filter(x=>x==='raw:phone_layout').length,1);assert(!calls.includes('save-local'));
+}
+{
+  const {ctx,run,$,calls}=recoveryDashboard();ctx.ws.relayDegraded=false;ctx.phoneLocale='he';
+  run('dashboardCloudRequest("save");dashboardCloudReceive({request:"request-1",outcome:"pending_confirmation"})');
+  assert.match($('dashCloudStatus').textContent,/שמירת הענן לא אומתה/);assert(!calls.includes('save-local'));
+}
+{
+  const {ctx,run,$}=recoveryDashboard();ctx.ws.relayDegraded=false;
+  run('dashboardCloudRequest("save");dashboardPrefs.density="compact";dashboardCloudReceive({request:"request-1",updated:Date.now()})');
+  assert.match($('dashCloudStatus').textContent,/Earlier layout saved.*local layout changed/);
+}
+console.log('PASS: pending cloud save, locale, changed local layout and no synthetic retry');
+
+for(const payload of ['{}','{updated:0}','{updated:Date.now(),outcome:"unknown"}']){
+  const {ctx,run,$,calls}=recoveryDashboard();ctx.ws.relayDegraded=false;
+  run('dashboardCloudRequest("save");dashboardCloudReceive({request:"request-1",...'+payload+'})');
+  assert.match($('dashCloudStatus').textContent,/not confirmed/);assert(!calls.includes('save-local'));
+}

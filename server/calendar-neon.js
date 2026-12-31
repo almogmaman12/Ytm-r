@@ -3,7 +3,36 @@ const crypto=require('node:crypto');
 const {TTL}=require('./calendar-cache');
 const roomKey=token=>crypto.createHash('sha256').update('ytmr-calendar-v1\0'+token).digest('hex');
 const hashKey=key=>crypto.createHash('sha256').update(key).digest('hex');
-function createCalendarCloud(query,operations=null,{schemaInitializer=null}={}){
+function createCalendarCloud(query,operations=null,{schemaInitializer=null,calendarJournal=null}={}){
+  // Separate staged, non-production service. Do not expose ordinary calendar,
+  // consent, subscription, notification or read-shaped mutation methods here.
+  if(calendarJournal!==null){
+    if(!query||!operations||typeof schemaInitializer!=='function'||!require('./cloud-named-dispatch').isStagedCalendarCapability(calendarJournal,operations))
+      throw Error('Staged calendar capability unavailable');
+    const outcome=status=>Object.freeze({status,applicationAck:false,authorityGranted:false,productionEligible:false});
+    async function writeSnapshotJournaled(scope,snapshot,request,context){
+      let data,intent;
+      try{
+        if(typeof scope!=='string'||!/^[0-9a-f]{64}$/.test(scope)||!context||typeof context!=='object')return outcome('invalid_request');
+        const raw=JSON.stringify({snapshot,request});
+        if(typeof raw!=='string'||Buffer.byteLength(raw)>1024*1024)return outcome('invalid_request');
+        ({snapshot:data,request:intent}=JSON.parse(raw));
+        if(!data||typeof data!=='object'||Array.isArray(data)||!Array.isArray(data.items)||!data.items.length||
+          !Number.isSafeInteger(data.at)||data.at<=0||!intent||typeof intent!=='object'||Array.isArray(intent)||
+          Object.keys(intent).length!==4||!['type','operation','expectedHead','time'].every(k=>Object.hasOwn(intent,k))||
+          intent.type!=='calendar-refresh'||intent.time!==data.at||intent.operation?.scope!==scope||
+          JSON.stringify(intent.operation.snapshot)!==JSON.stringify(data))return outcome('invalid_request');
+      }catch{return outcome('invalid_request');}
+      try{if(await schemaInitializer()!==true)return outcome('unavailable_unqualified');}catch{return outcome('unavailable_unqualified');}
+      try{
+        const result=await calendarJournal.submit(intent,context);
+        if(!result||result.applicationAck!==false||result.authorityGranted!==false||result.productionEligible!==false)return outcome('pending_confirmation');
+        const safe=['committed_fixture_verified','pending_confirmation','invalid_request','requires_conflict_resolution','unavailable_unqualified','admission_unconfirmed','authority_changed','qualification_changed','busy'];
+        return outcome(safe.includes(result.status)?result.status:'pending_confirmation');
+      }catch{return outcome('pending_confirmation');}
+    }
+    return Object.freeze({writeSnapshotJournaled,mode:'staged-calendar-refresh',productionEligible:false});
+  }
   async function init(){
     if(schemaInitializer){if(!operations)throw Error('Provider operations required');await schemaInitializer();return;}
     await query('CREATE TABLE IF NOT EXISTS ytmr_calendar_v1 (room_key text PRIMARY KEY, at_ms bigint NOT NULL, data jsonb NOT NULL)');

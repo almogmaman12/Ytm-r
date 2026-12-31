@@ -757,7 +757,8 @@ Object.assign(phoneHebrew,{
 });
 Object.assign(phoneHebrew,{
   'Cloud layout save is unconfirmed. Do not retry until verified.':'לא התקבל אישור לשמירת הפריסה בענן. אין לנסות שוב עד לאימות השמירה.',
-  'Cloud preference save is unconfirmed. Do not retry until verified.':'לא התקבל אישור לשמירת ההעדפה בענן. אין לנסות שוב עד לאימות השמירה.'
+  'Cloud preference save is unconfirmed. Do not retry until verified.':'לא התקבל אישור לשמירת ההעדפה בענן. אין לנסות שוב עד לאימות השמירה.',
+  'Cloud change not confirmed. Values shown may be from before the request. Do not repeat until independently verified.':'שינוי הענן לא אומת. ייתכן שהערכים המוצגים קודמים לבקשה. אין לחזור על הפעולה עד לאימות עצמאי.'
 });
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;

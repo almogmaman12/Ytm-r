@@ -1,42 +1,18 @@
 'use strict';
-const {createHash,hkdfSync}=require('node:crypto');
-const {cleanLayout}=require('./phone-layout');
+const {hkdfSync}=require('node:crypto');
+const {validId,validIdentity,validateCommand,requestDigest,validateReceipt}=require('./cloud-layout-intent');
 
 const TTL_MS=15*60*1000;
 const RETENTION_MS=7*24*60*60*1000;
 const CAPACITY=128;
 const MAX_CIPHERTEXT=4096;
-const UUID_V4=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const IDENTITY=/^[0-9a-f]{64}$/;
-const MAX_VERSION=9223372036854775807n;
 const RECEIPT_OUTCOMES=new Set(['applied','conflict','revoked','expired']);
-
-const validId=value=>typeof value==='string'&&UUID_V4.test(value);
-const validIdentity=value=>typeof value==='string'&&IDENTITY.test(value);
-const validVersion=value=>typeof value==='string'&&/^(0|[1-9]\d{0,18})$/.test(value)&&BigInt(value)<=MAX_VERSION;
 
 function error(code){
   return Object.assign(Error('Cloud queue '+code),{code});
 }
 
-function validateCommand(input,principal){
-  if(!validIdentity(principal?.scope)||!validIdentity(principal.owner))throw error('unauthorized');
-  if(!input||typeof input!=='object'||Array.isArray(input)||
-    Object.keys(input).some(key=>!['operationId','expectedVersion','layout'].includes(key))||
-    !validId(input.operationId)||!validVersion(input.expectedVersion)||BigInt(input.expectedVersion)>=MAX_VERSION){
-    throw error('invalid_operation');
-  }
-  let layout;
-  try{layout=cleanLayout(input.layout);}catch{throw error('invalid_operation');}
-  return {operationId:input.operationId,scope:principal.scope,owner:principal.owner,expectedVersion:input.expectedVersion,layout};
-}
-
 const associatedData=(id,expiresAt)=>'ytmr-cloud-outbox-v1:'+id+':'+expiresAt;
-// A receipt identifies the user's immutable intent, not the transient enqueue
-// expiry. The latter is separately authenticated by the ciphertext AAD.
-const requestDigest=({expiresAt,...operation})=>createHash('sha256').update('ytmr-cloud-outbox-intent-v1')
-  .update('\0').update(JSON.stringify(operation)).digest('hex');
-
 function createCloudOutbox({enabled=false,store,key,authorize,applyLayoutOnce,lookupReceipt,now=Date.now}={}){
   if(!enabled)return {enabled:false};
   if(store?.durable!==true||!Buffer.isBuffer(key)||key.length!==32||
@@ -86,16 +62,6 @@ function createCloudOutbox({enabled=false,store,key,authorize,applyLayoutOnce,lo
     if(JSON.stringify(saved)!==JSON.stringify(operation))throw error('operation_conflict');
     if(storedExpiry<=now()&&row.status==='queued')return {operationId:operation.operationId,status:'expired',durable:true,expiresAt:storedExpiry};
     return {operationId:operation.operationId,status:await recordStatus(row,existing),durable:true,expiresAt:storedExpiry};
-  }
-
-  function validateReceipt(receipt,operation){
-    if(!receipt||receipt.operationId!==operation.operationId||receipt.scope!==operation.scope||
-      receipt.owner!==operation.owner||receipt.expectedVersion!==operation.expectedVersion||
-      receipt.digest!==requestDigest(operation)||!RECEIPT_OUTCOMES.has(receipt.status))throw error('unverified_receipt');
-    if(receipt.status==='applied'&&(!validVersion(receipt.version)||BigInt(receipt.version)<=BigInt(operation.expectedVersion))){
-      throw error('unverified_receipt');
-    }
-    return receipt.status;
   }
 
   async function authoritativeOutcome(operation){

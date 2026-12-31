@@ -120,17 +120,25 @@ function dashboardCloudRequest(action){
   const request=reqId(),sock=ws,identity=getToken(),before=JSON.stringify(dashboardPrefs);
   dashboardCloudJob={request,sock,identity,action,before};dashboardCloudUI();$('dashCloudStatus').textContent='Contacting cloud…';
   if(!rawCmd('phone_layout',{request,action,...(action==='save'?{layout:dashboardPrefs}:{})})){dashboardCloudReset();$('dashCloudStatus').textContent='Relay unavailable.';return;}
-  dashboardCloudTimer=setTimeout(()=>{dashboardCloudReset();$('dashCloudStatus').textContent='No confirmation. Local layout is unchanged.';},25000);
+  dashboardCloudTimer=setTimeout(()=>{dashboardCloudReset();$('dashCloudStatus').textContent=dashboardCloudUnconfirmed(action);},25000);
+}
+function dashboardCloudUnconfirmed(action){
+  return action==='save'?dashRecoveryText('Cloud save not confirmed. Your local layout is unchanged by this response; cloud may have changed. Do not repeat until independently verified.','שמירת הענן לא אומתה. הפריסה המקומית לא שונתה על ידי תשובה זו; ייתכן שהענן השתנה. אין לחזור על הפעולה עד לאימות עצמאי.'):dashRecoveryText('Cloud load not confirmed. Local layout unchanged.','טעינת הענן לא אומתה. הפריסה המקומית לא שונתה.');
 }
 function dashboardCloudReceive(m){
   const job=dashboardCloudJob;if(!job||m.request!==job.request)return;
   dashboardCloudReset();
   if(job.sock!==ws||job.identity!==getToken()||!dashboardOwner()||!dashboardReady()||ws?.relayDegraded)return;
+  if(m.outcome==='pending_confirmation'){$('dashCloudStatus').textContent=dashboardCloudUnconfirmed(job.action);return;}
   if(m.error){$('dashCloudStatus').textContent=m.error;return;}
+  if(job.action==='save'&&(m.outcome!==undefined||!Number.isSafeInteger(m.updated)||m.updated<=0)){$('dashCloudStatus').textContent=dashboardCloudUnconfirmed(job.action);return;}
   if(job.action==='load'){
     if(!m.layout){$('dashCloudStatus').textContent='No saved cloud layout yet.';return;}
     if(job.before!==JSON.stringify(dashboardPrefs)){ $('dashCloudStatus').textContent='Local layout changed while loading. Load again if you want to replace it.';return;}
     dashboardPrefs=dashboardNormalize(m.layout);dashboardSave();
+  }
+  if(job.action==='save'&&job.before!==JSON.stringify(dashboardPrefs)){
+    $('dashCloudStatus').textContent=dashRecoveryText('Earlier layout saved to cloud; local layout changed since request.','הפריסה הקודמת נשמרה בענן; הפריסה המקומית השתנתה מאז הבקשה.');return;
   }
   $('dashCloudStatus').textContent=(job.action==='save'?'Saved to cloud':'Cloud layout loaded')+(Number.isFinite(m.updated)?' · '+new Date(m.updated).toLocaleString():'')+'.';
 }
