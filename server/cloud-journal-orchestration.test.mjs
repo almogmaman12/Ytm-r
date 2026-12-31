@@ -45,17 +45,24 @@ const semantic=h=>({sequence:h.sequence,decisionDigest:h.decisionDigest,proof:h.
 function intent(id,time,expectedDigest){const op={operationId:id,scope,owner,expectedDigest,readAt:time};return {...op,digest:sha('isolated-alert-mark-read-v1\0'+JSON.stringify(op))};}
 function layoutIntent(id,time){const op={operationId:id,scope,owner,expectedVersion:version,layout:layouts.cleanLayout(layoutInput)};return {...op,digest:sha('ytmr-cloud-outbox-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};}
 function createLayoutIntent(id,time){const op={operationId:id,scope,owner,expectedVersion:null,layout:layouts.cleanLayout(layoutInput)};return {...op,digest:sha('isolated-layout-create-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};}
+function warningIntent(id,time,expectedDigest,patch={}){
+ const op={operationId:id,scope,owner,expectedDigest,category:'quota',enabled:true,at:time,...patch};
+ return {...op,digest:sha('isolated-cloud-warning-enable-v1\0'+JSON.stringify(op))};
+}
 function calendarIntent(id,time,patch={}){const op={operationId:id,scope,owner,expectedVersion:initialCalendar.at_ms,expectedDigest:sha(initialCalendar.data),snapshot:calendarSnapshot(time),...patch};return {...op,digest:sha('isolated-calendar-refresh-v1\0'+JSON.stringify(op))};}
-for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry','native-orphan','native-race','calendar-refresh']){
- const calendarRefresh=scenario==='calendar-refresh',delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create',nativeOrphan=scenario==='native-orphan',nativeRace=scenario==='native-race',nativeRetry=scenario==='native-retry'||nativeOrphan||nativeRace;
-test('real named backend staged journal verifies accepted history and native receipt; '+(calendarRefresh?'calendar refresh exact existing row, delayed native ACK and encrypted request binding':nativeOrphan?'atomic request index collision cannot accept a journal decision':nativeRace?'independent staged orchestrators race after lost native ACK':nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
- assert.deepEqual(orchestration.supported,isolatedTypedEffectNames.filter(type=>!['ops-metric-refresh','cloud-warning-enable'].includes(type))); // metric and warning-enable stay pure/history-only until independently qualified
+for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry','native-orphan','native-race','calendar-refresh','cloud-warning-enable']){
+ const warningEnable=scenario==='cloud-warning-enable',calendarRefresh=scenario==='calendar-refresh',delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create',nativeOrphan=scenario==='native-orphan',nativeRace=scenario==='native-race',nativeRetry=scenario==='native-retry'||nativeOrphan||nativeRace;
+test('real named backend staged journal verifies accepted history and native receipt; '+(warningEnable?'warning enable exact existing preference, independent lost ACK readback':calendarRefresh?'calendar refresh exact existing row, delayed native ACK and encrypted request binding':nativeOrphan?'atomic request index collision cannot accept a journal decision':nativeRace?'independent staged orchestrators race after lost native ACK':nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
+ assert.deepEqual(orchestration.supported,isolatedTypedEffectNames.filter(type=>type!=='ops-metric-refresh')); // global metrics require independent system admission
  assert.throws(()=>orchestration.createJournalOrchestrator({mode:'hosted'}),/journal_unqualified/);
+ const initialPrefs=warningEnable?canonicalRow(table,{scope,data:JSON.stringify({...JSON.parse(initial.data),cloud:{quota:false,provider:false,sync:true,routing:false,backup:true}})}):initial;
+ const otherPrefs=canonicalRow(table,{scope:'e'.repeat(64),data:initialPrefs.data});
  const pg=new PGlite();t.after(()=>pg.close());
  const endpoint=postgres.endpoint('Neon',{async connect(){return {release(){},async query(sql,p){const text=typeof sql==='string'?sql:sql.text;if(text.startsWith('BEGIN;'))return pg.exec(text);return typeof sql==='string'?pg.query(sql,p):pg.query(sql.text,sql.values);}};}},()=>{});
  await endpoint.init();await endpoint.transaction(async q=>{
   for(const m of recovery.postgresRecoveryMigration())await q(m.sql);
-  for(const [n,row] of createLayout?[[table,initial],[layoutTable,otherLayout]]:[[table,initial],[layoutTable,initialLayout],[layoutTable,otherLayout]]){const {sql,params}=statements('postgres',n).upsert(row);await q(sql,params);}
+  for(const [n,row] of createLayout?[[table,initialPrefs],[layoutTable,otherLayout]]:[[table,initialPrefs],[layoutTable,initialLayout],[layoutTable,otherLayout]]){const {sql,params}=statements('postgres',n).upsert(row);await q(sql,params);}
+  if(warningEnable){const {sql,params}=statements('postgres',table).upsert(otherPrefs);await q(sql,params);}
   if(calendarRefresh)for(const row of [initialCalendar,otherCalendar]){const {sql,params}=statements('postgres',calendarTable).upsert(row);await q(sql,params);}
   await postgres.install(q,await postgres.schemaOf(q));
   if(nativeRetry)await q(nativeAttemptFixtureMigration);
@@ -118,7 +125,7 @@ test('real named backend staged journal verifies accepted history and native rec
  async function receiptRead(binding){
   return src(async q=>{
    const s=await inventory(q),guard=await postgres.guard(q);
-   const row=s.rows.get(receipts).get(JSON.stringify({name:(binding.type==='layout-update'?'layout-receipt:':binding.type==='layout-create'?'layout-create-fixture:':binding.type==='calendar-refresh'?'calendar-refresh-fixture:':'alert-read-fixture:')+binding.operationId}))?.value;
+   const row=s.rows.get(receipts).get(JSON.stringify({name:(binding.type==='layout-update'?'layout-receipt:':binding.type==='layout-create'?'layout-create-fixture:':binding.type==='calendar-refresh'?'calendar-refresh-fixture:':binding.type==='cloud-warning-enable'?'cloud-warning-enable-fixture:':'alert-read-fixture:')+binding.operationId}))?.value;
    if(!row)return {binding,state:'absent_verified',nativeProof:null};
    const r=await reservationRead(binding);
    if(r.state!=='claimed'||sha(JSON.stringify(row))!==binding.receiptDigest||String(guard.epoch)!==binding.epoch||guard.phase!=='active')return {binding,state:'conflict',nativeProof:null};
@@ -190,6 +197,15 @@ test('real named backend staged journal verifies accepted history and native rec
     if(d.type==='alert-mark-read'){
      await operations.operations('Neon',batch(q)).setOpsPreferences(scope,d.effect.after.data);
      if(failNative)throw Error('native transaction rolled back, reply uncertain');
+     await q('INSERT INTO ytmr_private_config_v1(name,data) VALUES ($1,$2::jsonb)',[d.effect.receipt.name,d.effect.receipt.data]);
+    }else if(d.type==='cloud-warning-enable'){
+     assert.equal(d.operation.scope,scope);assert.equal(d.operation.owner,owner);assert.equal(d.effect.before.scope,scope);
+     assert.equal(sha(d.effect.before.data),d.operation.expectedDigest);
+     assert.deepEqual(before.rows.get(table).get(JSON.stringify({scope})).value,d.effect.before);
+     const prefs=JSON.parse(d.effect.before.data);assert.equal(prefs.cloud[d.operation.category],false);
+     assert.deepEqual(JSON.parse(d.effect.after.data),{...prefs,cloud:{...prefs.cloud,[d.operation.category]:true}});
+     await operations.operations('Neon',batch(q)).setOpsPreferences(scope,d.effect.after.data);
+     if(failNative)throw Error('native warning transaction rolled back');
      await q('INSERT INTO ytmr_private_config_v1(name,data) VALUES ($1,$2::jsonb)',[d.effect.receipt.name,d.effect.receipt.data]);
     }else if(d.type==='calendar-refresh'){
      assert.equal(d.effect.before.room_key,scope);assert.equal(d.effect.before.at_ms,d.operation.expectedVersion);assert.equal(sha(d.effect.before.data),d.operation.expectedDigest);
@@ -265,9 +281,9 @@ test('real named backend staged journal verifies accepted history and native rec
  assert.equal(ordinaryManager.layout.saveJournaled,undefined);
  await assert.rejects(manager.layout.save(scope,layoutInput),/Legacy layout save disabled/);
  assert.equal(journalWrites,0);assert.equal(nativeWrites,0);assert.equal(legacyBatches,0);
- const request={type:'alert-mark-read',operation:intent(first,fixedTime,sha(initial.data)),expectedHead:copy(pin),time:fixedTime};
+ const request={type:'alert-mark-read',operation:intent(first,fixedTime,sha(initialPrefs.data)),expectedHead:copy(pin),time:fixedTime};
  const off=await legacy.invokeJournaled(request,context);assert.equal(off.status,'unavailable_unqualified');terminalAck(off);
- assert.equal((await service.api.loadPreferences()).length,1);assert.equal(legacyBatches,1);assert.equal(journalWrites,0);
+ assert.equal((await service.api.loadPreferences()).length,warningEnable?2:1);assert.equal(legacyBatches,1);assert.equal(journalWrites,0);
  // Every other legacy method, including read-shaped writes, is denied
  // before any raw/native dispatch. No generic mixed write escape exists on
  // this staged instance; a separate legacy instance remains legacy-only.
@@ -416,14 +432,14 @@ test('real named backend staged journal verifies accepted history and native rec
  assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(nativeWrites,1);assert.equal(legacyBatches,1);
  const after=await src(inventory),afterGuard=await src(q=>postgres.guard(q));
  assert.equal(after.digest,pin.proof.digest);assert.equal(afterGuard.revision,pin.proof.cursor);assert.equal(BigInt(afterGuard.revision)-BigInt(g.revision),3n);
- assert.deepEqual(JSON.parse(after.rows.get(table).get(JSON.stringify({scope})).value.data),{...JSON.parse(initial.data),readAt:fixedTime});
+ assert.deepEqual(JSON.parse(after.rows.get(table).get(JSON.stringify({scope})).value.data),{...JSON.parse(initialPrefs.data),readAt:fixedTime});
  assert.equal(after.rows.get(receipts).size,1);
  const duplicate=await alertIntent();assert.equal(duplicate.status,'committed_fixture_verified');terminalAck(duplicate);
  assert.equal(nativeWrites,1);assert.equal(reserveWrites,1);assert.equal(journalWrites,1);
  if(delayedLayout||createLayout){const loaded=await manager.layout.load(scope);assert.equal(replicaCalls,0);if(delayedLayout){assert.equal(loaded.updated,version);assert.equal(loaded.layout.density,'normal');}else assert.equal(loaded.layout,null);}
  const legacyBeforeNext=legacyBatches;
- const nextTime=fixedTime+7000,next={type:calendarRefresh?'calendar-refresh':createLayout?'layout-create':delayedLayout?'layout-update':'alert-mark-read',operation:calendarRefresh?calendarIntent(second,nextTime):createLayout?createLayoutIntent(second,nextTime):delayedLayout?layoutIntent(second,nextTime):intent(second,nextTime,sha(after.rows.get(table).get(JSON.stringify({scope})).value.data)),expectedHead:copy(pin),time:nextTime};
- const invokeNext=(request=next,auth=context)=>calendarRefresh?stagedCalendar.writeSnapshotJournaled(scope,request.operation.snapshot,request,auth):delayedLayout||createLayout?manager.layout.saveJournaled(scope,layoutInput,request,auth):alertIntent(request,auth);
+ const nextTime=fixedTime+7000,next={type:warningEnable?'cloud-warning-enable':calendarRefresh?'calendar-refresh':createLayout?'layout-create':delayedLayout?'layout-update':'alert-mark-read',operation:warningEnable?warningIntent(second,nextTime,sha(after.rows.get(table).get(JSON.stringify({scope})).value.data)):calendarRefresh?calendarIntent(second,nextTime):createLayout?createLayoutIntent(second,nextTime):delayedLayout?layoutIntent(second,nextTime):intent(second,nextTime,sha(after.rows.get(table).get(JSON.stringify({scope})).value.data)),expectedHead:copy(pin),time:nextTime};
+ const invokeNext=(request=next,auth=context)=>warningEnable?service.invokeJournaled(request,auth):calendarRefresh?stagedCalendar.writeSnapshotJournaled(scope,request.operation.snapshot,request,auth):delayedLayout||createLayout?manager.layout.saveJournaled(scope,layoutInput,request,auth):alertIntent(request,auth);
  if(delayedLayout||createLayout){
   const wrongScope=await manager.layout.saveJournaled('e'.repeat(64),layoutInput,next,context);assert.equal(wrongScope.status,'invalid_request');
   const wrongLayout=await manager.layout.saveJournaled(scope,{...layoutInput,density:'normal'},next,context);assert.equal(wrongLayout.status,'invalid_request');
@@ -433,7 +449,35 @@ test('real named backend staged journal verifies accepted history and native rec
   const noAuth=await invokeNext(next,{});assert.equal(noAuth.status,'admission_unconfirmed');
   assert.equal(nativeWrites,1);assert.equal(journalWrites,1);assert.equal(reserveWrites,1);
  }
- if(calendarRefresh){
+ if(warningEnable){
+  const previous=after.rows.get(table).get(JSON.stringify({scope})).value,expectedDigest=sha(previous.data);
+  for(const patch of [{enabled:false},{category:'__proto__'},{at:nextTime+1}])assert.equal((await invokeNext({...next,operation:warningIntent(second,nextTime,expectedDigest,patch)})).status,'invalid_request');
+  assert.equal((await invokeNext(next,{})).status,'admission_unconfirmed');
+  assert.equal((await invokeNext({...next,operation:warningIntent(second,nextTime,expectedDigest,{scope:'e'.repeat(64)})})).status,'admission_unconfirmed');
+  assert.equal((await invokeNext({...next,operation:warningIntent(second,nextTime,expectedDigest,{owner:'e'.repeat(64)})})).status,'admission_unconfirmed');
+  const wrongBase=await invokeNext({...next,operation:warningIntent(second,nextTime,'0'.repeat(64))});assert.equal(wrongBase.status,'pending_confirmation');terminalAck(wrongBase);
+  assert.equal(journalWrites,1);assert.equal(nativeWrites,1);assert.equal(reserveWrites,1);
+  const valid={...next,operation:warningIntent('32345678-1234-4234-8234-123456789abc',nextTime,expectedDigest)};
+  gate=new Promise(resolve=>{gateRelease=resolve;});lateDone=new Promise((resolve,reject)=>{lateDoneResolve=resolve;lateDoneReject=reject;});void lateDone.catch(()=>{});
+  try{
+   delayNative=true;
+   const pending=await invokeNext(valid);assert.equal(pending.status,'pending_confirmation');terminalAck(pending);
+   assert.equal(journalWrites,2);assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);
+   assert.equal((await src(inventory)).digest,after.digest);assert.deepEqual(await src(q=>postgres.guard(q)),afterGuard);
+   assert.equal((await invokeNext(valid)).status,'pending_confirmation');assert.equal(nativeWrites,2);
+  }finally{gateRelease();}
+  await lateDone;
+  const confirmed=await invokeNext(valid);assert.equal(confirmed.status,'committed_fixture_verified');terminalAck(confirmed);
+  assert.deepEqual(lookupRequest(valid.operation.operationId).request,valid);
+  const final=await src(inventory),guard=await src(q=>postgres.guard(q)),beforePrefs=JSON.parse(previous.data);
+  assert.equal(final.digest,pin.proof.digest);assert.equal(guard.revision,pin.proof.cursor);assert.equal(BigInt(guard.revision)-BigInt(afterGuard.revision),3n);
+  assert.deepEqual(JSON.parse(final.rows.get(table).get(JSON.stringify({scope})).value.data),{...beforePrefs,cloud:{...beforePrefs.cloud,quota:true}});
+  assert.deepEqual(final.rows.get(table).get(JSON.stringify({scope:otherPrefs.scope})).value,otherPrefs);
+  assert.equal(final.rows.get(receipts).size,2);
+  const row=final.rows.get(receipts).get(JSON.stringify({name:'cloud-warning-enable-fixture:'+valid.operation.operationId})).value;
+  assert.equal(JSON.parse(row.data).expectedDigest,expectedDigest);
+  assert.equal((await invokeNext(valid)).status,'committed_fixture_verified');assert.equal(journalWrites,2);assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);
+ }else if(calendarRefresh){
   assert.equal((await invokeNext({...next,operation:calendarIntent(second,nextTime,{expectedVersion:String(nextTime)})})).status,'invalid_request');
   assert.equal((await invokeNext(next,{})).status,'admission_unconfirmed');
   const unauthorized=await invokeNext({...next,operation:calendarIntent(second,nextTime,{scope:'e'.repeat(64)})});assert.equal(unauthorized.status,'invalid_request');
@@ -531,7 +575,7 @@ test('real named backend staged journal verifies accepted history and native rec
  }
 
  }
- if(delayedLayout||createLayout||calendarRefresh){
+ if(delayedLayout||createLayout||calendarRefresh||warningEnable){
   // A delayed retry of the first already committed operation after a second
   // materialized decision must not be called a conflicting write. No native
   // mutation, reservation or append occurs: actual PG inventory + guard

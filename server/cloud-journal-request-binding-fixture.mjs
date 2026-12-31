@@ -18,7 +18,7 @@ export function isolatedRequestBindingCodec({mode,key,historyBinding,scope,owner
   if(!exact(b,Object.hasOwn(b||{},'nativeAttemptContract')?[...fields,'nativeAttemptContract']:fields)||
    b.mode!=='staged'||b.provider!=='Neon'||b.epoch!=='1'||b.scope!==scope||b.owner!==owner||b.operationId!==op||
    ![b.qualificationId,b.operationDigest,b.requestDigest,b.predecessor].every(hex)||
-   !['layout-update','layout-create','alert-mark-read','calendar-refresh'].includes(b.type)||
+   !['layout-update','layout-create','alert-mark-read','calendar-refresh','cloud-warning-enable'].includes(b.type)||
    (Object.hasOwn(b,'nativeAttemptContract')&&(b.type!=='alert-mark-read'||b.nativeAttemptContract!=='native-attempt-fenced-fixture-v1'))||
    !exact(r,['type','operation','expectedHead','time'])||r.type!==b.type||r.operation?.operationId!==op||r.operation.scope!==scope||r.operation.owner!==owner||
    r.operation.digest!==b.operationDigest||r.expectedHead?.recordDigest!==b.predecessor||r.expectedHead?.proof?.epoch!==b.epoch||
