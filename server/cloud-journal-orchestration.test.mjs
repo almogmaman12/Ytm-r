@@ -60,7 +60,7 @@ test('real named backend staged journal verifies accepted history and native rec
  const raw=()=>db.prepare('SELECT raw FROM slot WHERE id=1').get().raw;
  let pin=copy(seed.head),planned=null,journalWrites=0,reserveWrites=0,nativeWrites=0,legacyBatches=0,failNative=false,admissionDenied=false,changeAuthority=false,failLegacyLoad=false,lease={provider:'Neon',epoch:'1'};
  let gateRelease=null,gate=null,lateSignal=null,lateDoneResolve=null,lateDoneReject=null,lateDone=null;
- let delayNative=false;
+ let delayNative=false,historyProofFault=null;
  let tail=Promise.resolve();const serialize=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
  const store={transport:isolatedTypedHistoryContract,productionEligible:false,bindingDigest:seed.bindingDigest,seedDigest:seed.seedDigest,
   async read(){return raw();},async cas(before,after){
@@ -92,8 +92,22 @@ test('real named backend staged journal verifies accepted history and native rec
    const row=s.rows.get(receipts).get(JSON.stringify({name:(binding.type==='layout-update'?'layout-receipt:':binding.type==='layout-create'?'layout-create-fixture:':'alert-read-fixture:')+binding.operationId}))?.value;
    if(!row)return {binding,state:'absent_verified',nativeProof:null};
    const r=await reservationRead(binding);
-   if(r.state!=='claimed'||sha(JSON.stringify(row))!==binding.receiptDigest||guard.revision!==binding.nativeCursor||s.digest!==binding.nativeDigest)return {binding,state:'conflict',nativeProof:null};
-   return {binding,state:'committed',nativeProof:{provider:binding.provider,epoch:binding.epoch,decisionDigest:binding.decisionDigest,receiptDigest:binding.receiptDigest,cursor:guard.revision,digest:s.digest,reservationId:r.reservationId}};
+   if(r.state!=='claimed'||sha(JSON.stringify(row))!==binding.receiptDigest||String(guard.epoch)!==binding.epoch||guard.phase!=='active')return {binding,state:'conflict',nativeProof:null};
+   const nativeProof={provider:binding.provider,epoch:binding.epoch,decisionDigest:binding.decisionDigest,receiptDigest:binding.receiptDigest,cursor:binding.nativeCursor,digest:binding.nativeDigest,reservationId:r.reservationId};
+   if(guard.revision===binding.nativeCursor&&s.digest===binding.nativeDigest)return {binding,state:'committed',nativeProof};
+   if(BigInt(guard.revision)<=BigInt(binding.nativeCursor))return {binding,state:'conflict',nativeProof:null};
+   // Full authenticated typed replay from the accepted pinned root derives
+   // every intervening state; a higher SQL revision alone isn't evidence.
+   const latest=await history.capture(pin),original=latest.decisions.find(d=>d.operation.operationId===binding.operationId);
+   if(!original||original.decisionDigest!==binding.decisionDigest||original.proof.cursor!==binding.nativeCursor||original.proof.digest!==binding.nativeDigest||
+     sha(JSON.stringify(original.effect.receipt))!==binding.receiptDigest)return {binding,state:'conflict',nativeProof:null};
+   // A later accepted but not yet materialized instruction cannot prove the
+   // native prefix at the current head.
+   if(latest.head.proof.cursor!==guard.revision||latest.head.proof.digest!==s.digest||latest.data.digest!==s.digest)return {binding,state:'unknown',nativeProof:null};
+   const currentHead=copy(latest.head);
+   if(historyProofFault==='stale_head')currentHead.sequence=original.logicalSequence;
+   if(historyProofFault==='wrong_epoch')currentHead.proof.epoch='2';
+   return {binding,state:'committed_historical',nativeProof:{...nativeProof,currentHead}};
   });
  }
  const verify=(read,fields)=>async r=>{const x=await read(r.binding);return {...r,verified:x.state===r.state&&fields.every(k=>eq(x[k],r[k]))};};
@@ -109,7 +123,7 @@ test('real named backend staged journal verifies accepted history and native rec
    const out=await history.append(request);assert.equal(out.status,'decided_fixture');
    throw Error('outer journal ACK lost');
   },
-  readReceipt:receiptRead,confirmReceipt:verify(receiptRead,['nativeProof']),
+  readReceipt:receiptRead,confirmReceipt:async request=>historyProofFault==='unconfirmed'?{...request,verified:false}:verify(receiptRead,['nativeProof'])(request),
   readReservation:reservationRead,confirmReservation:verify(reservationRead,['reservationId']),
   reserve:async(binding,id)=>{
    db.prepare('INSERT INTO reservation VALUES(?,?,?)').run(binding.operationId,JSON.stringify(binding),id);reserveWrites++;
@@ -279,6 +293,25 @@ test('real named backend staged journal verifies accepted history and native rec
   assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);
  }
 
+ }
+ if(delayedLayout||createLayout){
+  // A delayed retry of the first already committed operation after a second
+  // materialized decision must not be called a conflicting write. No native
+  // mutation, reservation or append occurs: actual PG inventory + guard
+  // and exact receipt are checked against the full accepted history.
+  const current=await src(inventory),currentGuard=await src(q=>postgres.guard(q));
+  for(const [fault,status] of [['stale_head','requires_conflict_resolution'],['wrong_epoch','requires_conflict_resolution'],['unconfirmed','pending_confirmation'],[null,'committed_fixture_verified']]){
+   historyProofFault=fault;
+   const historical=await alertIntent(request);
+   assert.equal(historical.status,status);terminalAck(historical);
+   if(fault===null){
+    assert.equal(Object.hasOwn(historical,'operationId'),false,'service result does not expose proof');
+    const internal=await service.invokeJournaled(request,context);terminalAck(internal);
+    assert.equal(internal.status,'committed_fixture_verified');assert.equal(internal.operationId,first);assert.equal(internal.nativeCursor,afterGuard.revision);
+   }
+   assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);
+   assert.equal((await src(inventory)).digest,current.digest);assert.deepEqual(await src(q=>postgres.guard(q)),currentGuard);
+  }
  }
  // A different provider/dialect is not eligible for these measured PG
  // cursor models, even if the legacy dispatcher can compile its SQL.

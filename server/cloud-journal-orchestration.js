@@ -148,13 +148,22 @@ function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecisi
    uncertain=true; // accepted journal decision may exist without application commit
    async function receiptRead(){
     const v=await bounded(ctx=>readReceipt(copy(claimBinding),ctx));
-    if(!exact(v,['binding','state','nativeProof'])||!eq(v.binding,claimBinding)||!['absent_verified','committed','conflict','unknown'].includes(v.state))throw error('receipt_unconfirmed');
-    if(v.state==='committed'){
-     const p=v.nativeProof;
-     if(!exact(p,['provider','epoch','decisionDigest','receiptDigest','cursor','digest','reservationId'])||
+    if(!exact(v,['binding','state','nativeProof'])||!eq(v.binding,claimBinding)||!['absent_verified','committed','committed_historical','conflict','unknown'].includes(v.state))throw error('receipt_unconfirmed');
+    if(['committed','committed_historical'].includes(v.state)){
+     const p=v.nativeProof,historical=v.state==='committed_historical';
+     const fields=['provider','epoch','decisionDigest','receiptDigest','cursor','digest','reservationId'];
+     if(!exact(p,historical?[...fields,'currentHead']:fields)||
        p.provider!==lease.provider||p.epoch!==lease.epoch||p.decisionDigest!==d.decisionDigest||p.receiptDigest!==claimBinding.receiptDigest||
-       p.cursor!==d.proof.cursor||p.digest!==d.proof.digest||!uuid(p.reservationId))throw error('receipt_conflict');
-     const req={binding:copy(claimBinding),state:'committed',nativeProof:copy(p)};
+       p.cursor!==d.proof.cursor||p.digest!==d.proof.digest||!uuid(p.reservationId)||
+       (historical&&(!headValid(p.currentHead,lease.epoch)||BigInt(p.currentHead.sequence)<=BigInt(d.logicalSequence)||
+        BigInt(p.currentHead.proof.cursor)<=BigInt(d.proof.cursor)||p.currentHead.decisionDigest===d.decisionDigest)))throw error('receipt_conflict');
+     // For a historical receipt an independent verifier MUST authenticate the
+     // complete accepted prefix through currentHead, confirm that current
+     // native inventory/cursor/guard matches that exact head and that the
+     // original immutable receipt is retained unchanged. A later cursor or
+     // an echo of the request is insufficient. Keep the old operation proof
+     // distinct from currentHead so neither can be used as a write grant.
+     const req={binding:copy(claimBinding),state:v.state,nativeProof:copy(p)};
      if(!matchesReply(await bounded(ctx=>confirmReceipt(copy(req),ctx)),req,'verified',true))throw error('receipt_unconfirmed');
      return {state:v.state,nativeProof:copy(p)};
     }
@@ -177,14 +186,14 @@ function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecisi
    }
    async function terminal(receipt){
     if(receipt.state==='conflict')return state('requires_conflict_resolution');
-    if(receipt.state!=='committed')return state('pending_confirmation');
+    if(!['committed','committed_historical'].includes(receipt.state))return state('pending_confirmation');
     // A receipt and exact accepted durable reservation must agree. Native
     // receipt readback alone never establishes journal ownership.
     const r=await reservationRead();
     if(r.state!=='claimed'||r.reservationId!==receipt.nativeProof.reservationId)return state('pending_confirmation');
     await admitted('deliver');
     const again=await decisionRead();if(again.state!=='accepted'||!eq(again.decision,d))return state('pending_confirmation');
-    const final=await receiptRead();if(final.state!=='committed'||!eq(final.nativeProof,receipt.nativeProof))return state('pending_confirmation');
+    const final=await receiptRead();if(final.state!==receipt.state||!eq(final.nativeProof,receipt.nativeProof))return state('pending_confirmation');
     const finalReservation=await reservationRead();if(finalReservation.state!=='claimed'||finalReservation.reservationId!==receipt.nativeProof.reservationId)return state('pending_confirmation');
     await admitted('deliver');
     return state('committed_fixture_verified',{operationId:binding.operationId,decisionDigest:d.decisionDigest,nativeCursor:d.proof.cursor});
