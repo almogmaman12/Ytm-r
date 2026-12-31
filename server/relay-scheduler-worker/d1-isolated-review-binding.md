@@ -103,9 +103,11 @@ hypothesis, not a confirmed cause of the older generic failure. An exact
 Worker Content Read-Only token is the minimal documented permission for a
 future separately authorized complete version read, not permission to
 create or broaden anything now. Deployment list pagination is documented
-using page/per_page; the existing max_items request remains unchanged
-pending actual categorical evidence. No fallback, broadened token, optional
-field acceptance or new test has been authorized or attempted.
+using page/per_page; all four deployment reads now request page 1 with one
+item and reject missing, empty, or multiple deployments. This only changes
+the isolated operator; no additional requests or broader access are needed.
+No fallback, broadened token, optional field acceptance or new hosted test
+has been authorized or attempted.
 
 For blank inspection, the CLI also reports closed `cli.arguments`,
 `cli.private_directory`, `cli.input_parse`, `cli.plan_pin`, `cli.run_pin`,

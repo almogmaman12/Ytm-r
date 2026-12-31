@@ -7,11 +7,11 @@ async function fixture(){const plan=await prepareD1HostedRehearsal({namespace:'c
  const deploy={deployments:[{id:deployment,versions:[{version_id:version,percentage:100}]}]},v={id:version,main_module:'worker.mjs',compatibility_date:'2026-12-25',compatibility_flags:['nodejs_compat'],modules:[{name:'worker.mjs',content_type:'application/javascript+module',content_base64:Buffer.from(plan.script).toString('base64')}],bindings:[...Object.entries(config.vars).map(([name,text])=>({name,type:'plain_text',text})),...config.d1_databases.map(b=>({name:b.binding,type:'d1',database_id:b.database_id})),{name:'D1_V3_HMAC_KEY',type:'secret_text'}]};
  const calls=[],authorization={authorized:true,isolatedOnly:true,account,workerId,accountSubdomain:'synthetic',planDigest:plan.planDigest,dbIds,excludedDatabaseIds:[old],startAt,endAt,expiresAt:endAt};
  const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
- const fetchImpl=async(url,req)=>{assert.equal(req.method,'GET');assert.equal(req.redirect,'error');assert.equal(req.headers.Authorization,'Bearer '+token);calls.push(url);let result;if(url===base+'workers/'+workerId)result=worker;else if(url===base+'scripts/'+plan.descriptor.worker+'/deployments?max_items=1')result=deploy;else if(url===base+'workers/'+workerId+'/versions/'+version+'?include=modules')result=v;else throw Error('unexpected URL');return new Response(JSON.stringify({success:true,result}));};
+ const fetchImpl=async(url,req)=>{assert.equal(req.method,'GET');assert.equal(req.redirect,'error');assert.equal(req.headers.Authorization,'Bearer '+token);calls.push(url);let result;if(url===base+'workers/'+workerId)result=worker;else if(url===base+'scripts/'+plan.descriptor.worker+'/deployments?page=1&per_page=1')result=deploy;else if(url===base+'workers/'+workerId+'/versions/'+version+'?include=modules')result=v;else throw Error('unexpected URL');return new Response(JSON.stringify({success:true,result}));};
  return {args:{plan,authorization,token,fetchImpl,now:()=>startAt+1},files,config,worker,deploy,v,calls};}
 test('offline operator package is exact no-secret/no-route config and fixed SQL roundtrips only synthetic schema',async()=>{const f=await fixture();assert.equal(f.config.preview_urls,false);assert.equal(f.config.routes,undefined);assert.equal(f.config.vars.D1_V3_HMAC_KEY,undefined);assert.equal(f.files.files['worker.mjs'],f.args.plan.script);assert(!Object.values(f.files.files).some(s=>s.includes(token)));for(const role of ['app','control','authority']){const db=new DatabaseSync(':memory:');try{db.exec(f.files.files[role+'.sql']);if(role==='authority'){db.exec(f.files.files['activate-authority.sql']);assert.equal(JSON.parse(db.prepare('SELECT raw FROM v3_fixture_authority_record').get().raw).phase,'active');}}finally{db.close();}}});
 test('scoped GET confirms exact active version code and bindings; no credential or raw payload returned',async()=>{const f=await fixture();const r=await readOperatorWorker(f.args);assert.equal(r.verifiedWorkerArtifact,true);assert.equal(r.productionEligible,false);assert.equal(f.calls.length,5);assert(!JSON.stringify(r).includes(token));assert.equal(r.requiresIndependentDashboardRouteAndTriggerEvidence,true);});
-test('unapproved caller, extra bindings, changed module, wrong subdomain, preview and gradual deployment are rejected',async()=>{for(const mutate of [f=>f.args.authorization.authorized=false,f=>f.v.bindings.push({name:'unrelated',type:'service'}),f=>f.v.modules[0].content_base64=Buffer.from('changed').toString('base64'),f=>f.worker.subdomain.url='https://wrong.other.workers.dev',f=>f.worker.subdomain.previews_enabled=true,f=>f.deploy.deployments[0].versions[0].percentage=90]){const f=await fixture();mutate(f);await assert.rejects(readOperatorWorker(f.args));if(f.args.authorization.authorized===false)assert.equal(f.calls.length,0);}});
+test('unapproved caller, extra bindings, changed module, wrong subdomain, preview and gradual deployment are rejected',async()=>{for(const mutate of [f=>f.args.authorization.authorized=false,f=>f.v.bindings.push({name:'unrelated',type:'service'}),f=>f.v.modules[0].content_base64=Buffer.from('changed').toString('base64'),f=>f.worker.subdomain.url='https://wrong.other.workers.dev',f=>f.worker.subdomain.previews_enabled=true,f=>f.deploy.deployments[0].versions[0].percentage=90,f=>f.deploy.deployments.push(structuredClone(f.deploy.deployments[0])),f=>f.deploy.deployments=[]]){const f=await fixture();mutate(f);await assert.rejects(readOperatorWorker(f.args));if(f.args.authorization.authorized===false)assert.equal(f.calls.length,0);}});
 test('one-shot exact Worker upload uses only scoped token, no D1 operations, verifies readback, cannot retry unknown write',async()=>{
   const f=await fixture(),blank='66666666-1111-4111-8111-111111111111',key='f'.repeat(64);
   let uploads=0,claims=0;
@@ -21,7 +21,7 @@ test('one-shot exact Worker upload uses only scoped token, no D1 operations, ver
       uploads++;assert.equal(url,'https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/scripts/'+f.args.plan.descriptor.worker);
       const meta=JSON.parse(await req.body.get('metadata').text());assert.equal(meta.bindings.length,10);assert.equal(meta.bindings.find(x=>x.type==='secret_text').text,key);assert.equal(await req.body.get('worker.mjs').text(),f.args.plan.script);return new Response(JSON.stringify({success:true}));
     }
-    if(!uploads&&url.endsWith('/deployments?max_items=1'))return new Response(JSON.stringify({success:true,result:{deployments:[{id:deployment,versions:[{version_id:blank,percentage:100}]}]}}));
+    if(!uploads&&url.endsWith('/deployments?page=1&per_page=1'))return new Response(JSON.stringify({success:true,result:{deployments:[{id:deployment,versions:[{version_id:blank,percentage:100}]}]}}));
     if(url.endsWith('/versions/'+blank))return new Response(JSON.stringify({success:true,result:{id:blank,bindings:[]}}));
     return f.args.fetchImpl(url,req);
   };
@@ -90,7 +90,7 @@ test('setup PUT requires exact blank deployment digest and sole writer, cannot u
  let writes=0;
  const fetchImpl=async(url,req)=>{
    if(req.method==='PUT'){writes++;assert.equal(await req.body.get('worker.mjs').text(),setup.source);f.v.modules[0].content_base64=Buffer.from(setup.source).toString('base64');return new Response(JSON.stringify({success:true}));}
-   if(!writes&&url.endsWith('/deployments?max_items=1'))return new Response(JSON.stringify({success:true,result:{deployments:[{id:deployment,versions:[{version_id:blank,percentage:100}]}]}}));
+   if(!writes&&url.endsWith('/deployments?page=1&per_page=1'))return new Response(JSON.stringify({success:true,result:{deployments:[{id:deployment,versions:[{version_id:blank,percentage:100}]}]}}));
    if(url.endsWith('/versions/'+blank))return new Response(JSON.stringify({success:true,result:{id:blank,bindings:[]}}));
    return f.args.fetchImpl(url,req);
  };
@@ -119,6 +119,8 @@ test('blank diagnostics expose only closed stage/status categories and never ret
    [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,subdomain:{...f.worker.subdomain,previews_enabled:undefined}}})),'worker_by_name.previews_enabled_or_unknown'],
    [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,subdomain:{...f.worker.subdomain,url:'private'}}})),'worker_by_name.subdomain_url_mismatch'],
    [1,()=>new Response(JSON.stringify({success:true,result:{}})),'deploy_initial.deployment_response_invalid'],
+   [1,()=>new Response(JSON.stringify({success:true,result:{deployments:[...f.deploy.deployments,...f.deploy.deployments]}})),'deploy_initial.deployment_response_invalid'],
+   [1,()=>new Response(JSON.stringify({success:true,result:{deployments:[]}})),'deploy_initial.deployment_response_invalid'],
    [2,()=>new Response(JSON.stringify({success:true,result:{id:version,bindings:[{secret:true}]}})),'version_blank.bindings_nonempty'],
    [1,()=>new Response('secret',{status:401}),'deploy_initial.http_401'],
    [1,()=>new Response(JSON.stringify({success:true,result:{deployments:[{id:deployment,versions:[null]}]}})),'deploy_initial.deployment_invalid'],

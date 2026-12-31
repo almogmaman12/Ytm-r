@@ -16,6 +16,10 @@ async function boundedText(res,max){
 }
 const roles=['app','control','authority'],bindingNames=['D1_V3_APP_DB','D1_V3_CONTROL_DB','D1_V3_AUTHORITY_DB'];
 const main='worker.mjs',date='2026-12-25';
+// The REST API documents page/per_page, not the Terraform datasource's
+// max_items. The first result is the currently serving deployment.
+const deploymentPath=p=>'scripts/'+p.descriptor.worker+'/deployments?page=1&per_page=1';
+const singleDeployment=result=>Array.isArray(result?.deployments)&&result.deployments.length===1?result.deployments[0]:null;
 const normalize=(plan)=>JSON.stringify(plan); // pinned deterministic artifacts
 async function verifiedPlan(plan){const p=await prepareD1HostedRehearsal({namespace:plan?.descriptor?.namespace,generation:plan?.descriptor?.generation});must(normalize(p)===normalize(plan));return p;}
 function exactIDs(ids){return Array.isArray(ids)&&ids.length===3&&ids.every(uuid)&&new Set(ids).size===3;}
@@ -53,7 +57,7 @@ export async function readOperatorWorker({plan,authorization,token,fetchImpl,now
     try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>2*1024*1024){await reader.cancel();throw fail();}chunks.push(Buffer.from(value));}}finally{reader.releaseLock();}
     const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));must(parsed.success===true&&!!parsed.result);return parsed.result;
   }
-  const getDeployment=async()=>{const d=(await get('scripts/'+p.descriptor.worker+'/deployments?max_items=1')).deployments?.[0];must(uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0].percentage===100&&uuid(d.versions[0].version_id));return {id:d.id,version:d.versions[0].version_id};};
+  const getDeployment=async()=>{const d=singleDeployment(await get(deploymentPath(p)));must(uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0]?.percentage===100&&uuid(d.versions[0].version_id));return {id:d.id,version:d.versions[0].version_id};};
   const getWorker=async()=>{
     const w=await get('workers/'+a.workerId),ref=w.references;
     must(w.id===a.workerId&&w.name===p.descriptor.worker&&w.subdomain?.url==='https://'+p.descriptor.worker+'.'+a.accountSubdomain+'.workers.dev'&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&Array.isArray(w.tail_consumers)&&w.tail_consumers.length===0);
@@ -95,12 +99,12 @@ export async function uploadOperatorWorker({plan,authorization,token,key,claimUp
   const w=await get('workers/'+a.workerId);
   must(w.id===a.workerId&&w.name===p.descriptor.worker&&w.subdomain?.url==='https://'+p.descriptor.worker+'.'+a.accountSubdomain+'.workers.dev'&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&Array.isArray(w.tail_consumers)&&w.tail_consumers.length===0&&!!w.references&&['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'].every(k=>Array.isArray(w.references[k])&&w.references[k].length===0));
   const predecessor=replacing?a.expectedSetupVersion:a.expectedBlankVersion;
-  const d=(await get('scripts/'+p.descriptor.worker+'/deployments?max_items=1')).deployments?.[0];must(Array.isArray(d?.versions)&&d.versions.length===1&&d.versions[0].percentage===100&&d.versions[0].version_id===predecessor);
+  const d=singleDeployment(await get(deploymentPath(p)));must(uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0]?.percentage===100&&d.versions[0].version_id===predecessor);
   if(replacing){const prior=await readOperatorWorker({plan:p,authorization:a,token,fetchImpl,now,mode:'setup'});must(prior.deploymentDigest===a.expectedSetupDeploymentDigest);}
   else{const blank=await get('workers/'+a.workerId+'/versions/'+predecessor);must(blank.id===predecessor&&Array.isArray(blank.bindings)&&blank.bindings.length===0);if(mode==='setup')must(uuid(d.id)&&a.expectedBlankDeploymentDigest===sha(JSON.stringify({worker:w.id,deployment:d.id,version:predecessor,bindings:[]})));}
   must(now()<a.expiresAt&&await claimUpload(Object.freeze({planDigest:p.planDigest,accountDigest:sha(a.account),workerId:a.workerId,blankVersion:predecessor,mode}))===true);
-  const final=(await get('scripts/'+p.descriptor.worker+'/deployments?max_items=1')).deployments?.[0];
-  must(final?.id===d.id&&Array.isArray(final.versions)&&final.versions.length===1&&final.versions[0].percentage===100&&final.versions[0].version_id===predecessor);
+  const final=singleDeployment(await get(deploymentPath(p)));
+  must(final?.id===d.id&&Array.isArray(final.versions)&&final.versions.length===1&&final.versions[0]?.percentage===100&&final.versions[0].version_id===predecessor);
   must(now()<a.expiresAt&&now()<a.endAt);
   // Deliberately fixed single module and exact binding shape, no imported
   // services, KV, routes, preview URLs, assets or account-wide privileges.
@@ -190,9 +194,9 @@ export async function inspectBlankOperatorWorker({plan,authorization,token,fetch
   const w=validate(await get('worker_by_name','workers/'+p.descriptor.worker),'worker_by_name');
   if(a.workerId!==undefined)blankMust(a.workerId===w.id,'worker_by_name','pin_mismatch');
   const deployment=async stage=>{
-    const result=await get(stage,'scripts/'+p.descriptor.worker+'/deployments?max_items=1');
-    blankMust(Array.isArray(result.deployments)&&result.deployments.length>=1,stage,'deployment_response_invalid');
-    const d=result.deployments[0];
+    const result=await get(stage,deploymentPath(p));
+    const d=singleDeployment(result);
+    blankMust(!!d,stage,'deployment_response_invalid');
     blankMust(uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0]?.percentage===100&&uuid(d.versions[0].version_id),stage,'deployment_invalid');
     return {id:d.id,version:d.versions[0].version_id};
   };

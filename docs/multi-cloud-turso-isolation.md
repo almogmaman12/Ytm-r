@@ -47,7 +47,17 @@ Creation must acknowledge the exact generated name, expected data host, and
 a new immutable database ID; independent readback must agree before token
 creation. The test database configuration must verify the size limit and
 disable cross-database ATTACH, with explicit blocks/delete protection absent.
-A missing/ambiguous/deprecated configuration field fails closed. A short-lived
+A missing or ambiguous configuration field fails closed. The official
+[configuration read](https://docs.turso.tech/api-reference/databases/configuration)
+now marks `allow_attach` deprecated; the documented
+[update](https://docs.turso.tech/api-reference/databases/update-configuration)
+does not establish that an omitted field means false. In the previous isolated
+attempt the readback did not confirm `allow_attach:false`. Do not treat
+deprecation or a successful PATCH as proof of isolation. A further hosted
+attempt requires either explicit safe readback or official evidence of a
+database-scoped principal that cannot reach any other database even when
+the field is absent. Until then no test SQL or data-plane token is issued.
+A short-lived
 database-specific 5-minute token is obtained once; expiry is checked, never
 logged, and never returned to the caller. The provider validates its signature.
 All in-flight batches finish before cleanup.
