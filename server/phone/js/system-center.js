@@ -1060,6 +1060,15 @@ function cloudDraw(root,status,data){
       else if(Number.isFinite(remaining)&&remaining>=0&&remaining<=1&&candidate?.quotaLimitBasis==='published_reference')
         row(body,'Reference quota headroom',percent.format(remaining));
       else row(body,'Quota headroom',phoneT('Unknown'));
+      const observed=candidate?.probeEvidence;
+      if(observed&&Number.isSafeInteger(observed.samples)&&observed.samples>=3&&observed.samples<=24&&
+        hasDate(observed.observedAt)&&observed.observedAt<=now&&now-observed.observedAt<7200000){
+        row(body,'Comparable recent checks',integerCount(observed.samples));
+        if(hasNumber(observed.latencyMs)&&observed.latencyMs<=120000)row(body,'Median paired check latency',duration(observed.latencyMs));
+        if(Number.isFinite(observed.successFraction)&&observed.successFraction>=0&&observed.successFraction<=1)
+          row(body,'Recent check success',percent.format(observed.successFraction));
+        row(body,'Sample time',timestamp(observed.observedAt));
+      }else note(body,'Comparable performance evidence not yet available.');
     }
     note(panel,'Ranking is advisory. A transfer still requires verified ownership, synchronization and durability.');
     note(panel,'Reconsideration is not a scheduled transfer.');

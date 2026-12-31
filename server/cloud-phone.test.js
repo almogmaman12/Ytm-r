@@ -703,7 +703,7 @@ assert.doesNotMatch(results.textContent,/untrusted.value.not.for.display|private
 const selection={mode:'automatic',advisory:true,activePolicy:'legacy',current:'Supabase',reason:'current_evidence_incomplete',nextConsiderAt:now+3600000,
   providers:[
     {name:'Supabase',certified:true,eligible:false,reason:'quota_unverified',remainingFraction:.98,quotaMissing:['compute'],score:null},
-    {name:'Neon',certified:true,eligible:true,reason:'insufficient_advantage',remainingFraction:.72,quotaLimitBasis:'provider',score:-.1},
+    {name:'Neon',certified:true,eligible:true,reason:'insufficient_advantage',remainingFraction:.72,quotaLimitBasis:'provider',score:-.1,probeEvidence:{samples:4,latencyMs:50,successFraction:.75,observedAt:Date.now()}},
     {name:'Cloudflare D1',certified:false,eligible:false,reason:'not_certified'},
     {name:'Turso',certified:false,eligible:false,reason:'not_certified'}
   ]};
@@ -716,6 +716,8 @@ assert.match(selectionPanel.textContent,/Current writer Supabase.*Ranking reason
 assert.match(selectionPanel.textContent,/Neon Certified for primary use.*Ranking eligibility Meets ranking criteria.*No material advantage.*Provider quota headroom 72%/);
 assert.match(selectionPanel.textContent,/Cloudflare D1 Not certified for primary use.*Not currently eligible for ranking.*Turso Not certified for primary use/);
 assert.match(selectionPanel.textContent,/Supabase Certified for primary use.*Quota headroom Quota evidence incomplete/);
+assert.match(selectionPanel.textContent,/Comparable recent checks 4.*Median paired check latency.*Recent check success 75%/);
+assert.match(selectionPanel.textContent,/Comparable performance evidence not yet available/);
 assert.match(selectionPanel.textContent,/The existing automatic failover policy remains active/);
 assert.doesNotMatch(selectionPanel.textContent,/98%/);
 assert.match(selectionPanel.textContent,/Ranking is advisory.*requires verified ownership, synchronization and durability.*Automatic selection policy is currently read-only/);

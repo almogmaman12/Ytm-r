@@ -112,6 +112,9 @@ test('staged symmetric elective selection uses the existing fenced transition an
   at+=14*60000;await r.tick(true);assert.equal(state.source,'Neon');
   // One missing observation resets the dwell.
   costAvailable=false;at+=2*60000;await r.tick(true);assert.equal(state.source,'Neon');
+  const passive=r.status().selection.providers.find(x=>x.name==='Neon').probeEvidence;
+  assert.equal(passive.samples,3);assert.equal(passive.successFraction,1);assert(passive.latencyMs>=0);
+  assert.deepEqual(r.status().selection.providers.find(x=>x.name==='Neon').probeEvidence,passive,'status is read-only, not a new probe');
   costAvailable=true;at+=60000;await r.tick(true);assert.equal(state.source,'Neon');
   at+=16*60000;await r.tick(true);assert.equal(state.source,'Supabase');
   assert.equal(state.history[0].reason,'intelligent_selection');

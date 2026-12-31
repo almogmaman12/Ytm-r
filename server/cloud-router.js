@@ -2,11 +2,13 @@
 const {ledger,transition,NEXT}=require('./cloud-ledger');
 const {createBackgroundTimers}=require('./cloud-background-timers');
 const {evaluateSelection,PROVIDERS}=require('./cloud-selection-policy');
+const {createSelectionObservations}=require('./cloud-selection-observations');
 const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
 function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null,requireCapacityRanking=false,migrationPreflight=false,backgroundClock,intelligentSelection=false,selectionEvidence=null}){
   const background=createBackgroundTimers(backgroundClock);
+  const selectionObservations=createSelectionObservations();
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
   let electiveCandidate=null,electiveSince=0;
@@ -179,8 +181,11 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       // adapter, never the phone or a caller-supplied promotion payload.
       // Do not reuse aggregate request latency as comparable workload data.
       try{
+        const observed=selectionObservations.read(name,at);
+        observations[name].latency=observed.latency;observations[name].stability=observed.stability;
+        observations[name].probeCount=observed.sampleCount;
         const extra=selectionEvidence?.(name);
-        if(extra){observations[name].latency=extra.latency;observations[name].stability=extra.stability;observations[name].transferCost=extra.transferCost;}
+        if(extra){if(extra.latency)observations[name].latency=extra.latency;if(extra.stability)observations[name].stability=extra.stability;observations[name].transferCost=extra.transferCost;}
       }catch{/* optional evidence unavailable */}
     }
     const assessment=evaluateSelection({now:at,current:state?.source,authorityVerified:coldVerified&&
@@ -190,6 +195,10 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       const c=capacity[row.name]||{};
       row.connected=observations[row.name].connected;
       row.synchronized=observations[row.name].synchronized;
+      const observed=observations[row.name];
+      if(Number.isSafeInteger(observed.probeCount)&&observed.probeCount>=3){
+        row.probeEvidence={samples:observed.probeCount,latencyMs:observed.latency?.ms??null,successFraction:observed.stability?.successFraction??null,observedAt:observed.stability?.observedAt??null};
+      }
       row.quotaMissing=Array.isArray(c.missing)?c.missing.filter(key=>['compute','transfer','storage','egress','cached_egress','rows_read','rows_written','account_storage'].includes(key)):[];
       row.quotaLimitBasis=['provider','published_reference'].includes(c.limitBasis)?c.limitBasis:'unknown';
       row.quotaQuality=['hourly_provisional','verified','incomplete'].includes(c.quality)?c.quality:'unknown';
@@ -444,12 +453,14 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   const unavailableCode=e=>['53000','53100','53200','53300','53400','ECONNREFUSED','ECONNRESET','ETIMEDOUT','ENOTFOUND','RATE_LIMIT','PROVIDER_QUOTA_EXHAUSTED'].includes(codeOf(e));
   const preMutationCheckpointFailures=new WeakSet();
-  async function probe(name,recordFailure=()=>{}){
+  async function probe(name,recordFailure=()=>{},observe=null){
     try{
       await prepare(name);
+      const started=performance.now();
       await db[name].transaction(async q=>{await q('SELECT 1');});
+      if(observe)observe[name]={ok:true,ms:performance.now()-started};
       health[name]='connected';return true;
-    }catch(e){recordFailure(e);health[name]='unavailable';return false;}
+    }catch(e){if(observe)observe[name]={ok:false,ms:null};recordFailure(e);health[name]='unavailable';return false;}
   }
   async function synchronize(){
     const old=state,source=old.source,target=NEXT[source];
@@ -553,10 +564,11 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           healthySince||=now();
           if(!await prepareMigration())return;
         }
-        let peerFailure;
+        let peerFailure;const paired={};
         const [up,available]=copying?
-          [true,true]:await Promise.all([probe(name),probe(other,e=>{peerFailure=e;})]);
+          [true,true]:await Promise.all([probe(name,undefined,paired),probe(other,e=>{peerFailure=e;},paired)]);
         lastHealth=now();
+        if(!copying)selectionObservations.record(lastHealth,paired);
         if(!up){
           databaseStatus='uncertain';healthySince=0;
           if(state.ready&&available)await switchTo(other,'source_unavailable');
