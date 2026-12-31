@@ -55,6 +55,10 @@ test('explicit review inventory covers the full named API on all four dialects',
     assert.deepEqual(names,declared);
   }
 });
+test('successful local operation coverage groups cover all 68 named methods without a gap',()=>{
+  const {exactGroups}=require('./cloud-operation-coverage-fixture');
+  assert.deepEqual([...new Set(Object.values(exactGroups).flat())].sort(),[...methods].sort());
+});
 test('all 18 current tables have an explicit family in the nine-service review inventory',()=>{
   const declared=Object.values(tableFamilies).flat();
   assert.equal(Object.keys(tableFamilies).length,9);

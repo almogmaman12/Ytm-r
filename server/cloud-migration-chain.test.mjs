@@ -110,6 +110,36 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   assert.equal(A.calls,authorityCalls,'inert quorum pins do not change actual migrated authority');
   assert.equal(A.raw,v3);
   const committed=J.raw;
+  // This diagnostic uses the actual independently committed native migration
+  // receipt and committed genesis. It cannot be used as a genesis verifier or
+  // runtime witness and never mutates any of the original stores.
+  const {createCommittedLineageDiagnosticFixture}=await import('./cloud-committed-lineage-diagnostic-fixture.mjs');
+  const {terminalReceiptObserverTransport:terminalTransport,terminalReceiptTransportUnavailable}=await import('./cloud-terminal-receipt-observer-fixture.mjs');
+  const archiveFixtures=Object.fromEntries(voters.map(v=>[v.domain,store(t,'terminal-'+v.domain,committedLegacy)]));
+  const archiveViews=Object.fromEntries(voters.map(v=>[v.domain,{namespace,transport:terminalTransport,failureDomain:v.domain,identity:sha('terminal-'+v.domain),productionEligible:false,read:archiveFixtures[v.domain].read}]));
+  let terminalOffline=false;
+  const terminalOriginal={namespace,transport:terminalTransport,failureDomain:'legacy-original',identity:sha('terminal-original'),productionEligible:false,async read(){
+    try{return await L.read();}catch(e){if(terminalOffline&&e.message==='offline')throw Object.assign(Error('fixture unavailable'),{code:terminalReceiptTransportUnavailable});throw e;}}};
+  const makeDiagnostic=expectedAuthorityDigest=>createCommittedLineageDiagnosticFixture({mode:'fixture',namespace,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,
+    genesisRaw:v3,expectedAuthorityDigest,original:terminalOriginal,archives:archiveViews,authorityStore:A,journalStore:J});
+  const storedCalls=()=>[A.calls,J.calls,L.calls,...Object.values(archiveFixtures).map(s=>s.calls)];
+  const diagnostic=makeDiagnostic(sha(v3)),diagnosticCalls=storedCalls();
+  assert.equal((await diagnostic.inspect()).receiptSource,'original');
+  terminalOffline=true;L.offline=true;
+  const advisory=await diagnostic.inspect();assert.deepEqual(advisory,{status:'committed_lineage_matches_fixture_pin',reason:null,receiptSource:'archive',productionEligible:false,authorityGranted:false,applicationAck:false});
+  assert.equal(typeof diagnostic.read,'undefined');assert.equal(typeof diagnostic.cas,'undefined');
+  await assert.rejects(lineageReader.runtimeReadOnlyWitness().read(),/offline/);
+  await assert.rejects(lineageReader.readPinnedGenesisFixture(),/offline/);
+  assert.equal((await genesisPin.verify()).status,'blocked');
+  await assert.rejects(make().runtimeWitness(async()=>false).read(),/offline/);
+  await assert.rejects(make().runtimeWitness(async()=>false).cas(v3,v3));
+  assert.deepEqual(storedCalls(),diagnosticCalls);
+  J.restore(pending);assert.equal((await makeDiagnostic(sha(v3)).inspect()).status,'protected');J.restore(committed);
+  A.restore(retired);assert.equal((await makeDiagnostic(sha(v3)).inspect()).status,'protected');A.restore(v3);
+  archiveFixtures.Turso.restore(pendingLegacy);assert.equal((await makeDiagnostic(sha(v3)).inspect()).status,'protected');archiveFixtures.Turso.restore(committedLegacy);
+  assert.equal((await makeDiagnostic('0'.repeat(64)).inspect()).status,'protected');
+  assert.deepEqual(storedCalls(),diagnosticCalls);
+  terminalOffline=false;L.offline=false;
   L.restore(pendingLegacy);await assert.rejects(make().start(),/committed legacy/);await assert.rejects(make().recoverPending(),/committed legacy/);
   L.restore(committedLegacy);A.restore(retired);await assert.rejects(make().recoverPending(),/mismatch/);A.restore(v3);
   J.restore(marker);await assert.rejects(make().start(),/mismatch/);J.restore(committed);
@@ -147,6 +177,16 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   assert.equal((await assembled.tick()).reason,'selected_verified_candidate');assert.equal(JSON.parse(A.raw).phase,'pending');
   await assert.rejects(assembled.withServices(()=>assert.fail('pending registry exposed')),/unavailable/);
   lost='activate';assert.equal((await assembled.tick()).status,'active_fixture_verified');assert.equal(JSON.parse(A.raw).phase,'active');
+  // A later active fixture generation is only reportable against a separate
+  // exact retained current-generation pin, never by learning a new digest
+  // from an outage read. Neither the original PG nor any write is accessed.
+  const activeRaw=A.raw,activeJournal=J.raw,activeDiagnostic=makeDiagnostic(sha(activeRaw)),activeCalls=storedCalls(),beforeDiagnosticOld=oldReads;
+  terminalOffline=true;L.offline=true;
+  assert.equal((await diagnostic.inspect()).status,'protected');
+  assert.equal((await activeDiagnostic.inspect()).status,'committed_lineage_matches_fixture_pin');
+  A.restore(v3);J.restore(committed);assert.equal((await makeDiagnostic(sha(activeRaw)).inspect()).status,'protected');A.restore(activeRaw);J.restore(activeJournal);
+  assert.deepEqual(storedCalls(),activeCalls);assert.equal(oldReads,beforeDiagnosticOld);
+  terminalOffline=false;L.offline=false;
   const {createPortableHost}=await import('./cloud-portable-host.mjs');
   // Fixed, publicly known P-256 point encodings only; no private key or
   // production calendar-push module is loaded or created.

@@ -1634,6 +1634,24 @@ function cloudDraw(root,status,data){
   }else{
     const cfg=scheduler.settings;
     row(schedulerSection,schedText('Scheduler state','מצב המתזמן'),schedText(...stateLabel));
+    // Show the configured daily period separately from current state, temporary
+    // overrides and actual provider idle. Never infer a uniform week.
+    const validClock=value=>typeof value==='string'&&/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(value);
+    const first=Array.isArray(cfg.days)&&cfg.days.length===7?cfg.days[0]:null;
+    if(cfg.enabled===true&&cfg.alwaysAwake===false&&first?.enabled===true&&validClock(first.start)&&validClock(first.end)&&first.start!==first.end&&cfg.days.every(d=>d?.enabled===true&&d.start===first.start&&d.end===first.end)){
+      const summary=sysEl('div','scheduler-summary'),clock=(label,value,nextDay)=>{
+        const line=sysEl('div','scheduler-summary-clock'),time=sysEl('bdi','',value);time.setAttribute('dir','ltr');
+        line.append(sysEl('span','',label),time);
+        if(nextDay)line.append(sysEl('span','scheduler-next-day',schedText('Next day','ביום הבא')));
+        return line;
+      };
+      const active=sysEl('div','scheduler-summary-window'),sleep=sysEl('div','scheduler-summary-window');
+      active.append(sysEl('strong','',schedText('Daily active schedule','לוח פעילות יומי')),clock(schedText('Active from','פעיל משעה'),first.start,false),clock(schedText('Active to','פעיל עד שעה'),first.end,first.end<first.start));
+      sleep.append(sysEl('strong','',schedText('Daily scheduled sleep','חלון שינה מתוזמן יומי')),clock(schedText('Sleep from','שינה משעה'),first.end,false),clock(schedText('Sleep to','שינה עד שעה'),first.start,first.start<first.end));
+      summary.append(active,sleep);schedulerSection.append(summary);
+      note(schedulerSection,schedText('Configured hours in Israel time. Pre-wake, temporary overrides and current activity may affect actual availability.','שעות מוגדרות לפי שעון ישראל. התעוררות מוקדמת, מצב זמני ופעילות נוכחית עשויים להשפיע על הזמינות בפועל.'));
+    }
+
     row(schedulerSection,schedText('Planned next wake','התעוררות מתוכננת הבאה'),schedDate(scheduler.nextWakeAt));
     row(schedulerSection,schedText('Planned next sleep','שינה מתוכננת הבאה'),schedDate(scheduler.nextSleepAt));
     row(schedulerSection,schedText('Next scheduler check','בדיקת המתזמן הבאה'),schedDate(scheduler.nextCheckAt));
@@ -1671,7 +1689,13 @@ function cloudDraw(root,status,data){
       const line=sysEl('div','scheduler-day'),name=sysEl('label','scheduler-day-label'),check=sysEl('input'),start=sysEl('input'),end=sysEl('input');
       check.type='checkbox';check.checked=day.enabled;name.append(check,sysEl('span','',schedText(daysEn[index],daysHe[index])));start.type=end.type='time';start.value=day.start;end.value=day.end;
       start.setAttribute('aria-label',schedText(daysEn[index]+' start',daysHe[index]+' התחלה'));end.setAttribute('aria-label',schedText(daysEn[index]+' end',daysHe[index]+' סיום'));
-      line.append(name,start,end);form.append(line);return {check,start,end};
+      const startField=sysEl('label','scheduler-time-field'),endField=sysEl('label','scheduler-time-field'),endCaption=sysEl('span','');
+      startField.append(sysEl('span','',schedText('Active from','פעיל משעה')),start);
+      endField.append(endCaption,end);
+      const updateEndCaption=()=>{const next=validClock(start.value)&&validClock(end.value)&&end.value<start.value;endCaption.textContent=schedText('Active to','פעיל עד שעה')+(next?schedText(' (next day)',' (ביום הבא)'):'');end.setAttribute('aria-label',schedText(daysEn[index]+' active to',daysHe[index]+' פעיל עד שעה')+(next?schedText(' (next day)',' (ביום הבא)'):''));};
+      start.setAttribute('aria-label',schedText(daysEn[index]+' active from',daysHe[index]+' פעיל משעה'));
+      start.oninput=end.oninput=updateEndCaption;updateEndCaption();
+      line.append(name,startField,endField);form.append(line);return {check,start,end};
     });
     const label=sysEl('label','scheduler-override',schedText('Temporary keep awake','שמירה זמנית על זמינות')),override=sysEl('select');
     for(const [value,en,he] of [['preserve','Keep current temporary mode','שמירת המצב הזמני הנוכחי'],['','None / cancel temporary override','ללא / ביטול'],['30m','30 minutes','30 דקות'],['1h','1 hour','שעה'],['3h','3 hours','3 שעות'],['nextPeriod','Until next active period','עד לתקופת הפעילות הבאה']]){const option=sysEl('option','',schedText(en,he));option.value=value;override.append(option);}

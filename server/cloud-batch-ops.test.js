@@ -1,4 +1,5 @@
 'use strict';
+const {trackSuccessful}=require('./cloud-operation-coverage-fixture');
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const {PGlite}=require('@electric-sql/pglite');
@@ -61,7 +62,7 @@ test('portable system, operations and listening batches match across four isolat
     const backend=provider==='postgres'?await postgres():sqlite();
     t.after(()=>backend.close());
     let failAt;
-    const adapter=createBatchOps(provider,batch=>backend.atomic(batch,failAt));
+    const tracked=trackSuccessful(createBatchOps(provider,batch=>backend.atomic(batch,failAt)),'batches'),adapter=tracked.api;
     await adapter.startRelay('test',100);
     const request={
       boot:'test',events:[{id:'conn',scope:room,kind:'pc_connected',at:120}],
@@ -116,6 +117,7 @@ test('portable system, operations and listening batches match across four isolat
     await adapter.upsertListening([session(1,{day:'2000-01-01'}),session(2,{day:'9999-12-31'})]);
     await adapter.pruneListening();
     assert.deepEqual((await adapter.exportListening(room,'2000-01-01','9999-12-31')).rows.map(row=>row.day),['9999-12-31']);
+    tracked.verify();
   }
 });
 

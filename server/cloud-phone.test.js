@@ -592,6 +592,19 @@ assert.match(results.textContent,/Scheduled sleep stops scheduler requests, not 
 hebrew.scheduler=scheduler;hebrewRoot.textContent='';
 vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,{...report,scheduler});',hebrew);
 assert.match(hebrewRoot.textContent,/שינה מתוזמנת מפסיקה את בקשות המתזמן.*להשאיר את Render ער/);
+assert.match(results.textContent,/Daily active schedule Active from 10:00 Active to 01:00 Next day.*Daily scheduled sleep Sleep from 01:00 Sleep to 10:00/);
+assert.match(hebrewRoot.textContent,/לוח פעילות יומי פעיל משעה 10:00 פעיל עד שעה 01:00 ביום הבא.*חלון שינה מתוזמן יומי שינה משעה 01:00 שינה עד שעה 10:00/);
+for(const root of [results,hebrewRoot]){
+  const summary=descendants(root).find(n=>n.className==='scheduler-summary');
+  assert.equal(descendants(summary).filter(n=>n.tag==='bdi'&&n.attrs.dir==='ltr').length,4);
+  const inputs=descendants(root).filter(n=>n.type==='time');
+  assert.equal(inputs[0].value,'10:00');assert.equal(inputs[1].value,'01:00');
+  assert.match(inputs[1].attrs['aria-label'],/next day|ביום הבא/);
+  inputs[1].value='21:00';inputs[1].oninput();
+  assert.doesNotMatch(inputs[1].attrs['aria-label'],/next day|ביום הבא/);
+  inputs[1].value='01:00';inputs[1].oninput();
+}
+
 let override=descendants(results).find(n=>n.tag==='select'&&n.children.some(o=>o.value==='preserve'));
 let toggle=descendants(results).find(n=>n.className==='scheduler-toggle').firstElementChild;
 let saveSchedule=button('Save schedule');
@@ -611,6 +624,23 @@ button('Save schedule').onclick();assert.equal(sent.at(-1).value.scheduler.enabl
 receive({reportUnavailable:true,scheduler});
 assert.match(results.textContent,/Smart Relay Scheduler/);assert.equal(button('Save schedule').disabled,true);
 refresh.onclick();receive({reportUnavailable:true,scheduler,schedulerWritable:true});assert.equal(button('Save schedule').disabled,false);assert(!button('Promote Neon'));
+
+// Summary reflects actual configured uniform days, never an inferred pattern.
+for(const [variant,expected] of [
+  [{days:Array.from({length:7},()=>({enabled:true,start:'08:30',end:'19:15'}))},/Daily scheduled sleep Sleep from 19:15 Sleep to 08:30 Next day/],
+  [{days:scheduler.settings.days.map((d,i)=>({...d,end:i?'01:00':'02:00'}))},null],
+  [{days:scheduler.settings.days.map((d,i)=>({...d,enabled:i!==0}))},null],
+  [{enabled:false},null],[{alwaysAwake:true},null]
+]){
+  const drawRoot=new Element('div'),drawStatus=new Element('div');
+  context.cloudDraw(drawRoot,drawStatus,{...report,scheduler:{...scheduler,settings:{...scheduler.settings,...variant}}});
+  const heRoot=new Element('div');hebrew.cloudDraw(heRoot,new Element('div'),{...report,scheduler:{...scheduler,settings:{...scheduler.settings,...variant}}});
+  const heSummary=descendants(heRoot).find(n=>n.className==='scheduler-summary');
+  if(expected)assert.match(heSummary.textContent,/חלון שינה מתוזמן יומי שינה משעה 19:15 שינה עד שעה 08:30 ביום הבא/);else assert.equal(heSummary,undefined);
+  const summary=descendants(drawRoot).find(n=>n.className==='scheduler-summary');
+  if(expected){assert(summary);assert.match(summary.textContent,expected);}
+  else assert.equal(summary,undefined);
+}
 
 // The new screen has only its status and provider tiles initially expanded.
 context.systemSelect('cloud');

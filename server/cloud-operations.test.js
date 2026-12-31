@@ -1,4 +1,5 @@
 'use strict';
+const {trackSuccessful}=require('./cloud-operation-coverage-fixture');
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const {PGlite}=require('@electric-sql/pglite');
@@ -89,7 +90,7 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
     variants.push(['Cloudflare D1',atomic.d1(worker(d1))],['Turso',atomic.turso(hrana(turso))]);
   }
   for(const [provider,run] of variants){
-    const api=operations(provider,run);
+    const tracked=trackSuccessful(operations(provider,run),'operations'),api=tracked.api;
     const cutoff='9223372036854775805',latest='9223372036854775807';
     await api.saveCalendar({room_key:room,at_ms:latest,data:snapshot});
     await api.saveCalendar({room_key:room,at_ms:cutoff,data:'{"stale": true}'});
@@ -203,6 +204,7 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
       points:[{id:'private-latency',scope:room,role:'pc',ms:12,at:121},{id:'foreign-latency',scope:other,role:'pc',ms:18,at:122}]});
     assert.deepEqual((await api.readEvents(room,'100')).map(r=>r.id).filter(id=>['private-op','global-op','foreign-op'].includes(id)),['private-op','global-op']);
     assert.deepEqual((await api.readLatency(room,'100')).map(r=>({...r})),[{id:'private-latency',role:'pc',ms:12,at_ms:'121'}]);
+    tracked.verify();
 
   }
 });

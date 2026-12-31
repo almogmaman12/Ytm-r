@@ -1,6 +1,7 @@
 'use strict';
 
 const assert=require('node:assert/strict');
+const {trackSuccessful}=require('./cloud-operation-coverage-fixture');
 const {test}=require('node:test');
 const {PGlite}=require('@electric-sql/pglite');
 const {createAppOps}=require('./cloud-app-ops');
@@ -70,7 +71,7 @@ for (const provider of ['postgres','d1','turso']) {
   test(provider+' named operations preserve leases, revocation and exact counters',
     {skip:provider!=='postgres'&&!DatabaseSync&&'node:sqlite requires Node 22+'},async t=>{
       const run=await openProvider(provider,t);
-      const ops=createAppOps(provider,run);
+      const tracked=trackSuccessful(createAppOps(provider,run),'appCore'),ops=tracked.api;
       await ops.importDevices([device]);
       assert.deepEqual(await ops.listDevices(),[device]);
       assert.deepEqual(await ops.lookupDevice(device.id),device);
@@ -138,6 +139,7 @@ for (const provider of ['postgres','d1','turso']) {
       assert.equal(revoked.secret_hash,null);
       assert.equal(revoked.slot,null);
       assert.equal(revoked.requests,'0');
+      tracked.verify();
     });
 }
 
@@ -158,7 +160,7 @@ test('SQLite device import rolls back if the migration marker cannot be recorded
 for(const provider of ['postgres','d1','turso']){
   test(provider+' complete share lifecycle preserves cap, CAS, link rotation and irrevocable grant tombstones',
     {skip:provider!=='postgres'&&!DatabaseSync&&'node:sqlite requires Node 22+'},async t=>{
-    const run=await openProvider(provider,t),ops=createAppOps(provider,run);
+    const run=await openProvider(provider,t),tracked=trackSuccessful(createAppOps(provider,run),'shareLifecycle'),ops=tracked.api;
     const makeId=i=>i.toString(16).padStart(32,'0');
     const makeHash=i=>i.toString(16).padStart(64,'0');
     const makeCfg=(id,configVersion=version,patch={})=>JSON.stringify({source:id,mode:'document',employee:'',
@@ -210,5 +212,6 @@ for(const provider of ['postgres','d1','turso']){
     assert.equal((await ops.createShare(room,id,makeHash(1001),makeCfg(id))).status,'grant-used');
     const fresh=makeId(99);
     assert.equal((await ops.createShare(room,fresh,makeHash(1002),makeCfg(fresh))).status,'created','revocation frees slot only');
+    tracked.verify();
   });
 }
