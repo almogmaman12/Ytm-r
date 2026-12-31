@@ -125,22 +125,26 @@ export function isolatedTypedHistorySeed(config,base){
 // by precisely one record, including its physical predecessor digest.
 export function createIsolatedTypedHistorySlot(config,previousRaw){
  const d=definition(config),before=d.decode(previousRaw);
+ // The one-decree fixture has no independent global telemetry admission.
+ // Prevent it from accepting or extending that type through the pure slot.
+ if(before.history.some(e=>e.type==='ops-metric-refresh'))throw err('global_metric_slot_unqualified');
  if(before.history.length>=d.binding.maxEntries)throw err('capacity');
  const identity=Object.freeze({namespace:d.binding.namespace,generation:d.binding.generation,bindingDigest:d.bindingDigest,
   predecessorRawDigest:sha(previousRaw),predecessorRecordDigest:before.head.recordDigest,sequence:String(before.history.length+1)});
  function inspect(raw){
   const after=d.decode(raw,before.row.seedCipher);
+  if(after.history.some(e=>e.type==='ops-metric-refresh'))throw err('global_metric_slot_unqualified');
   if(after.history.length!==before.history.length+1||before.row.entries.some((e,i)=>!eq(e,after.row.entries[i])))throw err('history_conflict');
   return Object.freeze({identity,rawDigest:sha(raw),recordDigest:after.head.recordDigest,head:JSON.parse(JSON.stringify(after.head))});
  }
- function candidate(type,time,operation){const raw=d.next(before,type,time,operation);inspect(raw);return raw;}
+ function candidate(type,time,operation){if(type==='ops-metric-refresh')throw err('global_metric_slot_unqualified');const raw=d.next(before,type,time,operation);inspect(raw);return raw;}
  return Object.freeze({identity,inspect,candidate,productionEligible:false});
 }
-export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,timeoutMs=8000}={}){
+export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,verifyMetricAdmission=null,timeoutMs=8000}={}){
  const d=definition(config),seed=d.decode(seedRaw);
  if(seed.history.length||!store||store.transport!==isolatedTypedHistoryContract||store.productionEligible!==false||
   store.bindingDigest!==d.bindingDigest||store.seedDigest!==sha(seedRaw)||typeof store.read!=='function'||typeof store.cas!=='function'||
-  ![verifyHead,verifyAdmission,verifyCapture].every(fn=>typeof fn==='function')||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000)throw err('invalid_store');
+  ![verifyHead,verifyAdmission,verifyCapture].every(fn=>typeof fn==='function')||(verifyMetricAdmission!==null&&typeof verifyMetricAdmission!=='function')||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000)throw err('invalid_store');
  const read=store.read.bind(store),cas=store.cas.bind(store),attempted=new Set();
  let observed=seed,poison=false,busy=false;
  const result=(status,extra={})=>({status,applicationAck:false,authorityGranted:false,productionEligible:false,...extra});
@@ -172,6 +176,16 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
  }
  const accept=(h,purpose,b)=>requireProof(verifyHead,{bindingDigest:d.bindingDigest,head:h,purpose},'accepted',b);
  const admission=(h,prior,type,time,op,purpose,b)=>requireProof(verifyAdmission,{bindingDigest:d.bindingDigest,head:h,prior,type,time,operationId:op.operationId,operationDigest:op.digest,scope:d.binding.scope,owner:d.binding.owner,purpose},'allowed',b);
+ // Global aggregate telemetry is not owned by a room. In this local-only
+ // fixture, ordinary owner admission never suffices for a new metric record
+ // or any later use of a prefix containing one. A separately supplied
+ // fixture callback is necessary; it is not a real system-writer grant.
+ const hasMetric=s=>s.history.some(e=>e.type==='ops-metric-refresh');
+ async function metricAdmission(s,type,op,purpose,b){
+  if(type!=='ops-metric-refresh'&&!hasMetric(s))return;
+  if(verifyMetricAdmission===null)throw err('admission_unconfirmed');
+  await requireProof(verifyMetricAdmission,{bindingDigest:d.bindingDigest,head:s.head,scope:d.binding.scope,owner:d.binding.owner,globalTelemetryFixture:true,type,operationId:op?.operationId??null,operationDigest:op?.digest??null,purpose},'allowed',b);
+ }
  const same=(e,type,time,op,prior)=>e.type===type&&e.time===time&&eq(e.operation,op)&&eq(e.before,prior);
  async function append(input={}){
   let op,prior,expectedHead,type,time,operation;
@@ -186,17 +200,17 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
    const beforeRaw=await b(read),before=observe(beforeRaw),existing=before.history.find(x=>x.operation.operationId===op.operationId);
    const finish=async(state,found)=>{
     if(!found||!same(found,type,time,op,prior))return result('conflict');
-    await accept(state.head,'read',b);await admission(state.head,prior,type,time,op,'read',b);await accept(state.head,'read',b);
+    await accept(state.head,'read',b);await admission(state.head,prior,type,time,op,'read',b);await metricAdmission(state,type,op,'read',b);await accept(state.head,'read',b);
     // Return an exact logical receipt/head only, not full private state
     // or application/native authority.
     return result('decided_fixture',{head:JSON.parse(JSON.stringify(state.head)),decisionHead:JSON.parse(JSON.stringify(found.head))});
    };
    if(existing)return finish(before,existing);
    if(!eq(before.head,prior))return result('conflict');
-   await accept(before.head,'append',b);await admission(before.head,prior,type,time,op,'append',b);
+   await accept(before.head,'append',b);await admission(before.head,prior,type,time,op,'append',b);await metricAdmission(before,type,op,'append',b);
    if(attempted.has(before.head.recordDigest))return result('pending_confirmation');
    let next;try{next=d.next(before,type,time,op);}catch(e){return result(e.code==='capacity'?'capacity':'invalid_operation');}
-   await accept(before.head,'append',b);await admission(before.head,prior,type,time,op,'append',b);
+   await accept(before.head,'append',b);await admission(before.head,prior,type,time,op,'append',b);await metricAdmission(before,type,op,'append',b);
    // One dispatch per exact observed predecessor. Abort/deadline does not
    // prove cancellation: a late native CAS may still commit.
    attempted.add(before.head.recordDigest);dispatched=true;
@@ -213,7 +227,7 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
    await accept(pinned,'capture',b);await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:pinned,purpose:'capture'},'allowed',b);
    const s=observe(await b(read));
    if(!eq(s.head,pinned))throw err('head_unconfirmed');
-   await accept(s.head,'capture',b);await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:s.head,purpose:'capture'},'allowed',b);await accept(s.head,'capture',b);
+   await accept(s.head,'capture',b);await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:s.head,purpose:'capture'},'allowed',b);await metricAdmission(s,null,null,'capture',b);await accept(s.head,'capture',b);
    return {head:JSON.parse(JSON.stringify(s.head)),data:inventory(s.data),decisions:s.history.map(e=>JSON.parse(JSON.stringify(e.decision))),eligible:false,applicationAck:false,authorityGranted:false,productionEligible:false};
   });
  }

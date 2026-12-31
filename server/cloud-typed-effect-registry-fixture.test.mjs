@@ -12,7 +12,9 @@ const scope='a'.repeat(64),owner='b'.repeat(64),namespace='c'.repeat(64),generat
 const fixtureTime=1800000000000,version='9007199254740993';
 const layoutId='12345678-1234-4234-8234-123456789abc',alertId='22345678-1234-4234-8234-123456789abc';
 const layoutTable='ytmr_phone_layout_v1',prefsTable='ytmr_ops_prefs_v1';
-const calendarTable='ytmr_calendar_v1';
+const calendarTable='ytmr_calendar_v1',metricTable='ytmr_ops_metrics_v1';
+const metricBoot=sha('isolated-ops-metric-boot-v1\0'+JSON.stringify([namespace,generation,scope,owner])).slice(0,32),metricDay=new Date(fixtureTime).toISOString().slice(0,10),metricName='Diagnostics / setup';
+const initialMetric=canonicalRow(metricTable,{boot:metricBoot,day:metricDay,name:metricName,calls:'5',errors:'1',ms:'50'});
 const snapshot=(at)=>({type:'calendar',status:'cached',at,items:[{title:'Synthetic event',date:'2027-01-15',start:at+60000,end:at+120000,time:'Synthetic',allDay:false,live:false}],emptyConfirmed:false});
 const initialCalendar=canonicalRow(calendarTable,{room_key:scope,at_ms:String(fixtureTime-1000),data:JSON.stringify(snapshot(fixtureTime-1000))});
 const initialLayout=canonicalRow(layoutTable,{room:scope,layout:'{}',updated:version,lease_until:null});
@@ -31,7 +33,7 @@ const inputConfig=(head,time=fixtureTime)=>({namespace,generation,scope,owner,ep
 async function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  for(const m of migration(schemaVersion,'turso'))db.exec(m.sql);
- for(const [n,r] of [[layoutTable,initialLayout],[prefsTable,initialPrefs],[calendarTable,initialCalendar]]){const {sql,params}=statements('turso',n).upsert(r);db.prepare(sql).run(...params);}
+ for(const [n,r] of [[layoutTable,initialLayout],[prefsTable,initialPrefs],[calendarTable,initialCalendar],[metricTable,initialMetric]]){const {sql,params}=statements('turso',n).upsert(r);db.prepare(sql).run(...params);}
  const base=await checkpoint.inventory({provider:'turso',run:async list=>list.map(({sql,params})=>db.prepare(sql).all(...params))});
  const head={sequence:'0',decisionDigest:sha('synthetic independently pinned root only'),proof:{ready:true,epoch:'1',cursor:'12',digest:base.digest,schema:schemaVersion}};
  return {db,base,head};
@@ -42,7 +44,7 @@ test('closed registry composes the two proven effects without equating logical s
  // Copy/pin original key and head fields, not shared mutable caller views.
  config.head.proof.cursor='9';config.key.fill(9);
  const op=layoutOp(),d=r.derive('layout-update',base,op);
- assert.deepEqual(isolatedTypedEffectNames,['layout-update','alert-mark-read','layout-create','calendar-refresh']);assert(Object.isFrozen(isolatedTypedEffectNames));
+ assert.deepEqual(isolatedTypedEffectNames,['layout-update','alert-mark-read','layout-create','calendar-refresh','ops-metric-refresh']);assert(Object.isFrozen(isolatedTypedEffectNames));
  assert.equal(d.logicalSequence,'1');assert.deepEqual(d.nativeCursor,{model:'legacy-postgres-layout-update',before:'12',after:'14'});
  assert.equal(d.proof.cursor,'14');assert.equal(d.previousDecisionDigest,r.binding.head.decisionDigest);
  assert.equal(d.productionEligible,false);assert.equal(d.authorityGranted,false);assert.equal(d.applicationAck,false);
@@ -131,4 +133,41 @@ test('calendar refresh participates in mixed exact accepted history; cross-type 
  assert.deepEqual(final.data.rows.get(calendarTable).get(JSON.stringify({room_key:scope})).value,decision.effect.after);
  assert.deepEqual(final.data.rows.get(prefsTable).get(JSON.stringify({scope})).value,cur.data.rows.get(prefsTable).get(JSON.stringify({scope})).value);
  assert.equal(final.data.rows.get('ytmr_private_config_v1').size,2);assert.equal(base.rows.get('ytmr_private_config_v1').size,0);
+});
+
+test('global metric history requires separate synthetic admission and allows exact lost-ACK recovery only',async t=>{
+ const {base,head}=await fixture(t),{createIsolatedTypedHistory,isolatedTypedHistorySeed,isolatedTypedHistoryContract,createIsolatedTypedHistorySlot}=await import('./cloud-typed-effect-history-fixture.mjs');
+ const config={namespace,generation,scope,owner,epoch:'1',baseProof:head.proof,firstTime:fixtureTime,key:Buffer.alloc(32,8),maxEntries:3,maxBytes:4*1024*1024};
+ const seed=isolatedTypedHistorySeed(config,base);
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('CREATE TABLE slot(id INTEGER PRIMARY KEY,raw TEXT NOT NULL)');db.prepare('INSERT INTO slot VALUES(1,?)').run(seed.raw);
+ const read=()=>db.prepare('SELECT raw FROM slot WHERE id=1').get().raw;
+ let pin=seed.head,proposal,casCalls=0,allowMetric=false;
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),store={transport:isolatedTypedHistoryContract,bindingDigest:seed.bindingDigest,seedDigest:seed.seedDigest,productionEligible:false,read:async()=>read(),cas:async(before,after)=>{casCalls++;assert.equal(db.prepare('UPDATE slot SET raw=? WHERE id=1 AND raw=?').run(after,before).changes,1);proposal=JSON.parse(after).head;throw Error('lost ACK');}};
+ const make=(extra={})=>createIsolatedTypedHistory({config,seedRaw:seed.raw,store,verifyHead:async q=>({...q,accepted:same(q.head,pin)}),verifyAdmission:async q=>({...q,allowed:q.scope===scope&&q.owner===owner}),verifyCapture:async q=>({...q,allowed:true}),...extra});
+ const grant=async q=>({...q,allowed:allowMetric&&q.globalTelemetryFixture===true&&q.scope===scope&&q.owner===owner});
+ const op=(patch={})=>{const i={operationId:'42345678-1234-4234-8234-123456789abc',scope,owner,expectedDigest:sha(JSON.stringify(initialMetric)),boot:metricBoot,day:metricDay,name:metricName,calls:'7',errors:'2',ms:'61',...patch};return {...i,digest:sha('isolated-ops-metric-refresh-v1\0'+JSON.stringify(i))};};
+ const request={type:'ops-metric-refresh',time:fixtureTime,operation:op(),expectedHead:pin};
+ const r=createIsolatedTypedEffectRegistry(inputConfig(head)),d=r.derive(request.type,base,request.operation);
+ assert.deepEqual(d.nativeCursor,{model:'legacy-postgres-ops-metric-existing-upsert',before:'12',after:'15'});
+ assert.deepEqual(r.open(request.type,base,request.operation,r.seal(request.type,base,request.operation)),d);
+ // The existing quorum slot has no global grant and may never accept this type.
+ const slot=createIsolatedTypedHistorySlot(config,seed.raw);assert.throws(()=>slot.candidate(request.type,request.time,request.operation),/global_metric_slot_unqualified/);
+ assert.equal((await make().append(request)).status,'admission_unconfirmed');
+ const api=make({verifyMetricAdmission:grant});assert.equal((await api.append(request)).status,'admission_unconfirmed');assert.equal(casCalls,0);
+ allowMetric=true;assert.equal((await api.append(request)).status,'pending_confirmation');assert.equal(casCalls,1);
+ await assert.rejects(api.capture(proposal),/head_unconfirmed/);pin=proposal;
+ assert.throws(()=>slot.inspect(read()),/global_metric_slot_unqualified/);
+ assert.throws(()=>createIsolatedTypedHistorySlot(config,read()),/global_metric_slot_unqualified/);
+ assert.equal((await make().append(request)).status,'admission_unconfirmed');
+ await assert.rejects(make().capture(pin),/admission_unconfirmed/);
+ const fresh=make({verifyMetricAdmission:grant}),done=await fresh.append(request);assert.equal(done.status,'decided_fixture');assert.equal(done.applicationAck,false);assert.equal(casCalls,1);
+ const captured=await fresh.capture(pin);assert.equal(captured.data.digest,d.proof.digest);assert.equal(captured.data.rows.size,18);assert.equal(captured.decisions.length,1);
+ // A later ordinary room operation may not cross the existing metric prefix without the independent global grant.
+ const next={type:'alert-mark-read',time:fixtureTime+1000,operation:alertOp({},fixtureTime+1000),expectedHead:pin};
+ assert.equal((await make().append(next)).status,'admission_unconfirmed');assert.equal(casCalls,1);
+ allowMetric=false;assert.equal((await fresh.append(next)).status,'admission_unconfirmed');await assert.rejects(fresh.capture(pin),/admission_unconfirmed/);
+ // Cross-type operation identity never duplicates the exact accepted record.
+ const nextReg=createIsolatedTypedEffectRegistry(inputConfig({sequence:pin.sequence,decisionDigest:pin.decisionDigest,proof:pin.proof},fixtureTime+1000));
+ assert.throws(()=>nextReg.derive('alert-mark-read',captured.data,alertOp({operationId:request.operation.operationId},fixtureTime+1000)),/operation_id_seen/);
+ assert.equal(casCalls,1);
 });

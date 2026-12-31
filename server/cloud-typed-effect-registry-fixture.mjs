@@ -9,6 +9,7 @@ import portable from './cloud-portable.js';
 import {isolatedLayoutSequenceStep,isolatedLayoutCreateStep} from './cloud-journal-first-layout-decision-fixture.mjs';
 import {createIsolatedAlertReadEffect} from './cloud-alert-read-effect-fixture.mjs';
 import {createIsolatedCalendarSnapshotEffect} from './cloud-calendar-refresh-effect-fixture.mjs';
+import {createIsolatedOpsMetricEffect} from './cloud-ops-metric-effect-fixture.mjs';
 const {schemaVersion,schemas}=portable;
 const names=Object.keys(schemas).sort();
 const hash=x=>createHash('sha256').update(x).digest('hex');
@@ -19,7 +20,7 @@ const exact=(x,ks)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).le
 const MAX=1024*1024,MAX_CIPHER=Math.ceil(MAX*4/3)+64;
 const compare=([a],[b])=>a<b?-1:a>b?1:0;
 const err=code=>Object.assign(Error(code),{code});
-export const isolatedTypedEffectNames=Object.freeze(['layout-update','alert-mark-read','layout-create','calendar-refresh']);
+export const isolatedTypedEffectNames=Object.freeze(['layout-update','alert-mark-read','layout-create','calendar-refresh','ops-metric-refresh']);
 // Only measured legacy PostgreSQL statement-fence cases:
 // layout UPDATE plus receipt INSERT = 2. Alert existing-row UPSERT fires
 // INSERT + UPDATE statement triggers plus receipt INSERT = 3.
@@ -28,7 +29,8 @@ export const isolatedTypedEffectNames=Object.freeze(['layout-update','alert-mark
 const models=Object.freeze({'layout-update':Object.freeze({model:'legacy-postgres-layout-update',delta:2n}),
  'alert-mark-read':Object.freeze({model:'legacy-postgres-existing-upsert',delta:3n}),
  'layout-create':Object.freeze({model:'legacy-postgres-layout-create',delta:2n}),
- 'calendar-refresh':Object.freeze({model:'legacy-postgres-calendar-existing-upsert',delta:3n})});
+ 'calendar-refresh':Object.freeze({model:'legacy-postgres-calendar-existing-upsert',delta:3n}),
+ 'ops-metric-refresh':Object.freeze({model:'legacy-postgres-ops-metric-existing-upsert',delta:3n})});
 function pack(data){
  if(!exact(data,['rows','digests','digest','count']))throw err('invalid_inventory');
  const rows=data.rows;if(!(rows instanceof Map)||rows.size!==names.length||!Number.isSafeInteger(data.count)||data.count<0||data.count>256)throw err('invalid_inventory');
@@ -78,12 +80,14 @@ export function createIsolatedTypedEffectRegistry(config={}){
    d=isolatedLayoutCreateStep(typedConfig,packed,input);d={...d,data:unpack(d.data)};
   }else if(type==='calendar-refresh'){
    d=createIsolatedCalendarSnapshotEffect(typedConfig).effect(unpack(packed),input);
+  }else if(type==='ops-metric-refresh'){
+   d=createIsolatedOpsMetricEffect(typedConfig).effect(unpack(packed),input);
   }else{
    d=createIsolatedAlertReadEffect(typedConfig).effect(unpack(packed),input);
   }
   // Now the prior canonical inventory has been validated by typed effect.
   const prior=unpack(packed).rows.get('ytmr_private_config_v1');
-  for(const prefix of ['layout-receipt:','alert-read-fixture:','layout-create-fixture:','calendar-refresh-fixture:'])if(prior.has(JSON.stringify({name:prefix+opId})))throw err('operation_id_seen');
+  for(const prefix of ['layout-receipt:','alert-read-fixture:','layout-create-fixture:','calendar-refresh-fixture:','ops-metric-refresh-fixture:'])if(prior.has(JSON.stringify({name:prefix+opId})))throw err('operation_id_seen');
   const expected=BigInt(proof.cursor)+models[type].delta;
   if(expected>9223372036854775807n||!exact(d.proof,['ready','epoch','cursor','digest','schema'])||d.proof.ready!==true||d.proof.epoch!==epoch||
  d.proof.cursor!==expected.toString()||!hex(d.proof.digest)||d.proof.schema!==schemaVersion||d.data.digest!==d.proof.digest||
