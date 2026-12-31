@@ -140,11 +140,11 @@ export function createIsolatedTypedHistorySlot(config,previousRaw){
  function candidate(type,time,operation){if(type==='ops-metric-refresh')throw err('global_metric_slot_unqualified');const raw=d.next(before,type,time,operation);inspect(raw);return raw;}
  return Object.freeze({identity,inspect,candidate,productionEligible:false});
 }
-export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,verifyMetricAdmission=null,timeoutMs=8000}={}){
+export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,verifyMetricAdmission=null,readUnavailableArchive=null,timeoutMs=8000}={}){
  const d=definition(config),seed=d.decode(seedRaw);
  if(seed.history.length||!store||store.transport!==isolatedTypedHistoryContract||store.productionEligible!==false||
   store.bindingDigest!==d.bindingDigest||store.seedDigest!==sha(seedRaw)||typeof store.read!=='function'||typeof store.cas!=='function'||
-  ![verifyHead,verifyAdmission,verifyCapture].every(fn=>typeof fn==='function')||(verifyMetricAdmission!==null&&typeof verifyMetricAdmission!=='function')||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000)throw err('invalid_store');
+  ![verifyHead,verifyAdmission,verifyCapture].every(fn=>typeof fn==='function')||(verifyMetricAdmission!==null&&typeof verifyMetricAdmission!=='function')||(readUnavailableArchive!==null&&typeof readUnavailableArchive!=='function')||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000)throw err('invalid_store');
  const read=store.read.bind(store),cas=store.cas.bind(store),attempted=new Set();
  let observed=seed,poison=false,busy=false;
  const result=(status,extra={})=>({status,applicationAck:false,authorityGranted:false,productionEligible:false,...extra});
@@ -225,9 +225,39 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
   const pinned=JSON.parse(JSON.stringify(expectedHead));
   return boundedWork(async b=>{
    await accept(pinned,'capture',b);await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:pinned,purpose:'capture'},'allowed',b);
-   const s=observe(await b(read));
-   if(!eq(s.head,pinned))throw err('head_unconfirmed');
+   // Only a positively classified fixture transport outage allows an
+   // archive read. Generic errors, deadlines, corrupt data, rejected proofs
+   // and observed rollback never enter this branch. Append is unchanged.
+   let raw,archived=false;
+   const request={bindingDigest:d.bindingDigest,head:pinned,scope:d.binding.scope,owner:d.binding.owner,purpose:'capture'};
+   const archive=async()=>{
+    const answer=await b(ctx=>readUnavailableArchive(JSON.parse(JSON.stringify(request)),ctx));
+    if(!exact(answer,[...Object.keys(request),'raw'])||!Object.keys(request).every(k=>eq(answer[k],request[k]))||typeof answer.raw!=='string')throw err('archive_unconfirmed');
+    return answer.raw;
+   };
+   try{raw=await b(read);}catch(e){
+    if(e?.code!=='JOURNAL_TRANSPORT_UNAVAILABLE'||readUnavailableArchive===null)throw e;
+    archived=true;raw=await archive();
+   }
+   const s=observe(raw);
+   if(!eq(s.head,pinned)){
+    // A newer coherent primary extension may be awaiting acceptance.
+    // It is not a fallback permission, but a later newly pinned read may
+    // succeed. An archive mismatch or old/different same-sequence head
+    // is a conflict and poisons this reader.
+    if(archived||BigInt(s.head.sequence)<=BigInt(pinned.sequence))poison=true;
+    throw err('head_unconfirmed');
+   }
+   // Global metric slots are not qualified by the independent owner
+   // certificate/archive verifier. Do not broaden this fallback to them.
+   if(archived&&hasMetric(s))throw err('admission_unconfirmed');
    await accept(s.head,'capture',b);await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:s.head,purpose:'capture'},'allowed',b);await metricAdmission(s,null,null,'capture',b);await accept(s.head,'capture',b);
+   if(archived){
+    // Re-read the exact bytes under fresh independent archive evidence;
+    // a changed or withdrawn proof cannot be accepted as a confirmed read.
+    const checked=await archive();if(checked!==raw){poison=true;throw err('history_conflict');}
+    await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:s.head,purpose:'capture'},'allowed',b);await accept(s.head,'capture',b);
+   }
    return {head:JSON.parse(JSON.stringify(s.head)),data:inventory(s.data),decisions:s.history.map(e=>JSON.parse(JSON.stringify(e.decision))),eligible:false,applicationAck:false,authorityGranted:false,productionEligible:false};
   });
  }

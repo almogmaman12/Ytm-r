@@ -162,6 +162,10 @@ test('global metric history requires separate synthetic admission and allows exa
  await assert.rejects(make().capture(pin),/admission_unconfirmed/);
  const fresh=make({verifyMetricAdmission:grant}),done=await fresh.append(request);assert.equal(done.status,'decided_fixture');assert.equal(done.applicationAck,false);assert.equal(casCalls,1);
  const captured=await fresh.capture(pin);assert.equal(captured.data.digest,d.proof.digest);assert.equal(captured.data.rows.size,18);assert.equal(captured.decisions.length,1);
+ // Even a separately granted global metric may not enter the owner-only archive fallback.
+ let archiveReads=0;const unavailable={...store,read:async()=>{throw Object.assign(Error('isolated offline'),{code:'JOURNAL_TRANSPORT_UNAVAILABLE'});}};
+ const archiveMetric=make({store:unavailable,verifyMetricAdmission:grant,readUnavailableArchive:async q=>{archiveReads++;return {...q,raw:read()};}});
+ await assert.rejects(archiveMetric.capture(pin),/admission_unconfirmed/);assert.equal(archiveReads,1);assert.equal(casCalls,1);
  // A later ordinary room operation may not cross the existing metric prefix without the independent global grant.
  const next={type:'alert-mark-read',time:fixtureTime+1000,operation:alertOp({},fixtureTime+1000),expectedHead:pin};
  assert.equal((await make().append(next)).status,'admission_unconfirmed');assert.equal(casCalls,1);

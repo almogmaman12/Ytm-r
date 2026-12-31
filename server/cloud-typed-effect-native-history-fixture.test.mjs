@@ -133,8 +133,9 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  journal.prepare('INSERT INTO slot VALUES(1,?)').run(seed.raw);
  const raw=()=>journal.prepare('SELECT raw FROM slot WHERE id=1').get()?.raw??null;
  let pin=JSON.parse(JSON.stringify(seed.head)),candidatePin=null,planned=null,attempts=0,loseAck=false,deferCommit=false,lateCommit=null,captureAllowed=true,admissionAllowed=true;
+ let journalFailure=null,archiveCalls=0,archiveFault=null;
  const store={transport:isolatedTypedHistoryContract,bindingDigest:seed.bindingDigest,seedDigest:seed.seedDigest,productionEligible:false,
-  async read(){return raw();},async cas(before,after){
+  async read(){if(journalFailure)throw Object.assign(Error('fixture journal read unavailable'),{code:journalFailure});return raw();},async cas(before,after){
    attempts++;
    // The test oracle independently computes expected semantic proof via
    // the registry; it is not hosted consensus, and no accepted pin is
@@ -151,7 +152,16 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  const make=()=>createIsolatedTypedHistory({config,seedRaw:seed.raw,store,
   verifyHead:async request=>({...request,accepted:request.bindingDigest===seed.bindingDigest&&pinStore.verifyHead(request.head)}),
   verifyAdmission:async request=>({...request,allowed:admissionAllowed&&request.bindingDigest===seed.bindingDigest&&request.scope===scope&&request.owner===owner}),
-  verifyCapture:async request=>({...request,allowed:captureAllowed&&pinStore.verifyHead(request.head)})});
+  verifyCapture:async request=>({...request,allowed:captureAllowed&&pinStore.verifyHead(request.head)}),
+  readUnavailableArchive:async request=>{
+   archiveCalls++;
+   const slot=certified.get(request.head.sequence);
+   if(!slot||!captureAllowed||!admissionAllowed||request.bindingDigest!==seed.bindingDigest||request.scope!==scope||request.owner!==owner||!pinStore.verifyHead(request.head))throw Error('archive unconfirmed');
+   const proof=await archiveCopies.verify(slot.copyInput);
+   if(proof.status!=='verified_fixture_copies'||proof.verifiedCopies<2||proof.applicationAck!==false||!pinStore.verifyHead(request.head)||!captureAllowed||!admissionAllowed)throw Error('archive unconfirmed');
+   if(archiveFault==='revoke_capture')captureAllowed=false;
+   return {...request,...(archiveFault==='wrong_scope'?{scope:other}:{}),raw:slot.copyInput.certificate.value};
+  }});
  let journalApi=make();
  async function history(expectedCount){
   if(pin.sequence!==String(expectedCount))throw Error('history length mismatch');
@@ -381,6 +391,8 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  // A coherent older prefix is rollback, not a safe current history.
  journal.prepare('UPDATE slot SET raw=? WHERE id=1').run(seed.raw);
  await assert.rejects(recovery.recoverPortable(options),/history_conflict/);
+ const beforePoison=archiveCalls;journalFailure='JOURNAL_TRANSPORT_UNAVAILABLE';
+ await assert.rejects(recovery.recoverPortable(options),/history_conflict/);assert.equal(archiveCalls,beforePoison);journalFailure=null;
  assert.deepEqual(await checkpoint.inspect(target),prior);assert.equal((await checkpoint.inventory(target)).digest,priorDigest);
  journal.prepare('UPDATE slot SET raw=? WHERE id=1').run(finalRaw);
  await assert.rejects(history(2),/history_conflict/); // sticky observed rollback
@@ -394,10 +406,39 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  journalApi=make();
  await assert.rejects(recovery.recoverPortable({...options,capture:async()=>{const x=await archived();return {...x,proof:{...x.proof,cursor:pinned.sequence}};}}),/Seal changed/);
  assert.deepEqual(await checkpoint.inspect(target),prior);assert.equal((await checkpoint.inventory(target)).digest,priorDigest);
+ // A generic error cannot be silently converted into a certified read.
+ journalFailure='GENERIC_FAILURE';const beforeFallback=archiveCalls;
+ await assert.rejects(recovery.recoverPortable(options),/fixture journal read unavailable/);assert.equal(archiveCalls,beforeFallback);
+ journalFailure='deadline';await assert.rejects(recovery.recoverPortable(options),/fixture journal read unavailable/);assert.equal(archiveCalls,beforeFallback);
+ journalFailure='JOURNAL_TRANSPORT_UNAVAILABLE';
+ await assert.rejects(journalApi.capture(head),/head_unconfirmed/);assert.equal(archiveCalls,beforeFallback);
+ // No capture/read permission, missing voter quorum, or missing verified
+ // copies each denies recovery and leaves the shadow entirely untouched.
+ captureAllowed=false;await assert.rejects(recovery.recoverPortable(options),/admission_unconfirmed/);assert.equal(archiveCalls,beforeFallback);captureAllowed=true;
+ const slot=certified.get('2');slot.holders.Cloudflare.offline(true);slot.holders.Supabase.offline(true);
+ await assert.rejects(recovery.recoverPortable(options),/archive unconfirmed/);
+ slot.holders.Cloudflare.offline(false);slot.holders.Supabase.offline(false);
+ replicas.Cloudflare.offline(true);replicas.Supabase.offline(true);
+ await assert.rejects(recovery.recoverPortable(options),/archive unconfirmed/);
+ replicas.Cloudflare.offline(false);replicas.Supabase.offline(false);
+ replicas.Turso.malform(true);await assert.rejects(recovery.recoverPortable(options),/archive unconfirmed/);replicas.Turso.malform(false);
+ admissionAllowed=false;await assert.rejects(recovery.recoverPortable(options),/archive unconfirmed/);admissionAllowed=true;
+ archiveFault='wrong_scope';await assert.rejects(recovery.recoverPortable(options),/archive_unconfirmed/);archiveFault=null;
+ archiveFault='revoke_capture';await assert.rejects(recovery.recoverPortable(options),/admission_unconfirmed/);captureAllowed=true;archiveFault=null;
+ assert.deepEqual(await checkpoint.inspect(target),prior);assert.equal((await checkpoint.inventory(target)).digest,priorDigest);
+ const beforeRecovery=archiveCalls,priorAttempts=attempts,copyWrites=copyDomains.map(d=>replicas[d].calls());
+ const unappended=await journalApi.append({expectedHead:pinned,type:order[1],time:clockFor(2),operation:intent(order[1],clockFor(2))});
+ assert.equal(unappended.applicationAck,false);assert.equal(archiveCalls,beforeRecovery);assert.equal(attempts,priorAttempts);
  const recovered=await recovery.recoverPortable(options);
+ assert(archiveCalls>beforeRecovery);assert.equal(attempts,priorAttempts);assert.deepEqual(copyDomains.map(d=>replicas[d].calls()),copyWrites);
  assert.equal(recovered.eligible,false);assert.equal(recovered.tables,18);assert.equal(recovered.digest,pinned.proof.digest);
  const all=await checkpoint.inventory(target);assert.equal(all.digest,pinned.proof.digest);assert.deepEqual(all.rows,final.state.rows);
  assert.equal((await recovery.recoverPortable(options)).batches,0);assert.equal(sourceCalls,atOffline);
+ // A returning stale primary journal is corruption, not an invitation to
+ // select a second data source. Sticky rejection remains after it fails.
+ journalFailure=null;journal.prepare('UPDATE slot SET raw=? WHERE id=1').run(seed.raw);
+ const afterRecovery=archiveCalls;await assert.rejects(history(2),/history_conflict/);
+ journalFailure='JOURNAL_TRANSPORT_UNAVAILABLE';await assert.rejects(history(2),/history_conflict/);assert.equal(archiveCalls,afterRecovery);
  assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='ytmr_portable_writer_guard_v1'").get().n,0);
 });
 }
