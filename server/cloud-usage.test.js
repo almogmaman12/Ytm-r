@@ -121,8 +121,9 @@ test('management monitoring discovers the configured Redis database and accepts 
     if(url.endsWith('/redis/databases'))return {ok:true,json:async()=>[
       {endpoint:'wrong',database_id:'wrong-id'},{endpoint:'correct',database_id:'target-id'}]};
     if(url.includes('/redis/stats/target-id?'))return {ok:true,json:async()=>({total_monthly_requests:1234,daily_net_commands:20,current_storage:2500000})};
+    if(url.endsWith('/organizations/org/databases'))return {ok:true,json:async()=>({databases:[{Name:'music',DbId:'11111111-1111-4111-8111-111111111111',Hostname:'music-org.turso.io'}]})};
     if(url.endsWith('/organizations/org/usage'))return {ok:false,status:403};
-    if(url.includes('/databases/music/usage?'))return {ok:true,json:async()=>({database:{total:{rows_read:321,rows_written:12,storage_bytes:4200000}}})};
+    if(url.includes('/databases/music/usage?'))return {ok:true,json:async()=>({database:{uuid:'11111111-1111-4111-8111-111111111111',total:{rows_read:321,rows_written:12,storage_bytes:4200000,bytes_synced:1000000}}})};
     assert.fail('Unexpected management URL');
   };
   const u=usage(env,stores,()=>at,fetch);
@@ -135,7 +136,7 @@ test('management monitoring discovers the configured Redis database and accepts 
   assert.equal(turso.diagnostic,'partial');
   assert.equal(get(turso,'rows_read').used,321);
   assert.equal(get(turso,'rows_read').scope,'database');
-  assert.equal(get(turso,'storage').used,4.2);
+  assert.equal(get(turso,'storage').used,4.2);assert.equal(get(turso,'bytes_synced').used,1);assert.equal(get(turso,'bytes_synced').limit,null);
   assert(!JSON.stringify({redis,turso}).includes('secret'));
   assert(!calls.some(url=>url.includes('wrong-id')));
   at+=HOUR;await u.refresh();
@@ -260,15 +261,16 @@ test('cold recovery measurement snapshot uses existing allowlisted samples, neve
   u.record('neon','transfer',100,'estimate',at,{scope:'project'});
   u.record('d1','rows_read',2300,'provider',at,{scope:'account',limit:5000000,limitSource:'provider'});
   u.record('kv','reads',0,'provider',at,{scope:'account'});
-  u.record('turso','rows_written',20,'provider',at,{scope:'database'});
+  u.record('turso','rows_written',20,'provider',at,{scope:'database',limit:100,limitSource:'provider'});
   u.record('redis','commands',567,'provider',at,{scope:'database'});
   const m=u.recoveryMeasurements();
   assert.deepEqual(Object.keys(m).sort(),['d1','kv','neon','redis','supabase','turso']);
-  assert.deepEqual(m.neon.compute,{used:110.06,unit:'CUh',scope:'project',source:'provider',observedAt:at,fresh:true,providerLimit:null,referenceLimit:100,resetAt:at+HOUR});
+  assert.deepEqual(m.neon.compute,{used:110.06,unit:'CUh',scope:'project',limitScope:'project',partialScope:false,source:'provider',quality:'provider_reported',observedAt:at,fresh:true,providerLimit:null,referenceLimit:100,resetAt:at+HOUR});
   assert.equal(m.neon.transfer.used,null);assert.equal(m.neon.transfer.source,'unknown');
   assert.equal(m.supabase.storage.used,1);assert.equal(m.supabase.storage.source,'measured');assert.equal(m.supabase.storage.scope,'database');
   assert.equal(m.d1.rows_read.providerLimit,5000000);assert.equal(m.kv.reads.used,0);
-  assert.equal(m.turso.rows_written.scope,'database');assert.equal(m.redis.commands.used,567);
+  assert.equal(m.turso.rows_written.scope,'database');assert.equal(m.turso.rows_written.limitScope,'account');assert.equal(m.turso.rows_written.partialScope,true);assert.equal(m.turso.rows_written.providerLimit,null);assert.equal(m.redis.commands.used,567);
+  assert.equal(m.supabase.storage.quality,'local_measurement');assert.equal(m.neon.transfer.quality,'unknown');
   assert(!JSON.stringify(m).includes('never emit'));
   at+=3*HOUR;const stale=u.recoveryMeasurements();
   assert.equal(stale.supabase.storage.fresh,false);
@@ -372,6 +374,11 @@ test('optional Supabase scoped metadata binds live membership, billing cycle and
   assert.equal(supabase.providerPressure(),'unknown');assert.equal(supabase.manualPromotionReady(),false);assert.equal(c.electionReady,false);assert.equal(c.quality,'hourly_provisional');
   const view=u.describe('supabase',info);assert.equal(get(view,'egress').used,1200);assert.equal(get(view,'cached_egress').used,300);assert.equal(get(view,'egress').resetAt,f.end);assert.equal(get(view,'storage').used,100);
   assert.equal(supabase.providerCapacity().limitBasis,'provider','active DB measurement cannot erase provider gauge');
+  const recovery=u.recoveryMeasurements();
+  assert.equal(recovery.supabase.egress.quality,'hourly_provisional');assert.equal(recovery.supabase.egress.observedAt,f.sampleAt);
+  assert.equal(recovery.supabase.egress.limitScope,'account');assert.equal(recovery.supabase.egress.providerLimit,5000);
+  assert.equal(recovery.supabase.storage.used,100);assert.equal(recovery.supabase.storage.quality,'hourly_provisional');
+  assert(!JSON.stringify(recovery).includes('secret-fixture'));
   assert.equal(f.calls.length,5);await u.refresh();assert.equal(f.calls.length,5,'usage cache prevents duplicate polling');
   assert(!JSON.stringify(view).includes('secret-fixture'));
 });
@@ -404,4 +411,49 @@ test('D1 optional metadata reports only a complete account size list matched to 
     assert.equal(d1.providerCapacity().storageDiagnostic,malformed?'no_samples':'available');assert.equal(d1.providerCapacity().complete,!malformed);
     assert.notEqual(get(view,'account_storage').limitSource,'provider','published quota is not actual entitlement');
   }
+});
+
+test('Turso account usage must bind to the configured database and complete current inventory',async()=>{
+  const id='11111111-1111-4111-8111-111111111111',orgId='22222222-2222-4222-8222-222222222222';
+  const original={Name:'actual-db',DbId:id,Hostname:'special.zone.turso.io'};
+  const env={TURSO_DATABASE_URL:'libsql://special.zone.turso.io',TURSO_ORG_SLUG:'org',TURSO_API_TOKEN:'fixture'};
+  for(const variant of ['ok','wrong_inventory','duplicate_host','paginated','wrong_rollup','partial_count','wrong_fallback','denied_inventory']){
+    let at=Date.parse('2026-03-02T12:00:00Z'),calls=[],turso=store();
+    const u=usage(env,{turso},()=>at,async raw=>{
+      const p=new URL(raw).pathname;calls.push(p);
+      if(p.endsWith('/org/databases')){
+        if(variant==='denied_inventory')return {ok:false,status:403};
+        const databases=variant==='wrong_inventory'?[{...original,Hostname:'other.turso.io'}]:variant==='duplicate_host'?[original,{...original,Name:'second',DbId:orgId}]:[original];
+        return {ok:true,json:async()=>({databases,...(variant==='paginated'?{next:'page'}:{})})};
+      }
+      if(p.endsWith('/org/usage'))return {ok:true,json:async()=>({organization:{uuid:orgId,
+        usage:{rows_read:27,rows_written:38,storage_bytes:800000,bytes_synced:32000000,databases:variant==='partial_count'?2:1},
+        databases:[{uuid:['wrong_rollup','wrong_fallback'].includes(variant)?orgId:id}]}})};
+      assert(p.endsWith('/databases/actual-db/usage'),'fallback uses exact provider inventory name, not guessed hostname');
+      return {ok:true,json:async()=>({database:{uuid:variant==='wrong_fallback'?orgId:id,total:{rows_read:123,rows_written:12,storage_bytes:2000000}}})};
+    });
+    await u.refresh(true);let v=u.describe('turso',info);
+    if(variant==='ok'){
+      assert.equal(v.diagnostic,'available');assert.equal(get(v,'rows_read').scope,'account');assert.equal(get(v,'bytes_synced').used,32);
+      assert.equal(turso.providerCapacity().complete,true);assert.equal(turso.providerCapacity().electionReady,false);
+      assert.equal(calls.length,2);await u.refresh(true);assert.equal(calls.length,2);
+    }else if(['wrong_rollup','partial_count'].includes(variant)){
+      assert.equal(v.diagnostic,'partial');assert.equal(get(v,'rows_read').scope,'database');assert.equal(turso.providerPressure(),'unknown');assert.equal(turso.providerCapacity().complete,false);assert.equal(calls.length,3);
+    }else{
+      assert.notEqual(v.diagnostic,'available');assert.equal(get(v,'rows_read').used,null);assert.equal(turso.providerPressure(),'unknown');
+      assert.equal(calls.length,variant==='wrong_fallback'?3:1);
+    }
+  }
+});
+test('Turso incomplete new sample cannot requalify cached storage as current complete capacity',async()=>{
+  const id='11111111-1111-4111-8111-111111111111',org='22222222-2222-4222-8222-222222222222';
+  let at=Date.parse('2026-03-02T12:00:00Z'),missing=false;
+  const turso=store();
+  const u=usage({TURSO_DATABASE_URL:'libsql://music-org.turso.io',TURSO_ORG_SLUG:'org',TURSO_API_TOKEN:'fixture'},{turso},()=>at,async url=>{
+    if(url.endsWith('/databases'))return {ok:true,json:async()=>({databases:[{Name:'music',DbId:id,Hostname:'music-org.turso.io'}]})};
+    return {ok:true,json:async()=>({organization:{uuid:org,databases:[{uuid:id}],usage:{databases:1,rows_read:27,rows_written:38,...(missing?{}:{storage_bytes:400000})}}})};
+  });
+  await u.refresh(true);assert.equal(turso.providerPressure(),'normal');assert.equal(turso.providerCapacity().complete,true);
+  missing=true;at+=HOUR;await u.refresh(true);assert.equal(turso.providerPressure(),'unknown');assert.equal(turso.providerCapacity().complete,false);
+  assert.equal(u.describe('turso',info).diagnostic,'partial');
 });

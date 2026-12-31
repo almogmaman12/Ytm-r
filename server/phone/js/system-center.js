@@ -1653,7 +1653,7 @@ function cloudDraw(root,status,data){
 
   if(!providers.length)note(providersSection,'Provider status is unavailable.');
   const keys={
-    transfer:'Network transfer',peak_storage:'Peak namespace storage today',compute:'Compute',storage:'Storage',rows_read:'Rows read',rows_written:'Rows written',
+    transfer:'Network transfer',egress:'Uncached egress',cached_egress:'Cached egress',account_storage:'Account storage',bytes_synced:'Synchronized data',peak_storage:'Peak namespace storage today',compute:'Compute',storage:'Storage',rows_read:'Rows read',rows_written:'Rows written',
     reads:'Reads',writes:'Writes',lists:'Lists',deletes:'Deletes',commands:'Commands',daily_commands:'Daily commands'
   };
   const periods={day:'Daily usage',month:'Monthly usage',storage:'Current storage'};
@@ -1690,10 +1690,10 @@ function cloudDraw(root,status,data){
       provider.deferred!==true&&connected&&Object.hasOwn(keys,m.key))
       .sort((a,b)=>Number(b.limitSource==='provider')-Number(a.limitSource==='provider')||b.used/b.limit-a.used/a.limit)[0];
     if(usagePreview){
-      const reference=usagePreview.limitSource!=='provider',basis=phoneT(reference?'Free-tier reference':'Provider limit');
+      const provisional=usagePreview.quality==='hourly_provisional',reference=usagePreview.limitSource!=='provider',basis=phoneT(provisional?'Provisional provider quota':reference?'Free-tier reference':'Provider limit');
       const caption=phoneT(keys[usagePreview.key])+' · '+percent.format(usagePreview.used/usagePreview.limit);
       const preview=sysEl('small','cloud-provider-quota',caption+' · ');
-      preview.append(sysEl('span','cloud-provider-quota-basis',reference?phoneT('Free-tier ref.'):basis));
+      preview.append(sysEl('span','cloud-provider-quota-basis',provisional?basis:reference?phoneT('Free-tier ref.'):basis));
       preview.title=basis+' · '+phoneT('Sample time')+' · '+timestamp(usagePreview.at);meta.append(preview);
       bar(meta,usagePreview.used,usagePreview.limit,basis+' · '+phoneT(keys[usagePreview.key]));
     }else if(['watch','critical'].includes(provider.providerPressure)){
@@ -1713,7 +1713,7 @@ function cloudDraw(root,status,data){
     if(provider.capacity&&typeof provider.capacity==='object'){
       const fraction=provider.capacity.remainingFraction;
       row(body,'Capacity for elective failover',provider.capacity.complete===true&&Number.isFinite(fraction)&&fraction>=0&&fraction<=1?
-        Math.round(fraction*100)+'%'+(provider.capacity.limitBasis==='provider'?'':' · '+phoneT('Reference estimate')):phoneT('Incomplete capacity evidence'));
+        Math.round(fraction*100)+'%'+(provider.capacity.quality==='hourly_provisional'?' · '+phoneT('Provisional provider quota'):provider.capacity.limitBasis==='provider'?'':' · '+phoneT('Reference estimate')):phoneT('Incomplete capacity evidence'));
     }
     if(hasDate(provider.lastSuccessAt))row(body,'Last successful usage refresh',timestamp(provider.lastSuccessAt));
     if(hasDate(provider.nextRefreshAt))row(body,'Next usage check',timestamp(provider.nextRefreshAt));
@@ -1733,7 +1733,7 @@ function cloudDraw(root,status,data){
       const source=Object.hasOwn(sources,metric.source)?sources[metric.source]:'Usage source unavailable';
       const period=metric.key==='peak_storage'?'':Object.hasOwn(periods,metric.period)?phoneT(periods[metric.period]):'';
       const scope=Object.hasOwn(scopes,metric.scope)?phoneT(scopes[metric.scope]):'';
-      const description=metric.source==='reference'?'Provider usage data unavailable':source;
+      const description=metric.source==='reference'?'Provider usage data unavailable':metric.quality==='hourly_provisional'?'Provisional provider quota':source;
       note(group,[phoneT(description),metric.source==='estimate'?'':period,scope].filter(Boolean).join(' · '));
       if(metric.source==='measured'&&metric.period==='day')note(group,'This relay only, since startup or UTC midnight.');
       if(metric.source==='provider'&&metric.key==='compute'){

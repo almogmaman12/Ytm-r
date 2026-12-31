@@ -9,7 +9,7 @@ function host(value){
   try{return new URL(value).hostname.toLowerCase();}catch{return '';}
 }
 function management(env,now,json,emit){
-  let redisId,redisUntil=0,redisLimit,dbName,orgRetry=0;
+  let redisId,redisUntil=0,redisLimit,tursoIdentity,tursoIdentityUntil=0,orgRetry=0;
   const neonRoot='https://console.neon.tech/api/v2/projects/'+env.NEON_PROJECT_ID;
   const auth='Bearer '+env.NEON_API_KEY;
   const neonHost=host(env.DATABASE_URL).replace(/-pooler\./,'.');
@@ -157,30 +157,55 @@ function management(env,now,json,emit){
     if(!token||!slug(org))return 'management_key_missing';
     const url='https://api.turso.tech/v1/organizations/'+org;
     const header='Bearer '+token;
+    // The usage organization must contain the actual configured data-plane
+    // database. Never infer its name from a hostname, or trust an unrelated
+    // organization's counters. The documented inventory has no pagination.
+    const raw=env.TURSO_DATABASE_URL,hostname=host(raw);
+    const validHost=h=>typeof h==='string'&&h.length<=253&&h.endsWith('.turso.io')&&
+      h.slice(0,-'.turso.io'.length).split('.').every(part=>/^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(part));
+    const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
+    if(typeof raw!=='string'||raw.length>4096||!/^(?:https|libsql):\/\/[A-Za-z0-9_.-]+(?::443)?\/?$/i.test(raw)||!validHost(hostname))throw unmatched();
+    if(!tursoIdentity||now()>=tursoIdentityUntil||tursoIdentity.hostname!==hostname||tursoIdentity.org!==org){
+      tursoIdentity=null;tursoIdentityUntil=0;
+      const list=await json(url+'/databases',header);
+      const rows=list?.databases;
+      if(!list||Object.keys(list).length!==1||!Array.isArray(rows)||!rows.length||rows.length>1000||
+        !rows.every(d=>slug(d?.Name)&&uuid(d.DbId)&&validHost(d.Hostname)))throw unmatched();
+      if(new Set(rows.map(d=>d.Name)).size!==rows.length||new Set(rows.map(d=>d.DbId.toLowerCase())).size!==rows.length||
+        new Set(rows.map(d=>d.Hostname)).size!==rows.length)throw unmatched();
+      const d=rows.find(d=>d.Hostname===hostname);
+      if(!d)throw unmatched();
+      tursoIdentity={org,hostname,name:d.Name,id:d.DbId.toLowerCase(),count:rows.length};tursoIdentityUntil=now()+HOUR;
+    }
     let stats,scope='account';
-    // An organization rollup can be unavailable for group-scoped tokens.
+    // Organization totals represent the billing cycle and may include deleted
+    // databases. If the inventory and account report do not corroborate the
+    // configured DB, use scoped database data only, never account headroom.
     if(now()>=orgRetry){
-      try{stats=(await json(url+'/usage',header)).organization?.usage;}
+      try{
+        const result=(await json(url+'/usage',header))?.organization,rows=result?.databases;
+        const ids=Array.isArray(rows)&&rows.length<=1000&&rows.every(d=>uuid(d?.uuid))?rows.map(d=>d.uuid.toLowerCase()):null;
+        if(uuid(result?.uuid)&&ids&&new Set(ids).size===ids.length&&ids.includes(tursoIdentity.id)&&
+          Number.isSafeInteger(result.usage?.databases)&&result.usage.databases===tursoIdentity.count&&ids.length===tursoIdentity.count)
+          stats=result.usage;
+      }
       catch(e){if(!e.denied&&e.status!==404)throw e;orgRetry=now()+24*HOUR;}
     }
     if(!valid(stats?.rows_read)||!valid(stats?.rows_written)){
       scope='database';
-      const hostname=host(env.TURSO_DATABASE_URL);
-      const suffix='-'+org.toLowerCase()+'.turso.io';
-      if(!dbName&&hostname.endsWith(suffix))dbName=hostname.slice(0,-suffix.length);
-      if(!slug(dbName)){
-        const list=await json(url+'/databases',header);
-        dbName=list.databases?.find(d=>d.Hostname===hostname)?.Name;
-      }
-      if(!slug(dbName))throw unmatched();
+      // Uses the verified inventory name, including nonconventional hosts.
       const to=new Date(now()),from=new Date(Date.UTC(to.getUTCFullYear(),to.getUTCMonth(),1));
       const params=new URLSearchParams({from:from.toISOString().split('.')[0]+'Z',to:to.toISOString().split('.')[0]+'Z'});
-      stats=(await json(url+'/databases/'+dbName+'/usage?'+params,header)).database?.total;
+      try{const database=(await json(url+'/databases/'+tursoIdentity.name+'/usage?'+params,header)).database;
+        if(!uuid(database?.uuid)||database.uuid.toLowerCase()!==tursoIdentity.id){tursoIdentity=null;tursoIdentityUntil=0;throw unmatched();}
+        stats=database.total;}
+      catch(e){if(e.denied||e.status===404){tursoIdentity=null;tursoIdentityUntil=0;}throw e;}
     }
     if(!valid(stats?.rows_read)||!valid(stats?.rows_written))return 'no_samples';
     for(const key of ['rows_read','rows_written'])emit('turso',key,stats[key],scope);
     if(valid(stats.storage_bytes))emit('turso','storage',stats.storage_bytes/1e6,scope);
-    return scope==='account'?'available':'partial';
+    if(valid(stats.bytes_synced))emit('turso','bytes_synced',stats.bytes_synced/1e6,scope);
+    return scope==='account'&&valid(stats.storage_bytes)?'available':'partial';
   }
   return {neon,endpoint,supabase,d1Storage,redis,turso,redisDatabaseId:()=>redisId};
 }

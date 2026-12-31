@@ -10,7 +10,7 @@ const references={
   d1:{rows_read:[5000000,'rows','day'],rows_written:[100000,'rows','day'],storage:[500,'MB','storage'],account_storage:[5000,'MB','storage']},
   kv:{lists:[1000,'requests','day'],deletes:[1000,'requests','day'],peak_storage:[1000,'MB','storage'],reads:[100000,'requests','day'],writes:[1000,'requests','day']},
   redis:{daily_commands:[null,'commands','day'],commands:[500000,'commands','month'],storage:[250,'MB','storage'],bandwidth:[10000,'MB','month']},
-  turso:{rows_read:[500000000,'rows','month'],rows_written:[10000000,'rows','month'],storage:[5000,'MB','storage']}
+  turso:{rows_read:[500000000,'rows','month'],rows_written:[10000000,'rows','month'],storage:[5000,'MB','storage'],bytes_synced:[null,'MB','month']}
 };
 const valid=n=>Number.isFinite(n)&&n>=0;
 // Published allowances have distinct scopes; a lower-bound metric can warn,
@@ -373,10 +373,17 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
           ['provider','measured'].includes(m.source)&&['account','project','database','relay'].includes(m.scope)&&
           (m.source==='provider'||key==='storage');
         const observed=supported&&m.at>0;
-        const limit=observed&&m.limitSource==='provider'&&valid(m.limit)&&m.limit>0?m.limit:null;
-        result[name][key]={used:observed?m.used:null,unit,scope:observed?m.scope:metricScope(name,key),
-          source:observed?m.source:'unknown',observedAt:observed?m.at:null,
-          fresh:!!observed&&at-m.at<2*HOUR,providerLimit:limit,referenceLimit,
+        const expectedScope=metricScope(name,key),scopeMatches=!!observed&&m.scope===expectedScope;
+        // A provider's preliminary meter, lower-bound scope, or stale sample
+        // may be informative to an operator but never evidence of complete
+        // capacity. Use a closed vocabulary, without leaking API payloads.
+        const fresh=!!observed&&at-m.at<2*HOUR;
+        const quality=!observed?'unknown':m.source==='measured'?'local_measurement':
+          m.quality==='hourly_provisional'?'hourly_provisional':'provider_reported';
+        const limit=scopeMatches&&m.limitSource==='provider'&&valid(m.limit)&&m.limit>0?m.limit:null;
+        result[name][key]={used:observed?m.used:null,unit,scope:observed?m.scope:expectedScope,limitScope:expectedScope,
+          partialScope:!!observed&&!scopeMatches,source:observed?m.source:'unknown',quality,observedAt:observed?m.at:null,
+          fresh,providerLimit:limit,referenceLimit,
           ...(observed&&valid(m.resetAt)&&m.resetAt>at?{resetAt:m.resetAt}:{})};
       }
     }

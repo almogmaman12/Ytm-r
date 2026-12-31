@@ -673,6 +673,24 @@ assert.match(hebrewRoot.textContent,/מעבר אוטומטי טרם אומת/);
 assert.match(hebrewRoot.textContent,/חסם לאימות התור פינוי רשומות אינו מושבת/);
 assert.match(hebrewRoot.textContent,/תנאי לסנכרון ממתין לניסיון הראשון.*לא נרשם ניסיון סנכרון.*אינו עותק צל עדכני.*אינו לוח זמנים או הבטחה/);
 assert.match(hebrewRoot.textContent,/אחסון · 10%.*ייחוס חינם/);
+// All newly collected metrics render with clear scope and billing quality.
+const quotaDetail=structuredClone(detailed),observed=Date.now();
+quotaDetail.providers[1].metrics=[
+ {key:'egress',source:'provider',quality:'hourly_provisional',scope:'account',limitScope:'account',used:1200,limit:5000,limitSource:'provider',at:observed},
+ {key:'cached_egress',source:'provider',quality:'hourly_provisional',scope:'account',limitScope:'account',used:300,limit:5000,limitSource:'provider',at:observed},
+ {key:'account_storage',source:'provider',scope:'account',limitScope:'account',used:12,limit:5000,at:observed},
+ {key:'bytes_synced',source:'provider',scope:'account',limitScope:'account',used:5,limit:null,at:observed}
+];
+quotaDetail.providers[1].capacity={complete:true,quality:'hourly_provisional',remainingFraction:.76,limitBasis:'provider',electionReady:false};
+refresh.onclick();receive(quotaDetail);
+assert.match(results.textContent,/Uncached egress · 24%.*Provisional provider quota/);
+assert.match(results.textContent,/Capacity for elective failover 76% · Provisional provider quota/);
+assert.match(results.textContent,/Cached egress.*Account storage.*Synchronized data/);
+hebrew.quotaDetail=quotaDetail;hebrewRoot.textContent='';
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,quotaDetail)',hebrew);
+assert.match(hebrewRoot.textContent,/תעבורה יוצאת ללא מטמון.*נתוני מכסה ראשוניים של הספק/);
+assert.match(hebrewRoot.textContent,/תעבורה יוצאת מהמטמון.*אחסון בחשבון.*נתונים שסונכרנו/);
+
 const malformed=structuredClone(detailed);
 malformed.resilience.shadow.advisory.state='untrusted-value-not-for-display';
 malformed.resilience.providerValidation.Redis.reason='private-raw-provider-text';
