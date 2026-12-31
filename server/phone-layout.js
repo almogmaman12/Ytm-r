@@ -54,14 +54,14 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
     let scope,layout,intent;
     try{
       scope=key(room);layout=cleanLayout(input);
-      if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).length!==4||
-       !['type','operation','expectedHead','time'].every(k=>Object.hasOwn(request,k))||!['layout-create','layout-update'].includes(request.type)||
-       !context||typeof context!=='object')return outcome('invalid_request');
-      const op=request.operation;
-      if(!op||op.scope!==scope||JSON.stringify(op.layout)!==JSON.stringify(layout)||
-       (request.type==='layout-create'?op.expectedVersion!==null:typeof op.expectedVersion!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(op.expectedVersion)||BigInt(op.expectedVersion)>9223372036854775807n))return outcome('invalid_request');
-      const raw=JSON.stringify(request);if(Buffer.byteLength(raw)>1024*1024)return outcome('invalid_request');
+      const raw=JSON.stringify(request);if(typeof raw!=='string'||Buffer.byteLength(raw)>1024*1024)return outcome('invalid_request');
       intent=JSON.parse(raw);
+      if(!intent||typeof intent!=='object'||Array.isArray(intent)||Object.keys(intent).length!==4||
+       !['type','operation','expectedHead','time'].every(k=>Object.hasOwn(intent,k))||!['layout-create','layout-update'].includes(intent.type)||
+       !context||typeof context!=='object')return outcome('invalid_request');
+      const op=intent.operation;
+      if(!op||op.scope!==scope||JSON.stringify(op.layout)!==JSON.stringify(layout)||
+       (intent.type==='layout-create'?op.expectedVersion!==null:typeof op.expectedVersion!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(op.expectedVersion)||BigInt(op.expectedVersion)>9223372036854775807n))return outcome('invalid_request');
     }catch{return outcome('invalid_request');}
     try{await init();}catch{return outcome('unavailable_unqualified');}
     try{

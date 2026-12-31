@@ -93,3 +93,58 @@ actual per-call authorization, fencing, receipt, ordering and conflict or
 retention guarantees. Only the three existing explicit synthetic journal
 types have the staged typed effect protocol; the underlying generic named
 operations are not thereby authorized for delayed replay.
+
+## Translation-layer audit (31 December 2026)
+
+The existing layer is reused, not replaced:
+
+| Layer | Existing implementation | Qualification boundary |
+| --- | --- | --- |
+| Canonical schema and values | `cloud-portable.js` | 18 application tables; lossless JSON, decimal int64, typed keys and explicit PG/D1/Turso SQL |
+| Named operations | `cloud-operations.js`, `cloud-app-ops.js`, `cloud-batch-ops.js` | 68 operation names; provider-specific SQL, not generic string replacement |
+| Atomic transport | `cloud-atomic.js` | PostgreSQL transaction, D1 first-primary binding batch, Turso Hrana conditional batch; unknown ACK fails closed |
+| Authority and fencing | `cloud-named-dispatch.js`, native v3 fixtures, migration and portable runtime | Local tested native guard contracts; not hosted qualification |
+| Recovery | `cloud-checkpoints.js`, `cloud-portable-recovery.js`, portable runtime and archives | All 18 canonical tables; exact digest and authority checked; local shadow does not grant promotion |
+| Journal | `cloud-journal-orchestration.js` and typed effect fixtures | Three explicit synthetic effects only; no production ACK |
+
+The production `server.js` still instantiates `createRouter` and initializes
+legacy services. `cloud-router.js` compiles named operations only for Neon or
+Supabase and cold startup verifies both native PostgreSQL guards plus the D1
+witness. The legacy generic query/batch, constructor DDL, physical PG storage
+measurement, health and archive paths therefore remain. Single-DB and local
+memory are legitimate existing installation configurations, not automatic
+substitutes for a failed portable authority. The isolated portable service
+binding rejects raw SQL, but the live entrypoint does not activate that
+runtime. Preserve these existing safe compatibility modes until a separately
+qualified migration can retire the old writer. No all-provider production
+certification is inferred from this audit.
+
+The staged dispatcher now rejects every ordinary named operation except the
+two needed read-only projections (`loadLayout`, `loadPreferences`) before
+serialization or transport. This includes legacy writes and read-shaped
+operations that mutate state. The explicitly staged layout constructor
+exposes only the layout service; the alert constructor already exposes
+only its alert capability. The full registry names remain for existing
+constructor compatibility and the non-journaled legacy dispatcher is
+unchanged. Tests enumerate all other 66 methods and verify no native
+dispatch, journal append or legacy SQL call. This is a local boundary, not
+global exclusion of other processes or a production activation.
+
+SQLite D1 and Turso responses now reject unsafe numeric wire values rather
+than guessing wide integers; canonical SQL projections use decimal text. The
+Turso adapter also rejects ambiguous duplicate result columns. SQLite grouped
+telemetry and listening sums now split signed integers into quotient and
+remainder components and reconstruct with BigInt; ranking uses normalized
+integer components rather than REAL or lexicographic decimal order. This
+allows exact aggregates beyond signed int64 while preserving the original
+PostgreSQL queries and the same bounded named call/batch counts. Each partial
+SQLite SUM must still fit signed int64; any impossible partial sum or
+normalized ordering overflow fails closed. Tests use synthetic values on
+all four local adapters and do not measure hosted compute or durability.
+No new replay type, provider, service, or production writer is authorized.
+
+Staged layout and alert capabilities also validate the serialized request's
+type before execution; the layout service validates the same parsed scope,
+layout and expected version it submits. An untrusted change during JSON
+serialization cannot switch the approved effect or scope. This is not
+a new remote authorization or a claim that all writes are journaled.

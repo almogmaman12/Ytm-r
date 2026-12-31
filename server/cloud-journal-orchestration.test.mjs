@@ -231,7 +231,9 @@ test('real named backend staged journal verifies accepted history and native rec
  const unverifiedAlerts=serviceBinding.createTelemetryServices({...telemetryConfig,alertJournal:service.alertJournal,schemaInitializer:()=>false}).ops;
  const defaultPrimary=serviceBinding.createApplicationServices(appConfig).phoneLayout;
  assert.equal(defaultPrimary.saveJournaled,undefined);
- const stagedPrimary=serviceBinding.createApplicationServices({...appConfig,layoutJournal:service.layoutJournal}).phoneLayout;
+ const stagedApplication=serviceBinding.createApplicationServices({...appConfig,layoutJournal:service.layoutJournal});
+ assert.deepEqual(Object.keys(stagedApplication),['phoneLayout']);
+ const stagedPrimary=stagedApplication.phoneLayout;
  assert.equal(typeof stagedPrimary.saveJournaled,'function');
  let replicaCalls=0;
  const stores={};for(const key of ['redis','kv','d1','turso','supabase']){
@@ -246,6 +248,15 @@ test('real named backend staged journal verifies accepted history and native rec
  const request={type:'alert-mark-read',operation:intent(first,fixedTime,sha(initial.data)),expectedHead:copy(pin),time:fixedTime};
  const off=await legacy.invokeJournaled(request,context);assert.equal(off.status,'unavailable_unqualified');terminalAck(off);
  assert.equal((await service.api.loadPreferences()).length,1);assert.equal(legacyBatches,1);assert.equal(journalWrites,0);
+ // Every other legacy method, including read-shaped writes, is denied
+ // before any raw/native dispatch. No generic mixed write escape exists on
+ // this staged instance; a separate legacy instance remains legacy-only.
+ for(const name of named.methods.filter(n=>!['loadLayout','loadPreferences'].includes(n))){
+   await assert.rejects(service.invoke(name,[]),/Legacy named operation disabled/);
+   await assert.rejects(service.api[name](),/Legacy named operation disabled/);
+ }
+ assert.equal(legacyBatches,1);assert.equal(journalWrites,0);assert.equal(nativeWrites,0);
+
  const refused=await service.invokeJournaled({...request,type:'setOpsPreferences'},context);assert.equal(refused.status,'invalid_request');terminalAck(refused);
  assert.equal((await service.invokeJournaled(request,{})).status,'admission_unconfirmed');assert.equal(journalWrites,0);
  admissionDenied=true;assert.equal((await service.invokeJournaled(request,context)).status,'admission_unconfirmed');admissionDenied=false;
@@ -258,6 +269,12 @@ test('real named backend staged journal verifies accepted history and native rec
  assert.equal((await alertIntent({...request,operation:{...request.operation,expectedDigest:'bad'}})).status,'invalid_request');
  assert.equal((await unverifiedAlerts.markReadJournaled(scope,fixedTime,request,context)).status,'unavailable_unqualified');
  const wrongCapability=await service.alertJournal.submit({type:'layout-create'},context);assert.equal(wrongCapability.status,'invalid_request');terminalAck(wrongCapability);
+ const crossType=await service.layoutJournal.submit({type:'layout-update',toJSON:()=>request},context);
+ assert.equal(crossType.status,'invalid_request');terminalAck(crossType);
+ const crossAlert=await service.alertJournal.submit({...request,toJSON:()=>({...request,type:'layout-update'})},context);
+ assert.equal(crossAlert.status,'invalid_request');terminalAck(crossAlert);
+ assert.equal(journalWrites,0);assert.equal(nativeWrites,0);
+
  assert.equal((await alertIntent(request,{})).status,'admission_unconfirmed');
  assert.equal(journalWrites,0);assert.equal(nativeWrites,0);assert.equal(legacyBatches,1);
  if(nativeRetry){
@@ -340,6 +357,9 @@ test('real named backend staged journal verifies accepted history and native rec
  if(delayedLayout||createLayout){
   const wrongScope=await manager.layout.saveJournaled('e'.repeat(64),layoutInput,next,context);assert.equal(wrongScope.status,'invalid_request');
   const wrongLayout=await manager.layout.saveJournaled(scope,{...layoutInput,density:'normal'},next,context);assert.equal(wrongLayout.status,'invalid_request');
+  const projectedScope=await manager.layout.saveJournaled(scope,layoutInput,{...next,toJSON:()=>({...next,operation:{...next.operation,scope:'e'.repeat(64)}})},context);
+  assert.equal(projectedScope.status,'invalid_request');
+
   const noAuth=await invokeNext(next,{});assert.equal(noAuth.status,'admission_unconfirmed');
   assert.equal(nativeWrites,1);assert.equal(journalWrites,1);assert.equal(reserveWrites,1);
  }

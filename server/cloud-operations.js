@@ -5,6 +5,7 @@
 const {statements,encodeValue,schemas}=require('./cloud-portable');
 const {createAppOps}=require('./cloud-app-ops');
 const {createBatchOps}=require('./cloud-batch-ops');
+const aggregate=require('./cloud-exact-aggregate');
 const dialects=Object.freeze({Neon:'postgres',Supabase:'postgres','Cloudflare D1':'d1',Turso:'turso'});
 function operations(name,runAtomic){
   if(!Object.hasOwn(dialects,name)||typeof runAtomic!=='function')throw Error('Invalid adapter');
@@ -18,6 +19,21 @@ function operations(name,runAtomic){
   const prefs=row('ytmr_ops_prefs_v1'),sessions=row('ytmr_relay_sessions_v1');
   const timestamp=v=>encodeValue('int64',v);
   const json=v=>encodeValue('json',v);
+  // PostgreSQL SUM(bigint) promotes to numeric. SQLite SUM(integer)
+  // overflows at int64 even when every input is a valid stored int64.
+  // Split into integer quotient/remainder, aggregate exactly and combine
+  // with BigInt in the named projection. No REAL/TOTAL or extra requests.
+  // An out-of-range partial sum still fails closed; never round silently.
+  const totalNames=['calls','errors','ms'];
+  const sumProjection=pg?totalNames.map(k=>'CAST(sum('+k+') AS TEXT) AS '+k).join(','):
+    totalNames.map(k=>aggregate.parts(k,k)).join(',');
+  async function totals(key,where,...params){
+    const grouped='SELECT '+key+','+sumProjection+' FROM '+(key==='day'?'ytmr_usage_v1':'ytmr_ops_metrics_v1')+
+      ' WHERE '+where+' GROUP BY '+key;
+    const sql=(pg?grouped:'SELECT '+key+','+totalNames.map(k=>aggregate.projection(k)).join(',')+' FROM ('+grouped+') AS aggregate_rows')+' ORDER BY '+key;
+    const rows=await last(stmt(sql,...params));
+    return pg?rows:rows.map(row=>aggregate.decode(row,totalNames));
+  }
   return Object.freeze({
     ...createAppOps(provider,runAtomic),...createBatchOps(provider,runAtomic),
     loadCalendar:cut=>last(stmt('DELETE FROM ytmr_calendar_v1 WHERE at_ms<='+p(1,'bigint'),timestamp(cut)),
@@ -51,8 +67,8 @@ function operations(name,runAtomic){
     loadPreferences:()=>last(stmt('SELECT scope,'+text('data')+' AS data FROM ytmr_ops_prefs_v1')),
     readRelaySession:id=>last(sessions.read({id})),
     readRelaySessions:cutoff=>last(stmt('SELECT id,CAST(started_ms AS TEXT) AS started_ms,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms FROM ytmr_relay_sessions_v1 WHERE observed_ms>'+p(1,'bigint')+' ORDER BY started_ms DESC,id LIMIT 50',timestamp(cutoff))),
-    readUsageTotals:(since,boot)=>last(stmt('SELECT day,CAST(sum(calls) AS TEXT) AS calls,CAST(sum(errors) AS TEXT) AS errors,CAST(sum(ms) AS TEXT) AS ms FROM ytmr_usage_v1 WHERE day>='+p(1)+' AND boot<>'+p(2)+' GROUP BY day ORDER BY day',encodeValue('date',since),encodeValue('text',boot))),
-    readOpsBreakdown:(day,boot)=>last(stmt('SELECT name,CAST(sum(calls) AS TEXT) AS calls,CAST(sum(errors) AS TEXT) AS errors,CAST(sum(ms) AS TEXT) AS ms FROM ytmr_ops_metrics_v1 WHERE day='+p(1)+' AND boot<>'+p(2)+' GROUP BY name ORDER BY name',encodeValue('date',day),encodeValue('text',boot))),
+    readUsageTotals:(since,boot)=>totals('day','day>='+p(1)+' AND boot<>'+p(2),encodeValue('date',since),encodeValue('text',boot)),
+    readOpsBreakdown:(day,boot)=>totals('name','day='+p(1)+' AND boot<>'+p(2),encodeValue('date',day),encodeValue('text',boot)),
     listListeningSettings:()=>last(stmt('SELECT room,CAST(data AS TEXT) AS data FROM ytmr_listening_settings_v1 ORDER BY room')),
     async measureTableStorage(names){
       if(!Array.isArray(names)||names.length>Object.keys(schemas).length||names.some(n=>!Object.hasOwn(schemas,n)))throw Error('Invalid storage table');

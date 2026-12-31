@@ -1,6 +1,7 @@
 'use strict';
 
 const {schemas,canonicalRow,encodeValue,statements}=require('./cloud-portable');
+const aggregate=require('./cloud-exact-aggregate');
 const sessions='ytmr_listening_sessions_v1';
 const settings='ytmr_listening_settings_v1';
 const metrics='ytmr_ops_metrics_v1';
@@ -195,6 +196,41 @@ function createBatchOps(provider,runAtomic) {
     // Keep read-only CTEs inside a SELECT without relaxing router fencing.
     // Apply sorting and limits at the outer level, before serializing totals.
     const read=(fields,body,order='')=>statement('SELECT '+fields+' FROM ('+scope+body+') AS stats'+order,params);
+    if(!pg){
+      const grouped=(column,alias)=>aggregate.parts(column,alias);
+      const sums=(empty=false)=>[
+        aggregate.parts('listened','ms',{empty}),aggregate.parts('plays','plays',{empty}),
+        aggregate.parts('short','short',{empty})
+      ].join(',');
+      const project=names=>names.map(n=>aggregate.projection(n)).join(',');
+      const groupTotals=grouped('listened','total')+','+grouped('plays','play_count');
+      const ranking=aggregate.projection('ms','total')+','+aggregate.projection('plays','play_count');
+      const order=aggregate.descending('total');
+      const lengths=['ms','plays','short'];
+      const batch=[
+        read(project(lengths)+',tracks,artists,days','SELECT '+sums(true)+
+          ',CAST(count(DISTINCT '+track+') AS TEXT) AS tracks,'+
+          "CAST(count(DISTINCT nullif(artist,'')) AS TEXT) AS artists,CAST(count(DISTINCT day) AS TEXT) AS days FROM r"),
+        read('track,title,artist,site,video_id,art,'+ranking,
+          ', grouped AS (SELECT '+track+' AS track,'+trackFields+','+groupTotals+' FROM r GROUP BY 1) SELECT * FROM grouped',
+          ' ORDER BY '+order+','+binary('track')+' LIMIT 10'),
+        read('artist,art,video_id,'+ranking,
+          ", refs AS (SELECT artist,listened,plays,first_value(nullif(art,'')) OVER (PARTITION BY artist ORDER BY CASE WHEN art='' THEN 1 ELSE 0 END,listened DESC,id,day) AS preferred_art,"+
+          "first_value(nullif(video_id,'')) OVER (PARTITION BY artist ORDER BY CASE WHEN video_id='' THEN 1 ELSE 0 END,listened DESC,id,day) AS preferred_video FROM r),"+
+          ' grouped AS (SELECT artist,max(preferred_art) AS art,max(preferred_video) AS video_id,'+groupTotals+' FROM refs GROUP BY artist) SELECT * FROM grouped',
+          ' ORDER BY '+order+','+binary('artist')+' LIMIT 10'),
+        read('CAST(day AS TEXT) AS day,'+project(['ms','plays']),
+          ', days AS (SELECT day,'+grouped('listened','ms')+','+grouped('plays','plays')+' FROM r GROUP BY day ORDER BY day DESC LIMIT 366) SELECT * FROM days',
+          ' ORDER BY day'),
+        read('CAST(id AS TEXT) AS id,CAST(first_at AS TEXT) AS started,CAST(last_at AS TEXT) AS ended,title,artist,site,video_id,art,duration,'+project(lengths),
+          ', grouped AS (SELECT id,min(started) AS first_at,max(ended) AS last_at,'+trackFields+',max(duration) AS duration,'+sums()+' FROM r GROUP BY id) SELECT * FROM grouped',
+          ' ORDER BY last_at DESC,id LIMIT 100')
+      ];
+      const [[totals],topTracks,topArtists,daily,history]=await execute(batch);
+      const decode=(rows,names)=>rows.map(row=>aggregate.decode(row,names));
+      return {...aggregate.decode(totals,lengths),topTracks:decode(topTracks,['ms','plays']),topArtists:decode(topArtists,['ms','plays']),
+        daily:decode(daily,['ms','plays']),history:decode(history,lengths)};
+    }
     const batch=[
       read('*','SELECT CAST(coalesce(sum(listened),0) AS TEXT) AS ms,CAST(coalesce(sum(plays),0) AS TEXT) AS plays,'+
         'CAST(coalesce(sum(short),0) AS TEXT) AS short,CAST(count(DISTINCT '+track+') AS TEXT) AS tracks,'+

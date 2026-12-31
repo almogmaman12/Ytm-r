@@ -29,6 +29,11 @@ function createTelemetryServices({query,operations=null,schemaInitializer=null,n
 function createApplicationServices({query,operations=null,schemaInitializer=null,now=Date.now,
   pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null}){
   const opts={operations,schemaInitializer,now};
+  // Do not construct unrelated legacy writers when using an explicitly
+  // staged layout capability, matching the alert-only staged factory.
+  if(layoutJournal!==null)return Object.freeze({
+    phoneLayout:createPhoneLayoutStore(query,{...opts,leases,layoutJournal})
+  });
   return Object.freeze({
     cloudDevices:query?createDeviceStore(query,operations,{schemaInitializer}):null,
     cloudCalendar:query?createCalendarCloud(query,operations,{schemaInitializer}):null,

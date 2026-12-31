@@ -141,6 +141,17 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
     assert.equal((await api.readOpsBreakdown(day,'different-boot'))[0].calls,exact);
     assert.deepEqual(await api.readUsageTotals(day,'named-read-test'),[]);
     assert.deepEqual(await api.readOpsBreakdown(day,'named-read-test'),[]);
+    const wideDay='2026-12-25';
+    await run([
+      op("INSERT INTO ytmr_usage_v1(boot,day,calls,errors,ms) VALUES ('wide-a','2026-12-25',9223372036854775807,-9223372036854775808,1000000001)"),
+      op("INSERT INTO ytmr_usage_v1(boot,day,calls,errors,ms) VALUES ('wide-b','2026-12-25',1,-1,-1000000000)"),
+      op("INSERT INTO ytmr_ops_metrics_v1(boot,day,name,calls,errors,ms) VALUES ('wide-a','2026-12-25','read',9223372036854775807,-9223372036854775808,1000000001)"),
+      op("INSERT INTO ytmr_ops_metrics_v1(boot,day,name,calls,errors,ms) VALUES ('wide-b','2026-12-25','read',1,-1,-1000000000)")
+    ]);
+    const wideTotals={calls:'9223372036854775808',errors:'-9223372036854775809',ms:'1'};
+    assert.deepEqual(await api.readUsageTotals(wideDay,'different-boot'),[{day:wideDay,...wideTotals}],provider);
+    assert.deepEqual(await api.readOpsBreakdown(wideDay,'different-boot'),[{name:'read',...wideTotals}],provider);
+
     const measured=await api.measureTableStorage(['ytmr_devices_v1']);
     assert.equal(measured.supported,['Neon','Supabase'].includes(provider));
     if(!measured.supported)assert.deepEqual(measured.tables,[]);
@@ -173,6 +184,26 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
       {id:'other-connection',scope:other,kind:'pc_connected',at:122}
     ]});
     assert.deepEqual((await api.readConnections(room,'100')).map(row=>row.id),['private-connection','global-connection']);
+    // Explicit named projections previously exercised only through service
+    // paths: verify their exact results in each dialect.
+    if(['Neon','Supabase'].includes(provider)){
+      await require('./neon-store').createDeviceStore(async(sql,params)=>(await run([{sql,params:params||[]}]))[0]).init();
+      await require('./phone-layout').createPhoneLayoutStore(async(sql,params)=>(await run([{sql,params:params||[]}]))[0],{leases:true}).init();
+    }
+    const device={id:'a'.repeat(16),name:'Synthetic',hash:'b'.repeat(64),token:'fixture-device-abcdefghijkl',created:1,lastSeen:2,paused:false,calendar:false,profile:'viewer'};
+    await api.insertDevice(device);
+    const host=(await api.readHostDevices()).find(r=>r.id===device.id);
+    assert.deepEqual(JSON.parse(host.data),device);
+    const layout=require('./phone-layout').cleanLayout({landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))});
+    assert.deepEqual(await api.saveLayout(room,layout,'9223372036854775807'),{updated:'9223372036854775807'});
+    assert.deepEqual(await api.loadLayout(room),{layout,updated:'9223372036854775807'});
+    assert.equal(await api.loadLayout(other),null);
+    await api.flushOps({boot:'synthetic-ops',events:[{id:'global-op',scope:'*',kind:'relay_started',at:120},
+      {id:'private-op',scope:room,kind:'pc_connected',at:121},{id:'foreign-op',scope:other,kind:'pc_connected',at:122}],
+      points:[{id:'private-latency',scope:room,role:'pc',ms:12,at:121},{id:'foreign-latency',scope:other,role:'pc',ms:18,at:122}]});
+    assert.deepEqual((await api.readEvents(room,'100')).map(r=>r.id).filter(id=>['private-op','global-op','foreign-op'].includes(id)),['private-op','global-op']);
+    assert.deepEqual((await api.readLatency(room,'100')).map(r=>({...r})),[{id:'private-latency',role:'pc',ms:12,at_ms:'121'}]);
+
   }
 });
 
@@ -214,4 +245,39 @@ test('optional Turso response size guard rejects an excessive response without e
   const env={TURSO_DATABASE_URL:'libsql://fictional.turso.io',TURSO_AUTH_TOKEN:'fixture-only'};
   const run=atomic.tursoHTTP(env,async()=>new Response('x'.repeat(4096),{status:200}),{maxResponseBytes:1024});
   await assert.rejects(run([op('SELECT 1')]),/Turso outcome unknown/);
+});
+
+
+test('D1 result boundary never accepts a rounded wide number or malformed row; no retry',async()=>{
+  let calls=0,results=[{wide:Number('9223372036854775807')}];
+  const run=atomic.d1({withSession(){return {prepare(){return {};},async batch(){calls++;return [{success:true,results}];}};}});
+  await assert.rejects(run([op('SELECT 1')]),/D1 outcome unknown; project wide integers as text/);
+  assert.equal(calls,1);
+  results=[{wide:'9223372036854775807',small:42,nothing:null,fraction:1.5}];
+  assert.deepEqual(await run([op('SELECT 1')]),[results]);
+  for(const malformed of [[null],[[1]],[{wide:Infinity}],[{wide:{nested:1}}]]){
+    results=malformed;const before=calls;
+    await assert.rejects(run([op('SELECT 1')]),/D1 outcome unknown/);assert.equal(calls,before+1);
+  }
+});
+test('Turso rejects duplicate projected columns and unsafe numeric wire forms',async()=>{
+  let calls=0,row=[{type:'integer',value:'01'}],cols=[{name:'wide'}];
+  const run=atomic.turso(async()=>{calls++;return {step_errors:[null,null,null,null],step_results:[{}, {cols,rows:[row]}, {}, null]};});
+  for(const value of [{type:'integer',value:'01'},{type:'integer',value:1},{type:'float',value:9007199254740992}]){
+    row=[value];await assert.rejects(run([op('SELECT 1')]),/project wide integers as text/);
+  }
+  row=[{type:'text',value:'9223372036854775807'}];
+  assert.deepEqual(await run([op('SELECT 1')]),[[{wide:'9223372036854775807'}]]);
+  cols=[{name:'wide'},{name:'wide'}];row=[{type:'integer',value:'1'},{type:'integer',value:'2'}];
+  await assert.rejects(run([op('SELECT 1')]),/Invalid Turso result/);
+  assert.equal(calls,5);
+});
+
+test('exact split aggregate rejects malformed or out-of-range native partials',()=>{
+  const aggregate=require('./cloud-exact-aggregate');
+  assert.deepEqual(aggregate.decode({ms_hi:'9223372036',ms_lo:'854775808'},['ms']),{ms:'9223372036854775808'});
+  for(const value of ['9223372036854775808','-9223372036854775809','0'.repeat(400),'01','-0',9,null]){
+    assert.throws(()=>aggregate.decode({ms_hi:value,ms_lo:'0'},['ms']),/aggregate unconfirmed/);
+    assert.throws(()=>aggregate.decode({ms_hi:'0',ms_lo:value},['ms']),/aggregate unconfirmed/);
+  }
 });

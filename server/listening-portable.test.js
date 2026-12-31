@@ -87,6 +87,25 @@ for(const provider of ['Neon','Supabase','Cloudflare D1','Turso']){
     const old={from:'2000-01-01',to:'2000-01-01'};
     const wide=await store.request(scope,'read',old);
     assert.equal(wide.stats.ms,'9007199254740994');assert.equal(wide.stats.topTracks[0].ms,'9007199254740994');assert.equal(wide.stats.daily[0].ms,'9007199254740994');
+    // Individual values remain within signed int64; aggregate and rank
+    // across that boundary identically on each native dialect.
+    const wideId=randomUUID(),otherId=randomUUID();
+    const historical=(id,day,listened,rest={})=>({...synthetic(id),day,listened,...rest});
+    await ops.upsertListening([
+      historical(wideId,'2000-01-02','9223372036854775807'),
+      historical(wideId,'2000-01-03','2'),
+      historical(otherId,'2000-01-02','9223372036854775806',{artist:'Other Artist',title:'Other Song',track:'ytm:zyxwvutsrqp',video_id:'zyxwvutsrqp'}),
+      historical(randomUUID(),'2000-01-03','-1',{artist:'Other Artist',title:'Other Song',track:'ytm:zyxwvutsrqp',video_id:'zyxwvutsrqp'})
+    ]);
+    const extended=await ops.listeningStats(scope,'2000-01-02','2000-01-03');
+    assert.equal(extended.ms,'18446744073709551614');
+    assert.equal(extended.topTracks[0].ms,'9223372036854775809');
+    assert.equal(extended.topTracks[1].ms,'9223372036854775805');
+    assert.equal(extended.topArtists[0].ms,'9223372036854775809');
+    assert.equal(extended.daily[0].ms,'18446744073709551613');
+    assert.equal(extended.daily[1].ms,'1');
+    assert.equal(extended.history.find(r=>r.id===wideId).ms,'9223372036854775809');
+
     await store.request(scope,'configure',{settings:{...enabled,retentionDays:30}});
     await store.prune();assert.equal((await store.request(scope,'read',old)).stats.ms,0);
   });

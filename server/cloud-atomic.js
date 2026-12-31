@@ -17,6 +17,13 @@ function postgres(transaction){
     return rows;
   });
 }
+// SQLite providers may return rounded JavaScript numbers for wide INTEGER
+// columns. A transport cannot reconstruct the original exact value. The
+// portable SQL must project such values as text; reject uncertain results.
+const safeNumeric=v=>typeof v==='number'&&Number.isFinite(v)&&(!Number.isInteger(v)||Number.isSafeInteger(v));
+const scalar=v=>v===null||typeof v==='string'||safeNumeric(v);
+const validRow=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&
+  (Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null)&&Object.values(v).every(scalar);
 function d1(binding){
   // Only a real D1 binding offers the transactional batch guarantee here.
   // A REST query client or KV namespace cannot substitute for a binding.
@@ -28,7 +35,7 @@ function d1(binding){
       return params.length?stmt.bind(...params):stmt;
     }));
     if(!Array.isArray(response)||response.length!==batch.length||
-      response.some(item=>item?.success!==true||!Array.isArray(item.results)))throw Error('D1 outcome unknown');
+      response.some(item=>item?.success!==true||!Array.isArray(item.results)||!item.results.every(validRow)))throw Error('D1 outcome unknown; project wide integers as text');
     return response.map(r=>r.results);
   };
 }
@@ -36,8 +43,8 @@ const arg=v=>v===null?{type:'null'}:{type:typeof v==='string'?'text':'integer',v
 function decode(value){
   if(value.type==='null')return null;
   if(value.type==='text'&&typeof value.value==='string')return value.value;
-  if(value.type==='integer'&&/^-?\d+$/.test(value.value)&&Number.isSafeInteger(Number(value.value)))return Number(value.value);
-  if(value.type==='float'&&Number.isFinite(value.value))return value.value;
+  if(value.type==='integer'&&typeof value.value==='string'&&/^(?:0|-?[1-9]\d*)$/.test(value.value)&&Number.isSafeInteger(Number(value.value)))return Number(value.value);
+  if(value.type==='float'&&safeNumeric(value.value))return value.value;
   throw Error('Unsupported result; project wide integers as text');
 }
 function turso(sendBatch){
@@ -56,10 +63,14 @@ function turso(sendBatch){
     if(!Array.isArray(results)||!Array.isArray(errors)||results.length!==steps.length||
       errors.length!==steps.length||errors.some(Boolean)||results.at(-1)!==null||
       !results.slice(0,-1).every(Boolean))throw Error('Turso batch not confirmed');
-    return results.slice(1,-2).map(r=>r.rows.map(row=>{
-      if(row.length!==r.cols.length)throw Error('Invalid Turso result');
-      return Object.fromEntries(row.map((v,i)=>[r.cols[i].name,decode(v)]));
-    }));
+    return results.slice(1,-2).map(r=>{
+      if(!Array.isArray(r.rows)||!Array.isArray(r.cols)||r.cols.some(c=>typeof c?.name!=='string')||
+        new Set(r.cols.map(c=>c.name)).size!==r.cols.length)throw Error('Invalid Turso result');
+      return r.rows.map(row=>{
+        if(!Array.isArray(row)||row.length!==r.cols.length)throw Error('Invalid Turso result');
+        return Object.fromEntries(row.map((v,i)=>[r.cols[i].name,decode(v)]));
+      });
+    });
   };
 }
 async function boundedJSON(response,max){

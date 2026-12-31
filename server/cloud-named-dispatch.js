@@ -7,6 +7,10 @@ const {checked}=require('./cloud-atomic');
 const providers=new Set(['Neon','Supabase','Cloudflare D1','Turso']);
 const methods=Object.freeze(Object.keys(operations('Neon',()=>{throw Error('Discovery only');})).sort());
 const allowed=new Set(methods);
+// A staged journal dispatcher has only the ordinary read paths required
+// by its explicitly supported effects. Read-shaped mutations must not
+// bypass the journal (e.g. readLayoutLease). The live legacy API is unchanged.
+const stagedReads=new Set(['loadLayout','loadPreferences']);
 const stagedLayoutCapabilities=new WeakMap(),stagedAlertCapabilities=new WeakMap();
 const dialect=provider=>['Neon','Supabase'].includes(provider)?'postgres':provider;
 // createShare uses unique constraints to try up to ten slots; each confirmed
@@ -22,6 +26,7 @@ function createNamedDispatch({serialize,select,dispatch,journal=null}={}){
   if(![serialize,select,dispatch].every(x=>typeof x==='function')||journal!==null&&!require('./cloud-journal-orchestration').isJournalOrchestrator(journal))throw Error('Invalid named dispatcher');
   async function invoke(name,args){
     if(typeof name!=='string'||!allowed.has(name)||!Array.isArray(args))throw Error('Unknown named operation');
+    if(journal&&!stagedReads.has(name))throw Error('Legacy named operation disabled in staged journal mode');
     return serialize(async()=>{
       const initial=validateLease(await select());
       let count=0,previous=initial;
@@ -47,10 +52,10 @@ function createNamedDispatch({serialize,select,dispatch,journal=null}={}){
   // do not have stable intent IDs and cannot be inferred to be journal-safe.
   // Existing router passes no journal, and sees the exact same legacy API.
   // No fallback to legacy SQL after any journal attempt.
-  async function invokeJournaled(request,context){
+  async function executeJournaled(request,context,acceptedTypes=null){
     if(!journal)return Object.freeze({status:'unavailable_unqualified',applicationAck:false,authorityGranted:false,productionEligible:false});
     let intent;
-    try{const raw=JSON.stringify(request);if(typeof raw!=='string'||Buffer.byteLength(raw)>1024*1024)throw Error('Invalid request');intent=JSON.parse(raw);}
+    try{const raw=JSON.stringify(request);if(typeof raw!=='string'||Buffer.byteLength(raw)>1024*1024)throw Error('Invalid request');intent=JSON.parse(raw);if(acceptedTypes&&!acceptedTypes.includes(intent?.type))throw Error('Invalid request type');}
     catch{return Object.freeze({status:'invalid_request',applicationAck:false,authorityGranted:false,productionEligible:false});}
     return serialize(async()=>{
       let initial;try{initial=validateLease(await select());}
@@ -58,6 +63,7 @@ function createNamedDispatch({serialize,select,dispatch,journal=null}={}){
       return journal.execute(initial,intent,context,async()=>validateLease(await select()));
     });
   }
+  const invokeJournaled=(request,context)=>executeJournaled(request,context);
   const api=Object.create(null);
   for(const name of methods)api[name]=(...args)=>invoke(name,args);
   // Narrow in-process capability, allocated only for an explicitly supplied
@@ -66,12 +72,12 @@ function createNamedDispatch({serialize,select,dispatch,journal=null}={}){
   if(journal){
     layoutJournal=Object.freeze({submit:(request,context)=>{
       if(!request||!['layout-update','layout-create'].includes(request.type))return Promise.resolve(Object.freeze({status:'invalid_request',applicationAck:false,authorityGranted:false,productionEligible:false}));
-      return invokeJournaled(request,context);
+      return executeJournaled(request,context,['layout-update','layout-create']);
     },productionEligible:false});
     stagedLayoutCapabilities.set(layoutJournal,api);
     alertJournal=Object.freeze({submit:(request,context)=>{
       if(!request||request.type!=='alert-mark-read')return Promise.resolve(Object.freeze({status:'invalid_request',applicationAck:false,authorityGranted:false,productionEligible:false}));
-      return invokeJournaled(request,context);
+      return executeJournaled(request,context,['alert-mark-read']);
     },productionEligible:false});
     stagedAlertCapabilities.set(alertJournal,api);
   }
