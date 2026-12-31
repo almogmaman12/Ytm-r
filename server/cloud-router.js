@@ -6,6 +6,13 @@ const {createSelectionObservations}=require('./cloud-selection-observations');
 const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
+// Internal outcome classification; never authorize retry or expose provider errors.
+const uncertainMutations=new WeakSet();
+function markUnconfirmedMutation(e){
+  const error=e&&(typeof e==='object'||typeof e==='function')?e:Error('Mutation outcome unconfirmed');
+  uncertainMutations.add(error);return error;
+}
+const isUnconfirmedMutation=e=>!!e&&(typeof e==='object'||typeof e==='function')&&uncertainMutations.has(e);
 function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null,requireCapacityRanking=false,migrationPreflight=false,backgroundClock,intelligentSelection=false,selectionEvidence=null}){
   const background=createBackgroundTimers(backgroundClock);
   const selectionObservations=createSelectionObservations();
@@ -444,7 +451,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         return rows;
       }catch(e){
         databaseStatus='uncertain';
-        if(sent||attempt)throw e; // never replay a possibly committed statement
+        if(sent||attempt)throw sent&&!read?markUnconfirmedMutation(e):e; // never replay a possibly committed statement
         state=await witness.load();
         if(balance||state.epoch!==current.epoch||state.ready!==current.ready)continue;
         if(!state.ready){reason='write_pending';throw e;}
@@ -746,4 +753,4 @@ function createRouter(env,stores,isActive){
   return router({stores,isActive,requireCapacityRanking:true,migrationPreflight:true,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
     Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe,stores[name.toLowerCase()],{existing:true})]))});
 }
-module.exports={router,createRouter};
+module.exports={router,createRouter,isUnconfirmedMutation};

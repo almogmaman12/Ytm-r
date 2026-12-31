@@ -755,6 +755,10 @@ Object.assign(phoneHebrew,{
   'Service status does not guarantee notification delivery.':'מצב השירות אינו מבטיח מסירת התראות.',
   'Check database and GitHub on demand. No background external requests.':'בדיקת מסד הנתונים ו-GitHub לפי דרישה. ללא בקשות חיצוניות ברקע.'
 });
+Object.assign(phoneHebrew,{
+  'Cloud layout save is unconfirmed. Do not retry until verified.':'לא התקבל אישור לשמירת הפריסה בענן. אין לנסות שוב עד לאימות השמירה.',
+  'Cloud preference save is unconfirmed. Do not retry until verified.':'לא התקבל אישור לשמירת ההעדפה בענן. אין לנסות שוב עד לאימות השמירה.'
+});
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;
   if(Object.hasOwn(phoneHebrew,value))return phoneHebrew[value];

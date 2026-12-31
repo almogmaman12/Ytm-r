@@ -14,7 +14,7 @@ async function agentRetryFixture(source){
   const stopStart=source.indexOf('let agentPing = null;'),stopEnd=source.indexOf('// Chrome can put',stopStart);
   const agentStart=source.indexOf('async function ensureAgent('),agentEnd=source.indexOf('// ---- events ----',agentStart);
   assert(stopStart>=0&&stopEnd>stopStart&&agentStart>=0&&agentEnd>agentStart);
-  const context={agentWs:null,agentAuthed:false,agentScope:'',pcCodeNow:'fixture-code'};
+  const context={agentWs:null,agentAuthed:false,agentScope:'',pcCodeNow:'fixture-code',lastCalendarPublish:null};
   const sockets=[],timers=[],intervals=[];let sends=0,wakes=0,caps=0,publishes=0,agent=true,seq=0,configGate=null;
   const set=(list,fn,ms)=>{const task={id:++seq,fn,ms,cancelled:false};list.push(task);return task;};
   const clear=task=>{if(task)task.cancelled=true;};
@@ -64,8 +64,40 @@ async function agentRetryFixture(source){
   const stale=sandbox.ensureAgent();await Promise.resolve();sandbox.stopAgent();release();await stale;configGate=null;
   assert.equal(sockets.length,3);await sandbox.ensureAgent();assert.equal(sockets.length,4);
 }
+function calendarRoutineFixture(source){
+  const start=source.indexOf('const CAL_TTL='),end=source.indexOf('async function saveCalendarTab(',start);
+  assert(start>=0&&end>start);
+  let now=1_800_000_000_000,fail=false;
+  const frames=[],socket=()=>({readyState:1,send(raw){if(fail)throw Error('fixture send failed');frames.push(JSON.parse(raw));}});
+  const first=socket(),tabs=new Map(),vm=require('node:vm');
+  const sandbox=vm.createContext({Date:{now:()=>now},calendarTabs:tabs,calendarScope:'fixture',agentScope:'fixture',agentWs:first,
+    agentAuthed:true,calendarOn:true,calendarCache:{at:now,items:[{key:'one',title:'Fixture',date:'2027-01-01',start:now,end:null,time:'12:00',allDay:false,seenAt:now}]}});
+  vm.runInContext(source.slice(start,end),sandbox);
+  const send=(routine=true)=>sandbox.publishCalendar(routine);
+  send();send();assert.equal(frames.length,1);assert.equal(frames[0].status,'cached');
+  now+=60000;send();assert.equal(frames.length,1);
+  sandbox.publishCalendar();assert.equal(frames.length,2,'explicit publish is immediate');
+  now+=5*60000-1;send();assert.equal(frames.length,2);
+  now++;send();assert.equal(frames.length,3,'bounded retry');
+  sandbox.calendarCache.at=now;send();assert.equal(frames.length,4,'timestamp change');
+  sandbox.calendarCache.items[0].title='Changed';send();assert.equal(frames.length,5,'content change');
+  sandbox.calendarCache.items[0].seenAt=now;tabs.set(1,{at:now,status:'ok',keys:['one']});
+  send();assert.equal(frames.length,6);assert.equal(frames.at(-1).items[0].live,true);
+  now+=180000;send();assert.equal(frames.length,7);assert.equal(frames.at(-1).status,'cached');assert.equal(frames.at(-1).items[0].live,false);
+  sandbox.agentWs=socket();send();assert.equal(frames.length,8,'new socket');
+  sandbox.calendarScope=sandbox.agentScope='new-fixture';send();assert.equal(frames.length,9,'new scope');
+  sandbox.agentScope='mismatch';send();assert.equal(frames.length,9);sandbox.agentScope='new-fixture';
+  sandbox.agentAuthed=false;send();assert.equal(frames.length,9);sandbox.agentAuthed=true;
+  sandbox.calendarOn=false;send();send();assert.equal(frames.length,11);assert(frames.slice(-2).every(f=>f.status==='disabled'));
+  sandbox.calendarOn=true;send();assert.equal(frames.length,12,'revocation cleared remembered frame');
+  now-=1;send();assert.equal(frames.length,13,'wall clock rollback does not suppress');
+  sandbox.calendarCache.items[0].title='Send unavailable';fail=true;send();assert.equal(frames.length,13);
+  fail=false;send();assert.equal(frames.length,14,'failed send never remembered');
+  sandbox.calendarCache=null;send();send();assert.equal(frames.length,15);assert.equal(frames.at(-1).status,'offline');
+}
 (async()=>{
-  for(const source of [src,fs.readFileSync(path.join(__dirname,'basic-extension/background.js'),'utf8')])await agentRetryFixture(source);
+  for(const source of [src,fs.readFileSync(path.join(__dirname,'basic-extension/background.js'),'utf8')]){await agentRetryFixture(source);calendarRoutineFixture(source);}
+
   const initial=await request('get');assert(initial.ok&&initial.settings.values.reloadShellAtStartup);assert(!JSON.stringify(initial).includes(token));
   assert((await request('set',{key:'calendar',value:true})).settings.values.calendar);
   assert(state.calendar&&state.remoteSettingsBackup.values.calendar===false);

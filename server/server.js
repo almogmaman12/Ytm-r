@@ -232,6 +232,7 @@ const devices = new Map();        // id -> { id, name, hash, token, created, las
 const stores=require('./cloud-storage').storage(process.env,globalThis.fetch,Date.now);
 const cloudProbes=createCloudProbes(process.env,globalThis.fetch,stores);
 const hasAuthenticatedClient=()=>[...wss.clients].some(c=>c.joined&&c.readyState===1);
+const {isUnconfirmedMutation}=require('./cloud-router');
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores,hasAuthenticatedClient);
 let databaseReady=!databaseRouter;
 const startup=require('./relay-recovery').recoveryState();
@@ -1074,7 +1075,7 @@ wss.on('connection', async (ws, info) => {
         if(phoneLayoutBusy||Date.now()-lastPhoneLayout<3000)return reply({error:'Please wait before another cloud layout request.'});
         lastPhoneLayout=Date.now();phoneLayoutBusy=true;
         try{const result=action==='save'?await phoneLayout.save(roomKey(token),msg.value.layout):await phoneLayout.load(roomKey(token));reply(result);}
-        catch{reply({error:'Cloud layout request failed. Local layout is unchanged.'});}
+        catch(e){reply(action==='save'&&isUnconfirmedMutation(e)?{outcome:'pending_confirmation',error:'Cloud layout save is unconfirmed. Do not retry until verified.'}:{error:'Cloud layout request failed. Local layout is unchanged.'});}
         finally{phoneLayoutBusy=false;}
         return;
       }
@@ -1256,7 +1257,10 @@ wss.on('connection', async (ws, info) => {
             data={events:msg.cmd==='ops_security'?events.filter(e=>e.category==='security'||e.category==='device'):msg.cmd==='ops_overview'?events.filter(e=>e.alert):events,prefs,mode:partial?'partial':ops.mode,subscriptions:subscriptionsFor(token).length};
           }
           return send(ws,{type:msg.cmd,request,data});
-        }catch{return send(ws,{type:msg.cmd,request,error:'Could not load or save system data. Try again.'});}
+        }catch(e){
+          const uncertain=(['ops_mark_read','ops_push','ops_notification_pref'].includes(msg.cmd)||msg.cmd==='ops_cloud'&&msg.value?.action==='preferences')&&isUnconfirmedMutation(e);
+          return send(ws,{type:msg.cmd,request,...(uncertain?{outcome:'pending_confirmation',error:'Cloud preference save is unconfirmed. Do not retry until verified.'}:{error:'Could not load or save system data. Try again.'})});
+        }
       }
       if(msg.cmd==='system_history'||msg.cmd==='system_usage'){
         if(viaDevice||!accessCode())return;

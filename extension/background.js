@@ -282,6 +282,8 @@ let agentWs = null, agentAuthed = false;
 let calendarCache=null, calendarScope='', agentScope='', calendarWork=Promise.resolve();
 const calendarTabs=new Map();
 const CAL_TTL=14*86400000;
+const CAL_ROUTINE_RESEND_MS=5*60000;
+let lastCalendarPublish=null;
 function calendarQueue(fn){const p=calendarWork.then(fn);calendarWork=p.catch(()=>{});return p;}
 async function loadCalendarCache(cfg,origin){
   const scope=origin+'|'+cfg.token;
@@ -292,7 +294,7 @@ async function loadCalendarCache(cfg,origin){
   }
   if(calendarCache&&Date.now()-calendarCache.at>=CAL_TTL)calendarCache=null;
 }
-function publishCalendar(){
+function publishCalendar(routine=false){
   if(!agentAuthed||!agentWs||agentWs.readyState!==1||calendarScope!==agentScope)return;
   const now=Date.now();
   for(const [id,t] of calendarTabs)if(now-t.at>=180000)calendarTabs.delete(id);
@@ -301,7 +303,18 @@ function publishCalendar(){
   if(!calendarOn)data={status:'disabled',items:[]};
   else if(calendarCache&&now-calendarCache.at<CAL_TTL)data={status:[...calendarTabs.values()].some(t=>t.status==='ok')?'ok':'cached',at:calendarCache.at,emptyConfirmed:calendarCache.emptyConfirmed===true,items:calendarCache.items.map(x=>({title:x.title,date:x.date,start:x.start,end:x.end??null,time:x.time,allDay:x.allDay,live:live.has(x.key)&&now-x.seenAt<180000}))};
   else data={status:[...calendarTabs.values()].some(t=>t.status==='unsupported')?'unsupported':'offline',items:[]};
-  try{agentWs.send(JSON.stringify({type:'calendar_snapshot',...data}));}catch{}
+  const ws=agentWs,scope=agentScope;
+  let frame;try{frame=JSON.stringify({type:'calendar_snapshot',...data});}catch{lastCalendarPublish=null;return;}
+  // Coalesce only routine identical snapshots; a periodic retry bounds
+  // delivery ambiguity. Explicit sync, changes and deletion notices retain
+  // their existing cadence. Never infer idle or skip a heartbeat here.
+  if(data.status==='disabled')lastCalendarPublish=null;
+  else if(routine===true&&lastCalendarPublish?.ws===ws&&lastCalendarPublish.scope===scope&&
+    lastCalendarPublish.frame===frame&&now>=lastCalendarPublish.at&&now-lastCalendarPublish.at<CAL_ROUTINE_RESEND_MS)return;
+  try{
+    ws.send(frame);
+    if(data.status!=='disabled')lastCalendarPublish={ws,scope,frame,at:now};
+  }catch{lastCalendarPublish=null;}
 }
 async function saveCalendarTab(tabId,source,msg){
   const cfg=await getConfig();if(!calendarOn||!cfg.token)return false;
@@ -337,6 +350,7 @@ let agentGeneration = 0;
 
 function stopAgent() {
   ++agentGeneration;
+  lastCalendarPublish=null;
   agentAuthed = false;
   clearInterval(agentPing); agentPing = null;
   clearTimeout(agentRetry); agentRetry = null;
@@ -830,7 +844,7 @@ async function ensureAgent() {
   };
   ws.onclose = (ev) => {
     if (agentWs !== ws) return;
-    agentWs = null; agentAuthed = false; vaultPairCancel();
+    agentWs = null; agentAuthed = false; lastCalendarPublish=null; vaultPairCancel();
     clearInterval(agentPing); agentPing = null;
     const wait = ev.code === 4003 ? 10 * 60 * 1000 : agentDelay;   // wrong or missing code: do not hammer the relay
     agentDelay = Math.min(agentDelay * 2, 60000);
@@ -991,7 +1005,7 @@ chrome.alarms.create('ota-check', { periodInMinutes: CHECK_EVERY_MINUTES, delayI
 chrome.alarms.create('agent-check', { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === 'ota-check') checkForUpdate();
-  if (a.name === 'agent-check') { ensureAgent().catch(() => {}); pinTabs(); publishCalendar(); }
+  if (a.name === 'agent-check') { ensureAgent().catch(() => {}); pinTabs(); publishCalendar(true); }
 });
 
 pinTabs();
