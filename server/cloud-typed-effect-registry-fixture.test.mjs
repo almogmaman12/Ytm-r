@@ -12,6 +12,9 @@ const scope='a'.repeat(64),owner='b'.repeat(64),namespace='c'.repeat(64),generat
 const fixtureTime=1800000000000,version='9007199254740993';
 const layoutId='12345678-1234-4234-8234-123456789abc',alertId='22345678-1234-4234-8234-123456789abc';
 const layoutTable='ytmr_phone_layout_v1',prefsTable='ytmr_ops_prefs_v1';
+const calendarTable='ytmr_calendar_v1';
+const snapshot=(at)=>({type:'calendar',status:'cached',at,items:[{title:'Synthetic event',date:'2027-01-15',start:at+60000,end:at+120000,time:'Synthetic',allDay:false,live:false}],emptyConfirmed:false});
+const initialCalendar=canonicalRow(calendarTable,{room_key:scope,at_ms:String(fixtureTime-1000),data:JSON.stringify(snapshot(fixtureTime-1000))});
 const initialLayout=canonicalRow(layoutTable,{room:scope,layout:'{}',updated:version,lease_until:null});
 const initialPrefs=canonicalRow(prefsTable,{scope,data:JSON.stringify({readAt:fixtureTime-1,push:true,documents:false,calendar:true})});
 const input={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
@@ -28,7 +31,7 @@ const inputConfig=(head,time=fixtureTime)=>({namespace,generation,scope,owner,ep
 async function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  for(const m of migration(schemaVersion,'turso'))db.exec(m.sql);
- for(const [n,r] of [[layoutTable,initialLayout],[prefsTable,initialPrefs]]){const {sql,params}=statements('turso',n).upsert(r);db.prepare(sql).run(...params);}
+ for(const [n,r] of [[layoutTable,initialLayout],[prefsTable,initialPrefs],[calendarTable,initialCalendar]]){const {sql,params}=statements('turso',n).upsert(r);db.prepare(sql).run(...params);}
  const base=await checkpoint.inventory({provider:'turso',run:async list=>list.map(({sql,params})=>db.prepare(sql).all(...params))});
  const head={sequence:'0',decisionDigest:sha('synthetic independently pinned root only'),proof:{ready:true,epoch:'1',cursor:'12',digest:base.digest,schema:schemaVersion}};
  return {db,base,head};
@@ -39,7 +42,7 @@ test('closed registry composes the two proven effects without equating logical s
  // Copy/pin original key and head fields, not shared mutable caller views.
  config.head.proof.cursor='9';config.key.fill(9);
  const op=layoutOp(),d=r.derive('layout-update',base,op);
- assert.deepEqual(isolatedTypedEffectNames,['layout-update','alert-mark-read','layout-create']);assert(Object.isFrozen(isolatedTypedEffectNames));
+ assert.deepEqual(isolatedTypedEffectNames,['layout-update','alert-mark-read','layout-create','calendar-refresh']);assert(Object.isFrozen(isolatedTypedEffectNames));
  assert.equal(d.logicalSequence,'1');assert.deepEqual(d.nativeCursor,{model:'legacy-postgres-layout-update',before:'12',after:'14'});
  assert.equal(d.proof.cursor,'14');assert.equal(d.previousDecisionDigest,r.binding.head.decisionDigest);
  assert.equal(d.productionEligible,false);assert.equal(d.authorityGranted,false);assert.equal(d.applicationAck,false);
@@ -89,3 +92,43 @@ test('registry refuses types, scopes, stale predecessors, wrong native cursors a
 });
 
 
+
+test('calendar refresh participates in mixed exact accepted history; cross-type identity and stale predecessor rejected',async t=>{
+ const {base,head}=await fixture(t);
+ const {createIsolatedTypedHistory,isolatedTypedHistorySeed,isolatedTypedHistoryContract}=await import('./cloud-typed-effect-history-fixture.mjs');
+ const config={namespace,generation,scope,owner,epoch:'1',baseProof:head.proof,firstTime:fixtureTime,key:Buffer.alloc(32,8),maxEntries:3,maxBytes:4*1024*1024};
+ const seed=isolatedTypedHistorySeed(config,base);
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec('CREATE TABLE slot(id INTEGER PRIMARY KEY,raw TEXT NOT NULL)');db.prepare('INSERT INTO slot VALUES (1,?)').run(seed.raw);
+ const raw=()=>db.prepare('SELECT raw FROM slot WHERE id=1').get().raw;
+ let accepted=seed.head,proposal=null,casCalls=0,allowed=true;
+ const store={transport:isolatedTypedHistoryContract,bindingDigest:seed.bindingDigest,seedDigest:seed.seedDigest,productionEligible:false,
+  read:async()=>raw(),cas:async(before,after)=>{casCalls++;assert.equal(db.prepare('UPDATE slot SET raw=? WHERE id=1 AND raw=?').run(after,before).changes,1);proposal=JSON.parse(after).head;throw Error('synthetic lost acknowledgement');}};
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const make=()=>createIsolatedTypedHistory({config,seedRaw:seed.raw,store,
+  verifyHead:async q=>({...q,accepted:same(q.head,accepted)}),
+  verifyAdmission:async q=>({...q,allowed:allowed&&q.scope===scope&&q.owner===owner}),
+  verifyCapture:async q=>({...q,allowed:same(q.head,accepted)})});
+ let api=make();
+ const a=alertOp(),first={type:'alert-mark-read',time:fixtureTime,operation:a,expectedHead:accepted};
+ assert.equal((await api.append(first)).status,'pending_confirmation');assert.equal(casCalls,1);
+ await assert.rejects(api.capture(proposal),/head_unconfirmed/);
+ accepted=proposal;assert.equal((await api.append(first)).status,'decided_fixture');
+ const time=fixtureTime+7000,cur=await api.capture(accepted),r=createIsolatedTypedEffectRegistry(inputConfig({sequence:accepted.sequence,decisionDigest:accepted.decisionDigest,proof:accepted.proof},time));
+ const cal=(operationId)=>{const i={operationId,scope,owner,expectedVersion:initialCalendar.at_ms,expectedDigest:sha(initialCalendar.data),snapshot:snapshot(time)};return {...i,digest:sha('isolated-calendar-refresh-v1\0'+JSON.stringify(i))};};
+ const op=cal('32345678-1234-4234-8234-123456789abc'),request={type:'calendar-refresh',time,operation:op,expectedHead:accepted};
+ assert.throws(()=>r.derive('calendar-refresh',cur.data,cal(alertId)),/operation_id_seen/);
+ assert.throws(()=>r.derive('calendar-refresh',base,op),/Base changed/);
+ const decision=r.derive('calendar-refresh',cur.data,op);assert.equal(decision.nativeCursor.model,'legacy-postgres-calendar-existing-upsert');
+ assert.deepEqual(r.open('calendar-refresh',cur.data,op,r.seal('calendar-refresh',cur.data,op)),decision);
+ assert.equal((await api.append({...request,expectedHead:seed.head})).status,'conflict');
+ allowed=false;assert.equal((await api.append(request)).status,'admission_unconfirmed');allowed=true;assert.equal(casCalls,1);
+ assert.equal((await api.append(request)).status,'pending_confirmation');assert.equal(casCalls,2);
+ await assert.rejects(api.capture(proposal),/head_unconfirmed/);
+ accepted=proposal;api=make();
+ const completed=await api.append(request);assert.equal(completed.status,'decided_fixture');assert.equal(completed.applicationAck,false);assert.equal(completed.authorityGranted,false);assert.equal(completed.productionEligible,false);assert.equal(casCalls,2);
+ const final=await api.capture(accepted);assert.equal(final.data.rows.size,18);assert.equal(final.data.digest,decision.proof.digest);assert.equal(final.head.proof.cursor,String(BigInt(head.proof.cursor)+6n));assert.equal(final.decisions.length,2);
+ assert.deepEqual(final.data.rows.get(calendarTable).get(JSON.stringify({room_key:scope})).value,decision.effect.after);
+ assert.deepEqual(final.data.rows.get(prefsTable).get(JSON.stringify({scope})).value,cur.data.rows.get(prefsTable).get(JSON.stringify({scope})).value);
+ assert.equal(final.data.rows.get('ytmr_private_config_v1').size,2);assert.equal(base.rows.get('ytmr_private_config_v1').size,0);
+});

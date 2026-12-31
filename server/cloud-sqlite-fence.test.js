@@ -149,3 +149,19 @@ test('even an active guarded writer cannot mutate the activation receipt through
     assert.equal(f.count(),1);assert.equal(f.guard().revision,'1');
   }
 });
+
+
+test('exact native base revision is checked inside the SQLite ticket transaction',async t=>{
+  for(const provider of ['Cloudflare D1','Turso']){
+    const f=fixture(t,provider);f.setGuard('active',epoch);
+    const change=statements('d1','ytmr_ops_prefs_v1').upsert({scope,data:'{"readAt":1}'});
+    const receipt=op('INSERT INTO ytmr_private_config_v1(name,data) VALUES (?1,?2)','synthetic-receipt','{}');
+    const guarded=guardedBatch({epoch,expectedRevision:'0',runAtomic:f.run});
+    await guarded([change,receipt]);assert.equal(f.guard().revision,'1');
+    await assert.rejects(guarded([statements('d1','ytmr_ops_prefs_v1').upsert({scope,data:'{"readAt":2}'})]),denied);
+    assert.equal(f.guard().revision,'1');assert.equal(f.tickets(),0);
+    assert.equal(f.db.prepare('SELECT data FROM ytmr_ops_prefs_v1').get().data,'{"readAt":1}');
+    assert.equal(f.db.prepare('SELECT count(*) AS n FROM ytmr_private_config_v1').get().n,1);
+    for(const invalid of [0,'01','-1','9223372036854775807'])assert.throws(()=>guardedBatch({epoch,expectedRevision:invalid,runAtomic:f.run}),/Invalid isolated/);
+  }
+});

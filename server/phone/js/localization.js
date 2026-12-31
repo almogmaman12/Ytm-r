@@ -746,6 +746,15 @@ Object.assign(phoneHebrew,{
   'The relay retries recovery when its policy permits; no completion time is verified.':'הממסר מנסה להתאושש שוב כאשר המדיניות מאפשרת; לא אומת מועד השלמה.',
   'A full verified cloud report is required to assess synchronization, pending operations and recovery.':'נדרש דוח ענן מלא ומאומת כדי להעריך סנכרון, פעולות ממתינות והתאוששות.'
 });
+Object.assign(phoneHebrew,{
+  'Authority verified':'הבעלות אומתה',
+  'Unverified':'לא אומת',
+  'Observed router authority · no database connection test.':'מצב הבעלות לפי הממסר · ללא בדיקת חיבור למסד הנתונים.',
+  'Live SQL check':'בדיקת SQL ישירה',
+  'Music controls do not require a database query.':'פקדי המוזיקה אינם דורשים שאילתה למסד הנתונים.',
+  'Service status does not guarantee notification delivery.':'מצב השירות אינו מבטיח מסירת התראות.',
+  'Check database and GitHub on demand. No background external requests.':'בדיקת מסד הנתונים ו-GitHub לפי דרישה. ללא בקשות חיצוניות ברקע.'
+});
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;
   if(Object.hasOwn(phoneHebrew,value))return phoneHebrew[value];

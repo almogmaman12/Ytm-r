@@ -46,8 +46,8 @@ function fenceMigration(){
   }
   return ddl;
 }
-function guardedBatch({epoch,runAtomic}){
-  if(!positive(epoch)||typeof runAtomic!=='function')throw Error('Invalid isolated writer context');
+function guardedBatch({epoch,runAtomic,expectedRevision=null}){
+  if(!positive(epoch)||typeof runAtomic!=='function'||expectedRevision!==null&&(!nonnegative(expectedRevision)||BigInt(expectedRevision)>=MAX_EPOCH))throw Error('Invalid isolated writer context');
   return async application=>{
     // This is an internal transport boundary. Call only via named operation
     // constructors, never from untrusted/client-provided SQL. DDL, multi-SQL
@@ -57,9 +57,9 @@ function guardedBatch({epoch,runAtomic}){
       /;|--|\/\*/.test(sql)||reserved.test(sql)))throw Error('Invalid fenced operation');
     const nonce=randomBytes(32).toString('hex');
     const open=statement(`INSERT INTO ${TICKET}(id,epoch,nonce) VALUES (1,
-      CASE WHEN EXISTS(SELECT 1 FROM ${GUARD} WHERE id=1 AND phase='active' AND epoch=CAST(?1 AS INTEGER))
+      CASE WHEN EXISTS(SELECT 1 FROM ${GUARD} WHERE id=1 AND phase='active' AND epoch=CAST(?1 AS INTEGER)${expectedRevision===null?'':' AND revision=CAST(?3 AS INTEGER)'})
       THEN CAST(?1 AS INTEGER) ELSE NULL END,?2)
-      RETURNING CAST(epoch AS TEXT) AS epoch,nonce`,[epoch,nonce]);
+      RETURNING CAST(epoch AS TEXT) AS epoch,nonce`,expectedRevision===null?[epoch,nonce]:[epoch,nonce,expectedRevision]);
     // Requiring NOT NULL in an INSERT expression is intentional: unlike a
     // guarded UPDATE matching zero rows, a missing/mismatched guard aborts
     // the entire batch. The final assertion validates the same unique ticket
@@ -80,7 +80,7 @@ function guardedBatch({epoch,runAtomic}){
       if(!Array.isArray(results)||results.length!==batch.length||!results.every(Array.isArray))throw problem();
       const [acquired]=results[0],[sealed]=results.at(-2),[released]=results.at(-1);
       if(results[0].length!==1||acquired.epoch!==epoch||acquired.nonce!==nonce||
-        results.at(-2).length!==1||sealed.epoch!==epoch||sealed.phase!=='active'||!nonnegative(sealed.revision)||
+        results.at(-2).length!==1||sealed.epoch!==epoch||sealed.phase!=='active'||!nonnegative(sealed.revision)||expectedRevision!==null&&sealed.revision!==String(BigInt(expectedRevision)+1n)||
         results.at(-1).length!==1||released.nonce!==nonce)throw problem();
       return results.slice(1,-2);
     }catch{throw problem();}

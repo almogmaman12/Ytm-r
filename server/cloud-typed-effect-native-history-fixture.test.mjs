@@ -9,6 +9,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createAcceptedHeadReceiptFixture} from './cloud-accepted-head-receipt-fixture.mjs';
+import {createCertifiedReceiptCopiesFixture} from './cloud-certified-receipt-copies-fixture.mjs';
 import {PGlite} from '@electric-sql/pglite';
 import {createHash} from 'node:crypto';
 import portable from './cloud-portable.js';
@@ -79,6 +80,27 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  const makePin=(initialize=false,expected)=>createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key:pinKey,seedRaw:seed.raw,initialize,expected});
  let pinStore=makePin(true);
  assert.throws(()=>makePin(),/accepted history unconfirmed/);
+ // Three distinct fixture copy files; a trusted certificate oracle is
+ // separate. Equal copied snapshots alone are never a consensus decision.
+ const copyDomains=['Cloudflare','Supabase','Turso'],replicas={};
+ for(const [i,domain] of copyDomains.entries()){
+   const path=join(pinDir,'copy-'+i+'.sqlite'),key=Buffer.alloc(32,20+i);
+   let db=new DatabaseSync(path),store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:seed.raw,initialize:true});
+   let online=true,lose=false,malformed=false,appendCalls=0;
+   t.after(()=>db.close());
+   replicas[domain]={domain,identity:sha('copy-fixture-'+domain),productionEligible:false,
+     async read(){if(!online)throw Error('copy offline');const row=store.read();return malformed?{...row,raw:'{'}:row;},
+     async accept(a,b){if(!online)throw Error('copy offline');appendCalls++;const done=store.accept(a,b);if(lose){lose=false;throw Error('copy ack lost');}return done;},
+     calls:()=>appendCalls,offline:value=>online=!value,malform:value=>malformed=value,loseAck:()=>lose=true,
+     reopen(){const expected=pinFloor(store.read());db.close();db=new DatabaseSync(path);
+       store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:seed.raw,expected});}
+   };
+ }
+ let certificateEnabled=true;
+ const archive=()=>createCertifiedReceiptCopiesFixture({mode:'fixture',stores:replicas,
+   verifyCertificate:async request=>({...request,verified:certificateEnabled&&sha(pinStore.read().raw)===request.rawDigest})});
+ let archiveCopies=archive();
+
 
  // Reusable typed history; distinct fixture-only raw CAS interface. This
  // local SQLite instance is not a real independent durable voter.
@@ -135,6 +157,10 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
   // Only the separate synthetic test acceptance oracle advances this pin.
   // This is explicit fixture evidence, not a durable control decision.
   const predecessor=pinStore.read();
+  const copyInput={before:predecessor.raw,after:raw(),certificate:{synthetic:true}};
+  const initialCopyCalls=copyDomains.map(d=>replicas[d].calls());
+  assert.equal((await archiveCopies.replicate(copyInput)).status,'protected');
+  assert.deepEqual(copyDomains.map(d=>replicas[d].calls()),initialCopyCalls);
   assert.equal(pinStore.verifyHead(candidatePin),false);
   assert.equal(pinStore.accept(predecessor.raw,raw()),true);
   const acceptedPin=pinStore.read();
@@ -145,6 +171,30 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
   pinStore=makePin(false,pinFloor(predecessor));
   assert(pinStore.verifyHead(candidatePin,acceptedPin.receipt));
   assert.equal(pinStore.read().raw,raw());pin=pinStore.read().head;candidatePin=null;
+  if(sequence===1){replicas.Cloudflare.offline(true);replicas.Supabase.loseAck();}
+  const stored=await archiveCopies.replicate(copyInput);
+  assert.equal(stored.status,'verified_fixture_copies');assert.equal(stored.applicationAck,false);
+  assert.equal(stored.verifiedCopies,sequence===1?2:3);
+  if(sequence===1){
+   assert.deepEqual(copyDomains.map(d=>replicas[d].calls()),[0,1,1]);
+   replicas.Supabase.reopen();replicas.Turso.reopen();archiveCopies=archive();
+   assert.equal((await archiveCopies.verify(copyInput)).verifiedCopies,2);
+   replicas.Supabase.offline(true);
+   assert.equal((await archiveCopies.verify(copyInput)).status,'protected');
+   replicas.Cloudflare.offline(false);replicas.Supabase.offline(false);
+   assert.equal((await archiveCopies.replicate(copyInput)).verifiedCopies,3);
+   assert.deepEqual(copyDomains.map(d=>replicas[d].calls()),[1,1,1],'only exact stale predecessor is copied');
+   replicas.Cloudflare.malform(true);
+   assert.equal((await archiveCopies.verify(copyInput)).reason,'copy_conflict');
+   assert.equal((await archiveCopies.replicate(copyInput)).reason,'copy_conflict');
+   assert.deepEqual(copyDomains.map(d=>replicas[d].calls()),[1,1,1]);
+   replicas.Cloudflare.malform(false);
+
+  }
+  certificateEnabled=false;
+  assert.equal((await archiveCopies.verify(copyInput)).reason,'certificate_unconfirmed');
+  certificateEnabled=true;
+
   const accepted=await journalApi.append(request);
   assert.equal(accepted.status,'decided_fixture');assert.equal(accepted.applicationAck,false);assert.equal(attempts,beforeAttempts+1);
   assert.deepEqual(accepted.head,pin);

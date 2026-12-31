@@ -90,7 +90,7 @@ persistent state in their existing implementations; a read-shaped API name
 does not make it safe to use during a write outage. Every security/consent
 mutation, scoped mutation or background maintenance operation must retain its
 actual per-call authorization, fencing, receipt, ordering and conflict or
-retention guarantees. Only the three existing explicit synthetic journal
+retention guarantees. Only the four existing explicit synthetic journal
 types have the staged typed effect protocol; the underlying generic named
 operations are not thereby authorized for delayed replay.
 
@@ -105,7 +105,7 @@ The existing layer is reused, not replaced:
 | Atomic transport | `cloud-atomic.js` | PostgreSQL transaction, D1 first-primary binding batch, Turso Hrana conditional batch; unknown ACK fails closed |
 | Authority and fencing | `cloud-named-dispatch.js`, native v3 fixtures, migration and portable runtime | Local tested native guard contracts; not hosted qualification |
 | Recovery | `cloud-checkpoints.js`, `cloud-portable-recovery.js`, portable runtime and archives | All 18 canonical tables; exact digest and authority checked; local shadow does not grant promotion |
-| Journal | `cloud-journal-orchestration.js` and typed effect fixtures | Three explicit synthetic effects only; no production ACK |
+| Journal | `cloud-journal-orchestration.js` and typed effect fixtures | Four explicit synthetic effects only; no production ACK |
 
 The production `server.js` still instantiates `createRouter` and initializes
 legacy services. `cloud-router.js` compiles named operations only for Neon or
@@ -148,3 +148,46 @@ type before execution; the layout service validates the same parsed scope,
 layout and expected version it submits. An untrusted change during JSON
 serialization cannot switch the approved effect or scope. This is not
 a new remote authorization or a claim that all writes are journaled.
+
+
+### Fourth staged effect and provider-neutral native proof
+
+`calendar-refresh` is now an explicit fourth staged orchestration type for
+a bounded existing cached, nonempty calendar snapshot. It checks the exact
+owner, scope, prior timestamp/content digest and a strictly newer valid
+snapshot, plus canonical all-table digest and atomic existing-row mutation
+and receipt. Empty calendars, deletions, expired prior data, permission
+changes, push subscriptions and other effects are deliberately not part of
+this contract. The native-attempt rotation contract is still alert-specific.
+A lost acknowledgement is not a new write. No production calendar route is
+changed or authorized.
+
+The separate `portable-alert-semantic-fixture-v2` envelope reuses the existing
+pure alert effect and records its semantic predecessor and canonical next
+data digest without a PostgreSQL cursor. Local native PostgreSQL statement
+fences advance by three; SQLite atomic ticket batches advance by one. Both
+produce the exact same canonical 18-table state and semantic receipt. A new
+optional exact base revision is checked inside the local SQLite ticket
+transaction, not only in a separate preflight. Test-only native proofs must
+match the provider, epoch, cursor delta, full digest and exact receipt. No
+production authority, old record migration or hosted durability is inferred.
+
+The certified-receipt copy fixture replicates already-certified encrypted
+history to three bounded separate SQLite files representing existing provider
+domains. Exact readback from two files plus an independent trusted certificate
+is necessary; matching rows alone are not a consensus decision. It tests
+one unavailable file, lost acknowledgement, restart, stale-prefix repair,
+malformed returned history and insufficient copies. It does not implement a
+new election, provide real failure-domain independence, or authorize a write.
+A deadline is not a rollback guarantee. The real certificate producer and
+hosted independent storage still need qualification.
+
+### Provider-neutral service health
+
+Multi-cloud relay diagnostics now consume the already-observed router
+authority instead of issuing a raw SQL probe labelled Neon. The current
+provider and verified/uncertain authority are displayed distinctly from
+connection-test latency. GitHub release checks keep their cache; legacy
+single-database installations retain their existing SQL check. This removes
+an unnecessary database query and an inaccurate label without making a
+new provider eligible or modifying ownership or production startup.

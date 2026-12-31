@@ -67,8 +67,9 @@ test('typed fixture coverage is narrower than its underlying named operations',(
   // Existing local synthetic types. These names DO NOT authorize generic
   // saveLayoutIfCurrent or setOpsPreferences, and are not live replayable.
   const {supported}=require('./cloud-journal-orchestration');
-  assert.deepEqual([...supported].sort(),['alert-mark-read','layout-create','layout-update']);
+  assert.deepEqual([...supported].sort(),['alert-mark-read','calendar-refresh','layout-create','layout-update']);
   assert.ok(groups.scopedMutationNeedsTypedConflictAndReceipt.includes('saveLayoutIfCurrent'));
+  assert.ok(groups.scopedMutationNeedsTypedConflictAndReceipt.includes('saveCalendar'));
   assert.ok(groups.scopedMutationNeedsTypedConflictAndReceipt.includes('setOpsPreferences'));
   assert.ok(groups.readActuallyWrites.includes('confirmShareAccess'));
   assert.ok(groups.readActuallyWrites.includes('readLayoutLease'));

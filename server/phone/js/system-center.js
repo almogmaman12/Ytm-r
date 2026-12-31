@@ -12,6 +12,18 @@ function relayHealthRequest(){
   if(!rawCmd('relay_health',{request:relayHealthId})){relayHealthDisconnected();return;}
   relayHealthTimer=setTimeout(()=>{relayHealthId='';$('relayHealthRefresh').disabled=false;$('relayHealthStatus').textContent='No response. Try again once the relay is connected.';},20000);
 }
+// Legacy relay versions omit dbSource/dbProvider. Their SQL probe remains
+// labeled as a legacy check; new routed observations never imply live SQL.
+function databaseHealthView(m){
+  const provider=['Neon','Supabase','Cloudflare D1','Turso'].includes(m.dbProvider)?m.dbProvider:null;
+  if(m.dbSource==='authority'){
+    const verified=m.db==='verified'&&provider!==null;
+    return {title:phoneT('Database authority')+(provider?' · '+provider:''),value:phoneT(verified?'Authority verified':'Unverified'),good:verified,
+      detail:phoneT('Observed router authority · no database connection test.')};
+  }
+  return {title:phoneT('Neon database'),value:phoneT(m.db==='connected'?'Connected':m.db==='not_configured'?'Not configured':'Unavailable'),good:m.db==='connected',
+    detail:m.db==='connected'&&Number.isFinite(m.latency)?phoneT('Live SQL check')+' · '+m.latency+' ms':phoneT('Music controls do not require a database query.')};
+}
 function relayHealthReceive(m){
   if(getToken()&&pcServiceId&&m.request===pcServiceId){clearTimeout(pcServiceTimer);pcServiceId='';pcServiceResult=m;if(view==='pc'&&pcLastData)drawPcDashboard({data:pcLastData});return;}
   if(!getToken()||m.request!==relayHealthId)return;
@@ -26,7 +38,7 @@ function relayHealthReceive(m){
   add('Render relay','Connected','good','Uptime '+Math.floor(uptime/60)+'h '+uptime%60+'m');
   add('GitHub release endpoint',m.github?.status||'Unknown',m.github?.status==='reachable'?'good':'warn','HTTP reachability only; package signature is checked separately.');
   add('Windows companion',m.companionFresh?'Connected':m.companion?'Connecting':'Offline',m.companionFresh?'good':'warn',m.companionVersion||'No current snapshot');
-  add('Neon database',m.db==='connected'?'Connected':m.db==='not_configured'?'Not configured':'Unavailable',m.db==='connected'?'good':'warn',m.db==='connected'?'Live SQL check · '+m.latency+' ms':'Music controls do not require a database query.');
+  const dbHealth=databaseHealthView(m);add(dbHealth.title,dbHealth.value,dbHealth.good?'good':'warn',dbHealth.detail);
   add('PC playback',m.pc?'Connected':'Offline',m.pc?'good':'warn',m.version?'PC code version '+m.version:'YouTube Music / YouTube tab');
   add('PC helper',m.helper?'Connected':'Offline',m.helper?'good':'warn','Handles wake and calendar synchronization');
   const c=m.calendar||{};
@@ -34,7 +46,7 @@ function relayHealthReceive(m){
   add('Calendar backup',c.writeFailed?'Write failed':c.pending?'Saving':c.savedAt?'Saved':'Not saved',c.writeFailed?'bad':c.savedAt&&!c.pending?'good':'warn',(c.mode==='neon'?'Neon':'Local file')+' · '+dateTime(c.savedAt));
   add('Notification subscriptions',String(m.subscriptions||0)+' registered',m.subscriptions?'good':'warn',m.pushStable?'Stable server key · delivery not tested':'Temporary server key');
   add('Device history',m.activityStorage==='neon'?'Persistent':'Session only',m.activityStorage==='neon'?'good':'warn',String(m.devices||0)+' paired devices');
-  $('relayHealthStatus').textContent='Checked '+dateTime(m.checkedAt)+'. A live database check does not guarantee notification delivery.';
+  $('relayHealthStatus').textContent=phoneT('Checked')+' '+dateTime(m.checkedAt)+'. '+phoneT('Service status does not guarantee notification delivery.');
 }
 $('relayHealthRefresh').onclick=relayHealthRequest;
 const activityLabels={paired:['+','Paired'],connected:['↗','Connected'],disconnected:['↙','Disconnected'],renamed:['✎','Renamed'],paused:['Ⅱ','Access paused'],resumed:['▶','Access resumed'],calendar_allowed:['✓','Calendar allowed'],calendar_denied:['×','Calendar disabled'],profile_changed:['✓','Permission profile changed'],removed:['×','Removed'],signed_out:['↩','Signed out'],playback:['♪','Playback request'],queue:['≡','Queue change requested'],volume:['◉','Volume change requested'],playlist:['+','Playlist change requested']};
@@ -483,8 +495,8 @@ function drawPcDashboard(m){
   rows(services,[['Render relay','Connected'],['Windows companion',ready?'Connected':online?'Connecting':'Offline'],['Chrome helper',browser?'Connected':'Offline'],['Music tab',data.payload?'Connected':'Offline']]);
   const service=pcServiceResult;
   if(service?.error)note(services,service.error);
-  else if(service){rows(services,[['Neon database',service.db==='connected'?'Connected · '+service.latency+' ms':service.db],['GitHub releases',service.github?.status||'Unknown'],['External checks',dateTime(service.servicesCheckedAt)]]);note(services,'GitHub checks release endpoint reachability, not package integrity. External checks are cached for one minute.');}
-  else note(services,'Check Neon and GitHub on demand. No background external requests.');
+  else if(service){const dbHealth=databaseHealthView(service);rows(services,[[dbHealth.title,dbHealth.value+(service.dbSource!=='authority'&&service.db==='connected'&&Number.isFinite(service.latency)?' · '+service.latency+' ms':'')],['GitHub releases',service.github?.status||'Unknown'],['External checks',dateTime(service.releaseCheckedAt??service.servicesCheckedAt)]]);note(services,dbHealth.detail);note(services,'GitHub checks release endpoint reachability, not package integrity. External checks are cached for one minute.');}
+  else note(services,'Check database and GitHub on demand. No background external requests.');
   actions(services,[[pcServiceId?'Checking…':'Check services',pcServiceCheck]]);
   const connectivity=card('health','Connection');
   rows(connectivity,[['Windows',ready?'Online':'Offline'],['Chrome helper',browser?'Online':'Offline'],['Last snapshot',s?.at?dateTime(s.at):'None']]);
@@ -508,7 +520,7 @@ function drawPcDashboard(m){
   const report=card('health','Remote diagnostic report','Read only');
   note(report,'Copy a sanitized report of the latest known state. Does not include tokens, passwords, media titles, browser URLs, local paths or raw logs.');
   actions(report,[['Copy diagnostic report',async()=>{
-    const summary={generatedAt:new Date().toISOString(),snapshotAt:s?.at?new Date(s.at).toISOString():null,relayConnected:ws?.readyState===1,windowsOnline:online,chromeHelperOnline:browser,companionVersion:s?.version||null,phoneBuild:data.phoneBuild||null,extensionInstalled:u?.current||null,shellVersion:bu?.shellBuild||null,otaVersion:bu?.otaVersion||null,startup:s?.startupState||null,appInstaller:cu?.supported===true,remoteCompanionUpdates:cu?.enabled===true,remoteExtensionUpdates:u?.enabled===true,integrity:u?.integrityVersion?{version:u.integrityVersion,checkedAt:u.integrityAt||null}:null,settingsMirror:d?.settingsMirror??null,preUpdateBackup:d?.preUpdateBackup??null,settingsSchema:d?.schema??null,settingsRecovered:d?.recovered??null,cloudBackupAt:d?.cloudBackupAt||null,recoveryEnabled:d?.crashRecoveryEnabled??null,watcher:d?.crashRecovery||null,heartbeatAge:d?.heartbeatAge??null,recoveryRepairs:d?.recoveryRepairs??null,lastResumeAt:d?.lastResumeAt||null,relayStatus:d?.relayStatus||null,services:pcServiceResult&&!pcServiceResult.error?{checkedAt:pcServiceResult.servicesCheckedAt,neon:pcServiceResult.db,github:pcServiceResult.github?.status}:null};
+    const summary={generatedAt:new Date().toISOString(),snapshotAt:s?.at?new Date(s.at).toISOString():null,relayConnected:ws?.readyState===1,windowsOnline:online,chromeHelperOnline:browser,companionVersion:s?.version||null,phoneBuild:data.phoneBuild||null,extensionInstalled:u?.current||null,shellVersion:bu?.shellBuild||null,otaVersion:bu?.otaVersion||null,startup:s?.startupState||null,appInstaller:cu?.supported===true,remoteCompanionUpdates:cu?.enabled===true,remoteExtensionUpdates:u?.enabled===true,integrity:u?.integrityVersion?{version:u.integrityVersion,checkedAt:u.integrityAt||null}:null,settingsMirror:d?.settingsMirror??null,preUpdateBackup:d?.preUpdateBackup??null,settingsSchema:d?.schema??null,settingsRecovered:d?.recovered??null,cloudBackupAt:d?.cloudBackupAt||null,recoveryEnabled:d?.crashRecoveryEnabled??null,watcher:d?.crashRecovery||null,heartbeatAge:d?.heartbeatAge??null,recoveryRepairs:d?.recoveryRepairs??null,lastResumeAt:d?.lastResumeAt||null,relayStatus:d?.relayStatus||null,services:pcServiceResult&&!pcServiceResult.error?{checkedAt:pcServiceResult.servicesCheckedAt,database:{provider:pcServiceResult.dbProvider??null,source:pcServiceResult.dbSource??'legacy',status:pcServiceResult.db},...(pcServiceResult.dbSource!=='authority'?{neon:pcServiceResult.db}:{}),github:pcServiceResult.github?.status}:null};
     try{await navigator.clipboard.writeText(JSON.stringify(summary,null,2));toast('Diagnostic report copied.');}catch{const area=sysEl('textarea','pc-version-input');area.readOnly=true;area.value=JSON.stringify(summary,null,2);report.append(area);area.select();toast('Select and copy the diagnostic report.');}
   }]]);
   if(d?.history?.length){const events=card('health','Recent activity');for(const e of d.history)sysEvent(events,e.eventName,dateTime(e.at));}

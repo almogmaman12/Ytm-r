@@ -9,6 +9,8 @@ import recovery from './cloud-portable-recovery.js';
 import postgres from './cloud-postgres.js';
 import operations from './cloud-operations.js';
 import {createIsolatedAlertReadEffect} from './cloud-alert-read-effect-fixture.mjs';
+import {createPortableAlertDecisionFixture} from './cloud-portable-alert-decision-fixture.mjs';
+import fencing from './cloud-sqlite-fence.js';
 const {schemaVersion,canonicalRow,statements,migration}=portable;
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const scope='a'.repeat(64),owner='b'.repeat(64),namespace='c'.repeat(64),generation='d'.repeat(64);
@@ -36,6 +38,12 @@ test('typed prospective mark-read journal effect matches real named native PG mu
  const baseProof={ready:true,epoch:'1',cursor:g.revision,digest:base.digest,schema:schemaVersion};
  const factory=createIsolatedAlertReadEffect({namespace,generation,scope,owner,epoch:'1',fixtureTime,baseProof,key:Buffer.alloc(32,7)});
  const intent=op(),decision=factory.effect(base,intent);
+ const semanticFactory=createPortableAlertDecisionFixture({namespace,generation,scope,owner,epoch:'1',fixtureTime,key:Buffer.alloc(32,7),
+   previous:{sequence:'0',decisionDigest:'f'.repeat(64),digest:base.digest}});
+ const semantic=semanticFactory.derive(base,intent);
+ assert.equal(semantic.semantic.nextDigest,decision.proof.digest);
+ assert.equal(Object.hasOwn(semantic.semantic,'cursor'),false);
+
  assert.equal(decision.applicationAck,false);assert.equal(decision.authorityGranted,false);assert.equal(decision.productionEligible,false);
  assert.deepEqual(JSON.parse(decision.effect.after.data),{...JSON.parse(initial.data),readAt:fixtureTime});
  assert.equal(decision.data.rows.get(table).get(JSON.stringify({scope:other.scope})).value.data,other.data);
@@ -80,6 +88,48 @@ test('typed prospective mark-read journal effect matches real named native PG mu
  assert.equal((await src(snapshot)).digest,base.digest);assert.deepEqual(await src(q=>postgres.guard(q)),g);
  assert.equal(await materialize(),'applied_fixture');assert.equal(await materialize(),'duplicate_fixture');
  assert.equal((await src(snapshot)).digest,decision.proof.digest);assert.equal((await src(q=>postgres.guard(q))).revision,decision.proof.cursor);
+ const pgReceipt=semanticFactory.verifyNative(base,intent,semantic.semantic,{provider:'Neon',
+   before:{epoch:'1',cursor:g.revision,digest:base.digest},
+   after:{epoch:'1',cursor:decision.proof.cursor,digest:decision.proof.digest},receipt:decision.effect.receipt});
+ assert.equal(pgReceipt.model,'pg-statement-fixture');assert.equal(pgReceipt.applicationAck,false);
+ for(const provider of ['Cloudflare D1','Turso']){
+   const dialect=provider==='Turso'?'turso':'d1',native=new DatabaseSync(':memory:');t.after(()=>native.close());
+   for(const m of migration(schemaVersion,dialect))native.exec(m.sql);
+   for(const r of [initial,other]){const {sql,params}=statements(dialect,table).upsert(r);native.prepare(sql).run(...params);}
+   for(const m of fencing.fenceMigration())native.exec(m.sql);
+   native.prepare("UPDATE "+fencing.GUARD+" SET epoch=1,phase='active',revision=19").run();
+   let calls=0,lose=false;
+   const run=async list=>{calls++;native.exec('BEGIN IMMEDIATE');let rows;
+    try{rows=list.map(({sql,params})=>native.prepare(sql).all(...params));native.exec('COMMIT');}
+    catch(e){native.exec('ROLLBACK');throw e;}
+    if(lose){lose=false;throw Error('simulated missing commit ACK');}return rows;};
+   const capture=()=>checkpoint.inventory({provider:dialect,run});
+   const readGuard=()=>native.prepare("SELECT CAST(epoch AS TEXT) AS epoch,CAST(revision AS TEXT) AS cursor FROM "+fencing.GUARD+" WHERE id=1").get();
+   const baseRead=await capture();assert.equal(baseRead.digest,semantic.semantic.priorDigest);
+   const before={...readGuard(),digest:baseRead.digest};
+   const getReceipt=()=>native.prepare('SELECT name,data FROM '+receipts+' WHERE name=?').get(semantic.effect.receipt.name);
+   const write=(revision,wrong=false)=>operations.operations(provider,async b=>fencing.guardedBatch({epoch:'1',expectedRevision:revision,runAtomic:run})([
+      ...b,{sql:'INSERT INTO '+receipts+'(name,data) VALUES (?1,?2)',params:[semantic.effect.receipt.name,wrong?null:semantic.effect.receipt.data]}
+   ])).setOpsPreferences(scope,semantic.effect.after.data);
+   await assert.rejects(write('18'),/not confirmed/);assert.equal(getReceipt(),undefined);
+   await assert.rejects(write('19',true),/not confirmed/);assert.equal((await capture()).digest,baseRead.digest);
+   const priorCalls=calls;lose=true;
+   await assert.rejects(write('19'),/not confirmed/);assert.equal(calls,priorCalls+1);
+   const materialized=await capture(),after={...readGuard(),digest:materialized.digest};
+   assert.equal(materialized.digest,semantic.semantic.nextDigest);assert.equal(after.cursor,'20');
+   const row=canonicalRow(receipts,getReceipt());
+   const verified=semanticFactory.verifyNative(base,intent,semantic.semantic,{provider,before,after,receipt:row});
+   assert.equal(verified.model,'sqlite-atomic-ticket-fixture');
+   assert.equal(verified.decisionDigest,pgReceipt.decisionDigest);
+   assert.equal(verified.receiptDigest,pgReceipt.receiptDigest);
+   assert.equal(verified.applicationAck,false);
+   assert.throws(()=>semanticFactory.verifyNative(base,intent,semantic.semantic,{provider,before,after:{...after,cursor:'22'},receipt:row}),/unconfirmed/);
+   assert.throws(()=>semanticFactory.verifyNative(base,intent,semantic.semantic,{provider,before,after,receipt:{...row,data:'{}'}}),/unconfirmed/);
+   await assert.rejects(write('19'),/not confirmed/);
+   assert.equal((await capture()).digest,materialized.digest);
+   assert.equal(native.prepare('SELECT count(*) AS n FROM '+receipts).get().n,1);
+ }
+
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  for(const m of [...migration(schemaVersion,'turso'),...checkpoint.provision()])db.exec(m.sql);
  const runAtomic=async list=>{db.exec('BEGIN IMMEDIATE');try{const result=list.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}};

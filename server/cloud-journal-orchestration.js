@@ -9,9 +9,9 @@
 // established by a JavaScript callback or a fixture receipt.
 const {createHash,randomUUID}=require('node:crypto');
 const {schemaVersion}=require('./cloud-portable');
-const supported=Object.freeze(['layout-update','alert-mark-read','layout-create']);
+const supported=Object.freeze(['layout-update','alert-mark-read','layout-create','calendar-refresh']);
 const instances=new WeakSet();
-const models=Object.freeze({'layout-update':{model:'legacy-postgres-layout-update',delta:2n},'alert-mark-read':{model:'legacy-postgres-existing-upsert',delta:3n},'layout-create':{model:'legacy-postgres-layout-create',delta:2n}});
+const models=Object.freeze({'layout-update':{model:'legacy-postgres-layout-update',delta:2n},'alert-mark-read':{model:'legacy-postgres-existing-upsert',delta:3n},'layout-create':{model:'legacy-postgres-layout-create',delta:2n},'calendar-refresh':{model:'legacy-postgres-calendar-existing-upsert',delta:3n}});
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
@@ -28,7 +28,8 @@ const headValid=(h,epoch)=>exact(h,['sequence','decisionDigest','proof','recordD
 const operationShape={
  'layout-update':['operationId','scope','owner','expectedVersion','layout','digest','expiresAt'],
  'alert-mark-read':['operationId','scope','owner','expectedDigest','readAt','digest'],
- 'layout-create':['operationId','scope','owner','expectedVersion','layout','digest','expiresAt']
+ 'layout-create':['operationId','scope','owner','expectedVersion','layout','digest','expiresAt'],
+ 'calendar-refresh':['operationId','scope','owner','expectedVersion','expectedDigest','snapshot','digest']
 };
 function requestOf(value,lease){
  if(!exact(value,['type','operation','expectedHead','time'])||typeof value.type!=='string'||!Object.hasOwn(operationShape,value.type)||
@@ -36,6 +37,7 @@ function requestOf(value,lease){
  !exact(value.operation,operationShape[value.type]))throw error('invalid_request');
  const op=value.operation;
  if(value.type==='layout-create'&&op.expectedVersion!==null)throw error('invalid_request');
+ if(value.type==='calendar-refresh'&&(!dec(op.expectedVersion)||!hex(op.expectedDigest)||BigInt(op.expectedVersion)>=BigInt(value.time)||op.snapshot?.at!==value.time))throw error('invalid_request');
  if(!uuid(op.operationId)||![op.scope,op.owner,op.digest].every(hex))throw error('invalid_request');
  const raw=JSON.stringify(value);if(Buffer.byteLength(raw)>MAX)throw error('invalid_request');
  return JSON.parse(raw);
@@ -52,7 +54,7 @@ function decisionOf(input,request,lease){
  BigInt(input.nativeCursor.after)!==BigInt(input.nativeCursor.before)+models[request.type].delta||
  !proof(input.proof,lease.epoch)||input.proof.cursor!==input.nativeCursor.after||
  !exact(input.effect,['before','after','receipt','result'])||!exact(input.effect.receipt,['name','data'])||
- input.effect.receipt.name!==(request.type==='layout-update'?'layout-receipt:':request.type==='layout-create'?'layout-create-fixture:':'alert-read-fixture:')+request.operation.operationId||
+ input.effect.receipt.name!==(request.type==='layout-update'?'layout-receipt:':request.type==='layout-create'?'layout-create-fixture:':request.type==='calendar-refresh'?'calendar-refresh-fixture:':'alert-read-fixture:')+request.operation.operationId||
  typeof input.effect.receipt.data!=='string'||!input.data||input.data.digest!==input.proof.digest||
  input.applicationAck!==false||input.authorityGranted!==false||input.productionEligible!==false)throw error('journal_conflict');
  const raw=JSON.stringify(input);if(Buffer.byteLength(raw)>MAX)throw error('journal_conflict');
