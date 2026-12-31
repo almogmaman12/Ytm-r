@@ -5,16 +5,21 @@ import {createHash} from 'node:crypto';
 import {runD1HostedRehearsal} from './d1-v3-hosted-rehearsal.mjs';
 import {readFile,open,realpath,stat} from 'node:fs/promises';
 import {join} from 'node:path';
-import {readOperatorWorker,uploadOperatorWorker,invokeOperatorSetup,inspectBlankOperatorWorker} from './d1-v3-hosted-operator.mjs';
+import {readOperatorWorker,uploadOperatorWorker,invokeOperatorSetup,inspectBlankOperatorWorker,blankInspectionDiagnostic} from './d1-v3-hosted-operator.mjs';
+let cliStage='arguments';
 async function main(){
  const [action,planPath,approvalPath,privateDir,...rest]=process.argv.slice(2);
  if(!['inspect-blank','verify','upload','verify-setup','upload-setup','execute-setup','replace-setup','prepare-rehearsal','complete-rehearsal'].includes(action)||!planPath||!approvalPath||!privateDir||rest.length)throw Error();
+ cliStage='private_directory';
  const dir=await realpath(privateDir),s=await stat(dir);if(!s.isDirectory()||(s.mode&0o077)!==0)throw Error();
+ cliStage='input_parse';
  const parse=async path=>{const raw=await readFile(path,'utf8');if(raw.length>512*1024)throw Error();return JSON.parse(raw);};
  const plan=await parse(planPath),authorization=await parse(approvalPath);
+ cliStage='plan_pin';
  if(!/^[a-f0-9]{64}$/.test(plan?.planDigest||'')||authorization?.planDigest!==plan.planDigest)throw Error();
  // On GitHub a newly created run must be specifically authorized after its
  // run ID exists. A rerun, different workflow, ref or run ID is refused.
+ cliStage='run_pin';
  if(process.env.GITHUB_ACTIONS==='true'){
    if(process.env.GITHUB_EVENT_NAME!=='workflow_dispatch'||process.env.GITHUB_REF!=='refs/heads/main'||process.env.GITHUB_RUN_ATTEMPT!=='1'||!/^\d+$/.test(process.env.GITHUB_RUN_ID||'')||authorization.githubRunId!==process.env.GITHUB_RUN_ID||authorization.githubSha!==process.env.GITHUB_SHA||authorization.githubAction!==action||authorization.githubWorkflowRef!==process.env.GITHUB_WORKFLOW_REF)throw Error();
  }
@@ -28,6 +33,7 @@ async function main(){
    const directory=await open(dir,'r');try{await directory.sync();}finally{await directory.close();}
    return true;
  };
+ cliStage='phase_pin';
  if(action==='replace-setup'&&authorization.replaceSetupVerified!==true||action!=='replace-setup'&&authorization.replaceSetupVerified===true)throw Error();
  const mode=action.endsWith('-setup')&&action!=='replace-setup'?'setup':'fixture';
  const runRehearsal=async()=>{
@@ -48,11 +54,13 @@ async function main(){
      reserveActivation:async request=>{const r=a.activationQuota;if(!r||!Object.keys(request).every(k=>same(request[k],r[k])))throw Error();return r;}
    });
  };
+ cliStage='provider_unclassified';
  const result=action==='inspect-blank'?await inspectBlankOperatorWorker(args):action.endsWith('-rehearsal')?await runRehearsal():action.startsWith('verify')?await readOperatorWorker({...args,mode}):action==='execute-setup'?await invokeOperatorSetup({...args,key,quota:authorization.quota,claimSetup:claim}):await uploadOperatorWorker({...args,key,mode,claimUpload:claim});
+ cliStage='receipt_write';
  const output=await open(join(dir,plan.planDigest+'.'+action+'.receipt.json'),'wx',0o600);
  try{await output.writeFile(JSON.stringify(result)+'\n');await output.sync();}finally{await output.close();}
  const directory=await open(dir,'r');try{await directory.sync();}finally{await directory.close();}
  // Only non-secret receipt fields; never print authorization or provider errors.
  console.log(JSON.stringify(result));
 }
-main().catch(()=>{console.error('Isolated Worker operation unconfirmed. Do not retry; quarantine the exact temporary scope and inspect the retained attempt marker.');process.exitCode=1;});
+main().catch(e=>{const diagnostic=blankInspectionDiagnostic(e);if(process.argv[2]==='inspect-blank')console.error('Isolated blank inspection: '+(diagnostic??'cli.'+cliStage));console.error('Isolated Worker operation unconfirmed. Do not retry; quarantine the exact temporary scope and inspect the retained attempt marker.');process.exitCode=1;});

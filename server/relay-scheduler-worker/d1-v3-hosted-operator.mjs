@@ -139,30 +139,71 @@ export async function invokeOperatorSetup({plan,authorization,token,key,claimSet
 // using the official GET-by-name path (no account listing). This proves the
 // metadata and deployed zero-binding version only; it is not permission to
 // mutate the Worker, nor proof of API token scope absent independent approval.
+// Only locally constructed, closed diagnostic categories can reach CLI logs.
+// Never stringify an upstream body, exception, statusText, URL or value.
+const blankFailures=new WeakMap();
+const blankStages=new Set(['plan','authorization','worker_by_name','deploy_initial','version_blank','deploy_recheck','worker_by_id','final']);
+const blankReasons=new Set(['invalid','expired','transport','redirected','http_401','http_403','http_404','http_405','http_429','http_500','http_502','http_503','http_504','http_unexpected','body_unreadable','json_invalid','result_invalid','identity_invalid','subdomain_missing','subdomain_url_mismatch','subdomain_disabled_or_unknown','previews_enabled_or_unknown','logpush_enabled_or_unknown','observability_enabled_or_unknown','tail_consumers_missing','tail_consumers_nonempty','references_missing','references_domains_missing','references_domains_nonempty','references_workers_missing','references_workers_nonempty','references_queues_missing','references_queues_nonempty','references_durable_objects_missing','references_durable_objects_nonempty','references_dispatch_namespace_outbounds_missing','references_dispatch_namespace_outbounds_nonempty','deployment_response_invalid','deployment_invalid','version_identity_invalid','bindings_missing','bindings_nonempty','pin_mismatch']);
+function blankError(stage,reason){
+  if(!blankStages.has(stage)||!blankReasons.has(reason))throw fail();
+  const e=Error('Isolated blank Worker inspection unconfirmed');blankFailures.set(e,stage+'.'+reason);return e;
+}
+export function blankInspectionDiagnostic(error){return blankFailures.get(error)??null;}
+const blankMust=(predicate,stage,reason)=>{if(predicate!==true)throw blankError(stage,reason);};
+const blankHttpStatus=n=>[401,403,404,405,429,500,502,503,504].includes(n)?'http_'+n:'http_unexpected';
 export async function inspectBlankOperatorWorker({plan,authorization,token,fetchImpl,now=Date.now}={}){
-  const p=await verifiedPlan(plan),a=Object.freeze(structuredClone(authorization));
-  must(a?.authorized===true&&a.isolatedOnly===true&&a.freeOnly===true&&a.workerScopedTokenVerified===true&&a.noRoutesOrTriggersVerified===true&&a.blankWorkerVerified===true&&a.soleWriterVerified===true&&a.planDigest===p.planDigest&&accountId(a.account)&&subdomain(a.accountSubdomain)&&Number.isSafeInteger(a.expiresAt)&&now()<a.expiresAt&&exactIDs(a.dbIds)&&Array.isArray(a.excludedDatabaseIds)&&a.excludedDatabaseIds.every(uuid)&&a.dbIds.every(id=>!a.excludedDatabaseIds.includes(id))&&typeof token==='string'&&token.length>=20&&token.length<=512&&!/\s/.test(token)&&typeof fetchImpl==='function');
+  let p,a;
+  try{p=await verifiedPlan(plan);}catch{throw blankError('plan','invalid');}
+  try{a=Object.freeze(structuredClone(authorization));}catch{throw blankError('authorization','invalid');}
+  blankMust(a?.authorized===true&&a.isolatedOnly===true&&a.freeOnly===true&&a.workerScopedTokenVerified===true&&a.noRoutesOrTriggersVerified===true&&a.blankWorkerVerified===true&&a.soleWriterVerified===true&&a.planDigest===p.planDigest&&accountId(a.account)&&subdomain(a.accountSubdomain)&&Number.isSafeInteger(a.expiresAt)&&now()<a.expiresAt&&exactIDs(a.dbIds)&&Array.isArray(a.excludedDatabaseIds)&&a.excludedDatabaseIds.every(uuid)&&a.dbIds.every(id=>!a.excludedDatabaseIds.includes(id))&&typeof token==='string'&&token.length>=20&&token.length<=512&&!/\s/.test(token)&&typeof fetchImpl==='function','authorization','invalid');
   const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/';
-  async function get(path){
-    must(now()<a.expiresAt);
-    const res=await fetchImpl(base+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/json'},signal:AbortSignal.timeout(10000)});
-    must(res.ok&&!res.redirected);const r=JSON.parse(await boundedText(res,1024*1024));must(r.success===true&&!!r.result);return r.result;
+  async function get(stage,path){
+    blankMust(now()<a.expiresAt,stage,'expired');
+    let res;
+    try{res=await fetchImpl(base+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/json'},signal:AbortSignal.timeout(10000)});}catch{throw blankError(stage,'transport');}
+    blankMust(!!res,stage,'transport');
+    blankMust(!res.redirected,stage,'redirected');
+    blankMust(res.ok,stage,blankHttpStatus(res.status));
+    let raw,r;
+    try{raw=await boundedText(res,1024*1024);}catch{throw blankError(stage,'body_unreadable');}
+    try{r=JSON.parse(raw);}catch{throw blankError(stage,'json_invalid');}
+    blankMust(r?.success===true&&!!r.result,stage,'result_invalid');return r.result;
   }
   const url='https://'+p.descriptor.worker+'.'+a.accountSubdomain+'.workers.dev';
-  const validate=w=>{
-    must(accountId(w?.id)&&w.name===p.descriptor.worker&&w.subdomain?.url===url&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&Array.isArray(w.tail_consumers)&&w.tail_consumers.length===0&&!!w.references&&['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'].every(k=>Array.isArray(w.references[k])&&w.references[k].length===0));
+  const validate=(w,stage)=>{
+    blankMust(accountId(w?.id)&&w.name===p.descriptor.worker,stage,'identity_invalid');
+    blankMust(!!w.subdomain,stage,'subdomain_missing');
+    blankMust(w.subdomain.url===url,stage,'subdomain_url_mismatch');
+    blankMust(w.subdomain.enabled===true,stage,'subdomain_disabled_or_unknown');
+    blankMust(w.subdomain.previews_enabled===false,stage,'previews_enabled_or_unknown');
+    blankMust(w.logpush===false,stage,'logpush_enabled_or_unknown');
+    blankMust(w.observability?.enabled===false,stage,'observability_enabled_or_unknown');
+    blankMust(Array.isArray(w.tail_consumers),stage,'tail_consumers_missing');
+    blankMust(w.tail_consumers.length===0,stage,'tail_consumers_nonempty');
+    blankMust(!!w.references,stage,'references_missing');
+    for(const k of ['domains','workers','queues','durable_objects','dispatch_namespace_outbounds']){
+      blankMust(Array.isArray(w.references[k]),stage,'references_'+k+'_missing');
+      blankMust(w.references[k].length===0,stage,'references_'+k+'_nonempty');
+    }
     return {id:w.id,name:w.name,url};
   };
-  const w=validate(await get('workers/'+p.descriptor.worker));
-  if(a.workerId!==undefined)must(a.workerId===w.id);
-  const deployment=async()=>{
-    const d=(await get('scripts/'+p.descriptor.worker+'/deployments?max_items=1')).deployments?.[0];
-    must(uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0].percentage===100&&uuid(d.versions[0].version_id));
+  const w=validate(await get('worker_by_name','workers/'+p.descriptor.worker),'worker_by_name');
+  if(a.workerId!==undefined)blankMust(a.workerId===w.id,'worker_by_name','pin_mismatch');
+  const deployment=async stage=>{
+    const result=await get(stage,'scripts/'+p.descriptor.worker+'/deployments?max_items=1');
+    blankMust(Array.isArray(result.deployments)&&result.deployments.length>=1,stage,'deployment_response_invalid');
+    const d=result.deployments[0];
+    blankMust(uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0]?.percentage===100&&uuid(d.versions[0].version_id),stage,'deployment_invalid');
     return {id:d.id,version:d.versions[0].version_id};
   };
-  const d=await deployment();
-  const v=await get('workers/'+w.id+'/versions/'+d.version);
-  must(v.id===d.version&&Array.isArray(v.bindings)&&v.bindings.length===0);
-  must(JSON.stringify(await deployment())===JSON.stringify(d)&&JSON.stringify(validate(await get('workers/'+w.id)))===JSON.stringify(w));
-  return Object.freeze({productionEligible:false,verifiedBlankWorker:true,accountDigest:sha(a.account),workerName:w.name,workerId:w.id,expectedBlankVersion:d.version,blankDeploymentId:d.id,blankDeploymentDigest:sha(JSON.stringify({worker:w.id,deployment:d.id,version:d.version,bindings:[]})),observedAt:now(),requiresIndependentDashboardRouteAndTriggerEvidence:true});
+  const d=await deployment('deploy_initial');
+  const v=await get('version_blank','workers/'+w.id+'/versions/'+d.version);
+  blankMust(v.id===d.version,'version_blank','version_identity_invalid');
+  blankMust(Array.isArray(v.bindings),'version_blank','bindings_missing');
+  blankMust(v.bindings.length===0,'version_blank','bindings_nonempty');
+  blankMust(JSON.stringify(await deployment('deploy_recheck'))===JSON.stringify(d),'deploy_recheck','pin_mismatch');
+  blankMust(JSON.stringify(validate(await get('worker_by_id','workers/'+w.id),'worker_by_id'))===JSON.stringify(w),'worker_by_id','pin_mismatch');
+  const observedAt=now();
+  blankMust(observedAt<a.expiresAt,'final','expired');
+  return Object.freeze({productionEligible:false,verifiedBlankWorker:true,accountDigest:sha(a.account),workerName:w.name,workerId:w.id,expectedBlankVersion:d.version,blankDeploymentId:d.id,blankDeploymentDigest:sha(JSON.stringify({worker:w.id,deployment:d.id,version:d.version,bindings:[]})),observedAt,requiresIndependentDashboardRouteAndTriggerEvidence:true});
 }

@@ -99,3 +99,67 @@ test('setup PUT requires exact blank deployment digest and sole writer, cannot u
  assert.equal(writes,0);
  assert.equal((await uploadOperatorWorker(args)).bundleDigest,setup.sourceDigest);assert.equal(writes,1);
 });
+test('blank diagnostics expose only closed stage/status categories and never retry or return provider values',async()=>{
+ const f=await fixture(),{inspectBlankOperatorWorker,blankInspectionDiagnostic}=await import('./d1-v3-hosted-operator.mjs');
+ const authorization={...f.args.authorization,freeOnly:true,blankWorkerVerified:true,soleWriterVerified:true,noRoutesOrTriggersVerified:true,workerScopedTokenVerified:true};delete authorization.workerId;
+ const good=[f.worker,f.deploy,{id:version,bindings:[]},f.deploy,f.worker];
+ const scenarios=[
+   [0,()=>new Response('secret provider body',{status:403,statusText:'private status'}),'worker_by_name.http_403'],
+   [0,()=>new Response('private',{status:418}),'worker_by_name.http_unexpected'],
+   [0,()=>{throw Error('private endpoint token');},'worker_by_name.transport'],
+   [0,()=>new Response('not json: secret'),'worker_by_name.json_invalid'],
+   [0,()=>new Response(JSON.stringify({success:false,result:{secret:true}})),'worker_by_name.result_invalid'],
+   [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,id:'private malformed'}})),'worker_by_name.identity_invalid'],
+   [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,subdomain:null}})),'worker_by_name.subdomain_missing'],
+   [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,logpush:undefined}})),'worker_by_name.logpush_enabled_or_unknown'],
+   [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,references:{}}})),'worker_by_name.references_domains_missing'],
+   [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,observability:{}}})),'worker_by_name.observability_enabled_or_unknown'],
+   [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,tail_consumers:null}})),'worker_by_name.tail_consumers_missing'],
+   [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,references:{...f.worker.references,queues:[{secret:true}]}}})),'worker_by_name.references_queues_nonempty'],
+   [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,subdomain:{...f.worker.subdomain,previews_enabled:undefined}}})),'worker_by_name.previews_enabled_or_unknown'],
+   [0,()=>new Response(JSON.stringify({success:true,result:{...f.worker,subdomain:{...f.worker.subdomain,url:'private'}}})),'worker_by_name.subdomain_url_mismatch'],
+   [1,()=>new Response(JSON.stringify({success:true,result:{}})),'deploy_initial.deployment_response_invalid'],
+   [2,()=>new Response(JSON.stringify({success:true,result:{id:version,bindings:[{secret:true}]}})),'version_blank.bindings_nonempty'],
+   [1,()=>new Response('secret',{status:401}),'deploy_initial.http_401'],
+   [1,()=>new Response(JSON.stringify({success:true,result:{deployments:[{id:deployment,versions:[null]}]}})),'deploy_initial.deployment_invalid'],
+   [2,()=>new Response(JSON.stringify({success:true,result:{id:version,bindings:undefined}})),'version_blank.bindings_missing'],
+   [2,()=>new Response(JSON.stringify({success:true,result:{id:deployment,bindings:[]}})),'version_blank.version_identity_invalid'],
+   [3,()=>new Response(JSON.stringify({success:true,result:{deployments:[{id:version,versions:[{version_id:deployment,percentage:100}]}]}})),'deploy_recheck.pin_mismatch'],
+   [4,()=>new Response(JSON.stringify({success:true,result:{...f.worker,id:'d'.repeat(32)}})),'worker_by_id.pin_mismatch']
+ ];
+ for(const [at,change,expected] of scenarios){
+   let calls=0;
+   await assert.rejects(inspectBlankOperatorWorker({...f.args,authorization,fetchImpl:async(_url,req)=>{
+      assert.equal(req.method,'GET');const step=calls++;return step===at?change():new Response(JSON.stringify({success:true,result:good[step]}));
+   }}),error=>{assert.equal(blankInspectionDiagnostic(error),expected);assert.equal(error.message,'Isolated blank Worker inspection unconfirmed');assert(!JSON.stringify(error).includes('secret'));return true;});
+   assert.equal(calls,at+1);
+ }
+ assert.equal(blankInspectionDiagnostic(Object.assign(Error('private'),{diagnostic:'worker_by_name.http_403'})),null);
+ let calls=0;const r=await inspectBlankOperatorWorker({...f.args,authorization,fetchImpl:async()=>new Response(JSON.stringify({success:true,result:good[calls++]}))});
+ assert.equal(calls,5);assert.equal(r.verifiedBlankWorker,true);
+ let clock=startAt+1;calls=0;
+ await assert.rejects(inspectBlankOperatorWorker({...f.args,authorization,now:()=>clock,fetchImpl:async()=>{
+   const result=good[calls++];if(calls===5)clock=authorization.expiresAt;
+   return new Response(JSON.stringify({success:true,result}));
+ }}),error=>blankInspectionDiagnostic(error)==='final.expired');
+ assert.equal(calls,5);
+ // The successful receipt must carry the same time sample that was accepted.
+ calls=0;let finalSamples=0;
+ const edge=await inspectBlankOperatorWorker({...f.args,authorization,now:()=>calls===5?(finalSamples++===0?authorization.expiresAt-1:authorization.expiresAt):startAt+1,fetchImpl:async()=>new Response(JSON.stringify({success:true,result:good[calls++]}))});
+ assert.equal(finalSamples,1);assert.equal(edge.observedAt,authorization.expiresAt-1);
+});
+test('CLI blank-only local stage labels identify pre-provider failures without secrets or file paths',async()=>{
+ const {mkdtemp,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{spawnSync}=await import('node:child_process');
+ const d=await mkdtemp(join(tmpdir(),'ytmr-blank-private-'));const p=join(d,'secret-plan.json'),a=join(d,'secret-approval.json'),script=new URL('./d1-v3-hosted-operator-cli.mjs',import.meta.url);
+ const run=(args,expected,env={})=>{
+   const r=spawnSync(process.execPath,[script.pathname,'inspect-blank',...args],{encoding:'utf8',env:{...process.env,GITHUB_ACTIONS:'false',...env,YTMR_ISOLATED_WORKER_TOKEN:'private-token-not-to-print'}});
+   assert.equal(r.status,1);assert.match(r.stderr,new RegExp('Isolated blank inspection: cli\\.'+expected));assert(!r.stderr.includes(d));assert(!r.stderr.includes('private-token'));assert(!r.stderr.includes('secret-plan'));assert.equal(r.stdout,'');
+ };
+ try{
+   run([],'arguments');run([p,a,join(d,'does-not-exist')],'private_directory');
+   await writeFile(p,'private invalid JSON');await writeFile(a,'{}');run([p,a,d],'input_parse');
+   await writeFile(p,JSON.stringify({planDigest:'a'.repeat(64)}));run([p,a,d],'plan_pin');
+   await writeFile(a,JSON.stringify({planDigest:'a'.repeat(64),githubRunId:'1'}));run([p,a,d],'run_pin',{GITHUB_ACTIONS:'true',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_ID:'2'});
+   await writeFile(a,JSON.stringify({planDigest:'a'.repeat(64),replaceSetupVerified:true}));run([p,a,d],'phase_pin');
+ }finally{await rm(d,{recursive:true,force:true});}
+});

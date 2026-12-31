@@ -45,8 +45,8 @@ If review history is unavailable/eventually consistent, fail closed; no
 write may be retried or initiated from an unconfirmed review.
 
 No GitHub/Cloudflare requests, real credentials, or new resources were used
-for these local tests. This helper is not imported by production; the manual workflow integration is staged only and has never been dispatched. Actual hosted API response behavior and independently
-verified environment protections remain unverified.
+for the local tests of this helper. It is not imported by production. An
+actual separately authorized [GitHub-only review proof](https://github.com/almogmaman12/Ytm-r/actions/runs/52839870012) passed, with the provider job skipped. A subsequent independently authorized [isolated blank-read run](https://github.com/almogmaman12/Ytm-r/actions/runs/52911532798) passed native review and exact plan regeneration but failed the read-only provider phase generically. Its exact provider failure is not established. No application data or synthetic setup SQL was written, and the disposable Cloudflare resources and token were removed. These outcomes do not establish hosted D1 capability.
 
 The full outer envelope must fit the documented 48 KiB GitHub environment-secret limit. An oversized envelope is rejected before dispatch; no extra store or broader credential is selected automatically.
 
@@ -74,3 +74,42 @@ Cloudflare provider, hosted database, production fencing, or live failover
 qualification. Do not provision Workers or D1 databases until this safer
 prerequisite has actually succeeded and the next experimental scope is
 separately authorized.
+
+## Blank-read diagnostic categories
+
+An unsuccessful `inspect-blank` may print only a closed local
+`stage.reason` category before the generic quarantine instruction. Stages
+distinguish plan/authorization, Worker-by-name, deployment-list, exact
+version, deployment recheck and Worker-by-ID. Reasons distinguish selected
+HTTP status codes (all other codes collapse to `http_unexpected`),
+transport/redirect/body/JSON/result failures, unknown or mismatched identity,
+subdomain and policy flags, missing or nonempty named reference collections,
+missing/nonempty bindings and changed deployment pins. Raw response bodies,
+status text, exception details, URLs, IDs, tokens and arbitrary metadata are
+never included in the diagnostic. Unknown failures remain generic, and no
+request is retried or additional endpoint called. Missing evidence still
+fails closed.
+
+The official [Get Worker](https://developers.cloudflare.com/api/workers/methods/get/),
+[List Worker Deployments](https://developers.cloudflare.com/api/workers/deployments/methods/list/)
+and [Get Worker Version](https://developers.cloudflare.com/api/workers/versions/methods/get/)
+documents confirm the exact paths. Worker fields such as observability flags
+may be optional/defaulted; omission is not treated as affirmative proof.
+The version endpoint's documented accepted permission list excludes
+Individual Workers Metadata Read-Only and includes Individual Workers
+Content Read-Only. Therefore a previously scoped metadata-only token may
+have reached an authorization failure at the exact version read; this is a
+hypothesis, not a confirmed cause of the older generic failure. An exact
+Worker Content Read-Only token is the minimal documented permission for a
+future separately authorized complete version read, not permission to
+create or broaden anything now. Deployment list pagination is documented
+using page/per_page; the existing max_items request remains unchanged
+pending actual categorical evidence. No fallback, broadened token, optional
+field acceptance or new test has been authorized or attempted.
+
+For blank inspection, the CLI also reports closed `cli.arguments`,
+`cli.private_directory`, `cli.input_parse`, `cli.plan_pin`, `cli.run_pin`,
+`cli.phase_pin`, `cli.provider_unclassified` or `cli.receipt_write`
+categories for failures outside the typed provider stages, without exposing
+paths or arguments. Final approval expiry is rechecked after the last read,
+before a success receipt may be returned.
