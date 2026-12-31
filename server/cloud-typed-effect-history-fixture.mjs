@@ -125,22 +125,25 @@ export function isolatedTypedHistorySeed(config,base){
 // by precisely one record, including its physical predecessor digest.
 export function createIsolatedTypedHistorySlot(config,previousRaw){
  const d=definition(config),before=d.decode(previousRaw);
- // The one-decree fixture has no independent global telemetry admission
- // or qualified cloud-warning-enable proof. Keep both pure-history only.
+ // Global telemetry still requires independent system admission. Warning
+ // decisions can use this isolated slot, but warning archives stay ineligible.
  if(before.history.some(e=>e.type==='ops-metric-refresh'))throw err('global_metric_slot_unqualified');
- if(before.history.some(e=>e.type==='cloud-warning-enable'))throw err('warning_slot_unqualified');
  if(before.history.length>=d.binding.maxEntries)throw err('capacity');
  const identity=Object.freeze({namespace:d.binding.namespace,generation:d.binding.generation,bindingDigest:d.bindingDigest,
   predecessorRawDigest:sha(previousRaw),predecessorRecordDigest:before.head.recordDigest,sequence:String(before.history.length+1)});
- function inspect(raw){
+ function checkedAfter(raw){
   const after=d.decode(raw,before.row.seedCipher);
   if(after.history.some(e=>e.type==='ops-metric-refresh'))throw err('global_metric_slot_unqualified');
-  if(after.history.some(e=>e.type==='cloud-warning-enable'))throw err('warning_slot_unqualified');
   if(after.history.length!==before.history.length+1||before.row.entries.some((e,i)=>!eq(e,after.row.entries[i])))throw err('history_conflict');
+  return after;
+ }
+ function inspect(raw){
+  const after=checkedAfter(raw);
   return Object.freeze({identity,rawDigest:sha(raw),recordDigest:after.head.recordDigest,head:JSON.parse(JSON.stringify(after.head))});
  }
- function candidate(type,time,operation){if(type==='ops-metric-refresh')throw err('global_metric_slot_unqualified');if(type==='cloud-warning-enable')throw err('warning_slot_unqualified');const raw=d.next(before,type,time,operation);inspect(raw);return raw;}
- return Object.freeze({identity,inspect,candidate,productionEligible:false});
+ function archiveQualified(raw){try{return !checkedAfter(raw).history.some(e=>e.type==='cloud-warning-enable');}catch{return false;}}
+ function candidate(type,time,operation){if(type==='ops-metric-refresh')throw err('global_metric_slot_unqualified');const raw=d.next(before,type,time,operation);inspect(raw);return raw;}
+ return Object.freeze({identity,inspect,candidate,archiveQualified,productionEligible:false});
 }
 export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,verifyMetricAdmission=null,readUnavailableArchive=null,timeoutMs=8000}={}){
  const d=definition(config),seed=d.decode(seedRaw);

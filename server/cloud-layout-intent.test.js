@@ -34,3 +34,29 @@ test('native stored receipt readback refuses duplicate rows or malformed base wi
   rows=[{data:JSON.stringify(receipt)},{data:JSON.stringify(receipt)}];
   await assert.rejects(native.lookupReceipt(op));assert.equal(writes,0);
 });
+
+test('revoked owner cannot redisclose an existing native terminal proof',async()=>{
+  let writes=0,allowed=true;
+  const read=async sql=>{assert.match(sql,/^SELECT/);return [{data:JSON.stringify(receipt)}];};
+  const native=layoutReceipts({read,fenced:fn=>fn(async sql=>{if(!sql.startsWith('SELECT'))writes++;return read(sql);}),authorizeLocked:async()=>allowed});
+  assert.deepEqual(await native.applyLayoutOnce(op),receipt);
+  allowed=false;await assert.rejects(native.applyLayoutOnce(op),/authorization unconfirmed/);assert.equal(writes,0);
+});
+test('new revoked terminal metadata is preserved; withdrawal after authorized mutation rolls back',async()=>{
+  let ownerChecks=0,mode='revoked',store={layoutVersion:expectedVersion,proof:null};
+  const fenced=async fn=>{
+    const tx=structuredClone(store);
+    const result=await fn(async(sql,params)=>{
+      if(sql.startsWith('SELECT data'))return tx.proof?[{data:JSON.stringify(tx.proof)}]:[];
+      if(sql.startsWith('UPDATE ytmr_phone_layout')){tx.layoutVersion=receipt.version;return [{version:receipt.version}];}
+      if(sql.startsWith('INSERT INTO ytmr_private_config')){tx.proof=JSON.parse(params[1]);return [];}
+      assert.fail('unexpected SQL');
+    });
+    store=tx;return result;
+  };
+  const native=layoutReceipts({read:async()=>[],fenced,authorizeLocked:async()=>{ownerChecks++;return mode==='revoked'?false:ownerChecks<3;}});
+  assert.equal((await native.applyLayoutOnce(op)).status,'revoked');
+  assert.equal(store.layoutVersion,expectedVersion);assert.equal(store.proof.status,'revoked');
+  store={layoutVersion:expectedVersion,proof:null};ownerChecks=0;mode='withdraw';
+  await assert.rejects(native.applyLayoutOnce(op),/authorization unconfirmed/);assert.deepEqual(store,{layoutVersion:expectedVersion,proof:null});
+});

@@ -142,11 +142,11 @@ test('calendar refresh participates in mixed exact accepted history; cross-type 
  assert.throws(()=>wr.derive(wreq.type,final.data,warning(wo.operationId,{enabled:false})),/Invalid warning-enable/);
  const w=wr.derive(wreq.type,final.data,wo);assert.deepEqual(wr.open(wreq.type,final.data,wo,wr.seal(wreq.type,final.data,wo)),w);
  const {createIsolatedTypedHistorySlot}=await import('./cloud-typed-effect-history-fixture.mjs');
- const warningSlot=createIsolatedTypedHistorySlot(config,raw());assert.throws(()=>warningSlot.candidate(wreq.type,wreq.time,wreq.operation),/warning_slot_unqualified/);
+ const warningSlot=createIsolatedTypedHistorySlot(config,raw()),warningCandidate=warningSlot.candidate(wreq.type,wreq.time,wreq.operation);assert.equal(warningSlot.inspect(warningCandidate).identity.sequence,'3');assert.equal(warningSlot.archiveQualified(warningCandidate),false);
  allowed=false;assert.equal((await api.append(wreq)).status,'admission_unconfirmed');allowed=true;assert.equal(casCalls,2);
  assert.equal((await api.append(wreq)).status,'pending_confirmation');assert.equal(casCalls,3);await assert.rejects(api.capture(proposal),/head_unconfirmed/);
  accepted=proposal;api=make();const done=await api.append(wreq);assert.equal(done.status,'decided_fixture');assert.equal(done.applicationAck,false);assert.equal(done.authorityGranted,false);assert.equal(done.productionEligible,false);assert.equal(casCalls,3);
- assert.throws(()=>warningSlot.inspect(raw()),/warning_slot_unqualified/);
+ assert.equal(warningSlot.inspect(raw()).identity.sequence,'3');assert.equal(warningSlot.archiveQualified(raw()),false);
  const latest=await api.capture(accepted);assert.equal(latest.head.proof.cursor,String(BigInt(head.proof.cursor)+9n));assert.equal(latest.data.rows.size,18);assert.equal(latest.data.digest,w.proof.digest);assert.equal(latest.decisions.length,3);
  assert.deepEqual(JSON.parse(latest.data.rows.get(prefsTable).get(JSON.stringify({scope})).value.data),{...JSON.parse(previousPrefs.data),cloud:{...JSON.parse(previousPrefs.data).cloud,quota:true}});
  assert.deepEqual(latest.data.rows.get(calendarTable),final.data.rows.get(calendarTable));assert.deepEqual(latest.data.rows.get(metricTable),final.data.rows.get(metricTable));

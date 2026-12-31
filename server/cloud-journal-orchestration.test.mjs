@@ -46,9 +46,9 @@ function intent(id,time,expectedDigest){const op={operationId:id,scope,owner,exp
 function layoutIntent(id,time){const op={operationId:id,scope,owner,expectedVersion:version,layout:layouts.cleanLayout(layoutInput)};return {...op,digest:sha('ytmr-cloud-outbox-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};}
 function createLayoutIntent(id,time){const op={operationId:id,scope,owner,expectedVersion:null,layout:layouts.cleanLayout(layoutInput)};return {...op,digest:sha('isolated-layout-create-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};}
 function calendarIntent(id,time,patch={}){const op={operationId:id,scope,owner,expectedVersion:initialCalendar.at_ms,expectedDigest:sha(initialCalendar.data),snapshot:calendarSnapshot(time),...patch};return {...op,digest:sha('isolated-calendar-refresh-v1\0'+JSON.stringify(op))};}
-for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry','native-orphan','calendar-refresh']){
- const calendarRefresh=scenario==='calendar-refresh',delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create',nativeOrphan=scenario==='native-orphan',nativeRetry=scenario==='native-retry'||nativeOrphan;
-test('real named backend staged journal verifies accepted history and native receipt; '+(calendarRefresh?'calendar refresh exact existing row, delayed native ACK and encrypted request binding':nativeOrphan?'atomic request index collision cannot accept a journal decision':nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
+for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry','native-orphan','native-race','calendar-refresh']){
+ const calendarRefresh=scenario==='calendar-refresh',delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create',nativeOrphan=scenario==='native-orphan',nativeRace=scenario==='native-race',nativeRetry=scenario==='native-retry'||nativeOrphan||nativeRace;
+test('real named backend staged journal verifies accepted history and native receipt; '+(calendarRefresh?'calendar refresh exact existing row, delayed native ACK and encrypted request binding':nativeOrphan?'atomic request index collision cannot accept a journal decision':nativeRace?'independent staged orchestrators race after lost native ACK':nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
  assert.deepEqual(orchestration.supported,isolatedTypedEffectNames.filter(type=>!['ops-metric-refresh','cloud-warning-enable'].includes(type))); // metric and warning-enable stay pure/history-only until independently qualified
  assert.throws(()=>orchestration.createJournalOrchestrator({mode:'hosted'}),/journal_unqualified/);
  const pg=new PGlite();t.after(()=>pg.close());
@@ -298,6 +298,56 @@ test('real named backend staged journal verifies accepted history and native rec
  assert.equal((await alertIntent(request,{})).status,'admission_unconfirmed');
  assert.equal(journalWrites,0);assert.equal(nativeWrites,0);assert.equal(legacyBatches,1);
  if(nativeRetry){
+  if(nativeRace){
+    // The two orchestrators have independent JS process-local gates. The
+    // only shared arbitration is the durable reservation/native token fixture.
+    const ownGate=()=>{let pending=Promise.resolve();return fn=>{const p=pending.then(fn);pending=p.catch(()=>{});return p;};};
+    let enteredResolve,releaseOld,lateResolve,lateReject,secondEnteredResolve,releaseNew,newDoneResolve,newDoneReject;
+    const entered=new Promise(r=>{enteredResolve=r;}),hold=new Promise(r=>{releaseOld=r;}),late=new Promise((r,j)=>{lateResolve=r;lateReject=j;});
+    void late.catch(()=>{});
+    const secondEntered=new Promise(r=>{secondEnteredResolve=r;}),holdNew=new Promise(r=>{releaseNew=r;});
+    const newDone=new Promise((r,j)=>{newDoneResolve=r;newDoneReject=j;});void newDone.catch(()=>{});
+    let oldBinding,newBinding,secondRun;
+    const oldContract={...nativeContract,materialize:async(a,d,id,ctx)=>{
+      nativeWrites++;oldBinding={a:copy(a),d:copy(d),id};enteredResolve();await hold;
+      try{assert.equal(ctx.signal.aborted,true);const result=await attemptAdapter(a,d).materialize(id);lateResolve(result);return result;}
+      catch(e){lateReject(e);throw e;}
+    }};
+    const newContract={...nativeContract,materialize:async(a,d,id)=>{
+      nativeWrites++;newBinding={a:copy(a),d:copy(d),id};secondEnteredResolve();await holdNew;
+      try{newDoneResolve(await attemptAdapter(a,d).materialize(id));}catch(e){newDoneReject(e);throw e;}
+      throw Error('synthetic second effect ACK lost');
+    }};
+    const firstDispatcher=named.createNamedDispatch({...options,serialize:ownGate(),journal:orchestration.createJournalOrchestrator({...orchestratorOptions,nativeAttempt:oldContract})});
+    const secondDispatcher=named.createNamedDispatch({...options,serialize:ownGate(),journal:orchestration.createJournalOrchestrator({...orchestratorOptions,nativeAttempt:newContract})});
+    const firstRun=firstDispatcher.invokeJournaled(request,context);
+    try{
+      await Promise.race([entered,firstRun.then(()=>{if(!oldBinding)throw Error('first attempt never reached materializer');})]);
+      const pending=await firstRun;terminalAck(pending);assert.equal(pending.status,'pending_confirmation');
+      assert(oldBinding);assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(rotateCount,1);assert.equal(nativeWrites,1);
+      assert.equal((await src(inventory)).digest,base.digest);assert.deepEqual(await src(q=>postgres.guard(q)),g);
+      const stable=await reservationRead(oldBinding.a.binding);assert.equal(stable.reservationId,oldBinding.a.reservationId);
+      secondRun=secondDispatcher.invokeJournaled(request,context);
+      await Promise.race([secondEntered,secondRun.then(()=>{if(!newBinding)throw Error('second attempt never reached materializer');})]);
+      assert.notEqual(newBinding.id,oldBinding.id);assert.equal(newBinding.a.reservationId,stable.reservationId);
+      // Hold the new materializer after token rotation but before committing;
+      // the superseded original cannot write, even if its transport resumes.
+      releaseOld();assert.equal((await late).status,'stale');
+      assert.equal((await src(inventory)).digest,base.digest);
+      releaseNew();
+      const observed=await secondRun;terminalAck(observed);
+      assert(['pending_confirmation','committed_fixture_verified'].includes(observed.status));
+      assert.equal((await newDone).status,'committed_fixture');
+      // A lost second ACK can be classified only with independent readback.
+      const committed=await secondDispatcher.invokeJournaled(request,context);terminalAck(committed);
+      assert.equal(committed.status,'committed_fixture_verified');
+      assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(rotateCount,2);assert.equal(nativeWrites,2);
+      const final=await src(inventory),finalGuard=await src(q=>postgres.guard(q));assert.equal(final.digest,pin.proof.digest);assert.equal(finalGuard.revision,pin.proof.cursor);assert.equal(BigInt(finalGuard.revision)-BigInt(g.revision),3n);assert.equal(final.rows.get(receipts).size,1);
+      const receipt=await receiptRead(oldBinding.a.binding);assert.equal(receipt.state,'committed');assert.equal(receipt.nativeProof.reservationId,stable.reservationId);
+      const duplicate=await firstDispatcher.invokeJournaled(request,context);terminalAck(duplicate);assert.equal(duplicate.status,'committed_fixture_verified');assert.equal(nativeWrites,2);
+    }finally{releaseOld();releaseNew();await Promise.allSettled([firstRun,...(oldBinding?[late]:[]),...(secondRun?[secondRun]:[]),...(newBinding?[newDone]:[])]);}
+    return;
+  }
   const restart=()=>named.createNamedDispatch({...options,journal:orchestration.createJournalOrchestrator(orchestratorOptions)});
   const execute=async()=>{const out=await restart().invokeJournaled(request,context);terminalAck(out);return out;};
   // Simulate an orphan/collision in the request index. If its insert fails,

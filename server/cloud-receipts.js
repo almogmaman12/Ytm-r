@@ -19,10 +19,15 @@ function layoutReceipts({fenced,read,authorizeLocked}){
     validateReceipt(proof,op);
     return proof;
   }
+  // Trusted internal reconciliation only; the supplied read must be authoritative.
+  // This is not an owner-facing lookup and must never be exposed as an endpoint.
   const lookupReceipt=op=>find(read,op);
+  async function confirmOwner(q,op){
+    if(await authorizeLocked(q,{scope:op.scope,owner:op.owner})!==true)throw Error('Receipt authorization unconfirmed');
+  }
   const applyLayoutOnce=op=>fenced(async q=>{
     const previous=await find(q,op);
-    if(previous)return previous;
+    if(previous){await confirmOwner(q,op);return previous;}
     const {operationId,scope,owner,expectedVersion,digest}=op;
     const result={operationId,scope,owner,expectedVersion,digest};
     const allowed=await authorizeLocked(q,{scope,owner});
@@ -42,8 +47,12 @@ function layoutReceipts({fenced,read,authorizeLocked}){
       }
     }
     validateReceipt(result,op);
+    // Do not disclose or commit a tentative authorized result after withdrawal.
+    // Existing first-time revoked terminal metadata is retained for internal reconciliation.
+    if(allowed===true)await confirmOwner(q,op);
     // A racing duplicate must abort the transaction, not silently commit.
     await q('INSERT INTO ytmr_private_config_v1(name,data) VALUES ($1,$2::jsonb)',[receiptKey(op),JSON.stringify(result)]);
+    if(allowed===true)await confirmOwner(q,op);
     return result;
   });
   return {applyLayoutOnce,lookupReceipt};

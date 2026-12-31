@@ -19,7 +19,8 @@ const domains=['Cloudflare','Supabase','Turso'],voters=domains.map((domain,i)=>(
 async function fixture(t,type='alert-mark-read'){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  for(const m of migration(schemaVersion,'turso'))db.exec(m.sql);
- const row=canonicalRow('ytmr_ops_prefs_v1',{scope,data:JSON.stringify({readAt:time-1,push:true,documents:false,calendar:true})});
+ const preference={readAt:time-1,push:true,documents:false,calendar:true,...(type==='cloud-warning-enable'?{cloud:{quota:false,provider:true,sync:false,routing:true,backup:false}}:{})};
+ const row=canonicalRow('ytmr_ops_prefs_v1',{scope,data:JSON.stringify(preference)});
  const {sql,params}=statements('turso','ytmr_ops_prefs_v1').upsert(row);db.prepare(sql).run(...params);
  const layout=canonicalRow('ytmr_phone_layout_v1',{room:scope,layout:'{}',updated:'9007199254740993',lease_until:null});
  const draft=layouts.cleanLayout({landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))});
@@ -34,6 +35,7 @@ async function fixture(t,type='alert-mark-read'){
   const common={operationId:id,scope,owner};
   if(type==='alert-mark-read'){const i={...common,expectedDigest:sha(row.data),readAt:time};return {...i,digest:sha('isolated-alert-mark-read-v1\0'+JSON.stringify(i))};}
   if(type==='calendar-refresh'){const i={...common,expectedVersion:calendar.at_ms,expectedDigest:sha(calendar.data),snapshot:snapshot(time)};return {...i,digest:sha('isolated-calendar-refresh-v1\0'+JSON.stringify(i))};}
+  if(type==='cloud-warning-enable'){const i={...common,expectedDigest:sha(row.data),category:'quota',enabled:true,at:time};return {...i,digest:sha('isolated-cloud-warning-enable-v1\0'+JSON.stringify(i))};}
   const i={...common,expectedVersion:type==='layout-update'?layout.updated:null,layout:draft};
   return {...i,digest:sha((type==='layout-update'?'ytmr-cloud-outbox-intent-v1':'isolated-layout-create-intent-v1')+'\0'+JSON.stringify(i)),expiresAt:time+60000};
  };
@@ -48,7 +50,7 @@ async function fixture(t,type='alert-mark-read'){
  const make=(override={})=>createIsolatedSingleDecree({...configSlot,acceptors:Object.fromEntries(domains.map(d=>[d,holders[d].adapter()])),
   verifyRetired:async()=>({...proof?{identity:binding.identity,previousRaw:seed.raw,membershipDigest:binding.membershipDigest}:{}}),
   verifyGenesisPin:async()=>({status:'typed_prefix_pinned_fixture',pinDigest:binding.pinDigest,confirmed:2,required:2,productionEligible:false,authorityGranted:false}),...override});
- return {a,b,codec,config,seed,base,binding,holders,make,reopen(){close();open('resume');},deny(){proof=false;}};
+ return {a,b,codec,config,seed,base,binding,holders,make,op,row,reopen(){close();open('resume');},deny(){proof=false;}};
 }
 test('typed slot chooses exact encrypted bytes, lost acknowledgement, reopen, competing candidate never reports decision',async t=>{
  const f=await fixture(t);f.holders.Cloudflare.loseNextAck('accept');f.holders.Turso.offline(true);
@@ -86,6 +88,30 @@ test('read-only certificate verification snapshots receipt before asynchronous p
  const bad=f.make({acceptors});
  assert.equal(await bad.verifyTypedCertificate(r),false);
  assert.equal((await bad.propose(f.b,'3')).status,'blocked');
+});
+
+test('warning typed certificate accepts one exact effect while archives remain blocked',async t=>{
+ const f=await fixture(t,'cloud-warning-enable'),p=f.make(),id='32345678-1234-4234-8234-123456789abc';
+ const {digest:ignored,...intent}=f.op(id);
+ const sign=i=>({...i,digest:sha('isolated-cloud-warning-enable-v1\0'+JSON.stringify(i))});
+ for(const patch of [{scope:'e'.repeat(64)},{owner:'e'.repeat(64)},{category:'__proto__'},{category:'provider'},{enabled:false},{expectedDigest:'0'.repeat(64)},{at:time+1},{push:false}]){
+  assert.throws(()=>f.codec.candidate('cloud-warning-enable',time,sign({...intent,...patch})));
+ }
+ assert.throws(()=>f.codec.candidate('ops-metric-refresh',time,sign(intent)),/global_metric_slot_unqualified/);
+ f.holders.Cloudflare.loseNextAck('accept');f.holders.Turso.offline(true);
+ const r=await p.propose(f.a,'1');assert.equal(r.status,'decided_fixture');assert.equal(r.applicationAck,false);assert.equal(r.authorityGranted,false);assert.equal(r.productionEligible,false);
+ const inspected=f.codec.inspect(f.a);assert.deepEqual(r.certificate,inspected);assert.equal(await p.verifyTypedCertificate(r),true);assert.equal(await p.verifyTypedCertificate({...r,value:f.b}),false);
+ const archive={bindingDigest:f.binding.identity.bindingDigest,priorRawDigest:f.binding.identity.predecessorRawDigest,rawDigest:inspected.rawDigest,sequence:f.binding.identity.sequence,recordDigest:inspected.recordDigest};
+ assert.deepEqual(await p.verifyTypedArchiveRequest(archive,r),{...archive,verified:false});
+ f.reopen();const fresh=f.make();assert.equal(await fresh.verifyTypedCertificate(r),true);assert.deepEqual(await fresh.verifyTypedArchiveRequest(archive,r),{...archive,verified:false});
+ const adopted=await fresh.propose(f.b,'2');assert.equal(adopted.status,'conflict');assert.equal(adopted.value,f.a);assert.equal(adopted.adopted,true);assert.equal(adopted.applicationAck,false);assert.equal(await fresh.verifyTypedCertificate(adopted),true);assert.equal(await fresh.verifyTypedCertificate(r),false);
+ assert.deepEqual(await fresh.verifyTypedArchiveRequest(archive,adopted),{...archive,verified:false});
+ const nextCodec=createIsolatedTypedHistorySlot(f.config,f.a),otherCodec=createIsolatedTypedHistorySlot(f.config,f.b);
+ const prefs=JSON.parse(f.row.data);prefs.cloud.quota=true;
+ const nextAt=time+1000,a={operationId:id,scope,owner,expectedDigest:sha(portable.canonicalJson(JSON.stringify(prefs))),readAt:nextAt};
+ const next=nextCodec.candidate('alert-mark-read',nextAt,{...a,digest:sha('isolated-alert-mark-read-v1\0'+JSON.stringify(a))});
+ assert.equal(nextCodec.inspect(next).identity.sequence,'2');assert.throws(()=>otherCodec.inspect(next));assert.equal(nextCodec.archiveQualified(next),false);
+ f.holders.Supabase.offline(true);f.holders.Turso.offline(true);assert.equal(await f.make().verifyTypedCertificate(adopted),false);assert.equal((await f.make().propose(f.b,'3')).status,'blocked');
 });
 
 function receiptCopies(t,f){

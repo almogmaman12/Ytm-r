@@ -70,7 +70,7 @@ function typedDefinition({typedConfig,previousRaw,voters}){
   return x;
  }
  const empty=domain=>JSON.stringify({slot,domain,voterId:ordered.find(v=>v.domain===domain).voterId,promise:null,accepted:null});
- return {ordered,membershipDigest,pinDigest,slot,candidate,state,empty,typed:true,identity,inspect:codec.inspect,
+ return {ordered,membershipDigest,pinDigest,slot,candidate,state,empty,typed:true,identity,inspect:codec.inspect,archiveQualified:codec.archiveQualified,
   matchesProof:p=>exact(p,['identity','previousRaw','membershipDigest'])&&eq(p.identity,identity)&&p.previousRaw===previousRaw&&p.membershipDigest===membershipDigest};
 }
 function definition(config){
@@ -301,6 +301,7 @@ export function createIsolatedSingleDecree({acceptors,verifyRetired,verifyGenesi
    if(!receipt||!['decided_fixture','conflict'].includes(receipt.status)||
       receipt.adopted!==(receipt.status==='conflict')||receipt.reason!=='typed_exact_readback'||
       typeof receipt.value!=='string'||Buffer.byteLength(receipt.value)>TYPED_LIMIT)return reject();
+   if(!d.archiveQualified(receipt.value))return reject();
    const inspected=d.inspect(receipt.value);
    const expected={bindingDigest:d.identity.bindingDigest,priorRawDigest:d.identity.predecessorRawDigest,
      rawDigest:inspected.rawDigest,sequence:d.identity.sequence,recordDigest:inspected.recordDigest};
