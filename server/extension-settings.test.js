@@ -10,7 +10,62 @@ const chrome={storage:{local:{get:async()=>({...state}),set:async patch=>{calls.
 const ws={readyState:1,send:s=>responses.push(JSON.parse(s))};
 const run=new Function('chrome','agentWs','agentAuthed','agentScope','CAL','YT','checkForUpdate',src.slice(start,end)+'\nreturn remotePreferenceRequest;')(chrome,ws,true,scope,'https://calendar.google.com/*','https://www.youtube.com/*',async()=>{});
 async function request(action,extra={},guarded=true){await run(ws,{id:'a'.repeat(32),action,...extra},origin,guarded);return responses.pop();}
+async function agentRetryFixture(source){
+  const stopStart=source.indexOf('let agentPing = null;'),stopEnd=source.indexOf('// Chrome can put',stopStart);
+  const agentStart=source.indexOf('async function ensureAgent('),agentEnd=source.indexOf('// ---- events ----',agentStart);
+  assert(stopStart>=0&&stopEnd>stopStart&&agentStart>=0&&agentEnd>agentStart);
+  const context={agentWs:null,agentAuthed:false,agentScope:'',pcCodeNow:'fixture-code'};
+  const sockets=[],timers=[],intervals=[];let sends=0,wakes=0,caps=0,publishes=0,agent=true,seq=0,configGate=null;
+  const set=(list,fn,ms)=>{const task={id:++seq,fn,ms,cancelled:false};list.push(task);return task;};
+  const clear=task=>{if(task)task.cancelled=true;};
+  const current=()=>timers.filter(t=>!t.cancelled).at(-1);
+  class FakeWebSocket{
+    constructor(url){this.url=url;this.readyState=0;sockets.push(this);}
+    close(){this.readyState=3;this.onclose?.({code:1000});}
+    closeFor(code){this.readyState=3;this.onclose({code});}
+    async authed(){this.readyState=1;await this.onmessage({data:'{"type":"authed","guarded":true}'});}
+    send(){sends++;}
+  }
+  const vm=require('node:vm');
+  const sandbox=vm.createContext({...context,chrome:{storage:{local:{get:async()=>({agent})}}},
+    getConfig:async()=>{if(configGate)await configGate;return {relayUrl:origin,token,allowHttp:false};},relayOrigin:x=>x,loadCalendarCache:async()=>{},
+    WebSocket:FakeWebSocket,vaultPairCancel:()=>{},sendCaps:()=>caps++,publishCalendar:()=>publishes++,
+    openMusicTab:()=>wakes++,setTimeout:(fn,ms)=>set(timers,fn,ms),clearTimeout:clear,
+    setInterval:(fn,ms)=>set(intervals,fn,ms),clearInterval:clear});
+  vm.runInContext(source.slice(stopStart,stopEnd)+'\n'+source.slice(agentStart,agentEnd),sandbox);
+  await sandbox.ensureAgent();assert.equal(sockets.length,1);
+  sockets[0].readyState=2;await sandbox.ensureAgent();assert.equal(sockets.length,1,'closing socket must get its close code before reconnect');
+  sockets[0].closeFor(4003);let retry=current();assert.equal(retry.ms,600000);
+  // Minute alarm, document/calendar update and unrelated events all share
+  // this entrypoint. None may open a socket ahead of the auth cooldown.
+  await Promise.all([sandbox.ensureAgent(),sandbox.ensureAgent(),sandbox.ensureAgent()]);
+  assert.equal(sockets.length,1);assert.equal(current(),retry);
+  await retry.fn();assert.equal(sockets.length,2);
+  await retry.fn();assert.equal(sockets.length,2,'stale timer is inert');
+  const live=sockets[1];await live.authed();
+  assert.equal(caps,1);assert.equal(publishes,1);
+  assert.equal(intervals.at(-1).ms,20000);
+  await sandbox.ensureAgent();assert.equal(sockets.length,2);
+  await live.onmessage({data:'{"type":"wake"}'});assert.equal(wakes,1,'normal wake unchanged');
+  intervals.at(-1).fn();assert.equal(sends,1,'normal heartbeat unchanged');
+  live.closeFor(1006);retry=current();assert.equal(retry.ms,3000);
+  await sandbox.ensureAgent();assert.equal(sockets.length,2);
+  // Deliberate local setting changes call stopAgent first. Replacement
+  // may connect immediately, without reviving the cancelled timer.
+  sandbox.stopAgent();assert(retry.cancelled);
+  await sandbox.ensureAgent();assert.equal(sockets.length,3);
+  await retry.fn();assert.equal(sockets.length,3,'cancelled callback cannot clear replacement');
+  await live.authed();assert.equal(caps,1,'stale socket cannot start heartbeat');
+  sockets[2].closeFor(4003);const suspended=current();
+  agent=false;await sandbox.ensureAgent();assert(suspended.cancelled);
+  await suspended.fn();assert.equal(sockets.length,3);
+  // An earlier config read must not recreate a socket after a deliberate stop.
+  agent=true;let release;configGate=new Promise(resolve=>{release=resolve;});
+  const stale=sandbox.ensureAgent();await Promise.resolve();sandbox.stopAgent();release();await stale;configGate=null;
+  assert.equal(sockets.length,3);await sandbox.ensureAgent();assert.equal(sockets.length,4);
+}
 (async()=>{
+  for(const source of [src,fs.readFileSync(path.join(__dirname,'basic-extension/background.js'),'utf8')])await agentRetryFixture(source);
   const initial=await request('get');assert(initial.ok&&initial.settings.values.reloadShellAtStartup);assert(!JSON.stringify(initial).includes(token));
   assert((await request('set',{key:'calendar',value:true})).settings.values.calendar);
   assert(state.calendar&&state.remoteSettingsBackup.values.calendar===false);

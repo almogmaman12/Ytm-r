@@ -1,7 +1,7 @@
 // Generated Basic extension: all executable scripts are packaged locally.
 // No network code downloads and no Chrome User Scripts permission.
 const SHELL_API = 2;            // payloads that need a newer shell are not installed
-const SHELL_BUILD = '2.4.13';    // Must match manifest.version in every new shell release.
+const SHELL_BUILD = '2.4.14';    // Must match manifest.version in every new shell release.
 const SCRIPT_PREFIX = 'ytmr-';
 const YTM = 'https://music.youtube.com/*';
 const YT = 'https://www.youtube.com/*';          // optional: regular YouTube, off unless enabled in the settings
@@ -184,8 +184,10 @@ async function clearCalendarCache(){calendarTabs.clear();calendarCache=null;awai
 let agentPing = null;
 let agentRetry = null;
 let agentDelay = 3000;
+let agentGeneration = 0;
 
 function stopAgent() {
+  ++agentGeneration;
   agentAuthed = false;
   clearInterval(agentPing); agentPing = null;
   clearTimeout(agentRetry); agentRetry = null;
@@ -631,29 +633,36 @@ async function passwordVaultRequest(ws,m,origin,guarded){
 }
 
 async function ensureAgent() {
+  const generation = agentGeneration;
   const { agent } = await chrome.storage.local.get('agent');
   const cfg = await getConfig();
+  if (generation !== agentGeneration) return;
   let origin;
   try { origin = relayOrigin(cfg.relayUrl, cfg.allowHttp); } catch { return stopAgent(); }
   // Always on (not only when no tab is open): if the tab is asleep, the phone can still wake it.
   if (agent === false || !cfg.token) return stopAgent();
   await loadCalendarCache(cfg,origin);
-  if (agentWs && agentWs.readyState <= 1) return;
+  // The minute alarm and calendar events use this same entrypoint. Honor
+  // the existing reconnect timer instead of bypassing its auth cooldown.
+  if (generation !== agentGeneration || agentRetry !== null || agentWs) return;
   agentScope=origin+'|'+cfg.token;
   const ws = new WebSocket(`${origin.replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(cfg.token)}&role=agent`);
   agentWs = ws;
   let guarded=false;
   ws.onmessage = async (ev) => {
+    if (agentWs !== ws) return;
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.type === 'challenge') {
       if (!pcCodeNow) return;
       const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pcCodeNow), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
       const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${cfg.token}|agent|${m.nonce}`));
-      ws.send(JSON.stringify({ type: 'auth', proof: hex(sig) }));
+      if (agentWs !== ws || ws.readyState !== 1) return;
+      try { ws.send(JSON.stringify({ type: 'auth', proof: hex(sig) })); } catch {}
     } else if (m.type === 'authed') {
       agentAuthed = true;
       guarded=m.guarded===true;
       agentDelay = 3000;
+      clearTimeout(agentRetry); agentRetry = null;
       clearInterval(agentPing);
       // A message every 20 s also keeps Chrome from stopping this worker.
       agentPing = setInterval(() => { try { ws.send('{"type":"ping"}'); } catch {} }, 20000);
@@ -676,7 +685,13 @@ async function ensureAgent() {
     clearInterval(agentPing); agentPing = null;
     const wait = ev.code === 4003 ? 10 * 60 * 1000 : agentDelay;   // wrong or missing code: do not hammer the relay
     agentDelay = Math.min(agentDelay * 2, 60000);
-    agentRetry = setTimeout(() => ensureAgent().catch(() => {}), wait);
+    const retry = setTimeout(() => {
+      // A stale callback must not clear a newer retry or a deliberate stop.
+      if (agentRetry !== retry) return;
+      agentRetry = null;
+      return ensureAgent().catch(() => {});
+    }, wait);
+    agentRetry = retry;
   };
   ws.onerror = () => {};
 }
