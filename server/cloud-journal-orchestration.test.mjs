@@ -4,6 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {PGlite} from '@electric-sql/pglite';
 import {createHash} from 'node:crypto';
 import portable from './cloud-portable.js';
@@ -18,6 +21,7 @@ import serviceBinding from './cloud-service-binding.js';
 import cloudManager from './cloud-manager.js';
 import cloudStorage from './cloud-storage.js';
 import orchestration from './cloud-journal-orchestration.js';
+import {isolatedRequestBindingCodec} from './cloud-journal-request-binding-fixture.mjs';
 import {createNativeAttemptFixture,nativeAttemptFixtureMigration} from './cloud-native-attempt-fence-fixture.mjs';
 import {createIsolatedTypedEffectRegistry,isolatedTypedEffectNames} from './cloud-typed-effect-registry-fixture.mjs';
 import {createIsolatedTypedHistory,isolatedTypedHistorySeed,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
@@ -37,9 +41,9 @@ const semantic=h=>({sequence:h.sequence,decisionDigest:h.decisionDigest,proof:h.
 function intent(id,time,expectedDigest){const op={operationId:id,scope,owner,expectedDigest,readAt:time};return {...op,digest:sha('isolated-alert-mark-read-v1\0'+JSON.stringify(op))};}
 function layoutIntent(id,time){const op={operationId:id,scope,owner,expectedVersion:version,layout:layouts.cleanLayout(layoutInput)};return {...op,digest:sha('ytmr-cloud-outbox-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};}
 function createLayoutIntent(id,time){const op={operationId:id,scope,owner,expectedVersion:null,layout:layouts.cleanLayout(layoutInput)};return {...op,digest:sha('isolated-layout-create-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};}
-for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry']){
- const delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create',nativeRetry=scenario==='native-retry';
-test('real named backend staged journal verifies accepted history and native receipt; '+(nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
+for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry','native-orphan']){
+ const delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create',nativeOrphan=scenario==='native-orphan',nativeRetry=scenario==='native-retry'||nativeOrphan;
+test('real named backend staged journal verifies accepted history and native receipt; '+(nativeOrphan?'atomic request index collision cannot accept a journal decision':nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
  assert.deepEqual(orchestration.supported,isolatedTypedEffectNames);
  assert.throws(()=>orchestration.createJournalOrchestrator({mode:'hosted'}),/journal_unqualified/);
  const pg=new PGlite();t.after(()=>pg.close());
@@ -56,18 +60,35 @@ test('real named backend staged journal verifies accepted history and native rec
  const src=fn=>endpoint.transaction(fn),inventory=q=>checkpoints.inventory({provider:'postgres',run:batch(q)});
  const base=await src(inventory),g=await src(q=>postgres.guard(q));
  const config={namespace,generation,scope,owner,epoch:'1',baseProof:{ready:true,epoch:'1',cursor:g.revision,digest:base.digest,schema:schemaVersion},firstTime:fixedTime,key:Buffer.alloc(32,8),maxEntries:2,maxBytes:4*1024*1024};
- const seed=isolatedTypedHistorySeed(config,base),db=new DatabaseSync(':memory:');t.after(()=>db.close());
- db.exec('CREATE TABLE slot(id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL);CREATE TABLE reservation(op TEXT PRIMARY KEY,binding TEXT NOT NULL,id TEXT NOT NULL)');
+ const seed=isolatedTypedHistorySeed(config,base),dir=nativeRetry?mkdtempSync(join(tmpdir(),'ytmr-binding-fixture-')):null,dbPath=dir?join(dir,'journal.sqlite'):':memory:';
+ let db=new DatabaseSync(dbPath);t.after(()=>{db.close();if(dir)rmSync(dir,{recursive:true,force:true});});
+ db.exec('CREATE TABLE slot(id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL);CREATE TABLE reservation(op TEXT PRIMARY KEY,binding TEXT NOT NULL,id TEXT NOT NULL);CREATE TABLE request_binding(id TEXT PRIMARY KEY,cipher TEXT NOT NULL)');
  db.prepare('INSERT INTO slot VALUES(1,?)').run(seed.raw);
  const raw=()=>db.prepare('SELECT raw FROM slot WHERE id=1').get().raw;
- let pin=copy(seed.head),planned=null,journalWrites=0,reserveWrites=0,nativeWrites=0,legacyBatches=0,failNative=false,admissionDenied=false,changeAuthority=false,failLegacyLoad=false,lease={provider:'Neon',epoch:'1'};
+ let pin=copy(seed.head),planned=null,plannedRecord=null,journalWrites=0,reserveWrites=0,nativeWrites=0,legacyBatches=0,failNative=false,admissionDenied=false,changeAuthority=false,failLegacyLoad=false,lease={provider:'Neon',epoch:'1'};
  let gateRelease=null,gate=null,lateSignal=null,lateDoneResolve=null,lateDoneReject=null,lateDone=null;
  let delayNative=false,historyProofFault=null,blockRotate=false,blockDispatch=false,denyAttemptProof=false,rotateCount=0,lastNative=null;
  let tail=Promise.resolve();const serialize=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
+ const bindingCodec=()=>isolatedRequestBindingCodec({mode:'fixture',key:config.key,historyBinding:seed.bindingDigest,scope,owner});
+ function lookupRequest(operationId){
+  const codec=bindingCodec(),row=db.prepare('SELECT cipher FROM request_binding WHERE id=?').get(codec.lookup(operationId));
+  return row?codec.open(operationId,row.cipher):null;
+ }
  const store={transport:isolatedTypedHistoryContract,productionEligible:false,bindingDigest:seed.bindingDigest,seedDigest:seed.seedDigest,
   async read(){return raw();},async cas(before,after){
    const h=JSON.parse(after).head;assert.deepEqual(semantic(h),planned);
-   const changed=db.prepare('UPDATE slot SET raw=? WHERE id=1 AND raw=?').run(after,before).changes===1;
+   assert(plannedRecord);assert.equal(plannedRecord.decisionDigest,h.decisionDigest);
+   const entry=JSON.parse(after).entries.at(-1);
+   assert.equal(entry.operationId,plannedRecord.binding.operationId);
+   assert.equal(entry.previousRecordDigest,plannedRecord.binding.predecessor);
+   const encrypted=bindingCodec().seal(plannedRecord);
+   let changed=false;
+   db.exec('BEGIN IMMEDIATE');
+   try{
+    changed=db.prepare('UPDATE slot SET raw=? WHERE id=1 AND raw=?').run(after,before).changes===1;
+    if(changed)db.prepare('INSERT INTO request_binding VALUES(?,?)').run(encrypted.id,encrypted.cipher);
+    db.exec('COMMIT');
+   }catch(e){db.exec('ROLLBACK');throw e;}
    if(changed){journalWrites++;pin=copy(h);} // synthetic acceptance oracle, not independent hosted proof
    throw Error('journal ACK lost');
   }};
@@ -75,12 +96,12 @@ test('real named backend staged journal verifies accepted history and native rec
   verifyHead:async r=>({...r,accepted:eq(r.head,pin)}),
   verifyAdmission:async r=>({...r,allowed:r.scope===scope&&r.owner===owner}),
   verifyCapture:async r=>({...r,allowed:eq(r.head,pin)})});
- const acceptedRequests=new Map(),context=Object.freeze({syntheticOwner:true});
+ const context=Object.freeze({syntheticOwner:true});
  async function decisionRead(binding){
   const h=await history.capture(pin),match=h.decisions.find(d=>d.operation.operationId===binding.operationId);
   if(!match)return {binding,state:'absent_verified',decision:null};
-  const req=acceptedRequests.get(binding.operationId);
-  if(!req||!eq(req.binding,binding))return {binding,state:'conflict',decision:null};
+  let req;try{req=lookupRequest(binding.operationId);}catch{return {binding,state:'conflict',decision:null};}
+  if(!req||req.decisionDigest!==match.decisionDigest||!eq(req.binding,binding))return {binding,state:'conflict',decision:null};
   return {binding,state:'accepted',decision:match};
  }
  async function reservationRead(binding){
@@ -114,7 +135,7 @@ test('real named backend staged journal verifies accepted history and native rec
  }
  const verify=(read,fields)=>async r=>{const x=await read(r.binding);return {...r,verified:x.state===r.state&&fields.every(k=>eq(x[k],r[k]))};};
  function attemptAdapter(a,d){
-  const accepted=acceptedRequests.get(a.binding.operationId);
+  const accepted=lookupRequest(a.binding.operationId);
   assert(accepted);const baseDigest=accepted.request.expectedHead.proof.digest;
   return createNativeAttemptFixture({mode:'fixture',transaction:src,decision:d,reservationId:a.reservationId,baseDigest,
     verifyAccepted:async b=>{
@@ -138,8 +159,9 @@ test('real named backend staged journal verifies accepted history and native rec
    const prior=await history.capture(pin),r=createIsolatedTypedEffectRegistry({namespace,generation,scope,owner,epoch:'1',head:semantic(prior.head),fixtureTime:request.time,key:config.key});
    const expected=r.derive(request.type,prior.data,request.operation);
    planned={sequence:expected.logicalSequence,decisionDigest:expected.decisionDigest,proof:expected.proof};
-   acceptedRequests.set(binding.operationId,{binding:copy(binding),request:copy(request)});
-   const out=await history.append(request);assert.equal(out.status,'decided_fixture');
+   plannedRecord={binding:copy(binding),request:copy(request),decisionDigest:expected.decisionDigest};
+   try{const out=await history.append(request);assert.equal(out.status,'decided_fixture');}
+   finally{plannedRecord=null;planned=null;}
    throw Error('outer journal ACK lost');
   },
   readReceipt:receiptRead,confirmReceipt:async request=>historyProofFault==='unconfirmed'?{...request,verified:false}:verify(receiptRead,['nativeProof'])(request),
@@ -151,7 +173,7 @@ test('real named backend staged journal verifies accepted history and native rec
   materialize:async(binding,d,reservationId,ctx)=>{
    assert.equal(nativeRetry,false,'legacy native dispatch forbidden');nativeWrites++;
    const r=await reservationRead(binding);assert.equal(r.state,'claimed');assert.equal(r.reservationId,reservationId);
-   const prep=acceptedRequests.get(binding.operationId).request;
+   const prep=lookupRequest(binding.operationId).request;
    const delaying=delayNative;
    if(delaying){delayNative=false;lateSignal=ctx.signal;await gate;assert.equal(ctx.signal.aborted,true,'local timeout signalled abort but did not cancel ignored callback');}
    try{await src(async q=>{
@@ -241,7 +263,47 @@ test('real named backend staged journal verifies accepted history and native rec
  if(nativeRetry){
   const restart=()=>named.createNamedDispatch({...options,journal:orchestration.createJournalOrchestrator(orchestratorOptions)});
   const execute=async()=>{const out=await restart().invokeJournaled(request,context);terminalAck(out);return out;};
+  // Simulate an orphan/collision in the request index. If its insert fails,
+  // the history CAS must roll back with it; no accepted decision or effect.
+  if(nativeOrphan){
+   const orphan=bindingCodec().lookup(first),beforeRaw=raw();
+   db.prepare('INSERT INTO request_binding VALUES(?,?)').run(orphan,'invalid-synthetic-cipher');
+   assert.equal((await execute()).status,'pending_confirmation');
+   assert.equal(raw(),beforeRaw);assert.equal(journalWrites,0);assert.equal(reserveWrites,0);
+   assert.equal(nativeWrites,0);assert.equal(rotateCount,0);
+   db.prepare('DELETE FROM request_binding WHERE id=?').run(orphan);
+   // An independently verified retry protocol would be needed after a
+   // failed CAS response. Never reopen this predecessor blindly.
+   assert.equal((await execute()).status,'pending_confirmation');
+   assert.equal(raw(),beforeRaw);assert.equal(journalWrites,0);assert.equal(reserveWrites,0);
+   assert.equal(nativeWrites,0);assert.equal(rotateCount,0);
+   return;
+  }
   blockRotate=true;assert.equal((await execute()).status,'pending_confirmation');blockRotate=false;
+  assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(nativeWrites,0);assert.equal(rotateCount,0);
+  assert(db.prepare('SELECT cipher FROM request_binding WHERE id=?').get(bindingCodec().lookup(first))?.cipher,'request binding accepted before reopen');
+  // Reopen the actual persistent fixture database. The independent acceptance
+  // pin is still a synthetic test oracle, not a provider durability proof.
+  db.close();db=new DatabaseSync(dbPath);
+  const stored=db.prepare('SELECT id,cipher FROM request_binding').get(),decoded=lookupRequest(first);
+  assert.equal(stored.id,bindingCodec().lookup(first));assert.notEqual(stored.id,first);
+  assert(!stored.cipher.includes(first));assert(!stored.cipher.includes(scope));
+  assert.deepEqual(decoded.request,request);assert.equal(decoded.decisionDigest,pin.decisionDigest);
+  const corrupted=Buffer.from(stored.cipher,'base64');corrupted[20]^=1;
+  db.prepare('UPDATE request_binding SET cipher=? WHERE id=?').run(corrupted.toString('base64'),stored.id);
+  assert.equal((await execute()).status,'requires_conflict_resolution');
+  db.prepare('DELETE FROM request_binding WHERE id=?').run(stored.id);
+  assert.equal((await execute()).status,'requires_conflict_resolution');
+  const mismatch=bindingCodec().seal({...decoded,binding:{...decoded.binding,qualificationId:'e'.repeat(64)}});
+  db.prepare('INSERT INTO request_binding VALUES(?,?)').run(mismatch.id,mismatch.cipher);
+  assert.equal((await execute()).status,'requires_conflict_resolution');
+  db.prepare('UPDATE request_binding SET cipher=? WHERE id=?').run(stored.cipher,stored.id);
+  assert.throws(()=>bindingCodec().open(second,stored.cipher),/./);
+  const otherCodec=isolatedRequestBindingCodec({mode:'fixture',key:config.key,historyBinding:'e'.repeat(64),scope,owner});
+  assert.throws(()=>otherCodec.open(first,stored.cipher),/./);
+  const wrongKey=isolatedRequestBindingCodec({mode:'fixture',key:Buffer.alloc(32,9),historyBinding:seed.bindingDigest,scope,owner});
+  assert.throws(()=>wrongKey.open(first,stored.cipher),/./);
+  assert.throws(()=>bindingCodec().seal({...decoded,request:{...decoded.request,time:decoded.request.time+1}}),/invalid request record/);
   assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(nativeWrites,0);assert.equal(rotateCount,0);
   denyAttemptProof=true;assert.equal((await execute()).status,'pending_confirmation');denyAttemptProof=false;
   assert.equal(rotateCount,0);assert.equal(nativeWrites,0);

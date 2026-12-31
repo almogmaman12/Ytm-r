@@ -30,8 +30,14 @@ record twice alongside independent decision/receipt/reservation readbacks, and
 refuses to dispatch when the native rotation or authorization is unconfirmed.
 The integrated test reconstructs the orchestrator after each ambiguous
 acknowledgement, including before the effect and after a rollback, with the
-same immutable journal reservation. Accepted request lookup in the integrated
-test remains process-local, so it is not a complete process-loss test.
+same immutable journal reservation. Accepted request lookup now uses an authenticated encrypted synthetic SQLite
+record inserted atomically with the local accepted-history CAS, not an
+in-memory map. Reopening that actual database confirms the binding and stable
+reservation persist. Tests deny ciphertext tampering, missing or mismatched
+bindings, other operation/history/key contexts, and verify a request-index
+collision rolls the history CAS back without replay. The independent pin
+remains process-local synthetic evidence, so this is not complete process-loss
+or hosted durability proof.
 The current native fixture confirms only its exact post-effect cursor/digest;
 when later writes advance them, native historical proof remains pending rather
 than asserting success, until a complete independently verified native history
