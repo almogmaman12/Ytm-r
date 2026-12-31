@@ -701,6 +701,7 @@ assert.doesNotMatch(results.textContent,/untrusted.value.not.for.display|private
 // Selection is read-only, provider names and reasons are allowlisted,
 // and the recommendation never raises live promotion eligibility.
 const selection={mode:'automatic',advisory:true,activePolicy:'legacy',current:'Supabase',reason:'current_evidence_incomplete',nextConsiderAt:now+3600000,
+  syncPayload:{source:'Supabase',target:'Neon',epoch:report.replication.epoch,cursor:report.replication.cursor,observedAt:report.replication.verifiedAt,quality:'logical_payload_only',rowPayloadBytes:1024,deleteKeyPayloadBytes:2048,manifestPayloadBytes:3072},
   providers:[
     {name:'Supabase',certified:true,eligible:false,reason:'quota_unverified',remainingFraction:.98,quotaMissing:['compute'],score:null},
     {name:'Neon',certified:true,eligible:true,reason:'insufficient_advantage',remainingFraction:.72,quotaLimitBasis:'provider',score:-.1,probeEvidence:{samples:4,latencyMs:50,successFraction:.75,observedAt:Date.now()}},
@@ -718,6 +719,8 @@ assert.match(selectionPanel.textContent,/Cloudflare D1 Not certified for primary
 assert.match(selectionPanel.textContent,/Supabase Certified for primary use.*Quota headroom Quota evidence incomplete/);
 assert.match(selectionPanel.textContent,/Comparable recent checks 4.*Median paired check latency.*Recent check success 75%/);
 assert.match(selectionPanel.textContent,/Comparable performance evidence not yet available/);
+assert.match(selectionPanel.textContent,/Verified sync payload Supabase → Neon.*Copied row JSON 1.0 KB.*Deleted key JSON 2.0 KB.*Comparison manifest JSON 3.0 KB/);
+assert.match(selectionPanel.textContent,/Protocol overhead and billable transfer are not measured/);
 assert.match(selectionPanel.textContent,/The existing automatic failover policy remains active/);
 assert.doesNotMatch(selectionPanel.textContent,/98%/);
 assert.match(selectionPanel.textContent,/Ranking is advisory.*requires verified ownership, synchronization and durability.*Automatic selection policy is currently read-only/);
@@ -729,6 +732,9 @@ assert.match(results.textContent,/Reference quota headroom 72%/);
 assert.doesNotMatch(results.textContent,/Provider quota headroom 72%/);
 refresh.onclick();receive({...report,selection:{...selection,providers:selection.providers.map(item=>item.name==='Neon'?{...item,quotaLimitBasis:'unknown'}:item)}});
 assert.doesNotMatch(results.textContent,/quota headroom 72%/);
+refresh.onclick();receive({...report,selection:{...selection,syncPayload:{...selection.syncPayload,cursor:'1'}}});
+assert.doesNotMatch(results.textContent,/Copied row JSON 1.0 KB/);
+assert.match(results.textContent,/Verified sync payload not available/);
 const misleading={...selection,reason:'raw-private-selection-reason',providers:[
   {name:'Neon',certified:false,eligible:true,reason:'raw-private-provider-reason',remainingFraction:1.1},
   {name:'Neon',certified:true,eligible:true},
@@ -747,5 +753,6 @@ vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,{...report,selection});',hebr
 assert.match(hebrewRoot.textContent,/תצוגה מקדימה של בחירה אוטומטית נתוני הספק הנוכחי אינם מלאים/);
 assert.match(hebrewRoot.textContent,/בחירת מסד נתונים.*סיבת הדירוג נתוני הספק הנוכחי אינם מלאים.*Cloudflare D1 טרם הוסמך כמסד ראשי/);
 assert.match(hebrewRoot.textContent,/מדיניות הבחירה האוטומטית זמינה כרגע לקריאה בלבד/);
+assert.match(hebrewRoot.textContent,/נפח נתוני סנכרון מאומת.*נתוני שורות שהועתקו.*לא נמדדה תעבורת פרוטוקול/);
 
 console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');

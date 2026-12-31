@@ -70,10 +70,15 @@ test('lost manual ownership CAS acknowledgement recovers without premature autom
   }
   const r=router({db,witness,stores,now,log:()=>{}});await r.init();
   await r.query('CREATE TABLE ytmr_manual_fixture_v1(id text PRIMARY KEY,data jsonb NOT NULL)');
-  await r.query("INSERT INTO ytmr_manual_fixture_v1 VALUES ('fixture','{}')");await r.tick(true);
+  await r.query("INSERT INTO ytmr_manual_fixture_v1 VALUES ('fixture','{}')");
+  assert.equal(r.status().selection.syncPayload,null,'dirty write has no verified payload');
+  await r.tick(true);
+  const verifiedPayload=r.status().selection.syncPayload;assert(verifiedPayload?.rowPayloadBytes>0);
+  at+=2*3600000;assert.equal(r.status().selection.syncPayload,null,'stale measurement is omitted');at-=2*3600000;
   at+=310000;await r.tick(true);const candidate=r.status().manualPromotion;assert.equal(candidate.eligible,true);
   const request={...candidate,confirmation:true},before=casCount;lose=true;
   const result=await r.requestPromotion(request);assert.equal(result.status,'unconfirmed');assert(r.uncertain());
+  assert.equal(r.status().selection.syncPayload,null,'lost ownership acknowledgement cannot publish a current measurement');
   assert.equal(casCount,before+1);assert.equal(state.source,'Supabase');assert.equal(state.ready,false);
   await assert.rejects(engines.Neon.query("DELETE FROM ytmr_manual_fixture_v1"),/fenced/);
   at+=60000;await r.tick(true);assert.equal(state.source,'Supabase','durable transfer cooldown prevents immediate failback after lost ACK');
@@ -108,6 +113,9 @@ test('staged symmetric elective selection uses the existing fenced transition an
   await r.query('CREATE TABLE ytmr_smart_fixture_v1 (id text PRIMARY KEY,data jsonb NOT NULL)');
   await r.query("INSERT INTO ytmr_smart_fixture_v1 VALUES ('fixture','{}')");
   await r.tick(true);assert(state.ready);
+  const payload=r.status().selection.syncPayload;
+  assert(payload.rowPayloadBytes>0);assert.equal(payload.source,'Neon');assert.equal(payload.target,'Supabase');
+  assert.equal(payload.cursor,state.cursor);assert.equal(payload.epoch,state.epoch);assert.equal(payload.quality,'logical_payload_only');assert.equal(payload.observedAt,state.verifiedAt);
   at+=31*60000;await r.tick(true);assert.equal(state.source,'Neon');
   at+=14*60000;await r.tick(true);assert.equal(state.source,'Neon');
   // One missing observation resets the dwell.
@@ -118,7 +126,7 @@ test('staged symmetric elective selection uses the existing fenced transition an
   costAvailable=true;at+=60000;await r.tick(true);assert.equal(state.source,'Neon');
   at+=16*60000;await r.tick(true);assert.equal(state.source,'Supabase');
   assert.equal(state.history[0].reason,'intelligent_selection');
-  assert.equal(casTransfers,1);
+  assert.equal(casTransfers,1);assert.equal(r.status().selection.syncPayload,null,'old direction is not valid after ownership changes');
   await assert.rejects(engines.Neon.query("DELETE FROM ytmr_smart_fixture_v1"),/fenced/);
   reverse=true;at+=60000;await r.tick(true);assert(state.ready);
   at+=15*60000;await r.tick(true);assert.equal(state.source,'Supabase','durable cooldown blocks immediate reverse');

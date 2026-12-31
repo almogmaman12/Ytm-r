@@ -11,7 +11,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   const selectionObservations=createSelectionObservations();
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
-  let electiveCandidate=null,electiveSince=0;
+  let electiveCandidate=null,electiveSince=0,lastVerifiedCopy=null;
   let witnessStatus='pending',databaseStatus='pending',failure=null,phase='starting';
   // A failed cold-start proof must not leave an internal query path usable.
   // Set only after both legacy durable guards have been independently checked.
@@ -205,7 +205,12 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       row.reportedRemainingFraction=c.complete===true&&Number.isFinite(c.remainingFraction)&&
         c.remainingFraction>=0&&c.remainingFraction<=1?c.remainingFraction:null;
     }
-    return {...assessment,activePolicy:intelligentSelection?'intelligent':'legacy'};
+    // Logical payload metrics from a completed, independently sealed copy.
+    // They are advisory, never a wire/billing upper bound or an election grant.
+    const copy=lastVerifiedCopy;
+    const freshCopy=copy&&copy.source===state?.source&&copy.target===NEXT[state?.source]&&copy.epoch===state?.epoch&&copy.cursor===state?.cursor&&
+      ready&&at>=copy.observedAt&&at-copy.observedAt<2*3600000?{...copy}:null;
+    return {...assessment,activePolicy:intelligentSelection?'intelligent':'legacy',syncPayload:freshCopy};
   }
   // Elective selection is only an additional gate on the existing
   // independently verified PostgreSQL transition. No new owner authority.
@@ -489,6 +494,11 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     }));
     // Both PostgreSQL commits must be acknowledged before readiness is published.
     state=await witness.cas(old,{...old,...proof,ready:true,verifiedAt:now()});
+    if([stats.rowPayloadBytes,stats.deleteKeyPayloadBytes,stats.manifestPayloadBytes].every(n=>Number.isSafeInteger(n)&&n>=0)){
+      lastVerifiedCopy={source,target,epoch:state.epoch,cursor:state.cursor,observedAt:state.verifiedAt,
+        rowPayloadBytes:stats.rowPayloadBytes,deleteKeyPayloadBytes:stats.deleteKeyPayloadBytes,manifestPayloadBytes:stats.manifestPayloadBytes,
+        quality:'logical_payload_only'};
+    }else lastVerifiedCopy=null;
     observeRevision(proof.cursor);
     pendingSince=0;reason='';databaseStatus='verified';
     log('Cloud checkpoint verified:',state.epoch,state.tables,'incremental',stats.incremental,'full',stats.full);

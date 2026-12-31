@@ -1032,6 +1032,23 @@ function cloudDraw(root,status,data){
     const panel=details(replicaSection,'database-selection',phoneT('Database selection'),phoneT('Automatic'),false);
     row(panel,'Current writer',selectionName(selection.current));
     row(panel,'Ranking reason',selectionSummary);
+    const payload=selection.syncPayload;
+    const payloadFields=['rowPayloadBytes','deleteKeyPayloadBytes','manifestPayloadBytes'];
+    const exactCursor=v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v);
+    const exactEpoch=v=>Number.isSafeInteger(v)&&v>0||typeof v==='string'&&/^[1-9][0-9]{0,18}$/.test(v);
+    if(selectionAuthority&&replication?.ready===true&&payload?.quality==='logical_payload_only'&&
+      selectionName(payload.source)===selectionName(replication.source)&&selectionName(payload.target)===selectionName(replication.target)&&
+      selectionName(payload.source)&&selectionName(payload.target)&&exactEpoch(payload.epoch)&&exactEpoch(replication.epoch)&&String(payload.epoch)===String(replication.epoch)&&
+      exactCursor(payload.cursor)&&payload.cursor===replication.cursor&&hasDate(payload.observedAt)&&payload.observedAt===replication.verifiedAt&&
+      payload.observedAt<=now&&now-payload.observedAt<7200000&&payloadFields.every(k=>Number.isSafeInteger(payload[k])&&payload[k]>=0)){
+      row(panel,'Verified sync payload',selectionName(payload.source)+' → '+selectionName(payload.target));
+      row(panel,'Copied row JSON',sysBytes(payload.rowPayloadBytes));
+      row(panel,'Deleted key JSON',sysBytes(payload.deleteKeyPayloadBytes));
+      row(panel,'Comparison manifest JSON',sysBytes(payload.manifestPayloadBytes));
+      row(panel,'Sample time',timestamp(payload.observedAt));
+      note(panel,'Logical data only. Protocol overhead and billable transfer are not measured.');
+    }else note(panel,'Verified sync payload not available.');
+    note(panel,'Logical payload alone cannot verify elective transfer cost.');
     if(selection.activePolicy==='legacy')note(panel,'The existing automatic failover policy remains active.');
     if(selectionAuthority&&hasDate(selection.nextConsiderAt)&&selection.nextConsiderAt>now)
       row(panel,'Earliest reconsideration',timestamp(selection.nextConsiderAt));

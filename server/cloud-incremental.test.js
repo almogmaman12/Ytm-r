@@ -33,20 +33,33 @@ test('guarded incremental synchronization preserves unchanged rows and exact key
       SELECT 'room', 9223372036854774000::bigint + n, n::text, '{"counter":9223372036854775807}'::jsonb
       FROM generate_series(1,1600) n`);
   });
-  let changedWrites = [];
+  let changedWrites = [], lastStats;
   async function sync() {
-    return source.transaction(async q => {
+    const measured={rowPayloadBytes:0,deleteKeyPayloadBytes:0,manifestPayloadBytes:0};
+    const record=async(q,sql,params)=>{
+      const result=await q(sql,params);
+      if(sql.includes('SELECT key,digest FROM')&&typeof result[0]?.payload==='string')
+        measured.manifestPayloadBytes+=Buffer.byteLength(result[0].payload,'utf8');
+      return result;
+    };
+    const stats={};
+    const checkpoint=await source.transaction(async q => {
       const row = await guard(q);
       return target.transaction(async tq => {
         await guard(tq);
-        return copy(q, (sql, params) => {
+        return copy((sql,params)=>record(q,sql,params), async (sql, params) => {
           if (/^(DELETE|INSERT) .*ytmr_incremental_v1/.test(sql)) changedWrites.push(sql);
-          return tq(sql, params);
-        }, row.epoch, row.revision, true);
+          const result=await record(tq,sql,params);
+          if(sql.startsWith('INSERT INTO')&&sql.includes('json_populate_recordset'))measured.rowPayloadBytes+=Buffer.byteLength(params[0],'utf8');
+          if(sql.startsWith('DELETE FROM')&&sql.includes('USING'))measured.deleteKeyPayloadBytes+=Buffer.byteLength(params[0],'utf8');
+          return result;
+        }, row.epoch, row.revision, true,stats);
       });
     });
+    assert.deepEqual(Object.fromEntries(Object.keys(measured).map(k=>[k,stats[k]])),measured);
+    lastStats=stats;return checkpoint;
   }
-  await sync();
+  await sync();assert(lastStats.rowPayloadBytes>0);assert.equal(lastStats.deleteKeyPayloadBytes,0);assert.equal(lastStats.manifestPayloadBytes,0);
   const untouched = () => target.transaction(q => q(`SELECT id::text,ctid::text,payload::text
     FROM ytmr_incremental_v1 WHERE id = 9223372036854775500`));
   const before = await untouched();
@@ -61,10 +74,11 @@ test('guarded incremental synchronization preserves unchanged rows and exact key
     await q(`UPDATE ytmr_incremental_v1 SET shared=(1201-substr(shared,5)::int)::text
       WHERE id<=9223372036854775200`);
     await q('DELETE FROM ytmr_incremental_v1 WHERE id=9223372036854775600');
-    await q(`INSERT INTO ytmr_incremental_v1 VALUES ('room',9223372036854775807,'new','{"counter":9223372036854775807}')`);
+    await q(`INSERT INTO ytmr_incremental_v1 VALUES ('room',9223372036854775807,'new','{"counter":9223372036854775807,"text":"אלמוג🌍"}')`);
   });
   changedWrites = [];
   const checkpoint = await sync();
+  assert(lastStats.rowPayloadBytes>0&&lastStats.deleteKeyPayloadBytes>0&&lastStats.manifestPayloadBytes>0);
   assert.equal(changedWrites.filter(sql => sql.includes('USING')).length, 3);
   assert.equal(changedWrites.filter(sql => sql.startsWith('INSERT')).length, 3);
   assert.deepEqual(await untouched(), before);
@@ -78,6 +92,7 @@ test('guarded incremental synchronization preserves unchanged rows and exact key
   changedWrites = [];
   await sync();
   assert.deepEqual(changedWrites, []);
+  assert.equal(lastStats.rowPayloadBytes,0);assert.equal(lastStats.deleteKeyPayloadBytes,0);assert.equal(lastStats.manifestPayloadBytes,0);
 });
 
 test('incremental verification rolls back row changes and keeps the previous fence on failure', async t => {

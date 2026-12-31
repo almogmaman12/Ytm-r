@@ -169,7 +169,7 @@ async function buckets(query,manifest){
 
 // The two guarded connections can scan in parallel. Exchange compact bucket
 // hashes first and send key inventories only for mismatched buckets.
-async function delta(source,target,table,keys){
+async function delta(source,target,table,keys,stats){
   const manifest=manifestSql(table,keys);
   const [left,right]=await Promise.all([buckets(source,manifest),buckets(target,manifest)]);
   // Initial copy or complete deletion has no rows to preserve.
@@ -187,6 +187,7 @@ async function delta(source,target,table,keys){
   const [from,to]=await Promise.all([source(sql,[differing]),target(sql,[differing])].map(async result=>{
     const [{payload}]=await result;
     if(!payload||Buffer.byteLength(payload)>MAX_MANIFEST_BYTES)return null;
+    stats.manifestPayloadBytes+=Buffer.byteLength(payload);
     return JSON.parse(payload);
   }));
   if(!from||!to)return null;
@@ -198,14 +199,16 @@ async function delta(source,target,table,keys){
   };
 }
 
-async function applyDelta(source,target,table,keys,{remove,insert}){
+async function applyDelta(source,target,table,keys,{remove,insert},stats){
   const typedKeys='jsonb_populate_recordset(NULL::'+table+',$1::jsonb) k';
   const match=keys.map(k=>'r.'+ident(k)+'=k.'+ident(k)).join(' AND ');
   const encode=rows=>'['+rows.join(',')+']';
   // Clear every changed old key before inserting. This lets two source rows
   // exchange a UNIQUE value across batches without touching unchanged rows.
   for(const rows of batches(remove,BATCH_ROWS)){
-    await target('DELETE FROM '+table+' r USING '+typedKeys+' WHERE '+match,[encode(rows)]);
+    const keyPayload=encode(rows);
+    await target('DELETE FROM '+table+' r USING '+typedKeys+' WHERE '+match,[keyPayload]);
+    stats.deleteKeyPayloadBytes+=Buffer.byteLength(keyPayload);
   }
   async function insertBatch(rows){
     const [{payload,count}]=await source(`SELECT CASE WHEN coalesce(sum(octet_length(row)),0)+count(*)+2<=${MAX_PAYLOAD}
@@ -220,23 +223,28 @@ async function applyDelta(source,target,table,keys,{remove,insert}){
       return;
     }
     await target('INSERT INTO '+table+' SELECT * FROM json_populate_recordset(NULL::'+table+',$1::json)',[payload]);
+    stats.rowPayloadBytes+=Buffer.byteLength(payload);
   }
   for(const rows of batches(insert,BATCH_ROWS))await insertBatch(rows);
 }
 
-async function replaceTable(source,target,table){
+async function replaceTable(source,target,table,stats){
   const [{payload}]=await source(`SELECT CASE WHEN coalesce(sum(octet_length(row)),0)+count(*)+2<=${MAX_PAYLOAD}
     THEN '['||coalesce(string_agg(row,','),'')||']' END AS payload
     FROM (SELECT row_to_json(r)::text AS row FROM ${table} r) records`);
   if(!payload||Buffer.byteLength(payload)>MAX_PAYLOAD)throw Error('Copy limit');
   await target('DELETE FROM '+table);
   await target('INSERT INTO '+table+' SELECT * FROM json_populate_recordset(NULL::'+table+',$1::json)',[payload]);
+  stats.rowPayloadBytes+=Buffer.byteLength(payload);
 }
 
 // Both guard rows stay locked throughout copy. Only changed relations move.
 // The destination transaction rolls back in full on any missing or extra row.
 async function copy(source,target,epoch,revision,allowCreate,stats={}){
   stats.incremental=stats.full=0;
+  // Explicit logical JSON payload sizes only. No provider wire protocol,
+  // connection/TLS, hash/schema scans, result framing, or billing estimate.
+  stats.rowPayloadBytes=stats.deleteKeyPayloadBytes=stats.manifestPayloadBytes=0;
   const tables=await schemaOf(source);
   await install(source,tables);
   const before=await schemaOf(target);
@@ -256,10 +264,10 @@ async function copy(source,target,epoch,revision,allowCreate,stats={}){
     const keys=t.key_columns?.split(',');
     const diff=a[t.name]!==EMPTY_TABLE&&b[t.name]!==EMPTY_TABLE&&
       keys?.every(k=>/^[a-z_][a-z0-9_]*$/.test(k))&&dest.find(x=>x.name===t.name)?.key_columns===t.key_columns
-      ?await delta(source,target,table,keys):null;
+      ?await delta(source,target,table,keys,stats):null;
     stats[diff?'incremental':'full']++;
-    if(diff)await applyDelta(source,target,table,keys,diff);
-    else await replaceTable(source,target,table);
+    if(diff)await applyDelta(source,target,table,keys,diff,stats);
+    else await replaceTable(source,target,table,stats);
   }
   const digest=fingerprint(tables,a);
   if(fingerprint(dest,await hashes(target,tables))!==digest)throw Error('Verification failed');
