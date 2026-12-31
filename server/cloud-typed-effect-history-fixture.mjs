@@ -125,19 +125,21 @@ export function isolatedTypedHistorySeed(config,base){
 // by precisely one record, including its physical predecessor digest.
 export function createIsolatedTypedHistorySlot(config,previousRaw){
  const d=definition(config),before=d.decode(previousRaw);
- // The one-decree fixture has no independent global telemetry admission.
- // Prevent it from accepting or extending that type through the pure slot.
+ // The one-decree fixture has no independent global telemetry admission
+ // or qualified cloud-warning-enable proof. Keep both pure-history only.
  if(before.history.some(e=>e.type==='ops-metric-refresh'))throw err('global_metric_slot_unqualified');
+ if(before.history.some(e=>e.type==='cloud-warning-enable'))throw err('warning_slot_unqualified');
  if(before.history.length>=d.binding.maxEntries)throw err('capacity');
  const identity=Object.freeze({namespace:d.binding.namespace,generation:d.binding.generation,bindingDigest:d.bindingDigest,
   predecessorRawDigest:sha(previousRaw),predecessorRecordDigest:before.head.recordDigest,sequence:String(before.history.length+1)});
  function inspect(raw){
   const after=d.decode(raw,before.row.seedCipher);
   if(after.history.some(e=>e.type==='ops-metric-refresh'))throw err('global_metric_slot_unqualified');
+  if(after.history.some(e=>e.type==='cloud-warning-enable'))throw err('warning_slot_unqualified');
   if(after.history.length!==before.history.length+1||before.row.entries.some((e,i)=>!eq(e,after.row.entries[i])))throw err('history_conflict');
   return Object.freeze({identity,rawDigest:sha(raw),recordDigest:after.head.recordDigest,head:JSON.parse(JSON.stringify(after.head))});
  }
- function candidate(type,time,operation){if(type==='ops-metric-refresh')throw err('global_metric_slot_unqualified');const raw=d.next(before,type,time,operation);inspect(raw);return raw;}
+ function candidate(type,time,operation){if(type==='ops-metric-refresh')throw err('global_metric_slot_unqualified');if(type==='cloud-warning-enable')throw err('warning_slot_unqualified');const raw=d.next(before,type,time,operation);inspect(raw);return raw;}
  return Object.freeze({identity,inspect,candidate,productionEligible:false});
 }
 export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,verifyMetricAdmission=null,readUnavailableArchive=null,timeoutMs=8000}={}){
@@ -248,9 +250,9 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
     if(archived||BigInt(s.head.sequence)<=BigInt(pinned.sequence))poison=true;
     throw err('head_unconfirmed');
    }
-   // Global metric slots are not qualified by the independent owner
-   // certificate/archive verifier. Do not broaden this fallback to them.
-   if(archived&&hasMetric(s))throw err('admission_unconfirmed');
+   // Global metric and new warning-enable slots are not qualified by the
+   // independent certificate/archive verifier. Do not broaden fallback.
+   if(archived&&(hasMetric(s)||s.history.some(e=>e.type==='cloud-warning-enable')))throw err('admission_unconfirmed');
    await accept(s.head,'capture',b);await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:s.head,purpose:'capture'},'allowed',b);await metricAdmission(s,null,null,'capture',b);await accept(s.head,'capture',b);
    if(archived){
     // Re-read the exact bytes under fresh independent archive evidence;

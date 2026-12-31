@@ -18,7 +18,7 @@ const initialMetric=canonicalRow(metricTable,{boot:metricBoot,day:metricDay,name
 const snapshot=(at)=>({type:'calendar',status:'cached',at,items:[{title:'Synthetic event',date:'2027-01-15',start:at+60000,end:at+120000,time:'Synthetic',allDay:false,live:false}],emptyConfirmed:false});
 const initialCalendar=canonicalRow(calendarTable,{room_key:scope,at_ms:String(fixtureTime-1000),data:JSON.stringify(snapshot(fixtureTime-1000))});
 const initialLayout=canonicalRow(layoutTable,{room:scope,layout:'{}',updated:version,lease_until:null});
-const initialPrefs=canonicalRow(prefsTable,{scope,data:JSON.stringify({readAt:fixtureTime-1,push:true,documents:false,calendar:true})});
+const initialPrefs=canonicalRow(prefsTable,{scope,data:JSON.stringify({readAt:fixtureTime-1,push:true,documents:false,calendar:true,cloud:{quota:false,provider:true,sync:true,routing:false,backup:true}})});
 const input={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
 const layoutOp=(patch={},time=fixtureTime)=>{
  const i={operationId:layoutId,scope,owner,expectedVersion:version,layout:layouts.cleanLayout(input),...patch};
@@ -44,7 +44,7 @@ test('closed registry composes the two proven effects without equating logical s
  // Copy/pin original key and head fields, not shared mutable caller views.
  config.head.proof.cursor='9';config.key.fill(9);
  const op=layoutOp(),d=r.derive('layout-update',base,op);
- assert.deepEqual(isolatedTypedEffectNames,['layout-update','alert-mark-read','layout-create','calendar-refresh','ops-metric-refresh']);assert(Object.isFrozen(isolatedTypedEffectNames));
+ assert.deepEqual(isolatedTypedEffectNames,['layout-update','alert-mark-read','layout-create','calendar-refresh','ops-metric-refresh','cloud-warning-enable']);assert(Object.isFrozen(isolatedTypedEffectNames));
  assert.equal(d.logicalSequence,'1');assert.deepEqual(d.nativeCursor,{model:'legacy-postgres-layout-update',before:'12',after:'14'});
  assert.equal(d.proof.cursor,'14');assert.equal(d.previousDecisionDigest,r.binding.head.decisionDigest);
  assert.equal(d.productionEligible,false);assert.equal(d.authorityGranted,false);assert.equal(d.applicationAck,false);
@@ -133,6 +133,27 @@ test('calendar refresh participates in mixed exact accepted history; cross-type 
  assert.deepEqual(final.data.rows.get(calendarTable).get(JSON.stringify({room_key:scope})).value,decision.effect.after);
  assert.deepEqual(final.data.rows.get(prefsTable).get(JSON.stringify({scope})).value,cur.data.rows.get(prefsTable).get(JSON.stringify({scope})).value);
  assert.equal(final.data.rows.get('ytmr_private_config_v1').size,2);assert.equal(base.rows.get('ytmr_private_config_v1').size,0);
+ const warningTime=time+7000,previousPrefs=final.data.rows.get(prefsTable).get(JSON.stringify({scope})).value;
+ const wr=createIsolatedTypedEffectRegistry(inputConfig({sequence:accepted.sequence,decisionDigest:accepted.decisionDigest,proof:accepted.proof},warningTime));
+ const warning=(operationId,patch={})=>{const i={operationId,scope,owner,expectedDigest:sha(previousPrefs.data),category:'quota',enabled:true,at:warningTime,...patch};return {...i,digest:sha('isolated-cloud-warning-enable-v1\0'+JSON.stringify(i))};};
+ const wo=warning('52345678-1234-4234-8234-123456789abc'),wreq={type:'cloud-warning-enable',time:warningTime,operation:wo,expectedHead:accepted};
+ assert.throws(()=>wr.derive(wreq.type,final.data,warning(alertId)),/operation_id_seen/);
+ assert.throws(()=>wr.derive(wreq.type,cur.data,wo),/Base changed/);
+ assert.throws(()=>wr.derive(wreq.type,final.data,warning(wo.operationId,{enabled:false})),/Invalid warning-enable/);
+ const w=wr.derive(wreq.type,final.data,wo);assert.deepEqual(wr.open(wreq.type,final.data,wo,wr.seal(wreq.type,final.data,wo)),w);
+ const {createIsolatedTypedHistorySlot}=await import('./cloud-typed-effect-history-fixture.mjs');
+ const warningSlot=createIsolatedTypedHistorySlot(config,raw());assert.throws(()=>warningSlot.candidate(wreq.type,wreq.time,wreq.operation),/warning_slot_unqualified/);
+ allowed=false;assert.equal((await api.append(wreq)).status,'admission_unconfirmed');allowed=true;assert.equal(casCalls,2);
+ assert.equal((await api.append(wreq)).status,'pending_confirmation');assert.equal(casCalls,3);await assert.rejects(api.capture(proposal),/head_unconfirmed/);
+ accepted=proposal;api=make();const done=await api.append(wreq);assert.equal(done.status,'decided_fixture');assert.equal(done.applicationAck,false);assert.equal(done.authorityGranted,false);assert.equal(done.productionEligible,false);assert.equal(casCalls,3);
+ assert.throws(()=>warningSlot.inspect(raw()),/warning_slot_unqualified/);
+ const latest=await api.capture(accepted);assert.equal(latest.head.proof.cursor,String(BigInt(head.proof.cursor)+9n));assert.equal(latest.data.rows.size,18);assert.equal(latest.data.digest,w.proof.digest);assert.equal(latest.decisions.length,3);
+ assert.deepEqual(JSON.parse(latest.data.rows.get(prefsTable).get(JSON.stringify({scope})).value.data),{...JSON.parse(previousPrefs.data),cloud:{...JSON.parse(previousPrefs.data).cloud,quota:true}});
+ assert.deepEqual(latest.data.rows.get(calendarTable),final.data.rows.get(calendarTable));assert.deepEqual(latest.data.rows.get(metricTable),final.data.rows.get(metricTable));
+ const unavailable={...store,read:async()=>{throw Object.assign(Error('isolated offline'),{code:'JOURNAL_TRANSPORT_UNAVAILABLE'});}};
+ const deniedArchive=createIsolatedTypedHistory({config,seedRaw:seed.raw,store:unavailable,verifyHead:async q=>({...q,accepted:same(q.head,accepted)}),verifyAdmission:async q=>({...q,allowed:false}),verifyCapture:async q=>({...q,allowed:true}),readUnavailableArchive:async q=>({...q,raw:raw()})});
+ await assert.rejects(deniedArchive.capture(accepted),/admission_unconfirmed/);assert.equal(casCalls,3);
+
 });
 
 test('global metric history requires separate synthetic admission and allows exact lost-ACK recovery only',async t=>{

@@ -49,7 +49,7 @@ function calendarIntent(id,time,patch={}){const op={operationId:id,scope,owner,e
 for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry','native-orphan','calendar-refresh']){
  const calendarRefresh=scenario==='calendar-refresh',delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create',nativeOrphan=scenario==='native-orphan',nativeRetry=scenario==='native-retry'||nativeOrphan;
 test('real named backend staged journal verifies accepted history and native receipt; '+(calendarRefresh?'calendar refresh exact existing row, delayed native ACK and encrypted request binding':nativeOrphan?'atomic request index collision cannot accept a journal decision':nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
- assert.deepEqual(orchestration.supported,isolatedTypedEffectNames.filter(type=>type!=='ops-metric-refresh')); // global metric stays pure/history-only until independent system admission is wired
+ assert.deepEqual(orchestration.supported,isolatedTypedEffectNames.filter(type=>!['ops-metric-refresh','cloud-warning-enable'].includes(type))); // metric and warning-enable stay pure/history-only until independently qualified
  assert.throws(()=>orchestration.createJournalOrchestrator({mode:'hosted'}),/journal_unqualified/);
  const pg=new PGlite();t.after(()=>pg.close());
  const endpoint=postgres.endpoint('Neon',{async connect(){return {release(){},async query(sql,p){const text=typeof sql==='string'?sql:sql.text;if(text.startsWith('BEGIN;'))return pg.exec(text);return typeof sql==='string'?pg.query(sql,p):pg.query(sql.text,sql.values);}};}},()=>{});
@@ -268,7 +268,7 @@ test('real named backend staged journal verifies accepted history and native rec
  }
  assert.equal(legacyBatches,1);assert.equal(journalWrites,0);assert.equal(nativeWrites,0);
 
- for(const prohibited of ['setOpsPreferences','ops-metric-refresh']){const refused=await service.invokeJournaled({...request,type:prohibited},context);assert.equal(refused.status,'invalid_request');terminalAck(refused);}
+ for(const prohibited of ['setOpsPreferences','ops-metric-refresh','cloud-warning-enable']){const refused=await service.invokeJournaled({...request,type:prohibited},context);assert.equal(refused.status,'invalid_request');terminalAck(refused);}
  assert.equal((await service.invokeJournaled(request,{})).status,'admission_unconfirmed');assert.equal(journalWrites,0);
  admissionDenied=true;assert.equal((await service.invokeJournaled(request,context)).status,'admission_unconfirmed');admissionDenied=false;
  changeAuthority=true;const changed=await service.invokeJournaled(request,context);assert.equal(changed.status,'authority_changed');terminalAck(changed);assert.equal(journalWrites,0);
