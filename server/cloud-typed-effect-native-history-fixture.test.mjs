@@ -10,6 +10,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createAcceptedHeadReceiptFixture} from './cloud-accepted-head-receipt-fixture.mjs';
 import {createCertifiedReceiptCopiesFixture} from './cloud-certified-receipt-copies-fixture.mjs';
+import {createIsolatedPersistentDecreeAcceptor,createIsolatedSingleDecree,isolatedTypedDecreeBinding} from './cloud-quorum-single-decree-fixture.mjs';
 import {PGlite} from '@electric-sql/pglite';
 import {createHash} from 'node:crypto';
 import portable from './cloud-portable.js';
@@ -51,7 +52,8 @@ const semantic=h=>({sequence:h.sequence,decisionDigest:h.decisionDigest,proof:h.
 const batch=q=>async list=>{const result=[];for(const {sql,params} of list)result.push(await q(sql,params));return result;};
 for(const order of [['layout-update','alert-mark-read'],['alert-mark-read','layout-update']]){
 test('mixed native legacy PG order '+order.join(' then ')+' and full non-electable shadow recovery',async t=>{
- const pg=new PGlite();t.after(()=>pg.close());
+ const pgDir=mkdtempSync(join(tmpdir(),'ytmr-native-history-'));
+ let pg=new PGlite(pgDir);t.after(async()=>{await pg.close();rmSync(pgDir,{recursive:true,force:true});});
  const endpoint=postgres.endpoint('Neon',{async connect(){return {release(){},async query(sql,p){const text=typeof sql==='string'?sql:sql.text;if(text.startsWith('BEGIN;'))return pg.exec(text);return typeof sql==='string'?pg.query(sql,p):pg.query(sql.text,sql.values);}};}},()=>{});
  await endpoint.init();
  await endpoint.transaction(async q=>{
@@ -80,8 +82,8 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  const makePin=(initialize=false,expected)=>createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key:pinKey,seedRaw:seed.raw,initialize,expected});
  let pinStore=makePin(true);
  assert.throws(()=>makePin(),/accepted history unconfirmed/);
- // Three distinct fixture copy files; a trusted certificate oracle is
- // separate. Equal copied snapshots alone are never a consensus decision.
+ // Three distinct local copy files; exact votes are independently read
+ // from a separate persistent per-slot acceptor fixture.
  const copyDomains=['Cloudflare','Supabase','Turso'],replicas={};
  for(const [i,domain] of copyDomains.entries()){
    const path=join(pinDir,'copy-'+i+'.sqlite'),key=Buffer.alloc(32,20+i);
@@ -97,8 +99,30 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
    };
  }
  let certificateEnabled=true;
+ const certified=new Map();
  const archive=()=>createCertifiedReceiptCopiesFixture({mode:'fixture',stores:replicas,
-   verifyCertificate:async request=>({...request,verified:certificateEnabled&&sha(pinStore.read().raw)===request.rawDigest})});
+   verifyCertificate:async (request,evidence)=>{
+    const slot=certified.get(request.sequence);
+    if(!certificateEnabled||!slot)return {...request,verified:false};
+    return slot.make().verifyTypedArchiveRequest(request,evidence);
+   }});
+ function voterFixture(predecessor){
+  const directory=mkdtempSync(join(tmpdir(),'ytmr-decree-')),holders={};
+  const slotConfig={typedConfig:config,previousRaw:predecessor.raw,voters:copyDomains.map((domain,i)=>({domain,id:String(i+1).repeat(64)}))};
+  const binding=isolatedTypedDecreeBinding(slotConfig),floor=pinFloor(predecessor);
+  const open=mode=>{for(const domain of copyDomains)holders[domain]=createIsolatedPersistentDecreeAcceptor({...slotConfig,domain,directory,mode});};
+  const close=()=>Object.values(holders).forEach(v=>v.close());
+  open('initialize');t.after(()=>{close();rmSync(directory,{recursive:true,force:true});});
+  const make=()=>createIsolatedSingleDecree({...slotConfig,acceptors:Object.fromEntries(copyDomains.map(d=>[d,holders[d].adapter()])),
+   verifyRetired:async()=>{
+    // read validates the entire append-only HMAC chain and retained floor.
+    // The exact historical predecessor must still exist in that chain.
+    pinStore.read();const old=pinDb.prepare('SELECT raw,receipt FROM fixture_accepted_head WHERE seq=?').get(floor.sequence);
+    return old?.raw===predecessor.raw&&old.receipt===floor.receipt?{identity:binding.identity,previousRaw:predecessor.raw,membershipDigest:binding.membershipDigest}:{};
+   },
+   verifyGenesisPin:async()=>({status:'typed_prefix_pinned_fixture',pinDigest:binding.pinDigest,confirmed:2,required:2,productionEligible:false,authorityGranted:false})});
+  return {holders,make,reopen(){close();open('resume');}};
+ }
  let archiveCopies=archive();
 
 
@@ -154,15 +178,21 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
   assert(candidatePin);
   assert.equal((await journalApi.append(request)).status,'pending_confirmation');assert.equal(attempts,beforeAttempts+1);
   await assert.rejects(journalApi.capture(candidatePin),/head_unconfirmed/);
-  // Only the separate synthetic test acceptance oracle advances this pin.
-  // This is explicit fixture evidence, not a durable control decision.
+  // The synthetic local pin advances only after native exact votes.
+  // The previous independently retained pin is NOT a vote.
   const predecessor=pinStore.read();
+  const slot=voterFixture(predecessor);certified.set(String(sequence),slot);
   const copyInput={before:predecessor.raw,after:raw(),certificate:{synthetic:true}};
   const initialCopyCalls=copyDomains.map(d=>replicas[d].calls());
   assert.equal((await archiveCopies.replicate(copyInput)).status,'protected');
   assert.deepEqual(copyDomains.map(d=>replicas[d].calls()),initialCopyCalls);
   assert.equal(pinStore.verifyHead(candidatePin),false);
-  assert.equal(pinStore.accept(predecessor.raw,raw()),true);
+  slot.holders.Cloudflare.loseNextAck('accept');slot.holders.Turso.offline(true);
+  const proof=await slot.make().propose(raw(),'1');
+  assert.equal(proof.status,'decided_fixture');assert.equal(proof.value,raw());assert.equal(proof.applicationAck,false);
+  slot.reopen();assert.equal(await slot.make().verifyTypedCertificate(proof),true);
+  copyInput.certificate=proof;slot.copyInput=copyInput;
+  assert.equal(pinStore.accept(predecessor.raw,proof.value),true);
   const acceptedPin=pinStore.read();
   assert.equal(pinStore.accept(predecessor.raw,raw()),false,'same predecessor cannot accept twice');
   // Simulate a lost caller ACK and reopen the separate file using the last
@@ -210,13 +240,30 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
   }
   return h.decisions.at(-1);
  }
- async function materialize(sequence,{failReceipt=false,wrongCursor=false}={}){
+ async function materialize(sequence,{failReceipt=false,wrongCursor=false,loseNativeAck=false}={}){
   // Only current staged tail is allowed; older operation is historical
   // evidence, not generic replay. Refuse before invoking source.
-  const h=await history(sequence),d=h.decisions.at(-1),pre=sequence===1?head.proof:h.decisions.at(-2).proof;
+  if(pin.sequence!==String(sequence))throw Error('history length mismatch');
+  const slot=certified.get(String(sequence));
+  const evidence=async()=>{
+   const result=await archiveCopies.verify(slot.copyInput);
+   return result.status==='verified_fixture_copies'&&result.applicationAck===false&&pinStore.verifyHead(pin)&&admissionAllowed;
+  };
+  if(!await evidence())throw Error('materialization proof unconfirmed');
+  // Read only the exact accepted ciphertext from current native votes and
+  // archives. No candidate generation or mutation of the journal is allowed.
+  const chosen=slot.copyInput.certificate.value;
+  const reader=createIsolatedTypedHistory({config,seedRaw:seed.raw,store:{transport:isolatedTypedHistoryContract,bindingDigest:seed.bindingDigest,seedDigest:seed.seedDigest,productionEligible:false,
+    read:async()=>chosen,cas:async()=>{throw Error('read-only certified capture');}},
+   verifyHead:async req=>({...req,accepted:eq(req.head,pin)&&await evidence()}),
+   verifyAdmission:async req=>({...req,allowed:false}),verifyCapture:async req=>({...req,allowed:captureAllowed&&eq(req.head,pin)&&admissionAllowed})});
+  const h=await reader.capture(pin),d=h.decisions.at(-1),pre=sequence===1?head.proof:h.decisions.at(-2).proof;
+  assert.equal(d.operation.scope,scope);assert.equal(d.operation.owner,owner);assert.equal(d.operation.digest,intent(order[sequence-1],clockFor(sequence)).digest);
+  assert.deepEqual(h.head,slot.copyInput.certificate.certificate.head);
   const nativeTime=clockFor(sequence),receipt=statements('postgres',receiptTable).read({name:d.effect.receipt.name});
-  const fence=async fn=>src(async q=>{
+  const fence=async fn=>{const committed=await src(async q=>{
    const before=await postgres.guard(q);
+   if(!await evidence())throw Error('fixture authorization withdrawn');
    if(before.epoch!==1||before.phase!=='active')throw Error('fixture fenced');
    const initial=await snapshot(q),[previous]=await q(receipt.sql,receipt.params);
    if(previous){
@@ -241,6 +288,8 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
    assert.deepEqual(state.rows.get(receiptTable).get(JSON.stringify({name:d.effect.receipt.name})).value,d.effect.receipt);
    return 'applied_fixture';
   });
+   if(loseNativeAck)throw Error('lost native commit ACK');return committed;
+  };
   if(d.type==='layout-update'){
    const api=receipts.layoutReceipts({fenced:fn=>fence(q=>fn(q)),read:(sql,p)=>src(q=>q(sql,p)),authorizeLocked:async(q,p)=>{
     const x=await postgres.guard(q);return p.scope===scope&&p.owner===owner&&x.epoch===1&&x.phase==='active';
@@ -263,11 +312,29 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
   assert.equal(decision.logicalSequence,String(sequence));
   assert.equal(decision.nativeCursor.before,guard.revision);
   assert.equal(BigInt(decision.nativeCursor.after)-BigInt(guard.revision),decision.type==='layout-update'?2n:3n);
+  const slot=certified.get(String(sequence)),beforeDenied=sourceCalls;
+  slot.holders.Cloudflare.offline(true);slot.holders.Supabase.offline(true);
+  await assert.rejects(materialize(sequence),/materialization proof unconfirmed/);assert.equal(sourceCalls,beforeDenied);
+  slot.holders.Cloudflare.offline(false);slot.holders.Supabase.offline(false);
+  replicas.Cloudflare.offline(true);replicas.Supabase.offline(true);
+  await assert.rejects(materialize(sequence),/materialization proof unconfirmed/);assert.equal(sourceCalls,beforeDenied);
+  replicas.Cloudflare.offline(false);replicas.Supabase.offline(false);
+  admissionAllowed=false;await assert.rejects(materialize(sequence),/materialization proof unconfirmed/);assert.equal(sourceCalls,beforeDenied);admissionAllowed=true;
   await assert.rejects(materialize(sequence,{failReceipt:true}),/receipt failure/);
   const failedReceipt=await src(snapshot);assert.equal(failedReceipt.rows.get(receiptTable).has(receiptKey),false);assert.equal(failedReceipt.digest,before.digest);assert.deepEqual(await src(q=>postgres.guard(q)),guard);
   await assert.rejects(materialize(sequence,{wrongCursor:true}),/full state mismatch/);
   const failedCursor=await src(snapshot);assert.equal(failedCursor.rows.get(receiptTable).has(receiptKey),false);assert.equal(failedCursor.digest,before.digest);assert.deepEqual(await src(q=>postgres.guard(q)),guard);
-  assert.equal(await materialize(sequence),'applied_fixture');assert.equal(await materialize(sequence),'duplicate_fixture');
+  await assert.rejects(materialize(sequence,{loseNativeAck:true}),/lost native commit ACK/);
+  // Native source actually closes/reopens from its own persistent directory;
+  // both voting and independent copy stores reopen without reseeding.
+  await pg.close();pg=new PGlite(pgDir);slot.reopen();
+  for(const domain of copyDomains)replicas[domain].reopen();archiveCopies=archive();
+  const committedBeforeRetry=await src(q=>postgres.guard(q));
+  assert.equal(committedBeforeRetry.revision,decision.proof.cursor);
+  const beforeDuplicate=sourceCalls;admissionAllowed=false;
+  await assert.rejects(materialize(sequence),/materialization proof unconfirmed/);assert.equal(sourceCalls,beforeDuplicate);admissionAllowed=true;
+  assert.equal(await materialize(sequence),'duplicate_fixture');
+  assert.deepEqual(await src(q=>postgres.guard(q)),committedBeforeRetry);
   const after=await src(snapshot),afterGuard=await src(q=>postgres.guard(q));
   assert.deepEqual(after.rows.get(receiptTable).get(receiptKey).value,decision.effect.receipt);
   assert.equal(after.digest,decision.proof.digest);assert.equal(afterGuard.revision,decision.proof.cursor);
@@ -290,6 +357,7 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  const target=recovery.createSqliteRecoveryTarget({provider:'turso',runAtomic,authorize:i=>i.provider==='turso'&&i.eligible===false}).target;
  async function archived(){
   const x=await history(2);if(!eq(x.head,pinned))throw Error('final pin changed');
+  if((await archiveCopies.verify(certified.get('2').copyInput)).status!=='verified_fixture_copies')throw Error('archive unconfirmed');
   return {proof:x.head.proof,data:x.state};
  }
  const options={capture:async()=>archived(),confirm:async p=>sameProof(p,(await archived()).proof),target,authorizeTarget:i=>i.provider==='turso'&&i.eligible===false,budget:()=>true};
