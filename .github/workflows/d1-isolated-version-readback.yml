@@ -1,0 +1,76 @@
+name: D1 isolated Worker version readback (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: isolated-d1-version-readback
+  cancel-in-progress: false
+jobs:
+  readback:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    environment: isolated-d1-version-readback
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify native approval for exact disposable version
+        id: approval
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_VERSION_APPROVAL: ${{ secrets.YTMR_VERSION_APPROVAL }}
+          PHASE: version-readback
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-version-$GITHUB_RUN_ID"
+          mkdir -m 700 -- "$dir"
+          printf 'created=true\n' >> "$GITHUB_OUTPUT"
+          export OP_DIR="$dir"
+          node --input-type=module <<'NODE'
+          import {writeFile} from 'node:fs/promises';
+          import {join} from 'node:path';
+          import {verifyVersionReadbackReview} from './server/relay-scheduler-worker/d1-isolated-review-binding.mjs';
+          try {
+            const approval=await verifyVersionReadbackReview({staticAuthorization:process.env.YTMR_VERSION_APPROVAL,env:process.env,token:process.env.GITHUB_TOKEN,fetchImpl:globalThis.fetch});
+            await writeFile(join(process.env.OP_DIR,'approval.json'),JSON.stringify(approval),{mode:0o600,flag:'wx'});
+          } catch { console.error('Version-only approval unconfirmed');process.exitCode=1; }
+          NODE
+      - name: Read only the approved blank Worker version
+        if: success() && steps.approval.outputs.created == 'true'
+        env:
+          YTMR_VERSION_READ_TOKEN: ${{ secrets.YTMR_VERSION_READ_TOKEN }}
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-version-$GITHUB_RUN_ID"
+          trap 'rm -rf -- "$dir"' EXIT
+          export OP_DIR="$dir"
+          node --input-type=module <<'NODE'
+          import {readFile} from 'node:fs/promises';
+          import {join} from 'node:path';
+          import {verifyIsolatedWorkerVersion} from './server/relay-scheduler-worker/d1-isolated-version-proof.mjs';
+          try {
+            const a=JSON.parse(await readFile(join(process.env.OP_DIR,'approval.json'),'utf8'));
+            if(a.githubRunId!==process.env.GITHUB_RUN_ID||a.githubSha!==process.env.GITHUB_SHA||a.githubAction!=='version-readback'||a.githubRunAttempt!=='1'||a.githubWorkflowRef!==process.env.GITHUB_WORKFLOW_REF||a.versionReadOnly!==true)throw Error('approval');
+            const result=await verifyIsolatedWorkerVersion({authorization:a,token:process.env.YTMR_VERSION_READ_TOKEN,fetchImpl:globalThis.fetch});
+            console.log('Version-only readback: '+result.status);
+            if(result.status!=='ok')process.exitCode=1;
+          }catch{console.error('Version-only readback unconfirmed');process.exitCode=1;}
+          NODE
+      - name: Remove runner-local approval
+        if: always() && steps.approval.outputs.created == 'true'
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          rm -rf -- "$RUNNER_TEMP/ytmr-version-$GITHUB_RUN_ID"

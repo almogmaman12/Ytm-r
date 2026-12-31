@@ -4,6 +4,7 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
 const REPO='almogmaman12/Ytm-r',WORKFLOW=REPO+'/.github/workflows/d1-isolated-operator.yml@refs/heads/main',ENVIRONMENT='isolated-d1-v3-temporary';
 const phases=new Set(['verify-review-only','inspect-blank','upload-setup','verify-setup','execute-setup','replace-setup','verify','prepare-rehearsal','complete-rehearsal']);
+const VERSION_WORKFLOW=REPO+'/.github/workflows/d1-isolated-version-readback.yml@refs/heads/main',VERSION_ENV='isolated-d1-version-readback';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),sha=x=>createHash('sha256').update(x).digest('hex');
 const fail=()=>Error('Isolated GitHub review authorization unconfirmed');
 const must=x=>{if(x!==true)throw fail();};
@@ -37,7 +38,7 @@ export function canonicalReviewAuthorization(doc){
   must(Buffer.byteLength(raw)<=sourceLimit);
   return raw;
 }
-function approvedContext(raw,env,now){
+function approvedContext(raw,env,now,versionOnly=false){
   must(typeof raw==='string'&&Buffer.byteLength(raw)<=sourceLimit);
   let envelope,a;
   try{envelope=JSON.parse(raw);}catch{throw fail();}
@@ -47,12 +48,18 @@ function approvedContext(raw,env,now){
   // whitespace and altered escapes, while preserving retained evidence order.
   must(a!==null&&typeof a==='object'&&!Array.isArray(a)&&JSON.stringify(a)===envelope.authorizationJson&&!Object.hasOwn(a,'githubRunId'));
   canonical(a); // validate safe tree without reordering it
-  must(a.authorized===true&&a.isolatedOnly===true&&a.freeOnly===true&&a.githubEnvironmentRulesVerified===true&&a.githubAdminBypassDisabledVerified===true&&hex(a.githubReviewNonce)&&hex(a.planDigest)&&hex(a.namespace)&&hex(a.generation)&&new Set([a.githubReviewNonce,a.namespace,a.generation]).size===3);
-  must(a.githubRepository===REPO&&a.githubWorkflowRef===WORKFLOW&&a.githubEnvironmentName===ENVIRONMENT&&integer(a.githubEnvironmentId)&&integer(a.githubReviewerId)&&a.githubRunAttempt==='1'&&a.githubEventName==='workflow_dispatch'&&phases.has(a.githubAction)&&typeof a.githubSha==='string'&&/^[a-f0-9]{40}$/.test(a.githubSha));
+  must(a.authorized===true&&a.isolatedOnly===true&&a.freeOnly===true&&a.githubEnvironmentRulesVerified===true&&a.githubAdminBypassDisabledVerified===true&&hex(a.githubReviewNonce));
+  if(versionOnly){
+    // Version readback never needs a D1 plan or app database identifiers.
+    must(a.versionReadOnly===true&&a.workerScopedTokenVerified===true&&a.blankWorkerVerified===true&&a.noRoutesOrTriggersVerified===true&&typeof a.account==='string'&&/^[a-f0-9]{32}$/.test(a.account)&&typeof a.workerId==='string'&&/^[a-f0-9]{32}$/.test(a.workerId)&&typeof a.versionId==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(a.versionId)&&typeof a.workerName==='string'&&/^ytmr-d1-readback-[a-z0-9][a-z0-9-]{0,39}$/.test(a.workerName)&&a.scope==='Individual Workers Content Read-Only'&&integer(a.issuedAt)&&a.issuedAt<=now&&a.expiresAt-a.issuedAt<=30*60000&&a.githubReviewExpiresAt===a.expiresAt);
+    must(!['planDigest','namespace','generation','dbIds','excludedDatabaseIds'].some(k=>Object.hasOwn(a,k)));
+  }else must(hex(a.planDigest)&&hex(a.namespace)&&hex(a.generation)&&new Set([a.githubReviewNonce,a.namespace,a.generation]).size===3);
+  const workflow=versionOnly?VERSION_WORKFLOW:WORKFLOW,environment=versionOnly?VERSION_ENV:ENVIRONMENT;
+  must(a.githubRepository===REPO&&a.githubWorkflowRef===workflow&&a.githubEnvironmentName===environment&&integer(a.githubEnvironmentId)&&integer(a.githubReviewerId)&&a.githubRunAttempt==='1'&&a.githubEventName==='workflow_dispatch'&&(versionOnly?a.githubAction==='version-readback':phases.has(a.githubAction))&&typeof a.githubSha==='string'&&/^[a-f0-9]{40}$/.test(a.githubSha));
   must(integer(now)&&integer(a.githubReviewExpiresAt)&&integer(a.expiresAt)&&a.githubReviewExpiresAt>now&&a.githubReviewExpiresAt<=a.expiresAt&&a.githubReviewExpiresAt-now<=30*60000);
-  must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===WORKFLOW&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===a.githubSha&&env.PHASE===a.githubAction&&typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID));
-  const payload={domain:'YTM-ISOLATED-GITHUB-REVIEW-V1',documentDigest:sha(raw),repository:REPO,runId:env.GITHUB_RUN_ID,attempt:'1',event:'workflow_dispatch',ref:'refs/heads/main',workflowRef:WORKFLOW,sha:a.githubSha,phase:a.githubAction,environmentId:a.githubEnvironmentId,reviewerId:a.githubReviewerId,expiry:a.githubReviewExpiresAt};
-  return {a,comment:'ytmr-isolated-v1:'+sha(canonical(payload))};
+  must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===workflow&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===a.githubSha&&env.PHASE===a.githubAction&&typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID));
+  const payload={domain:versionOnly?'YTM-ISOLATED-VERSION-REVIEW-V1':'YTM-ISOLATED-GITHUB-REVIEW-V1',documentDigest:sha(raw),repository:REPO,runId:env.GITHUB_RUN_ID,attempt:'1',event:'workflow_dispatch',ref:'refs/heads/main',workflowRef:workflow,sha:a.githubSha,phase:a.githubAction,environmentId:a.githubEnvironmentId,reviewerId:a.githubReviewerId,expiry:a.githubReviewExpiresAt};
+  return {a,comment:(versionOnly?'ytmr-version-v1:':'ytmr-isolated-v1:')+sha(canonical(payload))};
 }
 // Calculate only the non-secret commitment after independently observing the
 // exact queued run. The public approval comment is never an authorization
@@ -74,13 +81,13 @@ function verifyRecord(records,a,expected){
   // bypass flag, hence independent disabled-bypass check remains essential.
   must(Array.isArray(records)&&records.length===1);
   const r=records[0];
-  must(r?.state==='approved'&&r?.bypassed!==true&&r?.bypass!==true&&r?.admin_bypass!==true&&r?.user?.id===a.githubReviewerId&&Array.isArray(r.environments)&&r.environments.length===1&&r.environments[0]?.id===a.githubEnvironmentId&&r.environments[0]?.name===a.githubEnvironmentName&&typeof r.comment==='string'&&r.comment.length===expected.length&&/^ytmr-isolated-v1:[a-f0-9]{64}$/.test(r.comment)&&timingSafeEqual(Buffer.from(r.comment),Buffer.from(expected)));
+  must(r?.state==='approved'&&r?.bypassed!==true&&r?.bypass!==true&&r?.admin_bypass!==true&&r?.user?.id===a.githubReviewerId&&Array.isArray(r.environments)&&r.environments.length===1&&r.environments[0]?.id===a.githubEnvironmentId&&r.environments[0]?.name===a.githubEnvironmentName&&typeof r.comment==='string'&&r.comment.length===expected.length&&/^ytmr-(?:isolated|version)-v1:[a-f0-9]{64}$/.test(r.comment)&&timingSafeEqual(Buffer.from(r.comment),Buffer.from(expected)));
 }
-export async function verifyIsolatedGitHubReview({staticAuthorization,env,token,fetchImpl,now=Date.now,timeoutMs=10000}={}){
+async function verifyReview({staticAuthorization,env,token,fetchImpl,now=Date.now,timeoutMs=10000}={},versionOnly=false){
   let timer;const ac=new AbortController();
   try{
     must(typeof fetchImpl==='function'&&typeof token==='string'&&token.length>=20&&token.length<=512&&!/\s/.test(token)&&integer(timeoutMs)&&timeoutMs<=10000);
-    const {a,comment}=approvedContext(staticAuthorization,env,now());
+    const {a,comment}=approvedContext(staticAuthorization,env,now(),versionOnly);
     const pin=String(env.GITHUB_RUN_ID);
     // Only one exact documented GET; only built-in GITHUB_TOKEN Actions:read
     // is required in a hypothetical future workflow. No PAT, list, write,
@@ -98,3 +105,10 @@ export async function verifyIsolatedGitHubReview({staticAuthorization,env,token,
   }catch{throw fail();}
   finally{clearTimeout(timer);ac.abort();}
 }
+
+export function verifyIsolatedGitHubReview(args){return verifyReview(args,false);}
+// A distinct closed profile, not a caller-selectable environment or phase.
+export function makeVersionReadbackReviewComment({staticAuthorization,env,now=Date.now}={}){
+  try{return approvedContext(staticAuthorization,env,now(),true).comment;}catch{throw fail();}
+}
+export function verifyVersionReadbackReview(args){return verifyReview(args,true);}

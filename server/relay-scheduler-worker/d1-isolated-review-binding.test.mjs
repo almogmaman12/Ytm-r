@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {canonicalReviewAuthorization,makeIsolatedReviewComment,verifyIsolatedGitHubReview} from './d1-isolated-review-binding.mjs';
+import {canonicalReviewAuthorization,makeIsolatedReviewComment,verifyIsolatedGitHubReview,makeVersionReadbackReviewComment,verifyVersionReadbackReview} from './d1-isolated-review-binding.mjs';
 const at=1760000000000,repo='almogmaman12/Ytm-r',workflow=repo+'/.github/workflows/d1-isolated-operator.yml@refs/heads/main',name='isolated-d1-v3-temporary';
 function fixture(){
  const a={authorized:true,isolatedOnly:true,freeOnly:true,githubEnvironmentRulesVerified:true,githubAdminBypassDisabledVerified:true,githubReviewNonce:'1'.repeat(64),planDigest:'2'.repeat(64),namespace:'3'.repeat(64),generation:'4'.repeat(64),githubRepository:repo,githubWorkflowRef:workflow,githubEnvironmentName:name,githubEnvironmentId:1234,githubReviewerId:5678,githubRunAttempt:'1',githubEventName:'workflow_dispatch',githubAction:'inspect-blank',githubSha:'a'.repeat(40),githubReviewExpiresAt:at+60000,expiresAt:at+60000,evidence:{reserved:10}};
@@ -60,4 +60,22 @@ test('outer commitment preserves exact original nested receipt insertion bytes w
 
 test('the complete envelope fits the documented GitHub environment secret ceiling',()=>{
  const f=fixture();assert.throws(()=>canonicalReviewAuthorization({...f.a,evidence:{raw:'x'.repeat(48*1024)}}),/unconfirmed/);
+});
+
+function versionFixture(){
+ const f=fixture(),a={...f.a,versionReadOnly:true,workerScopedTokenVerified:true,blankWorkerVerified:true,noRoutesOrTriggersVerified:true,scope:'Individual Workers Content Read-Only',account:'1'.repeat(32),workerId:'2'.repeat(32),workerName:'ytmr-d1-readback-fixture',versionId:'00000000-1111-2222-3333-444444444444',issuedAt:at-1000,githubWorkflowRef:repo+'/.github/workflows/d1-isolated-version-readback.yml@refs/heads/main',githubEnvironmentName:'isolated-d1-version-readback',githubAction:'version-readback'};
+ delete a.planDigest;delete a.namespace;delete a.generation;
+ const env={...f.env,GITHUB_WORKFLOW_REF:a.githubWorkflowRef,PHASE:a.githubAction},staticAuthorization=canonicalReviewAuthorization(a),args={...f.args,env,staticAuthorization},comment=makeVersionReadbackReviewComment(args),record={...f.record,comment,environments:[{id:a.githubEnvironmentId,name:a.githubEnvironmentName}]};
+ return {a,args,record};
+}
+test('distinct version-only profile binds exact disposable identity and one native approval, not database plan',async()=>{
+ const f=versionFixture(),calls=[];const result=await verifyVersionReadbackReview({...f.args,fetchImpl:async(url,req)=>{calls.push([url,req.method]);return new Response(JSON.stringify([f.record]));}});
+ assert.equal(result.workerId,f.a.workerId);assert.equal(result.versionId,f.a.versionId);assert.equal(result.githubRunId,f.args.env.GITHUB_RUN_ID);assert.equal(calls.length,1);assert(!Object.hasOwn(result,'dbIds'));
+ await assert.rejects(verifyIsolatedGitHubReview(f.args));await assert.rejects(verifyVersionReadbackReview(fixture().args));
+});
+test('version-only profile rejects scope changes, production name, added database ids and mismatched authorization',async()=>{
+ const f=versionFixture();let calls=0;
+ for(const patch of [{scope:'Workers Scripts Write'},{workerName:'ytmr-relay-scheduler'},{dbIds:[]},{planDigest:'2'.repeat(64)},{issuedAt:at+1},{githubReviewExpiresAt:at+10},{noRoutesOrTriggersVerified:false}]) await assert.rejects(verifyVersionReadbackReview({...f.args,staticAuthorization:canonicalReviewAuthorization({...f.a,...patch}),fetchImpl:async()=>{calls++;return new Response('[]');}}));
+ assert.equal(calls,0);
+ await assert.rejects(verifyVersionReadbackReview({...f.args,staticAuthorization:canonicalReviewAuthorization({...f.a,versionId:'10000000-1111-2222-3333-444444444444'}),fetchImpl:async()=>new Response(JSON.stringify([f.record]))}));
 });

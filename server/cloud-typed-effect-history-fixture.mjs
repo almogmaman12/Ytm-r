@@ -120,6 +120,22 @@ export function isolatedTypedHistorySeed(config,base){
  const d=definition(config),s=d.seed(base);
  return Object.freeze({binding:d.binding,bindingDigest:d.bindingDigest,raw:s.raw,seedDigest:sha(s.raw),head:s.head,productionEligible:false});
 }
+// Reuse the private decoder; no regeneration of randomized ciphertext.
+// A valid independent candidate must extend the exact authenticated prefix
+// by precisely one record, including its physical predecessor digest.
+export function createIsolatedTypedHistorySlot(config,previousRaw){
+ const d=definition(config),before=d.decode(previousRaw);
+ if(before.history.length>=d.binding.maxEntries)throw err('capacity');
+ const identity=Object.freeze({namespace:d.binding.namespace,generation:d.binding.generation,bindingDigest:d.bindingDigest,
+  predecessorRawDigest:sha(previousRaw),predecessorRecordDigest:before.head.recordDigest,sequence:String(before.history.length+1)});
+ function inspect(raw){
+  const after=d.decode(raw,before.row.seedCipher);
+  if(after.history.length!==before.history.length+1||before.row.entries.some((e,i)=>!eq(e,after.row.entries[i])))throw err('history_conflict');
+  return Object.freeze({identity,rawDigest:sha(raw),recordDigest:after.head.recordDigest,head:JSON.parse(JSON.stringify(after.head))});
+ }
+ function candidate(type,time,operation){const raw=d.next(before,type,time,operation);inspect(raw);return raw;}
+ return Object.freeze({identity,inspect,candidate,productionEligible:false});
+}
 export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,timeoutMs=8000}={}){
  const d=definition(config),seed=d.decode(seedRaw);
  if(seed.history.length||!store||store.transport!==isolatedTypedHistoryContract||store.productionEligible!==false||

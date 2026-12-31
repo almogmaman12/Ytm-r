@@ -8,6 +8,7 @@ import {closeSync,openSync,lstatSync,realpathSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {isolatedGenesisVoterEmpty} from './cloud-quorum-genesis-pin.mjs';
+import {createIsolatedTypedHistorySlot} from './cloud-typed-effect-history-fixture.mjs';
 import {checkTransition,validateAuthorityRecord} from './cloud-witness-journal.mjs';
 const DOMAINS=['Cloudflare','Supabase','Turso'],MAX=9223372036854775807n;
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -19,7 +20,7 @@ const cmp=(a,b)=>a===null?(b===null?0:-1):b===null?1:BigInt(a.round)<BigInt(b.ro
 const unavailable=()=>Error('Isolated decree unavailable');
 const conflict=()=>Object.assign(Error('Isolated decree state conflicting'),{code:'DECREE_CONFLICT'});
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-function definition({namespace,generation,voters,genesisRaw,legacyReceiptDigest,bootstrapMarker}){
+function legacyDefinition({namespace,generation,voters,genesisRaw,legacyReceiptDigest,bootstrapMarker}){
  const ordered=DOMAINS.map(domain=>JSON.parse(isolatedGenesisVoterEmpty({namespace,generation,voters,domain})));
  const membershipDigest=ordered[0].membershipDigest,genesis=validateAuthorityRecord(genesisRaw,namespace);
  if(!hex(legacyReceiptDigest)||typeof bootstrapMarker!=='string'||Buffer.byteLength(bootstrapMarker)>16384)throw unavailable();
@@ -46,6 +47,38 @@ function definition({namespace,generation,voters,genesisRaw,legacyReceiptDigest,
  const empty=domain=>JSON.stringify({slot,domain,voterId:ordered.find(v=>v.domain===domain).voterId,promise:null,accepted:null});
  const matchesProof=p=>exact(p,['genesisRaw','legacyReceiptDigest','bootstrapMarker'])&&p.genesisRaw===genesisRaw&&p.legacyReceiptDigest===legacyReceiptDigest&&p.bootstrapMarker===bootstrapMarker;
  return {ordered,membershipDigest,pinDigest,slot,candidate,state,empty,matchesProof};
+}
+// Strictly closed typed-history slot variant. The private decoder validates
+// all fields, operation semantics, and authenticated exact ciphertext.
+const TYPED_LIMIT=128*1024;
+function typedDefinition({typedConfig,previousRaw,voters}){
+ const codec=createIsolatedTypedHistorySlot(typedConfig,previousRaw),identity=codec.identity;
+ if(Buffer.byteLength(previousRaw)>TYPED_LIMIT)throw unavailable();
+ const {namespace,generation}=identity;
+ const ordered=DOMAINS.map(domain=>JSON.parse(isolatedGenesisVoterEmpty({namespace,generation,voters,domain})));
+ const membershipDigest=ordered[0].membershipDigest;
+ const pinDigest=sha(JSON.stringify({kind:'typed-prefix-pin-fixture',identity,membershipDigest}));
+ const slot=sha(JSON.stringify({kind:'typed-one-decree-fixture',pinDigest,identity,membershipDigest}));
+ function candidate(raw){if(typeof raw!=='string'||Buffer.byteLength(raw)>TYPED_LIMIT)throw conflict();try{codec.inspect(raw);}catch{throw conflict();}return raw;}
+ function state(raw,domain){
+  if(typeof raw!=='string'||Buffer.byteLength(raw)>TYPED_LIMIT*3)throw conflict();
+  let x;try{x=JSON.parse(raw);}catch{throw conflict();}
+  const voter=ordered.find(v=>v.domain===domain);
+  if(!exact(x,['slot','domain','voterId','promise','accepted'])||JSON.stringify(x)!==raw||x.slot!==slot||x.domain!==domain||x.voterId!==voter?.voterId||
+     (x.promise!==null&&!ballot(x.promise))||(x.accepted!==null&&(!exact(x.accepted,['ballot','value'])||!ballot(x.accepted.ballot)||cmp(x.accepted.ballot,x.promise)>0)))throw conflict();
+  if(x.accepted)candidate(x.accepted.value);
+  return x;
+ }
+ const empty=domain=>JSON.stringify({slot,domain,voterId:ordered.find(v=>v.domain===domain).voterId,promise:null,accepted:null});
+ return {ordered,membershipDigest,pinDigest,slot,candidate,state,empty,typed:true,identity,inspect:codec.inspect,
+  matchesProof:p=>exact(p,['identity','previousRaw','membershipDigest'])&&eq(p.identity,identity)&&p.previousRaw===previousRaw&&p.membershipDigest===membershipDigest};
+}
+function definition(config){
+ if(Object.hasOwn(config,'typedConfig')){
+  if(!exact(config,['typedConfig','previousRaw','voters']))throw unavailable();
+  return typedDefinition(config);
+ }
+ return legacyDefinition(config);
 }
 // Holds actual native SQLite transactions, no generic SQL or mutable DB
 // object exposed. In-memory stores simulate durable identities; the separate
@@ -87,6 +120,10 @@ function nativeAcceptor(db,d,domain){
   async accept(b,value){return transact('accept',b,value);}
  });
  return Object.freeze({adapter,loseNextAck(kind){if(!['prepare','accept'].includes(kind))throw unavailable();lost=kind;},offline(v){offline=v===true;},close(){if(!closed){closed=true;db.close();}},productionEligible:false});
+}
+export function isolatedTypedDecreeBinding(config){
+ const d=typedDefinition(config);
+ return Object.freeze({identity:d.identity,membershipDigest:d.membershipDigest,pinDigest:d.pinDigest,slot:d.slot,productionEligible:false});
 }
 export function createIsolatedDecreeAcceptor({domain,...config}={}){
  const d=definition(config);
@@ -175,7 +212,7 @@ export function createIsolatedSingleDecree({acceptors,verifyRetired,verifyGenesi
    async function proof(){
     if(!d.matchesProof(await bounded(verifyRetired)))return false;
     const p=await bounded(verifyGenesisPin);
-    return p?.status==='genesis_pinned_fixture'&&p.pinDigest===d.pinDigest&&Number.isSafeInteger(p.confirmed)&&p.confirmed>=2&&p.confirmed<=3&&p.required===2&&p.productionEligible===false&&p.authorityGranted===false;
+    return p?.status===(d.typed?'typed_prefix_pinned_fixture':'genesis_pinned_fixture')&&p.pinDigest===d.pinDigest&&Number.isSafeInteger(p.confirmed)&&p.confirmed>=2&&p.confirmed<=3&&p.required===2&&p.productionEligible===false&&p.authorityGranted===false;
    }
    if(!await proof())return result('blocked','lineage_unconfirmed');
    async function phase(kind,chosen){
@@ -209,11 +246,51 @@ export function createIsolatedSingleDecree({acceptors,verifyRetired,verifyGenesi
    if(poison)return result('blocked','voter_conflict');
    if(accepted.length<2)return result('blocked','accept_quorum_unconfirmed');
    if(!await proof())return result('blocked','lineage_unconfirmed');
+   if(d.typed){
+    // Independently read the native acceptor states, not the proposer reply
+    // or copied archives. Require exact ballot + exact ciphertext quorum.
+    const verified=(await Promise.all(DOMAINS.map(async domain=>{
+      try{const s=observe(await bounded(bound[domain].read),domain);
+       return s?.accepted&&cmp(s.accepted.ballot,b)===0&&s.accepted.value===chosen?domain:null;
+      }catch(e){if(e?.code==='DECREE_CONFLICT')poison=true;return null;}
+    }))).filter(Boolean);
+    if(poison||verified.length<2)return result('blocked','accept_readback_unconfirmed');
+    if(!await proof())return result('blocked','lineage_unconfirmed');
+    return result(chosen===value?'decided_fixture':'conflict','typed_exact_readback',{ballot:b,value:chosen,accepted:Object.freeze(verified),adopted:chosen!==value,certificate:d.inspect(chosen),applicationAck:false});
+   }
    return result('decided_fixture',null,{ballot:b,value:chosen,accepted:Object.freeze(accepted.map(x=>x.domain)),adopted:chosen!==value});
   }catch{return result('blocked','proof_or_proposal_unconfirmed');}
   finally{clearTimeout(timer);ctl?.abort();flight=false;}
  }
- return Object.freeze({propose,productionEligible:false,authorityGranted:false});
+ // Read-only confirmation is deliberately conservative: a later ballot
+ // may supersede the original vote, in which case obtain a fresh
+ // same-value decision through propose rather than trust an old receipt.
+ async function verifyTypedCertificate(receipt){
+  if(!d.typed||poison||flight)return false;
+  flight=true;let alarm;
+  try{
+   if(!receipt||receipt.slot!==d.slot||receipt.pinDigest!==d.pinDigest||!ballot(receipt.ballot)||receipt.applicationAck!==false||receipt.productionEligible!==false||
+      receipt.authorityGranted!==false)return false;
+   // Freeze the specific receipt fields used after asynchronous callbacks.
+   const value=receipt.value,acceptedBallot=Object.freeze({round:receipt.ballot.round,proposer:receipt.ballot.proposer});
+   if(!ballot(acceptedBallot)||typeof value!=='string'||Buffer.byteLength(value)>TYPED_LIMIT||!eq(receipt.certificate,d.inspect(value)))return false;
+   const timeout=new Promise((_,reject)=>{alarm=setTimeout(()=>reject(unavailable()),timeoutMs);});
+   const bounded=fn=>Promise.race([Promise.resolve().then(fn),timeout]);
+   async function proof(){
+    if(!d.matchesProof(await bounded(verifyRetired)))return false;
+    const p=await bounded(verifyGenesisPin);
+    return p?.status==='typed_prefix_pinned_fixture'&&p.pinDigest===d.pinDigest&&Number.isSafeInteger(p.confirmed)&&p.confirmed>=2&&p.confirmed<=3&&p.required===2&&p.productionEligible===false&&p.authorityGranted===false;
+   }
+   if(!await proof())return false;
+   const votes=await Promise.all(DOMAINS.map(async domain=>{
+    try{const s=observe(await bounded(bound[domain].read),domain);
+     return !!s?.accepted&&cmp(s.accepted.ballot,acceptedBallot)===0&&s.accepted.value===value;
+    }catch(e){if(e?.code==='DECREE_CONFLICT')poison=true;return false;}
+   }));
+   return !poison&&votes.filter(Boolean).length>=2&&await proof();
+  }catch{return false;}finally{clearTimeout(alarm);flight=false;}
+ }
+ return Object.freeze({propose,...(d.typed?{verifyTypedCertificate}:{}),productionEligible:false,authorityGranted:false});
 }
 
 
