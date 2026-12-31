@@ -680,4 +680,52 @@ refresh.onclick();receive(malformed);
 assert.doesNotMatch(results.textContent,/untrusted.value.not.for.display|private.raw.provider.text/);
 
 
+// Selection is read-only, provider names and reasons are allowlisted,
+// and the recommendation never raises live promotion eligibility.
+const selection={mode:'automatic',advisory:true,activePolicy:'legacy',current:'Supabase',reason:'current_evidence_incomplete',nextConsiderAt:now+3600000,
+  providers:[
+    {name:'Supabase',certified:true,eligible:false,reason:'quota_unverified',remainingFraction:.98,quotaMissing:['compute'],score:null},
+    {name:'Neon',certified:true,eligible:true,reason:'insufficient_advantage',remainingFraction:.72,quotaLimitBasis:'provider',score:-.1},
+    {name:'Cloudflare D1',certified:false,eligible:false,reason:'not_certified'},
+    {name:'Turso',certified:false,eligible:false,reason:'not_certified'}
+  ]};
+refresh.onclick();receive({...report,selection});
+assert.match(results.textContent,/Automatic selection preview Current provider evidence incomplete/);
+const selectionPanel=descendants(results).find(n=>n.tag==='details'&&n.firstElementChild.textContent.startsWith('Database selection'));
+assert(selectionPanel);
+assert.equal(selectionPanel.open,false,'Selection details start closed');
+assert.match(selectionPanel.textContent,/Current writer Supabase.*Ranking reason Current provider evidence incomplete.*Earliest reconsideration/);
+assert.match(selectionPanel.textContent,/Neon Certified for primary use.*Ranking eligibility Meets ranking criteria.*No material advantage.*Provider quota headroom 72%/);
+assert.match(selectionPanel.textContent,/Cloudflare D1 Not certified for primary use.*Not currently eligible for ranking.*Turso Not certified for primary use/);
+assert.match(selectionPanel.textContent,/Supabase Certified for primary use.*Quota headroom Quota evidence incomplete/);
+assert.match(selectionPanel.textContent,/The existing automatic failover policy remains active/);
+assert.doesNotMatch(selectionPanel.textContent,/98%/);
+assert.match(selectionPanel.textContent,/Ranking is advisory.*requires verified ownership, synchronization and durability.*Automatic selection policy is currently read-only/);
+assert.equal(button('Promote Neon'),undefined,'Ranking cannot enable manual promotion');
+const beforeSelection=sent.length;selectionPanel.open=true;selectionPanel.ontoggle();selectionPanel.open=false;selectionPanel.ontoggle();
+assert.equal(sent.length,beforeSelection,'Opening selection details is entirely local');
+refresh.onclick();receive({...report,selection:{...selection,providers:selection.providers.map(item=>item.name==='Neon'?{...item,quotaLimitBasis:'published_reference'}:item)}});
+assert.match(results.textContent,/Reference quota headroom 72%/);
+assert.doesNotMatch(results.textContent,/Provider quota headroom 72%/);
+refresh.onclick();receive({...report,selection:{...selection,providers:selection.providers.map(item=>item.name==='Neon'?{...item,quotaLimitBasis:'unknown'}:item)}});
+assert.doesNotMatch(results.textContent,/quota headroom 72%/);
+const misleading={...selection,reason:'raw-private-selection-reason',providers:[
+  {name:'Neon',certified:false,eligible:true,reason:'raw-private-provider-reason',remainingFraction:1.1},
+  {name:'Neon',certified:true,eligible:true},
+  {name:'raw-private-provider-name',certified:true,eligible:true}
+]};
+refresh.onclick();receive({...report,selection:misleading});
+assert.doesNotMatch(results.textContent,/raw.private.selection.reason|raw.private.provider.reason|raw.private.provider.name|110%/);
+assert.match(results.textContent,/Neon Certification unknown.*Ranking eligibility Ranking eligibility unknown.*Quota headroom Unknown/);
+refresh.onclick();receive({...report,selection,resilience:{...report.resilience,witness:'uncertain',mode:'blocked'}});
+assert.match(results.textContent,/Automatic selection preview Write authority not verified/);
+assert.equal(button('Promote Neon'),undefined);
+refresh.onclick();receive({...report,selection:{...selection,current:'Neon'}});
+assert.doesNotMatch(results.textContent,/Automatic selection preview Current provider evidence incomplete/);
+hebrew.selection=selection;hebrewRoot.textContent='';
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,{...report,selection});',hebrew);
+assert.match(hebrewRoot.textContent,/תצוגה מקדימה של בחירה אוטומטית נתוני הספק הנוכחי אינם מלאים/);
+assert.match(hebrewRoot.textContent,/בחירת מסד נתונים.*סיבת הדירוג נתוני הספק הנוכחי אינם מלאים.*Cloudflare D1 טרם הוסמך כמסד ראשי/);
+assert.match(hebrewRoot.textContent,/מדיניות הבחירה האוטומטית זמינה כרגע לקריאה בלבד/);
+
 console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');

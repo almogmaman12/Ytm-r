@@ -1,13 +1,15 @@
 'use strict';
 const {ledger,transition,NEXT}=require('./cloud-ledger');
 const {createBackgroundTimers}=require('./cloud-background-timers');
+const {evaluateSelection,PROVIDERS}=require('./cloud-selection-policy');
 const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
-function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null,requireCapacityRanking=false,migrationPreflight=false,backgroundClock}){
+function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null,requireCapacityRanking=false,migrationPreflight=false,backgroundClock,intelligentSelection=false,selectionEvidence=null}){
   const background=createBackgroundTimers(backgroundClock);
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
+  let electiveCandidate=null,electiveSince=0;
   let witnessStatus='pending',databaseStatus='pending',failure=null,phase='starting';
   // A failed cold-start proof must not leave an internal query path usable.
   // Set only after both legacy durable guards have been independently checked.
@@ -102,7 +104,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     if(!targetCapacity&&!currentCapacity)return !requireCapacityRanking;
     if(typeof targetCapacity!=='function'||typeof currentCapacity!=='function')return false;
     const a=targetCapacity(),b=currentCapacity();
-    return a?.complete===true&&b?.complete===true&&Number.isFinite(a.remainingFraction)&&
+    return a?.complete===true&&b?.complete===true&&a.electionReady!==false&&b.electionReady!==false&&Number.isFinite(a.remainingFraction)&&
       Number.isFinite(b.remainingFraction)&&a.remainingFraction>=.25&&a.remainingFraction<=1&&
       b.remainingFraction>=0&&b.remainingFraction<=1&&a.remainingFraction-b.remainingFraction>=.20;
   }
@@ -155,9 +157,70 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     if(witnessStatus!=='verified'){databaseStatus='uncertain';reason='verification_failed';return false;}
     return true;
   }
+  // Cached advisory evidence only: never probe a provider, renew a lease,
+  // advance a checkpoint or select a new writer merely to explain routing.
+  // Observations are from the existing guarded PostgreSQL pair; shadow
+  // verification alone cannot make a portable database a certified primary.
+  function selectionStatus(ready){
+    const at=now(),observations={},capacity={};
+    for(const name of PROVIDERS){
+      const store=stores[name.toLowerCase()];
+      const certified=Object.hasOwn(NEXT,name);
+      let c={},p='unknown';
+      try{c=store?.providerCapacity?.()||{};p=providerPressure(name,name==='Neon'?quotaHold():undefined);}catch{/* unavailable evidence */}
+      capacity[name]=c;
+      observations[name]={certified,connected:certified&&health[name]==='connected',
+        synchronized:certified&&ready,checkpointAt:certified&&ready?state.verifiedAt:null,
+        observedAt:certified&&health[name]==='connected'?lastHealth:null,
+        healthySince:certified?healthySince:null,
+        quota:{complete:c.complete===true&&c.electionReady!==false&&c.limitBasis==='provider',observedAt:c.observedAt,remainingFraction:c.remainingFraction,pressure:p},
+        forecast:{remainingFraction:c.forecastRemainingFraction,observedAt:c.forecastObservedAt}};
+      // The optional source is a trusted, passive internal observation
+      // adapter, never the phone or a caller-supplied promotion payload.
+      // Do not reuse aggregate request latency as comparable workload data.
+      try{
+        const extra=selectionEvidence?.(name);
+        if(extra){observations[name].latency=extra.latency;observations[name].stability=extra.stability;observations[name].transferCost=extra.transferCost;}
+      }catch{/* optional evidence unavailable */}
+    }
+    const assessment=evaluateSelection({now:at,current:state?.source,authorityVerified:coldVerified&&
+      witnessStatus==='verified'&&databaseStatus==='verified',checkpointVerified:ready,
+      lastTransferAt:lastOwnershipTransfer()||healthySince||null,providers:observations});
+    for(const row of assessment.providers){
+      const c=capacity[row.name]||{};
+      row.connected=observations[row.name].connected;
+      row.synchronized=observations[row.name].synchronized;
+      row.quotaMissing=Array.isArray(c.missing)?c.missing.filter(key=>['compute','transfer','storage','egress','cached_egress','rows_read','rows_written','account_storage'].includes(key)):[];
+      row.quotaLimitBasis=['provider','published_reference'].includes(c.limitBasis)?c.limitBasis:'unknown';
+      row.quotaQuality=['hourly_provisional','verified','incomplete'].includes(c.quality)?c.quality:'unknown';
+      row.reportedRemainingFraction=c.complete===true&&Number.isFinite(c.remainingFraction)&&
+        c.remainingFraction>=0&&c.remainingFraction<=1?c.remainingFraction:null;
+    }
+    return {...assessment,activePolicy:intelligentSelection?'intelligent':'legacy'};
+  }
+  // Elective selection is only an additional gate on the existing
+  // independently verified PostgreSQL transition. No new owner authority.
+  // Keep this path disabled in production until evidence/CI are qualified.
+  function electiveTarget(observe=false){
+    function blocked(){
+      if(observe){electiveCandidate=null;electiveSince=0;}
+      return null;
+    }
+    if(!intelligentSelection||!coldVerified||!state?.ready||reason||
+      witnessStatus!=='verified'||databaseStatus!=='verified')return blocked();
+    const current=state.source,target=NEXT[current],decision=selectionStatus(true);
+    if(decision.reason!=='material_advantage'||decision.recommended!==target)return blocked();
+    if(!canRouteTo(target)||providerPressure(target)!=='normal'||
+      stores[target.toLowerCase()]?.manualPromotionReady?.()!==true||
+      stores.d1?.witnessReserveReady?.()!==true)return blocked();
+    // Independent cooldown on the same candidate's sustained advantage.
+    // Reset after restart, poor evidence or any ownership transition.
+    if(observe&&electiveCandidate!==target){electiveCandidate=target;electiveSince=now();}
+    return electiveCandidate===target&&electiveSince>0&&now()-electiveSince>=15*60000?target:null;
+  }
   function status(){
     const target=NEXT[state?.source],ready=!!state?.ready&&!reason&&!syncing&&witnessStatus==='verified'&&databaseStatus==='verified';
-    return {witness:witnessStatus,database:databaseStatus,phase,failure,migrationPreparation:migration?{...migration.status(state),gate:migrationPreparationGate()}:undefined,manualPromotion:manualPromotionStatus(),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
+    return {witness:witnessStatus,database:databaseStatus,phase,failure,migrationPreparation:migration?{...migration.status(state),gate:migrationPreparationGate()}:undefined,manualPromotion:manualPromotionStatus(),selection:selectionStatus(ready),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
       replication:{source:state?.source,target,ready,reason,
         state:syncing?'syncing':reason||witnessStatus==='uncertain'||databaseStatus==='uncertain'?'blocked':ready?'ready':'dirty',
         epoch:state?.epoch,cursor:state?.cursor,verifiedAt:state?.verifiedAt,tables:state?.tables,
@@ -258,6 +321,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       // A telemetry refresh can land during verification. Recheck before the CAS.
       if(why!=='source_unavailable'&&!canRouteTo(name))return;
       if(why==='recovered'&&!preferRecovered(name,prior.source))return;
+      if(why==='intelligent_selection'&&electiveTarget()!==name)return;
       if(why==='source_unavailable'&&stores[name.toLowerCase()]?.providerExhausted?.()===true)throw Error('Target quota exhausted');
       if(why==='owner_requested'&&(providerPressure(name)!=='normal'||stores[name.toLowerCase()]?.manualPromotionReady?.()!==true||stores.d1?.witnessReserveReady?.()!==true))return;
       if(why==='provider_quota'&&providerPressure(prior.source)!=='critical')return;
@@ -269,7 +333,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       await activate(q,row,state,true);
     }));
     if(state===prior)return;
-    pendingSince=now();healthySince=0;reason='';databaseStatus='verified';
+    pendingSince=now();healthySince=0;electiveCandidate=null;electiveSince=0;reason='';databaseStatus='verified';
     log('Cloud ownership changed:',name,state.epoch,why);
     }finally{phase='ready';}
   }
@@ -469,7 +533,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       await serial(async()=>{
         try{
         const previous=state;state=await witness.load();
-        if(previous?.source!==state.source)healthySince=0;
+        if(previous?.source!==state.source){healthySince=0;electiveCandidate=null;electiveSince=0;}
         const name=state.source,other=NEXT[name];
         if(stores[other.toLowerCase()]?.providerExhausted?.()===true&&databaseStatus==='verified'&&
           (!reason||reason==='replica_unavailable')){
@@ -519,6 +583,9 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         reason='';
         if(pressure(name)==='critical'&&canRouteTo(other)){
           await switchTo(other,name==='Neon'&&providerPressure(name)==='critical'?'provider_quota':'quota_pressure');
+        }else if(intelligentSelection){
+          const target=electiveTarget(true);
+          if(target)await switchTo(target,'intelligent_selection');
         }else if(name==='Supabase'&&preferRecovered('Neon',name)&&now()-healthySince>=300000&&now()-lastOwnershipTransfer()>=300000){
           await switchTo('Neon','recovered');
         }
@@ -530,7 +597,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       const detail=['Source fenced','Target is not fenced','Unsupported schema','Schema mismatch','Verification failed','Missing original table','Copy limit','Lost ownership race'].includes(e.message)?e.message:'check';
       log('Cloud checkpoint blocked:',code,detail);
     }finally{
-      if(reason){failures++;nextRetry=now()+Math.min(900000,30000*2**Math.min(failures-1,5));}
+      if(reason){electiveCandidate=null;electiveSince=0;failures++;nextRetry=now()+Math.min(900000,30000*2**Math.min(failures-1,5));}
       else{failures=0;nextRetry=0;failure=null;}
       syncing=false;
     }

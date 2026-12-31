@@ -17,6 +17,17 @@ test('manual PostgreSQL promotion requires owner confirmation, exact sealed chec
     }};}},()=>{});
   }
   const r=router({db,witness,stores,now,log:()=>{}});await r.init();
+  // Advisory state uses only cached observations; repeated reports don't
+  // need any provider read, update, election or sleep-disrupting probe.
+  stores.supabase.providerCapacity=()=>({complete:false,missing:['egress','cached_egress'],limitBasis:'published_reference'});
+  const before=structuredClone(state);
+  const selection=r.status().selection;
+  assert.equal(selection.mode,'automatic');assert.equal(selection.activePolicy,'legacy');
+  assert.equal(selection.current,'Neon');assert.equal(selection.recommended,'Neon');
+  assert.deepEqual(selection.providers.map(p=>[p.name,p.certified]),[['Neon',true],['Supabase',true],['D1',false],['Turso',false]]);
+  assert.deepEqual(selection.providers[1].quotaMissing,['egress','cached_egress']);
+  assert.deepEqual(r.status().selection,selection);assert.deepEqual(state,before);
+  delete stores.supabase.providerCapacity;
   await r.query('CREATE TABLE ytmr_manual_fixture_v1 (id text PRIMARY KEY,data jsonb NOT NULL)');
   await r.query("INSERT INTO ytmr_manual_fixture_v1 VALUES ('fixture','{}')");
   await r.tick(true);assert(state.ready);
@@ -68,4 +79,48 @@ test('lost manual ownership CAS acknowledgement recovers without premature autom
   at+=60000;await r.tick(true);assert.equal(state.source,'Supabase','durable transfer cooldown prevents immediate failback after lost ACK');
   assert.equal(state.ready,true);assert.equal((await r.query('SELECT id FROM ytmr_manual_fixture_v1'))[0].id,'fixture');
   assert.equal(r.status().manualPromotion.reason,'cooldown');
+});
+
+test('staged symmetric elective selection uses the existing fenced transition and continuous advantage dwell',async t=>{
+  const engines={},db={};
+  let at=Date.parse('2026-01-01T00:00:00Z'),state=initial(),casTransfers=0,reverse=false;
+  const now=()=>at,stores={neon:budget('Neon','writer',50000,true,now),supabase:budget('Supabase','copy',50000,true,now)};
+  for(const name of ['Neon','Supabase']){
+    const store=stores[name.toLowerCase()];
+    store.providerPressure=()=> 'normal';store.manualPromotionReady=()=>true;
+    store.providerCapacity=()=>({complete:true,limitBasis:'provider',observedAt:at,remainingFraction:
+      (name==='Neon')===reverse?.94:.55});
+  }
+  stores.d1={witnessReserveReady:()=>true};
+  const witness={async init(){return this.load();},async load(){return structuredClone(state);},async cas(a,b){
+    assert.deepEqual(a,state);if(a.source!==b.source)casTransfers++;state=structuredClone(b);return b;}};
+  for(const name of ['Neon','Supabase']){
+    const pg=engines[name]=new PGlite();t.after(()=>pg.close());await pg.exec('CREATE SCHEMA ytmr_live');
+    db[name]=endpoint(name,{async connect(){return {release(){},async query(sql,p){
+      if(typeof sql==='object')return pg.query(sql.text,sql.values);
+      if(sql.startsWith('BEGIN;'))return pg.exec(sql);return pg.query(sql,p);
+    }};}},()=>{});
+  }
+  let costAvailable=true;
+  const r=router({db,witness,stores,now,log:()=>{},requireCapacityRanking:true,intelligentSelection:true,
+    selectionEvidence:()=>costAvailable?{transferCost:{fraction:.02,observedAt:at}}:null});
+  await r.init();
+  await r.query('CREATE TABLE ytmr_smart_fixture_v1 (id text PRIMARY KEY,data jsonb NOT NULL)');
+  await r.query("INSERT INTO ytmr_smart_fixture_v1 VALUES ('fixture','{}')");
+  await r.tick(true);assert(state.ready);
+  at+=31*60000;await r.tick(true);assert.equal(state.source,'Neon');
+  at+=14*60000;await r.tick(true);assert.equal(state.source,'Neon');
+  // One missing observation resets the dwell.
+  costAvailable=false;at+=2*60000;await r.tick(true);assert.equal(state.source,'Neon');
+  costAvailable=true;at+=60000;await r.tick(true);assert.equal(state.source,'Neon');
+  at+=16*60000;await r.tick(true);assert.equal(state.source,'Supabase');
+  assert.equal(state.history[0].reason,'intelligent_selection');
+  assert.equal(casTransfers,1);
+  await assert.rejects(engines.Neon.query("DELETE FROM ytmr_smart_fixture_v1"),/fenced/);
+  reverse=true;at+=60000;await r.tick(true);assert(state.ready);
+  at+=15*60000;await r.tick(true);assert.equal(state.source,'Supabase','durable cooldown blocks immediate reverse');
+  at+=31*60000;await r.tick(true);assert.equal(state.source,'Supabase','new advantage must dwell');
+  at+=16*60000;await r.tick(true);assert.equal(state.source,'Neon');assert.equal(casTransfers,2);
+  assert.equal((await r.query("SELECT id FROM ytmr_smart_fixture_v1"))[0].id,'fixture');
+  await assert.rejects(engines.Supabase.query("DELETE FROM ytmr_live.ytmr_smart_fixture_v1"),/fenced/);
 });

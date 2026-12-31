@@ -771,6 +771,44 @@ function phoneT(value){
   for(const [pattern,render] of patterns){const match=value.match(pattern);if(match)return render(match);}
   return value;
 }
+Object.assign(phoneHebrew,{
+  'Automatic selection preview':'תצוגה מקדימה של בחירה אוטומטית',
+  'Database selection':'בחירת מסד נתונים',
+  'Ranking reason':'סיבת הדירוג',
+  'The existing automatic failover policy remains active.':'מדיניות המעבר האוטומטי הקיימת נשארת פעילה.',
+  'Current writer retained':'הכותב הנוכחי נשאר פעיל',
+  'Current writer not verified':'הכותב הנוכחי לא אומת',
+  'Write authority not verified':'סמכות הכתיבה לא אומתה',
+  'Selection policy on hold':'מדיניות הבחירה מושהית',
+  'Current provider evidence incomplete':'נתוני הספק הנוכחי אינם מלאים',
+  'Transfer history not verified':'היסטוריית המעברים לא אומתה',
+  'Materially better candidate':'מועמד עדיף באופן משמעותי',
+  'Waiting for stability window':'ממתין לחלון יציבות',
+  'Not certified for primary use':'טרם הוסמך כמסד ראשי',
+  'Certified for primary use':'הוסמך לשמש כמסד ראשי',
+  'Certification unknown':'מצב ההסמכה אינו ידוע',
+  'Health not verified':'תקינות לא אומתה',
+  'Health evidence stale':'נתוני התקינות אינם עדכניים',
+  'Checkpoint not verified':'נקודת הסנכרון לא אומתה',
+  'Quota evidence incomplete':'נתוני המכסה אינם מלאים',
+  'Quota pressure':'המכסה מתקרבת למיצוי',
+  'Capacity reserved':'קיבולת שמורה לחירום',
+  'Meets ranking criteria':'עומד בתנאי הדירוג',
+  'Transfer cost not verified':'עלות המעבר לא אומתה',
+  'No material advantage':'אין יתרון משמעותי',
+  'Earliest reconsideration':'מועד מוקדם לבדיקה מחדש',
+  'Ranking preference':'מועמד מוביל בדירוג',
+  'Ranking eligibility':'כשירות לדירוג',
+  'Ranking eligibility unknown':'הכשירות לדירוג אינה ידועה',
+  'Not currently eligible for ranking':'אינו כשיר לדירוג כרגע',
+  'Quota headroom':'יתרת קיבולת',
+  'Provider quota headroom':'יתרת קיבולת לפי מכסת הספק',
+  'Provisional provider quota':'נתוני מכסה ראשוניים של הספק',
+  'Reference quota headroom':'יתרה לפי מכסת הייחוס',
+  'Ranking is advisory. A transfer still requires verified ownership, synchronization and durability.':'הדירוג להערכה בלבד. מעבר עדיין מחייב אימות בעלות, סנכרון ועמידות.',
+  'Reconsideration is not a scheduled transfer.':'בדיקה מחדש אינה מעבר מתוזמן.',
+  'Automatic selection policy is currently read-only.':'מדיניות הבחירה האוטומטית זמינה כרגע לקריאה בלבד.'
+});
 document.documentElement.lang=phoneLocale;
 document.documentElement.dir=phoneLocale==='he'?'rtl':'ltr';
 const phoneLocaleAttrs=['aria-label','title','placeholder'];

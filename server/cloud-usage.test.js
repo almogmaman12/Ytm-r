@@ -298,3 +298,110 @@ test('Neon partial current compute never implies full capacity; fresh transfer a
   assert.equal(neon.providerPressure(),'unknown','single database cannot establish entire project storage reserve');
   assert.equal(neon.providerCapacity().complete,false);
 });
+
+test('Supabase SQL credentials and size never imply organization egress or wake a database for ranking',async()=>{
+  const at=Date.parse('2026-03-02T12:00:00Z');
+  const supabase={...store(),bytes:1000000,sizeAt:at,size:()=>assert.fail('must not wake Supabase')};
+  const u=usage({SUPABASE_DATABASE_URL:'fixture',SUPABASE_SERVICE_ROLE_KEY:'fixture'}, {supabase},()=>at,()=>assert.fail('must not send a management request'));
+  await u.refresh();
+  const c=supabase.providerCapacity();
+  assert.equal(c.complete,false);assert.equal(c.observedAt,null);
+  assert.deepEqual(c.missing,['egress','cached_egress']);
+  assert.equal(c.missingReasons.egress,'management_evidence_unavailable');
+  assert.deepEqual(c.unverifiedLimits,['storage']);assert.equal(c.forecastRemainingFraction,null);
+  assert.equal(c.managementDiagnostic,'management_key_missing');
+  assert.equal(supabase.providerPressure(),'unknown');assert.equal(supabase.manualPromotionReady(),false);
+});
+test('Neon extended allocation uses only explicit provider quota; missing project storage is not inferred from byte-hours or database size',async()=>{
+  const at=Date.parse('2026-03-02T12:00:00Z'),start=Date.UTC(2026,2,1),end=Date.UTC(2026,3,1);
+  const env={DATABASE_URL:'postgresql://fixture@ep-safe-pooler.example.neon.tech/db',NEON_API_KEY:'fixture',NEON_PROJECT_ID:'project-one'};
+  let calls=0;const neon={...store(),bytes:1000000,sizeAt:at};
+  const u=usage(env,{neon},()=>at,async url=>{calls++;return {ok:true,json:async()=>url.endsWith('/endpoints')?{endpoints:[{project_id:'project-one',host:'ep-safe.example.neon.tech',current_state:'idle'}]}:
+    {project:{id:'project-one',compute_time_seconds:166*3600,data_storage_bytes_hour:10000000,data_transfer_bytes:1000000,consumption_period_start:new Date(start).toISOString(),consumption_period_end:new Date(end).toISOString(),settings:{quota:{compute_time_seconds:500*3600,data_transfer_bytes:5000000000}}}}};});
+  await u.refresh();const c=neon.providerCapacity();
+  assert.equal(c.complete,false);assert.equal(c.observedAt,null);assert.equal(c.missingReasons.storage,'project_storage_unverified');
+  assert.equal(c.remainingFraction,1-166/500);assert.equal(c.forecastRemainingFraction,null);assert.equal(neon.providerPressure(),'unknown');
+  u.record('neon','storage',1,'measured',at,{scope:'database'});
+  assert.equal(neon.providerCapacity().missingReasons.storage,'scope_mismatch');
+  assert.equal(neon.providerCapacity().complete,false);assert.equal(calls,2);
+});
+test('capacity timestamps and forecasts require complete fresh scoped evidence and exact provider limits',async()=>{
+  let at=Date.parse('2026-03-02T12:00:00Z');const start=Date.UTC(2026,2,1),end=Date.UTC(2026,3,1);
+  const neon=store(),env={DATABASE_URL:'postgresql://fixture@ep-safe-pooler.example.neon.tech/db',NEON_API_KEY:'fixture',NEON_PROJECT_ID:'project-one'};
+  const u=usage(env,{neon},()=>at,async url=>({ok:true,json:async()=>url.endsWith('/endpoints')?{endpoints:[{project_id:'project-one',host:'ep-safe.example.neon.tech',current_state:'idle'}]}:
+    {project:{id:'project-one',compute_time_seconds:2.2*3600,data_transfer_bytes:3000000,consumption_period_start:new Date(start).toISOString(),consumption_period_end:new Date(end).toISOString(),settings:{quota:{compute_time_seconds:500*3600,data_transfer_bytes:5000000000}}}}}));
+  for(const [key,values,limit] of [['compute',[2,2.1],500],['transfer',[1,2],5000]])for(let i=0;i<2;i++)u.record('neon',key,values[i],'provider',at-(2-i)*HOUR,{scope:'project',limit,limitSource:'provider',startAt:start,resetAt:end});
+  const storageAt=at-HOUR/2;
+  u.record('neon','storage',50,'provider',storageAt,{scope:'project'});
+  await u.refresh();
+  let c=neon.providerCapacity();assert.equal(c.complete,true);assert.equal(c.observedAt,storageAt);
+  assert.deepEqual(c.unverifiedLimits,['storage']);assert.equal(c.forecastRemainingFraction,null);
+  u.record('neon','storage',50,'provider',storageAt,{scope:'project',limit:1000,limitSource:'provider'});
+  c=neon.providerCapacity();assert.equal(c.observedAt,storageAt);assert.equal(c.forecastObservedAt,storageAt);
+  assert(c.forecastRemainingFraction>0&&c.forecastRemainingFraction<c.remainingFraction);
+  at+=3*HOUR;c=neon.providerCapacity();assert.equal(c.complete,false);assert.equal(c.observedAt,null);assert.equal(c.forecastObservedAt,null);
+  assert.equal(c.missingReasons.storage,'stale');
+});
+
+function supabaseUsageFixture(){
+  const ref='abcdefghijklmnopqrst',org='fixture-org',at=Date.parse('2026-03-02T12:30:00Z'),start=Date.UTC(2026,2,1),end=Date.UTC(2026,3,1),sampleAt=Math.floor(at/HOUR)*HOUR;
+  const env={SUPABASE_REPLICA_DATABASE_URL:'postgresql://ytmr_live.'+ref+':fixture@aws-0-region.pooler.supabase.com:5432/postgres',SUPABASE_USAGE_PROJECT_REF:ref,SUPABASE_USAGE_ORG_SLUG:org,SUPABASE_USAGE_MANAGEMENT_TOKEN:'secret-fixture'};
+  const rate=(meter,variant,scope,quantity)=>({meter,variant,unit:{name:'GB',base_units:1e9},included:{scope,quantity},effective_to:null});
+  const fixtures={projects:{projects:[{ref,is_branch:false,databases:[{type:'PRIMARY'}]}]},subscription:{data:{id:org,type:'billing_subscription',attributes:{plan:{id:'free'},billing_cycle:{start:new Date(start).toISOString(),end:new Date(end).toISOString()},rates:[rate('egress','uncached','organization',5e9),rate('egress','cached','organization',5e9),rate('database_size',null,'project',500e6)]}}},catalogue:{data:[{type:'usage_meter',id:'egress',attributes:{unit:'byte',status:'active',kind:'counter',display_aggregation:'sum',variants:['uncached','cached'].map(id=>({id,status:'active'}))}},{type:'usage_meter',id:'database_size',attributes:{unit:'byte',status:'active',kind:'gauge_max',display_aggregation:'max',resource_type:'database',variants:[]}}]}};
+  const calls=[];const iso=t=>new Date(t).toISOString();
+  fixtures.egress={data:{type:'organization_usage_meter',id:'egress',attributes:{start_at:iso(start),end_at:iso(sampleAt),aggregation:'sum',summary:{quantity:1500e6,variants:[{variant:'uncached',quantity:1200e6},{variant:'cached',quantity:300e6}]}}}};
+  fixtures.storage={data:{type:'organization_usage_meter',id:'database_size',attributes:{start_at:iso(sampleAt-HOUR),end_at:iso(sampleAt),aggregation:'max',summary:{quantity:100e6},buckets:[{start_at:iso(sampleAt-HOUR),end_at:iso(sampleAt),quantity:100e6}]}}};
+  const fetch=async(url,opts)=>{
+    const u=new URL(url);calls.push(u.pathname);assert.equal(u.origin,'https://api.supabase.com');assert.equal(opts.method,'GET');assert.equal(opts.redirect,'error');assert.equal(opts.headers.Authorization,'Bearer secret-fixture');
+    let data;
+    if(u.pathname===`/v1/organizations/${org}/projects`){assert.equal(u.searchParams.get('offset'),'0');data=fixtures.projects;}
+    else if(u.pathname===`/v2/organizations/${org}/billing/subscription`)data=fixtures.subscription;
+    else if(u.pathname==='/v2/public/usage-meter-catalog')data=fixtures.catalogue;
+    else if(u.pathname===`/v2/organizations/${org}/usage/meters/egress`){assert.equal(u.searchParams.has('project_refs'),false);assert.equal(u.searchParams.get('start_at'),iso(start));data=fixtures.egress;}
+    else if(u.pathname===`/v2/organizations/${org}/usage/meters/database_size`){assert.equal(u.searchParams.get('project_refs'),ref);assert.equal(u.searchParams.get('start_at'),iso(sampleAt-HOUR));data=fixtures.storage;}
+    else assert.fail('unexpected metadata endpoint');
+    return {ok:true,json:async()=>data};
+  };
+  return {env,fixtures,calls,fetch,at,sampleAt,end};
+}
+test('optional Supabase scoped metadata binds live membership, billing cycle and actual provider limits without database calls',async()=>{
+  const f=supabaseUsageFixture(),supabase={...store(),bytes:90e6,sizeAt:f.at,size:()=>assert.fail('must not wake Supabase')};
+  f.fixtures.subscription.data.attributes.rates[2].unit={name:'MB',base_units:1e6};
+  const u=usage(f.env,{supabase},()=>f.at,f.fetch);await u.refresh(true);
+  const c=supabase.providerCapacity();assert.equal(c.complete,true);assert.equal(c.observedAt,f.sampleAt);assert.equal(c.limitBasis,'provider');assert.equal(c.remainingFraction,.76);
+  assert.equal(supabase.providerPressure(),'unknown');assert.equal(supabase.manualPromotionReady(),false);assert.equal(c.electionReady,false);assert.equal(c.quality,'hourly_provisional');
+  const view=u.describe('supabase',info);assert.equal(get(view,'egress').used,1200);assert.equal(get(view,'cached_egress').used,300);assert.equal(get(view,'egress').resetAt,f.end);assert.equal(get(view,'storage').used,100);
+  assert.equal(supabase.providerCapacity().limitBasis,'provider','active DB measurement cannot erase provider gauge');
+  assert.equal(f.calls.length,5);await u.refresh();assert.equal(f.calls.length,5,'usage cache prevents duplicate polling');
+  assert(!JSON.stringify(view).includes('secret-fixture'));
+});
+test('Supabase rejects wrong project, incompatible scope, malformed meter and ambiguous cycle',async()=>{
+  for(const bad of ['ref','org','scope','variant','cycle','unit','rate_effective_from','rate_display_unit']){
+    const f=supabaseUsageFixture(),supabase=store();
+    if(bad==='ref')f.env.SUPABASE_USAGE_PROJECT_REF='z'.repeat(20);
+    if(bad==='org')f.fixtures.subscription.data.id='another-org';
+    if(bad==='scope')f.fixtures.subscription.data.attributes.rates[0].included.scope='project';
+    if(bad==='variant')f.fixtures.egress.data.attributes.summary.variants[1].quantity='300000000';
+    if(bad==='cycle')f.fixtures.subscription.data.attributes.billing_cycle.start='2026-03-01T00:12:00Z';
+    if(bad==='unit')f.fixtures.catalogue.data[0].attributes.unit='gigabyte';
+    if(bad==='rate_effective_from')f.fixtures.subscription.data.attributes.rates[0].effective_from='2026-03-02T00:00:00Z';
+    if(bad==='rate_display_unit')f.fixtures.subscription.data.attributes.rates[0].unit.name='GB-hour';
+    const u=usage(f.env,{supabase},()=>f.at,f.fetch);await u.refresh();
+    assert.equal(supabase.providerCapacity().complete,false,bad);assert.equal(supabase.manualPromotionReady(),false,bad);assert.equal(get(u.describe('supabase',info),'egress').used,null,bad);
+    if(bad==='ref')assert.equal(f.calls.length,0);if(bad==='org'||bad==='cycle')assert.equal(f.calls.length,2);
+  }
+});
+test('D1 optional metadata reports only a complete account size list matched to existing database',async()=>{
+  const at=Date.parse('2026-03-02T12:00:00Z'),id='11111111-1111-4111-8111-111111111111',second='22222222-2222-4222-8222-222222222222';
+  for(const malformed of [false,true]){
+    const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'graph-token',CLOUDFLARE_D1_USAGE_METADATA_TOKEN:'metadata-token',CLOUDFLARE_D1_DATABASE_ID:id};const d1=store();let count=0;
+    const u=usage(env,{d1},()=>at,async(url,opts)=>{count++;assert.equal(opts.redirect,'error');
+      if(url==='https://api.cloudflare.com/client/v4/graphql')return {ok:true,json:async()=>({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:100,rowsWritten:50}}]}]}}})};
+      const p=new URL(url);assert.equal(p.origin,'https://api.cloudflare.com');assert.equal(p.pathname,'/client/v4/accounts/'+env.CLOUDFLARE_ACCOUNT_ID+'/d1/database');assert.equal(opts.method,'GET');assert.equal(opts.headers.Authorization,'Bearer metadata-token');
+      return {ok:true,json:async()=>({success:true,errors:[],result:[{uuid:id,file_size:1e6},{uuid:second,file_size:2e6}],result_info:{page:1,count:2,per_page:100,total_count:malformed?3:2}})};
+    });await u.refresh(true);assert.equal(count,2);
+    const view=u.describe('d1',info);assert.equal(get(view,'rows_read').used,100);assert.equal(get(view,'account_storage').used,malformed?null:3);
+    assert.equal(d1.providerCapacity().storageDiagnostic,malformed?'no_samples':'available');assert.equal(d1.providerCapacity().complete,!malformed);
+    assert.notEqual(get(view,'account_storage').limitSource,'provider','published quota is not actual entitlement');
+  }
+});

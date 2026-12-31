@@ -59,8 +59,14 @@ function project(used,limit,points,at,period,window){
 function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   const samples={},diagnostics={},local={},due={},failures={},success={};
   let computeState,lastIdleAt,stateAt=0,matched=false;
-  const emit=(name,key,value,scope,extra)=>record(name,key,value,'provider',now(),{scope,...extra});
+  const emit=(name,key,value,scope,extra={})=>{
+    const {sampleAt,...metadata}=extra,at=now();
+    if(sampleAt!==undefined&&(!valid(sampleAt)||sampleAt>at))return;
+    record(name,key,value,'provider',sampleAt??at,{scope,...metadata,receivedAt:at});
+  };
   const api=require('./cloud-management').management(env,now,json,emit);
+  const freshSupabaseStorage=(name,m,at)=>name==='supabase'&&m?.source==='provider'&&m.scope==='database'&&
+    currentSample(m,at,'storage')&&at-m.at<2*HOUR&&valid(m.used)&&m.limitSource==='provider'&&valid(m.limit)&&m.limit>0;
   // No cached or estimated metric can authorize a quota transfer. Require
   // an endpoint belonging to the supplied project and a fresh live sample.
   if(stores.neon)stores.neon.providerPressure=(after=0)=>{
@@ -93,11 +99,16 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       if(!limit)continue;
       let m=samples[name+'.'+key];
       const measuredBytes=stores[name].bytes;
-      if(key==='storage'&&valid(measuredBytes)&&stores[name].sizeAt>(m?.at??0))m={at:stores[name].sizeAt,used:measuredBytes/1e6,source:'measured',scope:'database'};
+      if(key==='storage'&&valid(measuredBytes)&&stores[name].sizeAt>(m?.at??0)){
+        const sizeAt=stores[name].sizeAt;
+        if(freshSupabaseStorage(name,m,at)){
+          if(sizeAt>after&&sizeAt<=at&&at-sizeAt<2*HOUR)known.push({key,ratio:measuredBytes/1e6/m.limit,provider:false});
+        }else m={at:sizeAt,used:measuredBytes/1e6,source:'measured',scope:'database'};
+      }
       if(!currentSample(m,at,period)||m.at<=after||at-m.at>=2*HOUR||m.scope!==metricScope(name,key)||
         (m.source!=='provider'&&!(m.source==='measured'&&key==='storage'&&m.scope==='database')))continue;
       const capacity=m.limit||limit;
-      if(valid(capacity)&&capacity>0)known.push({key,ratio:m.used/capacity,provider:m.source==='provider'});
+      if(valid(capacity)&&capacity>0)known.push({key,ratio:m.used/capacity,provider:m.source==='provider'&&m.quality!=='hourly_provisional'});
     }
     if(known.some(m=>m.ratio>=.95))return 'critical';
     if(known.some(m=>m.ratio>=.8))return 'watch';
@@ -109,7 +120,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   // These predicates only consume the existing fresh account telemetry.
   function strictHeadroom(name,key){
     const [published,,period]=references[name][key],at=now(),m=samples[name+'.'+key];
-    if(!published||!currentSample(m,at,period)||at-m.at>=2*HOUR||m.scope!==metricScope(name,key))return false;
+    if(!published||!currentSample(m,at,period)||at-m.at>=2*HOUR||m.scope!==metricScope(name,key)||m.quality==='hourly_provisional')return false;
     if(m.source!=='provider'&&!(key==='storage'&&m.source==='measured'&&m.scope==='database'))return false;
     const limit=m.limit||published;
     return valid(m.used)&&valid(limit)&&limit>0&&m.used<limit*.8;
@@ -128,20 +139,52 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   // Advisory capacity ranking from already collected telemetry. A partial
   // lower bound can warn but cannot authorize an elective ownership change.
   for(const name of ['neon','supabase','d1','turso'])if(stores[name])stores[name].providerCapacity=()=>{
-    const at=now(),ratios=[],missing=[];let referenceUsed=false;
+    const at=now(),ratios=[],missing=[],missingReasons={},unverifiedLimits=[],observations=[],forecasts=[],forecastMissing=[];let referenceUsed=false,provisional=false;
+    const fraction=(used,limit)=>Math.max(0,Math.min(1,1-used/limit));
     for(const [key,[reference,,period]] of Object.entries(references[name])){
       if(!reference)continue;
       let m=samples[name+'.'+key];
-      if(name!=='neon'&&key==='storage'&&valid(stores[name].bytes)&&stores[name].sizeAt>(m?.at??0))
+      if(name!=='neon'&&key==='storage'&&valid(stores[name].bytes)&&stores[name].sizeAt>(m?.at??0)&&!freshSupabaseStorage(name,m,at))
         m={at:stores[name].sizeAt,used:stores[name].bytes/1e6,scope:'database',source:'measured'};
       const allowed=m?.source==='provider'||key==='storage'&&m?.source==='measured'&&metricScope(name,key)==='database';
-      if(!currentSample(m,at,period)||!allowed||m.scope!==metricScope(name,key)||at-m.at>=2*HOUR||
-        !valid(m.used)||!valid(m.limit||reference)||(m.limit||reference)<=0){missing.push(key);continue;}
-      referenceUsed||=m.limitSource!=='provider';
-      ratios.push(Math.max(0,Math.min(1,1-m.used/(m.limit||reference))));
+      let reason;
+      if(!m)reason=name==='supabase'?'management_evidence_unavailable':name==='neon'&&key==='storage'?'project_storage_unverified':'missing_sample';
+      else if(m.scope!==metricScope(name,key))reason='scope_mismatch';
+      else if(!allowed)reason='sample_not_provider';
+      else if(!currentSample(m,at,period))reason='period_unknown_or_expired';
+      else if(at-m.at>=2*HOUR)reason='stale';
+      else if(!valid(m.used)||!valid(m.limit||reference)||(m.limit||reference)<=0)reason='invalid_sample';
+      if(reason){missing.push(key);missingReasons[key]=reason;continue;}
+      const limit=m.limit||reference,official=m.limitSource==='provider'&&valid(m.limit)&&m.limit>0;
+      if(!official){referenceUsed=true;unverifiedLimits.push(key);}
+      provisional||=m.quality==='hourly_provisional';
+      const measured=freshSupabaseStorage(name,m,at)&&valid(stores[name].bytes)&&stores[name].sizeAt>m.at&&stores[name].sizeAt<=at&&at-stores[name].sizeAt<2*HOUR?stores[name].bytes/1e6:0;
+      ratios.push(fraction(Math.max(m.used,measured),limit));observations.push(m.at);
+      if(period==='storage')continue;
+      // Forecast is advisory: exact entitlement, a known billing window,
+      // two recent pre-sample observations and monotonic sample timestamps.
+      const window=valid(m.startAt)&&valid(m.resetAt)&&m.startAt<=m.at&&m.resetAt>at&&m.startAt<m.resetAt?[m.startAt,m.resetAt]:
+        period==='day'&&['d1','kv'].includes(name)?bounds(m.at,period):null;
+      const points=Array.isArray(m.history)?m.history.filter(p=>valid(p?.at)&&valid(p?.value)):[];
+      const prior=window?points.filter(p=>p.at>=window[0]&&m.at-p.at>900000):[];
+      const increasing=points.every((p,i)=>!i||p.at>points[i-1].at);
+      const projected=official&&m.source==='provider'&&window&&increasing&&prior.length>=2?project(m.used,limit,points,m.at,period,window):{};
+      if(valid(projected.forecast))forecasts.push(fraction(projected.forecast,limit));
+      else if(official&&m.used>=limit)forecasts.push(0);
+      else forecastMissing.push(key);
     }
     const complete=missing.length===0&&freshProvider(name)&&(name!=='neon'||matched&&at-stateAt<2*HOUR);
-    return {complete,remainingFraction:ratios.length?Math.min(...ratios):null,missing,limitBasis:ratios.length?(referenceUsed?'published_reference':'provider'):'unknown'};
+    const observedAt=complete?Math.min(...observations,success[name],...(name==='neon'?[stateAt]:[])):null;
+    const forecastComplete=complete&&!unverifiedLimits.length&&!forecastMissing.length&&forecasts.length>0;
+    // Alpha billing meter lacks a documented completeness watermark. Its
+    // observations are useful in the UI and to protect against high usage,
+    // but they must not authorize an elective ownership change.
+    return {complete,electionReady:complete&&!referenceUsed&&!provisional,
+      quality:provisional?'hourly_provisional':complete&&!referenceUsed?'verified':'incomplete',
+      remainingFraction:ratios.length?Math.min(...ratios):null,missing,missingReasons,unverifiedLimits,
+      limitBasis:ratios.length?(referenceUsed?'published_reference':'provider'):'unknown',observedAt,
+      forecastRemainingFraction:forecastComplete?Math.min(...ratios,...forecasts):null,
+      forecastObservedAt:forecastComplete?observedAt:null,forecastMissing,managementDiagnostic:diagnostics[name]||'measured_only',...(name==='d1'?{storageDiagnostic:diagnostics.d1Storage||'measured_only'}:{})};
   };
   let flight;
   function record(name,key,value,source='measured',at=now(),extra={}){
@@ -153,7 +196,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   }
   function describe(name,info){
     const at=now(),history=local[name]??=[];
-    if(valid(stores[name]?.bytes)&&stores[name].sizeAt>(samples[name+'.storage']?.at??0))record(name,'storage',stores[name].bytes/1e6,'measured',stores[name].sizeAt,{scope:'database'});
+    if(valid(stores[name]?.bytes)&&stores[name].sizeAt>(samples[name+'.storage']?.at??0)&&!freshSupabaseStorage(name,samples[name+'.storage'],at))record(name,'storage',stores[name].bytes/1e6,'measured',stores[name].sizeAt,{scope:'database'});
     addPoint(history,at,info.used);
     const metrics=Object.entries(references[name]||{}).map(([key,[limit,unit,period]])=>{
       let item=samples[name+'.'+key];
@@ -189,7 +232,9 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       (m.source==='provider'||m.source==='measured')&&
       // Partial/relay observations are lower bounds. A crossing is useful
       // for conservation, but cannot be presented as an actual quota total.
-      (m.used>=reserve*m.limit||(!m.partialScope&&at-m.at<=6*HOUR&&m.forecast>=m.limit)));
+      (m.used>=reserve*m.limit||(!m.partialScope&&at-m.at<=6*HOUR&&m.forecast>=m.limit)))||
+      (freshSupabaseStorage(name,samples[name+'.storage'],at)&&valid(stores[name].bytes)&&stores[name].sizeAt<=at&&
+        at-stores[name].sizeAt<2*HOUR&&stores[name].bytes/1e6>=reserve*samples[name+'.storage'].limit);
     const diagnostic=metrics.some(m=>m.at&&at-m.at>6*HOUR)?'stale':diagnostics[name]||'measured_only';
     const {exhaustAt}=project(info.used,info.limit,history,at,'day');
     const lastSuccessAt=success[name]||Math.max(0,...metrics.filter(m=>m.source==='provider'||m.key==='storage'&&m.source==='measured').map(m=>m.at));
@@ -263,7 +308,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   }
   async function load(name,managementOnly=false){
     const store=stores[name];
-    if(!store?.configured||name==='supabase'||now()<(due[name]||0))return;
+    if(!store?.configured||now()<(due[name]||0))return;
     const started=now();
     try{
       const status=api[name]?await api[name]():await store.meter(()=>cloudflare(name));
@@ -272,10 +317,11 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       if(['available','partial'].includes(diagnostics[name]))success[name]=now();
       const high=Object.keys(references[name]).some(key=>{
         const m=samples[name+'.'+key],limit=m?.limit||references[name][key][0];
-        return limit&&m?.source==='provider'&&m.at>=started&&m.used>=.8*limit;
+        return limit&&m?.source==='provider'&&(m.receivedAt??m.at)>=started&&m.used>=.8*limit;
       });
       due[name]=now()+(high?HOUR/4:HOUR);
     }catch(e){diagnostics[name]=backoff(name,e);}
+    if(name==='supabase')return; // never wake it for metering
     if(!managementOnly&&store.size&&!store.deferOptional&&!(samples[name+'.storage']?.at>=started)){
       try{
         const bytes=await store.size();
@@ -283,8 +329,13 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       }catch{/* Optional SQL/INFO visibility is independent of the management API. */}
     }
   }
+  async function loadD1Storage(){
+    const name='d1Storage';if(!stores.d1?.configured||now()<(due[name]||0))return;
+    try{diagnostics[name]=await api.d1Storage();failures[name]=0;due[name]=now()+HOUR;}
+    catch(e){diagnostics[name]=backoff(name,e);}
+  }
   function refresh(managementOnly=false){
-    if(!flight)flight=Promise.all([...Object.keys(references).map(name=>load(name,managementOnly)),observeEndpoint()]).finally(()=>{flight=null;});
+    if(!flight)flight=Promise.all([...Object.keys(references).map(name=>load(name,managementOnly)),observeEndpoint(),loadD1Storage()]).finally(()=>{flight=null;});
     return flight;
   }
   function importHistory(data){
@@ -316,7 +367,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       result[name]={};
       for(const [key,[referenceLimit,unit,period]] of Object.entries(metrics)){
         let m=samples[name+'.'+key];
-        if(key==='storage'&&valid(stores[name]?.bytes)&&valid(stores[name]?.sizeAt)&&stores[name].sizeAt>(m?.at??0))
+        if(key==='storage'&&valid(stores[name]?.bytes)&&valid(stores[name]?.sizeAt)&&stores[name].sizeAt>(m?.at??0)&&!freshSupabaseStorage(name,m,at))
           m={at:stores[name].sizeAt,used:stores[name].bytes/1e6,source:'measured',scope:'database'};
         const supported=m&&currentSample(m,at,period)&&valid(m.used)&&
           ['provider','measured'].includes(m.source)&&['account','project','database','relay'].includes(m.scope)&&

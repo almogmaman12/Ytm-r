@@ -43,6 +43,90 @@ function management(env,now,json,emit){
     });
     return 'available';
   }
+  // Optional, separately scoped management authorization only. The SQL
+  // credential never leaves its original data-plane connection.
+  async function supabase(){
+    const token=env.SUPABASE_USAGE_MANAGEMENT_TOKEN,org=env.SUPABASE_USAGE_ORG_SLUG,ref=env.SUPABASE_USAGE_PROJECT_REF;
+    if(!token||!org||!ref)return 'management_key_missing';
+    if(!slug(org)||!/^[a-z0-9]{20}$/.test(ref)||typeof token!=='string'||token.length>4096||/\s/.test(token))throw unmatched();
+    let live;
+    try{live=new URL(env.SUPABASE_REPLICA_DATABASE_URL);}catch{throw unmatched();}
+    if(!['postgres:','postgresql:'].includes(live.protocol)||!/^([a-z0-9-]+)\.pooler\.supabase\.com$/.test(live.hostname)||
+      decodeURIComponent(live.username)!=='ytmr_live.'+ref||!['','5432','6543'].includes(live.port))throw unmatched();
+    const base='https://api.supabase.com',header='Bearer '+token,orgPath=base+'/v2/organizations/'+org;
+    const membership=await json(base+'/v1/organizations/'+org+'/projects?offset=0&limit=100',header);
+    if(!Array.isArray(membership?.projects)||membership.projects.length>100)throw unmatched();
+    const matches=membership.projects.filter(p=>p?.ref===ref&&p.is_branch===false);
+    if(matches.length!==1)throw unmatched();
+    const subscription=(await json(orgPath+'/billing/subscription',header))?.data;
+    if(subscription?.type!=='billing_subscription'||subscription.id!==org)throw unmatched();
+    const sub=subscription.attributes;
+    const at=now(),start=Date.parse(sub?.billing_cycle?.start),end=Date.parse(sub?.billing_cycle?.end),sampleAt=Math.floor(at/HOUR)*HOUR;
+    if(sub?.plan?.id!=='free'||!valid(start)||!valid(end)||start%HOUR!==0||start>=sampleAt||at>=end||end-start>35*24*HOUR||
+      !Array.isArray(sub.rates)||sub.rates.length>1000)return 'no_samples';
+    const rate=(meter,variant,scope)=>{
+      const all=sub.rates.filter(r=>r?.meter===meter&&r.variant===variant);
+      if(all.length!==1)return null;
+      const r=all[0],expiry=r.effective_to===null?Infinity:Date.parse(r.effective_to);
+      const begins=r.effective_from===undefined||r.effective_from===null?-Infinity:Date.parse(r.effective_from);
+      const byteUnits={B:1,MB:1e6,GB:1e9,MiB:2**20,GiB:2**30};
+      return r.included?.scope===scope&&Number.isSafeInteger(r.included.quantity)&&r.included.quantity>0&&
+        Object.hasOwn(byteUnits,r.unit?.name)&&byteUnits[r.unit.name]===r.unit.base_units&&begins<=start&&expiry>=end?r.included.quantity:null;
+    };
+    const catalogue=(await json(base+'/v2/public/usage-meter-catalog',header))?.data;
+    if(!Array.isArray(catalogue)||catalogue.length>2000)return 'no_samples';
+    const definition=meter=>{
+      const all=catalogue.filter(d=>d?.type==='usage_meter'&&d.id===meter);
+      const a=all.length===1?all[0].attributes:null;
+      return a?.unit==='byte'&&a.status==='active'?a:null;
+    };
+    async function sample(meter,from,aggregation,project){
+      const params=new URLSearchParams({start_at:new Date(from).toISOString(),end_at:new Date(sampleAt).toISOString()});
+      if(project)params.set('project_refs',project);
+      const resource=(await json(orgPath+'/usage/meters/'+meter+'?'+params,header))?.data;
+      const a=resource?.attributes;
+      if(resource?.type!=='organization_usage_meter'||resource.id!==meter||Date.parse(a?.start_at)!==from||Date.parse(a?.end_at)!==sampleAt||
+        a.aggregation!==aggregation||!Number.isSafeInteger(a.summary?.quantity)||a.summary.quantity<0)return null;
+      return a;
+    }
+    let emitted=0;
+    const egress=definition('egress'),uncachedLimit=rate('egress','uncached','organization'),cachedLimit=rate('egress','cached','organization');
+    if(egress?.kind==='counter'&&egress.display_aggregation==='sum'&&Array.isArray(egress.variants)&&egress.variants.length===2&&
+      ['uncached','cached'].every(v=>egress.variants.filter(x=>x?.id===v&&x.status==='active').length===1)&&uncachedLimit&&cachedLimit){
+      const a=await sample('egress',start,'sum');
+      const variants=a?.summary?.variants;
+      if(Array.isArray(variants)&&variants.length===2&&['uncached','cached'].every(v=>variants.filter(x=>x?.variant===v&&Number.isSafeInteger(x.quantity)&&x.quantity>=0).length===1)&&
+        variants.reduce((n,x)=>n+x.quantity,0)===a.summary.quantity){
+        for(const [variant,key,limit] of [['uncached','egress',uncachedLimit],['cached','cached_egress',cachedLimit]]){
+          emit('supabase',key,variants.find(x=>x.variant===variant).quantity/1e6,'account',{limit:limit/1e6,limitSource:'provider',startAt:start,resetAt:end,sampleAt,quality:'hourly_provisional'});emitted++;
+        }
+      }
+    }
+    const dbs=matches[0].databases,dbSize=definition('database_size'),dbLimit=rate('database_size',null,'project');
+    if(Array.isArray(dbs)&&dbs.length===1&&dbs[0]?.type==='PRIMARY'&&dbSize?.resource_type==='database'&&
+      ['gauge_max','gauge_last'].includes(dbSize.kind)&&['max','last'].includes(dbSize.display_aggregation)&&
+      Array.isArray(dbSize.variants)&&dbSize.variants.length===0&&dbLimit&&sampleAt-HOUR>=start){
+      const a=await sample('database_size',sampleAt-HOUR,dbSize.display_aggregation,ref),b=a?.buckets;
+      if(Array.isArray(b)&&b.length===1&&Date.parse(b[0].start_at)===sampleAt-HOUR&&Date.parse(b[0].end_at)===sampleAt&&b[0].quantity===a.summary.quantity){
+        emit('supabase','storage',a.summary.quantity/1e6,'database',{limit:dbLimit/1e6,limitSource:'provider',sampleAt,quality:'hourly_provisional'});emitted++;
+      }
+    }
+    return emitted===3?'available':emitted?'partial':'no_samples';
+  }
+  async function d1Storage(){
+    const token=env.CLOUDFLARE_D1_USAGE_METADATA_TOKEN,account=env.CLOUDFLARE_ACCOUNT_ID,configured=env.CLOUDFLARE_D1_DATABASE_ID;
+    if(!token)return 'management_key_missing';
+    const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+    if(typeof token!=='string'||token.length>4096||/\s/.test(token)||!/^[0-9a-f]{32}$/i.test(account)||!uuid(configured))throw unmatched();
+    const result=await json('https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database?page=1&per_page=100&fields=uuid,file_size','Bearer '+token);
+    const rows=result?.result,page=result?.result_info;
+    if(result?.success!==true||!Array.isArray(result.errors)||result.errors.length||!Array.isArray(rows)||rows.length===0||rows.length>100||
+      page?.page!==1||page.count!==rows.length||page.total_count!==rows.length||!Number.isSafeInteger(page.per_page)||page.per_page<rows.length||page.per_page>100||
+      !rows.every(r=>uuid(r?.uuid)&&Number.isSafeInteger(r.file_size)&&r.file_size>=0))return 'no_samples';
+    const ids=rows.map(r=>r.uuid.toLowerCase()),i=ids.indexOf(configured.toLowerCase()),sum=rows.reduce((n,r)=>n+r.file_size,0);
+    if(new Set(ids).size!==rows.length||i<0||!Number.isSafeInteger(sum))throw unmatched();
+    emit('d1','storage',rows[i].file_size/1e6,'database');emit('d1','account_storage',sum/1e6,'account');return 'available';
+  }
   async function redis(){
     if(!env.UPSTASH_API_KEY||!env.UPSTASH_EMAIL)return 'management_key_missing';
     const header='Basic '+Buffer.from(env.UPSTASH_EMAIL+':'+env.UPSTASH_API_KEY).toString('base64');
@@ -98,6 +182,6 @@ function management(env,now,json,emit){
     if(valid(stats.storage_bytes))emit('turso','storage',stats.storage_bytes/1e6,scope);
     return scope==='account'?'available':'partial';
   }
-  return {neon,endpoint,redis,turso,redisDatabaseId:()=>redisId};
+  return {neon,endpoint,supabase,d1Storage,redis,turso,redisDatabaseId:()=>redisId};
 }
 module.exports={management};

@@ -889,6 +889,23 @@ function cloudDraw(root,status,data){
   root.append(screen);
   const replication=data.replication;
   const resilience=data.resilience;
+  // Selection is an advisory explanation from already observed telemetry.
+  // It does not create a permission, initiate a query or enable any action.
+  const selectionNames=['Neon','Supabase','Cloudflare D1','Turso'];
+  const selectionName=value=>value==='D1'?'Cloudflare D1':selectionNames.includes(value)?value:null;
+  const selectionReasons={retain_current:'Current writer retained',current_unverified:'Current writer not verified',
+    authority_unverified:'Write authority not verified',policy_hold:'Selection policy on hold',
+    current_evidence_incomplete:'Current provider evidence incomplete',transfer_history_unverified:'Transfer history not verified',
+    material_advantage:'Materially better candidate',cooldown:'Waiting for stability window',
+    not_certified:'Not certified for primary use',health_unverified:'Health not verified',stale_health:'Health evidence stale',
+    checkpoint_unverified:'Checkpoint not verified',quota_unverified:'Quota evidence incomplete',
+    quota_pressure:'Quota pressure',quota_reserved:'Capacity reserved',stability_window:'Waiting for stability window',
+    eligible:'Meets ranking criteria',transfer_cost_unverified:'Transfer cost not verified',insufficient_advantage:'No material advantage'};
+  const selectionReason=code=>typeof code==='string'&&Object.hasOwn(selectionReasons,code)?phoneT(selectionReasons[code]):phoneT('Unknown');
+  const selection=data.selection?.mode==='automatic'&&data.selection.advisory===true&&selectionName(data.selection.current)===selectionName(data.primary)&&
+    selectionName(data.primary)?data.selection:null;
+  const selectionAuthority=resilience?.witness==='verified'&&resilience?.database==='verified'&&resilience?.mode==='normal';
+  const selectionSummary=selection?selectionAuthority?selectionReason(selection.reason):phoneT('Write authority not verified'):phoneT('Unknown');
   const providers=Array.isArray(data.providers)?data.providers.filter(p=>p&&typeof p.name==='string'):[];
   status.textContent=hasDate(data.sampledAt??data.checkedAt)?phoneT('Last refreshed')+' · '+timestamp(data.sampledAt??data.checkedAt):phoneT('Cloud Manager');
   function renderPromotionOutcome(host,outcome){
@@ -987,6 +1004,7 @@ function cloudDraw(root,status,data){
   }
   heroHeading.append(heroBadges);
   hero.append(heroHeading);
+  if(selection)row(hero,'Automatic selection preview',selectionSummary);
   if(resilience?.mode==='blocked'||resilience?.witness==='uncertain'||resilience?.database==='uncertain')hero.className+=' cloud-hero-restricted';
   if(replication){
     const route=[replication.source,replication.target].filter(Boolean).join(' → ');
@@ -1010,6 +1028,43 @@ function cloudDraw(root,status,data){
   const providerGrid=sysEl('div','cloud-provider-grid');providersSection.append(providerGrid);
   drawServiceAvailability();
   const replicaSection=section('Replication and failover','replication',replicationLabel(replication?.state),readiness);
+  if(selection){
+    const panel=details(replicaSection,'database-selection',phoneT('Database selection'),phoneT('Automatic'),false);
+    row(panel,'Current writer',selectionName(selection.current));
+    row(panel,'Ranking reason',selectionSummary);
+    if(selection.activePolicy==='legacy')note(panel,'The existing automatic failover policy remains active.');
+    if(selectionAuthority&&hasDate(selection.nextConsiderAt)&&selection.nextConsiderAt>now)
+      row(panel,'Earliest reconsideration',timestamp(selection.nextConsiderAt));
+    const recommended=selectionName(selection.recommended);
+    if(selectionAuthority&&selection.reason==='material_advantage'&&recommended&&recommended!==selectionName(selection.current))
+      row(panel,'Ranking preference',recommended);
+    const candidates=Array.isArray(selection.providers)?selection.providers:[];
+    for(const name of selectionNames){
+      // Duplicate/missing rows are unknown. Never treat missing as eligible.
+      const matching=candidates.filter(item=>selectionName(item?.name)===name);
+      const candidate=matching.length===1?matching[0]:null;
+      const certified=candidate?.certified===true;
+      const qualification=certified?'Certified for primary use':candidate?.certified===false?'Not certified for primary use':'Certification unknown';
+      const eligibility=certified&&selectionAuthority&&candidate?.eligible===true?'Meets ranking criteria':
+        candidate===null||candidate.eligible!==true&&candidate.eligible!==false?'Ranking eligibility unknown':'Not currently eligible for ranking';
+      const body=details(panel,'selection:'+name,name,phoneT(qualification),certified);
+      row(body,'Ranking eligibility',phoneT(eligibility));
+      row(body,'Reason',candidate?selectionReason(candidate.reason):phoneT('Unknown'));
+      const remaining=candidate?.remainingFraction;
+      if(Array.isArray(candidate?.quotaMissing)&&candidate.quotaMissing.length>0)
+        row(body,'Quota headroom',phoneT('Quota evidence incomplete'));
+      else if(candidate?.quotaQuality==='hourly_provisional'&&Number.isFinite(candidate.reportedRemainingFraction)&&candidate.reportedRemainingFraction>=0&&candidate.reportedRemainingFraction<=1)
+        row(body,'Provisional provider quota',percent.format(candidate.reportedRemainingFraction));
+      else if(Number.isFinite(remaining)&&remaining>=0&&remaining<=1&&candidate?.quotaLimitBasis==='provider')
+        row(body,'Provider quota headroom',percent.format(remaining));
+      else if(Number.isFinite(remaining)&&remaining>=0&&remaining<=1&&candidate?.quotaLimitBasis==='published_reference')
+        row(body,'Reference quota headroom',percent.format(remaining));
+      else row(body,'Quota headroom',phoneT('Unknown'));
+    }
+    note(panel,'Ranking is advisory. A transfer still requires verified ownership, synchronization and durability.');
+    note(panel,'Reconsideration is not a scheduled transfer.');
+    note(panel,'Automatic selection policy is currently read-only.');
+  }
 
   if(resilience){
     const topology=section('Cloud topology','topology',label(resilience.mode),readiness);
