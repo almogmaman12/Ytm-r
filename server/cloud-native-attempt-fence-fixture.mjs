@@ -68,5 +68,12 @@ export function createNativeAttemptFixture({mode,transaction,decision,reservatio
      return result('committed_fixture',{attemptId});
    });
  }
- return Object.freeze({claim,materialize,productionEligible:false});
+ // Independent transaction readback under same guard and base/receipt proof.
+ async function read(){
+   return transaction(async q=>{
+     const x=await locked(q),last=x.attempts.at(-1)??null;
+     return result(x.done?'committed_fixture':last?'claimed_fixture':'unclaimed_fixture',{attemptId:last});
+   });
+ }
+ return Object.freeze({claim,materialize,read,productionEligible:false});
 }

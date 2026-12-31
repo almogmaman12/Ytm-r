@@ -18,6 +18,7 @@ import serviceBinding from './cloud-service-binding.js';
 import cloudManager from './cloud-manager.js';
 import cloudStorage from './cloud-storage.js';
 import orchestration from './cloud-journal-orchestration.js';
+import {createNativeAttemptFixture,nativeAttemptFixtureMigration} from './cloud-native-attempt-fence-fixture.mjs';
 import {createIsolatedTypedEffectRegistry,isolatedTypedEffectNames} from './cloud-typed-effect-registry-fixture.mjs';
 import {createIsolatedTypedHistory,isolatedTypedHistorySeed,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
 const {schemaVersion,canonicalRow,statements}=portable;
@@ -36,9 +37,9 @@ const semantic=h=>({sequence:h.sequence,decisionDigest:h.decisionDigest,proof:h.
 function intent(id,time,expectedDigest){const op={operationId:id,scope,owner,expectedDigest,readAt:time};return {...op,digest:sha('isolated-alert-mark-read-v1\0'+JSON.stringify(op))};}
 function layoutIntent(id,time){const op={operationId:id,scope,owner,expectedVersion:version,layout:layouts.cleanLayout(layoutInput)};return {...op,digest:sha('ytmr-cloud-outbox-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};}
 function createLayoutIntent(id,time){const op={operationId:id,scope,owner,expectedVersion:null,layout:layouts.cleanLayout(layoutInput)};return {...op,digest:sha('isolated-layout-create-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};}
-for(const scenario of ['unknown-alert','delayed-layout','layout-create']){
- const delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create';
-test('real named backend staged journal verifies accepted history and native receipt; '+(createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
+for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry']){
+ const delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create',nativeRetry=scenario==='native-retry';
+test('real named backend staged journal verifies accepted history and native receipt; '+(nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
  assert.deepEqual(orchestration.supported,isolatedTypedEffectNames);
  assert.throws(()=>orchestration.createJournalOrchestrator({mode:'hosted'}),/journal_unqualified/);
  const pg=new PGlite();t.after(()=>pg.close());
@@ -47,6 +48,7 @@ test('real named backend staged journal verifies accepted history and native rec
   for(const m of recovery.postgresRecoveryMigration())await q(m.sql);
   for(const [n,row] of createLayout?[[table,initial],[layoutTable,otherLayout]]:[[table,initial],[layoutTable,initialLayout],[layoutTable,otherLayout]]){const {sql,params}=statements('postgres',n).upsert(row);await q(sql,params);}
   await postgres.install(q,await postgres.schemaOf(q));
+  if(nativeRetry)await q(nativeAttemptFixtureMigration);
   // Disposable PGlite-only deterministic clock, never production SQL. The
   // native layout path really uses this exact clock/lease value.
   await q(`CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE SQL VOLATILE AS $$ SELECT pg_catalog.to_timestamp(pg_catalog.current_setting('ytmr.fixture_clock_ms')::bigint/1000.0) $$`);
@@ -60,7 +62,7 @@ test('real named backend staged journal verifies accepted history and native rec
  const raw=()=>db.prepare('SELECT raw FROM slot WHERE id=1').get().raw;
  let pin=copy(seed.head),planned=null,journalWrites=0,reserveWrites=0,nativeWrites=0,legacyBatches=0,failNative=false,admissionDenied=false,changeAuthority=false,failLegacyLoad=false,lease={provider:'Neon',epoch:'1'};
  let gateRelease=null,gate=null,lateSignal=null,lateDoneResolve=null,lateDoneReject=null,lateDone=null;
- let delayNative=false,historyProofFault=null;
+ let delayNative=false,historyProofFault=null,blockRotate=false,blockDispatch=false,denyAttemptProof=false,rotateCount=0,lastNative=null;
  let tail=Promise.resolve();const serialize=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
  const store={transport:isolatedTypedHistoryContract,productionEligible:false,bindingDigest:seed.bindingDigest,seedDigest:seed.seedDigest,
   async read(){return raw();},async cas(before,after){
@@ -111,9 +113,26 @@ test('real named backend staged journal verifies accepted history and native rec
   });
  }
  const verify=(read,fields)=>async r=>{const x=await read(r.binding);return {...r,verified:x.state===r.state&&fields.every(k=>eq(x[k],r[k]))};};
- const orchestrator=orchestration.createJournalOrchestrator({mode:'staged',
+ function attemptAdapter(a,d){
+  const accepted=acceptedRequests.get(a.binding.operationId);
+  assert(accepted);const baseDigest=accepted.request.expectedHead.proof.digest;
+  return createNativeAttemptFixture({mode:'fixture',transaction:src,decision:d,reservationId:a.reservationId,baseDigest,
+    verifyAccepted:async b=>{
+      const verified=await decisionRead(accepted.binding),reservation=await reservationRead(a.binding);
+      return {binding:b,verified:verified.state==='accepted'&&eq(verified.decision,d)&&reservation.state==='claimed'&&reservation.reservationId===a.reservationId&&b.baseDigest===baseDigest&&b.decisionDigest===d.decisionDigest};
+    }});
+ }
+ const nativeRead=async(a,d)=>{
+  const v=await attemptAdapter(a,d).read(),states={unclaimed_fixture:'unclaimed_verified',claimed_fixture:'claimed',committed_fixture:'committed'};
+  return {binding:a.binding,reservationId:a.reservationId,state:states[v.status],attemptId:v.attemptId};
+ };
+ const nativeContract={contract:'native-attempt-fenced-fixture-v1',read:nativeRead,
+  confirm:async(v,d)=>({...v,verified:!denyAttemptProof&&eq(await nativeRead({binding:v.binding,reservationId:v.reservationId},d),v)}),
+  rotate:async(a,d,previous,next)=>{rotateCount++;await attemptAdapter(a,d).claim(previous,next);lastNative={a:copy(a),d:copy(d),attemptId:next};throw Error('rotation ACK lost');},
+  materialize:async(a,d,id)=>{nativeWrites++;await attemptAdapter(a,d).materialize(id,{rollback:failNative});throw Error('effect ACK lost');}};
+ const orchestratorOptions={mode:'staged',...(nativeRetry?{nativeAttempt:nativeContract}:{}),
   qualify:async l=>({mode:'staged',provider:l.provider,epoch:l.epoch,qualificationId:'f'.repeat(64),eligible:false}),
-  admit:async(r,a)=>{if(changeAuthority&&r.phase==='journal_append')lease={provider:'Neon',epoch:'2'};return {...r,allowed:!admissionDenied&&a===context&&r.binding.scope===scope&&r.binding.owner===owner};},
+  admit:async(r,a)=>{if(changeAuthority&&r.phase==='journal_append')lease={provider:'Neon',epoch:'2'};return {...r,allowed:!admissionDenied&&!(blockRotate&&r.phase==='native_rotate')&&!(blockDispatch&&r.phase==='native_dispatch')&&a===context&&r.binding.scope===scope&&r.binding.owner===owner};},
   readDecision:decisionRead,confirmDecision:async r=>{const x=await decisionRead(r.binding);return {...r,verified:x.state===r.state&&(x.decision?.decisionDigest??null)===r.decisionDigest};},
   appendDecision:async(binding,request)=>{
    const prior=await history.capture(pin),r=createIsolatedTypedEffectRegistry({namespace,generation,scope,owner,epoch:'1',head:semantic(prior.head),fixtureTime:request.time,key:config.key});
@@ -130,7 +149,7 @@ test('real named backend staged journal verifies accepted history and native rec
    throw Error('reservation ACK lost');
   },
   materialize:async(binding,d,reservationId,ctx)=>{
-   nativeWrites++;
+   assert.equal(nativeRetry,false,'legacy native dispatch forbidden');nativeWrites++;
    const r=await reservationRead(binding);assert.equal(r.state,'claimed');assert.equal(r.reservationId,reservationId);
    const prep=acceptedRequests.get(binding.operationId).request;
    const delaying=delayNative;
@@ -165,7 +184,8 @@ test('real named backend staged journal verifies accepted history and native rec
    });}catch(e){if(delaying)lateDoneReject(e);throw e;}
    if(delaying)lateDoneResolve();
    throw Error('native commit ACK lost');
-  }});
+  }};
+ const orchestrator=orchestration.createJournalOrchestrator(orchestratorOptions);
  const options={serialize,select:()=>lease,dispatch:async(l,b,name)=>{legacyBatches++;if(failLegacyLoad&&name==='loadLayout')throw Error('synthetic primary unavailable');return src(q=>batch(q)(b));}};
  const legacy=named.createNamedDispatch(options),service=named.createNamedDispatch({...options,journal:orchestrator});
  assert.deepEqual(Object.keys(service.api),Object.keys(legacy.api));assert.equal(service.api.invokeJournaled,undefined);assert.equal(legacy.layoutJournal,undefined);assert.equal(legacy.alertJournal,undefined);
@@ -218,6 +238,30 @@ test('real named backend staged journal verifies accepted history and native rec
  const wrongCapability=await service.alertJournal.submit({type:'layout-create'},context);assert.equal(wrongCapability.status,'invalid_request');terminalAck(wrongCapability);
  assert.equal((await alertIntent(request,{})).status,'admission_unconfirmed');
  assert.equal(journalWrites,0);assert.equal(nativeWrites,0);assert.equal(legacyBatches,1);
+ if(nativeRetry){
+  const restart=()=>named.createNamedDispatch({...options,journal:orchestration.createJournalOrchestrator(orchestratorOptions)});
+  const execute=async()=>{const out=await restart().invokeJournaled(request,context);terminalAck(out);return out;};
+  blockRotate=true;assert.equal((await execute()).status,'pending_confirmation');blockRotate=false;
+  assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(nativeWrites,0);assert.equal(rotateCount,0);
+  denyAttemptProof=true;assert.equal((await execute()).status,'pending_confirmation');denyAttemptProof=false;
+  assert.equal(rotateCount,0);assert.equal(nativeWrites,0);
+  blockDispatch=true;assert.equal((await execute()).status,'pending_confirmation');blockDispatch=false;
+  assert.equal(rotateCount,1);assert.equal(nativeWrites,0);
+  const old=lastNative;
+  failNative=true;assert.equal((await execute()).status,'pending_confirmation');failNative=false;
+  assert.equal(rotateCount,2);assert.equal(nativeWrites,1);
+  assert.equal((await attemptAdapter(old.a,old.d).materialize(old.attemptId)).status,'stale');
+  assert.equal((await src(inventory)).digest,base.digest);assert.deepEqual(await src(q=>postgres.guard(q)),g);
+  const completed=await execute();assert.equal(completed.status,'committed_fixture_verified');
+  assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(rotateCount,3);assert.equal(nativeWrites,2);
+  assert.equal((await src(inventory)).digest,pin.proof.digest);
+  denyAttemptProof=true;assert.equal((await execute()).status,'pending_confirmation');denyAttemptProof=false;
+  assert.equal((await execute()).status,'committed_fixture_verified');
+  const oldContract=named.createNamedDispatch({...options,journal:orchestration.createJournalOrchestrator({...orchestratorOptions,nativeAttempt:null})});
+  assert.equal((await oldContract.invokeJournaled(request,context)).status,'requires_conflict_resolution');
+  assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(rotateCount,3);assert.equal(nativeWrites,2);
+  return;
+ }
  const committed=await alertIntent();
  assert.equal(committed.status,'committed_fixture_verified');terminalAck(committed);
  assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(nativeWrites,1);assert.equal(legacyBatches,1);
@@ -276,6 +320,12 @@ test('real named backend staged journal verifies accepted history and native rec
  // was released. A new invocation must not reserve/dispatch again.
  const stillPending=await invokeNext();assert.equal(stillPending.status,'pending_confirmation');terminalAck(stillPending);
  assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);assert.equal(legacyBatches,legacyBeforeNext);
+ if(!delayedLayout){
+  const upgraded=named.createNamedDispatch({...options,journal:orchestration.createJournalOrchestrator({...orchestratorOptions,nativeAttempt:nativeContract})});
+  const rejectLegacy=await upgraded.invokeJournaled(next,context);
+  assert.equal(rejectLegacy.status,'requires_conflict_resolution');terminalAck(rejectLegacy);
+  assert.equal(rotateCount,0);assert.equal(nativeWrites,2);assert.equal(reserveWrites,2);assert.equal(journalWrites,2);
+ }
  if(delayedLayout){
   // A pending native callback cannot poison or repopulate replica cache.
   failLegacyLoad=true;await assert.rejects(manager.layout.load(scope),/synthetic primary unavailable/);failLegacyLoad=false;

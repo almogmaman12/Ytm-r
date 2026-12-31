@@ -66,9 +66,14 @@ function decisionOf(input,request,lease){
 // the actual control evidence, persistent journal, real authorization,
 // durable reservation and native writer/receipt verification exist may a
 // separately reviewed hosted factory be introduced.
-function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecision,confirmDecision,readReceipt,confirmReceipt,readReservation,reserve,confirmReservation,materialize,timeoutMs=8000}={}){
+function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecision,confirmDecision,readReceipt,confirmReceipt,readReservation,reserve,confirmReservation,materialize,nativeAttempt=null,timeoutMs=8000}={}){
  const functions=[qualify,admit,readDecision,appendDecision,confirmDecision,readReceipt,confirmReceipt,readReservation,reserve,confirmReservation,materialize];
  if(mode!=='staged'||functions.some(f=>typeof f!=='function')||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000)throw error('journal_unqualified');
+ // Distinct contract binds every new reservation to native-token fencing;
+ // legacy claims cannot be reopened by opting in later.
+ if(nativeAttempt!==null&&(!exact(nativeAttempt,['contract','read','confirm','rotate','materialize'])||
+    nativeAttempt.contract!=='native-attempt-fenced-fixture-v1'||['read','confirm','rotate','materialize'].some(k=>typeof nativeAttempt[k]!=='function')))throw error('journal_unqualified');
+ const attempts=nativeAttempt===null?null:Object.freeze({...nativeAttempt});
  // The actual serialization gate is supplied by the named dispatcher;
  // direct concurrent calls refuse rather than race a shared staged adapter.
  let active=false;
@@ -76,6 +81,7 @@ function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecisi
   if(active)return state('busy');
   if(!validLease(initial)||!context||typeof context!=='object'||typeof select!=='function')return state('unavailable_unqualified');
   let request;try{request=requestOf(input,initial);}catch{return state('invalid_request');}
+  if(attempts&&request.type!=='alert-mark-read')return state('invalid_request');
   active=true;
   const lease=Object.freeze({...initial}),attemptId=randomUUID(),started=performance.now(),ctl=new AbortController();let timer,uncertain=false;
   const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{ctl.abort();reject(error('deadline'));},timeoutMs);});
@@ -98,7 +104,7 @@ function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecisi
       qualified.epoch!==lease.epoch||!hex(qualified.qualificationId)||qualified.eligible!==false)return state('unavailable_unqualified');
    const binding={mode:'staged',provider:lease.provider,epoch:lease.epoch,qualificationId:qualified.qualificationId,
     type:request.type,scope:request.operation.scope,owner:request.operation.owner,operationId:request.operation.operationId,
-    operationDigest:request.operation.digest,requestDigest:sha(JSON.stringify(request)),predecessor:request.expectedHead.recordDigest};
+    operationDigest:request.operation.digest,requestDigest:sha(JSON.stringify(request)),predecessor:request.expectedHead.recordDigest,...(attempts?{nativeAttemptContract:attempts.contract}:{})};
    // Authorization context remains private to the trusted admission callback;
    // never persist or pass it to the journal/transport. Callers must supply
    // real authenticated session checks in a future hosted implementation.
@@ -184,6 +190,16 @@ function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecisi
     }
     return v;
    }
+   async function attemptRead(stableId){
+     const attemptBinding={binding:copy(claimBinding),reservationId:stableId};
+     const v=await bounded(ctx=>attempts.read(copy(attemptBinding),copy(d),ctx));
+     if(!exact(v,['binding','reservationId','state','attemptId'])||!eq(v.binding,claimBinding)||v.reservationId!==stableId||
+        !['unclaimed_verified','claimed','committed','conflict','unknown'].includes(v.state)||
+        (['claimed','committed'].includes(v.state)?!uuid(v.attemptId):v.attemptId!==null))throw error('attempt_unconfirmed');
+     if(['unclaimed_verified','claimed','committed'].includes(v.state)&&
+        !matchesReply(await bounded(ctx=>attempts.confirm(copy(v),copy(d),ctx)),v,'verified',true))throw error('attempt_unconfirmed');
+     return v;
+   }
    async function terminal(receipt){
     if(receipt.state==='conflict')return state('requires_conflict_resolution');
     if(!['committed','committed_historical'].includes(receipt.state))return state('pending_confirmation');
@@ -191,10 +207,12 @@ function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecisi
     // receipt readback alone never establishes journal ownership.
     const r=await reservationRead();
     if(r.state!=='claimed'||r.reservationId!==receipt.nativeProof.reservationId)return state('pending_confirmation');
+    const native=attempts?await attemptRead(r.reservationId):null; if(attempts&&native.state!=='committed')return state('pending_confirmation');
     await admitted('deliver');
     const again=await decisionRead();if(again.state!=='accepted'||!eq(again.decision,d))return state('pending_confirmation');
     const final=await receiptRead();if(final.state!==receipt.state||!eq(final.nativeProof,receipt.nativeProof))return state('pending_confirmation');
     const finalReservation=await reservationRead();if(finalReservation.state!=='claimed'||finalReservation.reservationId!==receipt.nativeProof.reservationId)return state('pending_confirmation');
+    if(attempts&&!eq(await attemptRead(finalReservation.reservationId),native))return state('pending_confirmation');
     await admitted('deliver');
     return state('committed_fixture_verified',{operationId:binding.operationId,decisionDigest:d.decisionDigest,nativeCursor:d.proof.cursor});
    }
@@ -202,15 +220,41 @@ function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecisi
    if(receipt.state!=='absent_verified')return await terminal(receipt);
    let reservation=await reservationRead();
    if(reservation.state==='conflict')return state('requires_conflict_resolution');
-   if(reservation.state!=='unclaimed_verified')return state('pending_confirmation');
-   await admitted('native_reserve');
-   // The store implementation must be a durable exact once-only CAS for
-   // this verified journal decision. A lost reservation ACK is read back.
-   try{await bounded(ctx=>reserve(copy(claimBinding),attemptId,ctx));}catch{}
-   reservation=await reservationRead();
-   // Only a claim belonging to THIS invocation may dispatch. A preexisting
-   // claim after restart or uncertain receipt can never be blindly replayed.
-   if(reservation.state!=='claimed'||reservation.reservationId!==attemptId)return state('pending_confirmation');
+   if(reservation.state==='unclaimed_verified'){
+    await admitted('native_reserve');
+    try{await bounded(ctx=>reserve(copy(claimBinding),attemptId,ctx));}catch{}
+    reservation=await reservationRead();
+    if(reservation.state!=='claimed'||reservation.reservationId!==attemptId)return state('pending_confirmation');
+   }else if(!attempts||reservation.state!=='claimed')return state('pending_confirmation');
+   if(attempts){
+    const stableId=reservation.reservationId;
+    const attemptBinding={binding:copy(claimBinding),reservationId:stableId};
+    let native=await attemptRead(stableId);
+    if(native.state==='conflict')return state('requires_conflict_resolution');
+    if(native.state==='committed')return await terminal(await receiptRead());
+    if(!['unclaimed_verified','claimed'].includes(native.state))return state('pending_confirmation');
+    await admitted('native_rotate');
+    const exactDecision=await decisionRead();if(exactDecision.state!=='accepted'||!eq(exactDecision.decision,d))return state('pending_confirmation');
+    const exactReceipt=await receiptRead();if(exactReceipt.state!=='absent_verified')return await terminal(exactReceipt);
+    const exactReservation=await reservationRead();if(exactReservation.state!=='claimed'||exactReservation.reservationId!==stableId)return state('pending_confirmation');
+    await admitted('native_rotate');
+    // Native implementation must CAS previous token under writer guard and exact base,
+    // check receipt absence; transport ACK ignored.
+    try{await bounded(ctx=>attempts.rotate(copy(attemptBinding),copy(d),native.attemptId,attemptId,ctx));}catch{}
+    native=await attemptRead(stableId);
+    if(native.state==='committed')return await terminal(await receiptRead());
+    if(native.state!=='claimed'||native.attemptId!==attemptId)return state('pending_confirmation');
+    await admitted('native_dispatch');
+    const finalDecision=await decisionRead();if(finalDecision.state!=='accepted'||!eq(finalDecision.decision,d))return state('pending_confirmation');
+    receipt=await receiptRead();if(receipt.state!=='absent_verified')return await terminal(receipt);
+    const confirmed=await reservationRead();if(confirmed.state!=='claimed'||confirmed.reservationId!==stableId)return state('pending_confirmation');
+    const lastAttempt=await attemptRead(stableId);if(lastAttempt.state!=='claimed'||lastAttempt.attemptId!==attemptId)return state('pending_confirmation');
+    await admitted('native_dispatch');
+    // Materializer MUST verify native token under same lock as effect and receipt.
+    try{await bounded(ctx=>attempts.materialize(copy(attemptBinding),copy(d),attemptId,ctx));}catch{}
+    return await terminal(await receiptRead());
+   }
+   // Default contract does not reclaim preexisting reservations.
    await admitted('native_dispatch');
    const finalDecision=await decisionRead();if(finalDecision.state!=='accepted'||!eq(finalDecision.decision,d))return state('pending_confirmation');
    receipt=await receiptRead();if(receipt.state!=='absent_verified')return await terminal(receipt);
