@@ -37,6 +37,10 @@ export function createCertifiedReceiptCopiesFixture({mode,stores,verifyCertifica
  async function synchronize({before,after,certificate}={},write){
    if(busy)return outcome('protected','busy');busy=true;
    try{
+    // Pin caller-supplied proof metadata for the entire multi-step copy.
+    // No mutation between certificate reads can substitute the evidence.
+    const proofRaw=JSON.stringify(certificate);
+    if(typeof proofRaw!=='string'||Buffer.byteLength(proofRaw)>MAX*2)return outcome('protected','certificate_unconfirmed');
     const old=parse(before),next=parse(after);
     if(old.bindingDigest!==next.bindingDigest||next.entries.length!==old.entries.length+1||
       !old.entries.every((v,i)=>eq(v,next.entries[i]))||next.entries.at(-1)?.previousRecordDigest!==old.head.recordDigest)
@@ -45,12 +49,12 @@ export function createCertifiedReceiptCopiesFixture({mode,stores,verifyCertifica
     // canonical accepted decision. It cannot be supplied by a data replica.
     const request={bindingDigest:next.bindingDigest,priorRawDigest:hash(before),rawDigest:hash(after),sequence:next.head.sequence,recordDigest:next.head.recordDigest};
     const check=async()=>{
-      const r=await limited(ctx=>verifyCertificate({...request},certificate,ctx));
+      const r=await limited(ctx=>verifyCertificate({...request},JSON.parse(proofRaw),ctx));
       return exact(r,['bindingDigest','priorRawDigest','rawDigest','sequence','recordDigest','verified'])&&r.verified===true&&Object.keys(request).every(k=>r[k]===request[k]);
     };
     if(!await check())return outcome('protected','certificate_unconfirmed');
     async function observe(domain){
-      let row;try{row=await limited(ctx=>bound[domain].read(ctx));}catch{return {domain,state:'unavailable'};}
+      let row;try{row=await limited(ctx=>bound[domain].read(ctx));}catch(e){return {domain,state:e?.code==='ACCEPTED_HISTORY_CONFLICT'?'invalid':'unavailable'};}
       try{
        if(!exact(row,['raw','head','receipt','sequence'])||!hex(row.receipt)||!Number.isSafeInteger(row.sequence))return {domain,state:'invalid'};
        const v=parse(row.raw);

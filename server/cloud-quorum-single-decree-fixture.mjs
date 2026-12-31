@@ -290,7 +290,31 @@ export function createIsolatedSingleDecree({acceptors,verifyRetired,verifyGenesi
    return !poison&&votes.filter(Boolean).length>=2&&await proof();
   }catch{return false;}finally{clearTimeout(alarm);flight=false;}
  }
- return Object.freeze({propose,...(d.typed?{verifyTypedCertificate}:{}),productionEligible:false,authorityGranted:false});
+ // Bind the existing exact-copy receipt contract to actual native voter
+ // readback, not a separate hash-only oracle. Copies never grant authority.
+ async function verifyTypedArchiveRequest(request,receipt){
+  const keys=['bindingDigest','priorRawDigest','rawDigest','sequence','recordDigest'];
+  if(!d.typed||!exact(request,keys))return {verified:false};
+  const pinned=Object.fromEntries(keys.map(k=>[k,request[k]]));
+  const reject=()=>({...pinned,verified:false});
+  try{
+   if(!receipt||!['decided_fixture','conflict'].includes(receipt.status)||
+      receipt.adopted!==(receipt.status==='conflict')||receipt.reason!=='typed_exact_readback'||
+      typeof receipt.value!=='string'||Buffer.byteLength(receipt.value)>TYPED_LIMIT)return reject();
+   const inspected=d.inspect(receipt.value);
+   const expected={bindingDigest:d.identity.bindingDigest,priorRawDigest:d.identity.predecessorRawDigest,
+     rawDigest:inspected.rawDigest,sequence:d.identity.sequence,recordDigest:inspected.recordDigest};
+   if(!keys.every(k=>pinned[k]===expected[k]))return reject();
+   // Snapshot every field before awaiting the independent ballot check.
+   // A later supplied certificate may not alter this archive request.
+   const evidence={slot:receipt.slot,pinDigest:receipt.pinDigest,ballot:{...receipt.ballot},
+    value:receipt.value,certificate:JSON.parse(JSON.stringify(receipt.certificate)),
+    applicationAck:receipt.applicationAck,authorityGranted:receipt.authorityGranted,productionEligible:receipt.productionEligible};
+   if(evidence.value!==receipt.value||sha(evidence.value)!==pinned.rawDigest||!eq(evidence.certificate,inspected))return reject();
+   return {...pinned,verified:await verifyTypedCertificate(evidence)};
+  }catch{return reject();}
+ }
+ return Object.freeze({propose,...(d.typed?{verifyTypedCertificate,verifyTypedArchiveRequest}:{}),productionEligible:false,authorityGranted:false});
 }
 
 

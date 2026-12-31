@@ -6,7 +6,7 @@ const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const MAX=4*1024*1024,MAX_ENTRIES=8;
-const fail=()=>{throw Error('accepted history unconfirmed');};
+const fail=()=>{throw Object.assign(Error('accepted history unconfirmed'),{code:'ACCEPTED_HISTORY_CONFLICT'});};
 export function createAcceptedHeadReceiptFixture({mode,db,key,seedRaw,initialize=false,expected}={}){
  if(mode!=='fixture'||typeof db?.prepare!=='function'||typeof db.exec!=='function'||!Buffer.isBuffer(key)||key.length!==32||
    typeof seedRaw!=='string'||Buffer.byteLength(seedRaw)>MAX||typeof initialize!=='boolean'||
@@ -16,7 +16,7 @@ export function createAcceptedHeadReceiptFixture({mode,db,key,seedRaw,initialize
  const binding=seed.bindingDigest,seedDigest=sha(seedRaw);
  function parse(raw){
   if(typeof raw!=='string'||Buffer.byteLength(raw)>MAX)fail();
-  const v=JSON.parse(raw);
+  let v;try{v=JSON.parse(raw);}catch{fail();}
   if(JSON.stringify(v)!==raw||!exact(v,['version','bindingDigest','seedCipher','entries','head'])||v.version!==1||v.bindingDigest!==binding||
      v.seedCipher!==seed.seedCipher||!Array.isArray(v.entries)||v.entries.length>MAX_ENTRIES||
      !exact(v.head,['sequence','decisionDigest','proof','recordDigest'])||v.head.sequence!==String(v.entries.length)||
