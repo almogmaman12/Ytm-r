@@ -42,6 +42,21 @@ function evidenceReason(p,now,policy,current=false){
   if(!finite(p.healthySince)||p.healthySince<=0||p.healthySince>now||now-p.healthySince<policy.stableMs)return 'stability_window';
   return 'eligible';
 }
+// Evidence availability is reported even if a global safety gate prevents
+// scoring. It never changes candidate eligibility or contributes to gain.
+function availableFactors(current,candidate,now,maxAge){
+  if(!current||!candidate)return [];
+  const quota=p=>p.quota?.complete===true&&fraction(p.quota.remainingFraction)&&age(p.quota.observedAt,now,maxAge)&&['normal','watch','critical'].includes(p.quota.pressure);
+  const forecast=p=>fraction(p.forecast?.remainingFraction)&&age(p.forecast.observedAt,now,maxAge);
+  const latency=p=>finite(p.latency?.ms)&&p.latency.ms>=0&&age(p.latency.observedAt,now,maxAge);
+  const stability=p=>fraction(p.stability?.successFraction)&&age(p.stability.observedAt,now,maxAge);
+  const result=[];
+  for(const [name,valid] of [['quota',quota],['forecast',forecast],['latency',latency],['stability',stability]])
+    if(valid(current)&&valid(candidate))result.push(name);
+  const cost=candidate.transferCost;
+  if(fraction(cost?.fraction)&&age(cost.observedAt,now,maxAge))result.push('transfer_cost');
+  return result;
+}
 function pairScore(current,candidate,now,maxAge){
   // Compare only equally observed optional factors. Missing observations
   // are separately disclosed and never converted into a favorable value.
@@ -87,7 +102,8 @@ function evaluateSelection(input={}){
     const validQuota=quota?.complete===true&&age(quota.observedAt,now,policy.evidenceMaxAgeMs)&&fraction(quota.remainingFraction);
     return {provider,name:provider,current:provider===current,certified:observation?.certified===true,
       eligible:reason==='eligible',reason,remainingFraction:validQuota?quota.remainingFraction:null,
-      gain:null,score:null,compared:[],missing:[]};
+      gain:null,score:null,compared:[],missing:[],
+      availableFactors:provider===current?[]:availableFactors(source,observation,now,policy.evidenceMaxAgeMs)};
   });
   const result={...base,candidates:candidateRows,providers:candidateRows};
   // An eligible row is advisory only and must not imply even a proposed
@@ -101,7 +117,7 @@ function evaluateSelection(input={}){
   const currentRow=candidateRows.find(p=>p.current);
   // A current owner under pressure may still be the only safe owner.
   // Never infer automatic authority loss or emergency transfer from scores.
-  if(currentRow.reason!=='eligible')return blocked('current_evidence_incomplete');
+  if(currentRow.reason!=='eligible')return {...blocked('current_evidence_incomplete'),retentionDetail:currentRow.reason};
   if(!finite(input.lastTransferAt)||input.lastTransferAt<=0||input.lastTransferAt>now)return blocked('transfer_history_unverified');
   const nextReviewAt=input.lastTransferAt+policy.cooldownMs;
   const cooldown=now<nextReviewAt;
@@ -118,6 +134,11 @@ function evaluateSelection(input={}){
     .sort((a,b)=>b.gain-a.gain||PROVIDERS.indexOf(a.provider)-PROVIDERS.indexOf(b.provider))[0];
   if(better)return {...result,recommended:better.provider,reason:'material_advantage'};
   if(candidateRows.some(p=>p.reason==='cooldown'))return {...result,reason:'cooldown',nextReviewAt,nextConsiderAt:nextReviewAt};
-  return result;
+  // If every certified alternative has a known specific blocker, expose
+  // that reason instead of suggesting that the active provider won a score.
+  const alternatives=candidateRows.filter(row=>!row.current&&row.certified);
+  const reasons=[...new Set(alternatives.map(row=>row.reason))];
+  const retentionDetail=reasons.length===1?reasons[0]:reasons.length===0?'not_certified':null;
+  return {...result,retentionDetail};
 }
 module.exports={evaluateSelection,policySettings,PROVIDERS};

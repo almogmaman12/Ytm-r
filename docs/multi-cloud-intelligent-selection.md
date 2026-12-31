@@ -82,3 +82,16 @@ single-page inventory with unique IDs and the existing database. Show the
 observed total storage without treating published free allowance as an
 account-specific limit. Missing metadata access does not invalidate existing
 row analytics. Neither option enables a new provider or any paid plan.
+
+
+## Explain retention without inventing a score
+
+The advisor exposes a specific blocker when the current provider has
+incomplete evidence, or when all certified alternatives share one reason
+for retaining the current writer. With differing reasons, each candidate's
+own reason remains visible. The per-candidate comparable evidence list is
+evaluated even when an authority/checkpoint, quota or transfer-cost gate
+stops ranking; it is not a score or an eligibility grant. The phone labels
+the actually scored factors separately and does not imply that partial
+comparisons were used when no final score exists. These diagnostics use
+only the already cached observations and add no provider probes or writes.

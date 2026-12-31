@@ -1032,6 +1032,10 @@ function cloudDraw(root,status,data){
     const panel=details(replicaSection,'database-selection',phoneT('Database selection'),phoneT('Automatic'),false);
     row(panel,'Current writer',selectionName(selection.current));
     row(panel,'Ranking reason',selectionSummary);
+    if(selectionAuthority&&['retain_current','current_evidence_incomplete'].includes(selection.reason)&&
+      typeof selection.retentionDetail==='string'&&Object.hasOwn(selectionReasons,selection.retentionDetail))
+      row(panel,'Specific ranking blocker',selectionReason(selection.retentionDetail));
+
     const payload=selection.syncPayload;
     const payloadFields=['rowPayloadBytes','deleteKeyPayloadBytes','manifestPayloadBytes'];
     const exactCursor=v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v);
@@ -1077,6 +1081,14 @@ function cloudDraw(root,status,data){
       else if(Number.isFinite(remaining)&&remaining>=0&&remaining<=1&&candidate?.quotaLimitBasis==='published_reference')
         row(body,'Reference quota headroom',percent.format(remaining));
       else row(body,'Quota headroom',phoneT('Unknown'));
+      if(name!==selectionName(selection.current)&&candidate?.certified===true){
+        const factorLabels={quota:'Quota',forecast:'Forecast',latency:'Latency',stability:'Stability',transfer_cost:'Transfer cost'};
+        const factors=values=>Array.isArray(values)?Object.keys(factorLabels).filter(k=>values.includes(k)).map(k=>phoneT(factorLabels[k])):null;
+        const available=factors(candidate.availableFactors),used=factors(Number.isFinite(candidate.score)?candidate.compared:[]);
+        if(available!==null)row(body,'Comparable evidence available',available.length?available.join(' · '):phoneT('None'));
+        if(used!==null&&available!==null&&used.every(v=>available.includes(v)))
+          row(body,'Factors used in ranking',used.length?used.join(' · '):phoneT('None'));
+      }
       const observed=candidate?.probeEvidence;
       if(observed&&Number.isSafeInteger(observed.samples)&&observed.samples>=3&&observed.samples<=24&&
         hasDate(observed.observedAt)&&observed.observedAt<=now&&now-observed.observedAt<7200000){

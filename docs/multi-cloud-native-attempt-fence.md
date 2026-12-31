@@ -49,3 +49,24 @@ separate verification and qualified provider-side fencing before enabling
 automatic restart recovery in production.
 
 Run `node --test cloud-journal-orchestration.test.mjs cloud-native-attempt-fence-fixture.test.mjs` in server/.
+
+## Separate accepted-head receipt fixture
+
+The local native typed-history integration now uses a second SQLite file
+for an append-only HMAC-authenticated receipt chain, rather than declaring
+acceptance from a mutable in-process head variable. It stores bounded
+encrypted snapshots, validates the exact previous snapshot and receipt,
+and independently verifies the typed history before use. A duplicate
+predecessor cannot extend the chain. The native mixed-operation test closes
+and reopens this second file while the main journal stays separate, resolves
+a simulated lost receipt acknowledgement without re-appending, and checks
+the full 18-table non-electable shadow recovery.
+
+Reopening requires an externally supplied expected high-water receipt (the
+test supplies that evidence explicitly), never trust-on-first-read. Receipt
+tampering, truncation in a warm process and cold reopen below the supplied
+floor are rejected. This is a bounded local fixture; it is not a deployed
+multi-provider witness, does not establish independent cloud durability or
+atomic cross-cloud commit, and does not protect against rollback of every
+trusted evidence source together. No application write acknowledgement or
+production ownership grant is enabled.

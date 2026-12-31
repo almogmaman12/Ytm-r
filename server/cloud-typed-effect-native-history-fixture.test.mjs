@@ -5,6 +5,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createAcceptedHeadReceiptFixture} from './cloud-accepted-head-receipt-fixture.mjs';
 import {PGlite} from '@electric-sql/pglite';
 import {createHash} from 'node:crypto';
 import portable from './cloud-portable.js';
@@ -68,6 +72,14 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  const baseProof={ready:true,epoch:'1',cursor:g.revision,digest:base.digest,schema:schemaVersion};
  const config={namespace,generation,scope,owner,epoch:'1',baseProof,firstTime:fixedTime,key,maxEntries:2,maxBytes:4*1024*1024};
  const seed=isolatedTypedHistorySeed(config,base),head=seed.head;
+ const pinDir=mkdtempSync(join(tmpdir(),'ytmr-pin-fixture-')),pinPath=join(pinDir,'pin.sqlite');
+ let pinDb=new DatabaseSync(pinPath);t.after(()=>{pinDb.close();rmSync(pinDir,{recursive:true,force:true});});
+ const pinKey=Buffer.alloc(32,9);
+ const pinFloor=({sequence,receipt})=>({sequence,receipt});
+ const makePin=(initialize=false,expected)=>createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key:pinKey,seedRaw:seed.raw,initialize,expected});
+ let pinStore=makePin(true);
+ assert.throws(()=>makePin(),/accepted history unconfirmed/);
+
  // Reusable typed history; distinct fixture-only raw CAS interface. This
  // local SQLite instance is not a real independent durable voter.
  const journal=new DatabaseSync(':memory:');t.after(()=>journal.close());
@@ -91,9 +103,9 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
    return changed;
   }};
  const make=()=>createIsolatedTypedHistory({config,seedRaw:seed.raw,store,
-  verifyHead:async request=>({...request,accepted:request.bindingDigest===seed.bindingDigest&&eq(request.head,pin)}),
+  verifyHead:async request=>({...request,accepted:request.bindingDigest===seed.bindingDigest&&pinStore.verifyHead(request.head)}),
   verifyAdmission:async request=>({...request,allowed:admissionAllowed&&request.bindingDigest===seed.bindingDigest&&request.scope===scope&&request.owner===owner}),
-  verifyCapture:async request=>({...request,allowed:captureAllowed&&eq(request.head,pin)})});
+  verifyCapture:async request=>({...request,allowed:captureAllowed&&pinStore.verifyHead(request.head)})});
  let journalApi=make();
  async function history(expectedCount){
   if(pin.sequence!==String(expectedCount))throw Error('history length mismatch');
@@ -122,7 +134,17 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
   await assert.rejects(journalApi.capture(candidatePin),/head_unconfirmed/);
   // Only the separate synthetic test acceptance oracle advances this pin.
   // This is explicit fixture evidence, not a durable control decision.
-  pin=JSON.parse(JSON.stringify(candidatePin));candidatePin=null;
+  const predecessor=pinStore.read();
+  assert.equal(pinStore.verifyHead(candidatePin),false);
+  assert.equal(pinStore.accept(predecessor.raw,raw()),true);
+  const acceptedPin=pinStore.read();
+  assert.equal(pinStore.accept(predecessor.raw,raw()),false,'same predecessor cannot accept twice');
+  // Simulate a lost caller ACK and reopen the separate file using the last
+  // independently retained floor; the exact next receipt can be observed.
+  pinDb.close();pinDb=new DatabaseSync(pinPath);
+  pinStore=makePin(false,pinFloor(predecessor));
+  assert(pinStore.verifyHead(candidatePin,acceptedPin.receipt));
+  assert.equal(pinStore.read().raw,raw());pin=pinStore.read().head;candidatePin=null;
   const accepted=await journalApi.append(request);
   assert.equal(accepted.status,'decided_fixture');assert.equal(accepted.applicationAck,false);assert.equal(attempts,beforeAttempts+1);
   assert.deepEqual(accepted.head,pin);
@@ -223,6 +245,21 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  const options={capture:async()=>archived(),confirm:async p=>sameProof(p,(await archived()).proof),target,authorizeTarget:i=>i.provider==='turso'&&i.eligible===false,budget:()=>true};
  const prior=await checkpoint.inspect(target),priorDigest=(await checkpoint.inventory(target)).digest;
  const finalRaw=raw();
+ const trusted=pinStore.read();
+ assert.equal(trusted.raw,finalRaw);
+ const latestRow=pinDb.prepare('SELECT * FROM fixture_accepted_head WHERE seq=2').get();
+ pinDb.prepare('UPDATE fixture_accepted_head SET receipt=? WHERE seq=2').run('0'.repeat(64));
+ assert.throws(()=>pinStore.read(),/accepted history unconfirmed/);
+ pinDb.prepare('UPDATE fixture_accepted_head SET receipt=? WHERE seq=2').run(latestRow.receipt);
+ pinDb.prepare('DELETE FROM fixture_accepted_head WHERE seq=2').run();
+ assert.throws(()=>pinStore.read(),/accepted history unconfirmed/);
+ pinDb.close();pinDb=new DatabaseSync(pinPath);
+ assert.throws(()=>makePin(false,pinFloor(trusted)),/accepted history unconfirmed/);
+ assert.throws(()=>makePin(),/accepted history unconfirmed/);
+ pinDb.prepare('INSERT INTO fixture_accepted_head VALUES(?,?,?,?)').run(latestRow.seq,latestRow.raw,latestRow.previous,latestRow.receipt);
+ pinStore=makePin(false,pinFloor(trusted));assert(pinStore.verifyHead(trusted.head,trusted.receipt));
+ assert.equal(pinStore.read().raw,finalRaw);
+
  // A coherent older prefix is rollback, not a safe current history.
  journal.prepare('UPDATE slot SET raw=? WHERE id=1').run(seed.raw);
  await assert.rejects(recovery.recoverPortable(options),/history_conflict/);

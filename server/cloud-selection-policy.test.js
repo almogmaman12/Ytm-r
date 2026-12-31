@@ -110,3 +110,18 @@ test('pressure reserves apply independent of large quota values',()=>{
 test('deterministic passive evaluation needs no callbacks or clock access',()=>{
   const p=Object.freeze(input());assert.deepEqual(evaluateSelection(p),evaluateSelection(p));
 });
+
+test('current retention explains the blocker and distinguishes available evidence from scored factors',()=>{
+  const p=input();p.providers.Neon=provider({...capacity(.99),transferCost:null});
+  let result=evaluateSelection(p),n=row(result,'Neon');
+  assert.equal(result.reason,'retain_current');assert.equal(result.retentionDetail,'transfer_cost_unverified');
+  assert.deepEqual(n.availableFactors,['quota','forecast','latency','stability']);
+  assert.equal(n.gain,null);assert.equal(n.eligible,false);assert(!n.compared.includes('transfer_cost'));
+  p.providers.Supabase=provider({quota:null});
+  result=evaluateSelection(p);n=row(result,'Neon');
+  assert.equal(result.reason,'current_evidence_incomplete');assert.equal(result.retentionDetail,'quota_unverified');
+  assert.deepEqual(n.availableFactors,['forecast','latency','stability']);assert.deepEqual(n.compared,[]);
+  assert.equal(n.eligible,false);
+  p.providers.Neon.latency={ms:5,observedAt:now+1};p.providers.Neon.stability={successFraction:.99,observedAt:now-7200001};
+  assert.deepEqual(row(evaluateSelection(p),'Neon').availableFactors,['forecast']);
+});
