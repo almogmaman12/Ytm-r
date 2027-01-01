@@ -101,8 +101,8 @@ test('cancelled queued scope never enters a handler; an already staged real head
 // Actual existing handler contracts, synthetic data only. Integration through
 // an actual loopback HTTP server preserves Node status/headers/body behavior.
 test('actual AI-share handler over loopback preserves privacy headers, conditional GET and HEAD; final proof failure withholds a valid prepared document',async t=>{
-  const now=Date.now(),secret='x'.repeat(43),id='a'.repeat(32),row={room:'b'.repeat(64),id,config:{mode:'document',allowOffline:true,configVersion:'c'.repeat(32)},history:[{revision:1,content:{paragraphs:[{id:'fixture',text:'SECRET synthetic document שלום'}]},at:now}],synced:now};let confirmations=0,proof;
-  const shares=ai.createAiShares(()=>assert.fail('raw query'),{schemaInitializer:async()=>{},isOnline:()=>true,operations:{readShareByHash:async()=>row,confirmShareAccess:async()=>{confirmations++;return true;}}});await shares.init();
+  const now=Date.now(),secret='x'.repeat(43),id='a'.repeat(32),row={room:'b'.repeat(64),id,secret_hash:createHash('sha256').update(secret).digest('hex'),slot:'0',config:JSON.stringify({source:id,mode:'document',allowOffline:true,configVersion:'c'.repeat(32)}),history:JSON.stringify([{revision:1,content:{paragraphs:[{id:'fixture',text:'SECRET synthetic document שלום'}]},at:now}]),synced:String(now)};let confirmations=0,proof;
+  const shares=ai.createAiShares(()=>assert.fail('raw query'),{schemaInitializer:async()=>{},isOnline:()=>true,operations:{readShareByHash:async actualHash=>{assert.equal(actualHash,row.secret_hash);return row;},confirmShareAccess:async(actualId,actualHash,_access,expected)=>{assert.equal(actualId,id);assert.equal(actualHash,row.secret_hash);assert.equal(expected,row);confirmations++;return true;}}});await shares.init();
   const server=http.createServer((req,res)=>{void run(fixture({aiShares:shares},proof),req,res,dispatch);});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>{server.close(r);server.closeAllConnections();}));
   const url='http://127.0.0.1:'+server.address().port+'/ai/v1/'+secret+'?view=full';
