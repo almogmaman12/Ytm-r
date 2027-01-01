@@ -2,6 +2,23 @@
 const CARDS=['music','pc','chrome','calendar','health'];
 const NAV=['dashboard','playing','search','library','queue','pc'];
 const ACTIONS=['toggle','next','previous','site','calendar','sync','pc','health','settings'];
+// Legacy phone versions double as JS Date timestamps. Preserve exact full
+// int64 in the portable/native adapter; this cap applies only to legacy saves.
+const LEGACY_LAYOUT_VERSION_MAX='8640000000000000',INT64_MAX='9223372036854775807';
+function exactVersion(value){
+  const raw=typeof value==='number'&&Number.isSafeInteger(value)?String(value):typeof value==='bigint'?String(value):value;
+  if(typeof raw!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(raw)||BigInt(raw)>BigInt(INT64_MAX))throw Error('Layout version unavailable');
+  return raw;
+}
+function legacyVersion(value,forWrite=false){
+  const raw=exactVersion(value);
+  if(BigInt(raw)>BigInt(LEGACY_LAYOUT_VERSION_MAX)){
+    if(forWrite)throw Error('Layout version unavailable');
+    // Older phones can still load the layout without a misleading date.
+    return {updated:null,version:raw};
+  }
+  return {updated:Number(raw)};
+}
 function cleanLayout(v){
   if(!v||typeof v!=='object'||!Array.isArray(v.cards)||!Array.isArray(v.nav)||!Array.isArray(v.actions))throw Error('Invalid layout');
   function rows(source,allowed,wide){
@@ -30,22 +47,31 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
       // The row lock serializes this predicate with lease acquisition. An empty
       // RETURNING result proves no write occurred. Transport failures propagate.
       for(let attempt=0;attempt<2;attempt++){
-        const updated=Date.now();
-        const rows=operations?(await operations.saveLayout(scope,layout,updated,true)?[{updated}]:[]):await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated,lease_until)
+        const updated=legacyVersion(Date.now(),true).updated;
+        const found=operations?await operations.saveLayout(scope,layout,updated,true,true):null;
+        const rows=operations?(found?[found]:[]):await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated,lease_until)
           VALUES ($1,$2::jsonb,$3,clock_timestamp()+interval '6 seconds')
-          ON CONFLICT(room) DO UPDATE SET layout=EXCLUDED.layout,updated=EXCLUDED.updated,
+          ON CONFLICT(room) DO UPDATE SET layout=EXCLUDED.layout,updated=GREATEST(EXCLUDED.updated,ytmr_phone_layout_v1.updated+1),
             lease_until=clock_timestamp()+interval '6 seconds'
-          WHERE ytmr_phone_layout_v1.lease_until IS NULL OR ytmr_phone_layout_v1.lease_until<=clock_timestamp()
-          RETURNING updated`,[scope,JSON.stringify(layout),String(updated)]);
-        if(rows.length)return {updated};
+          WHERE ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${LEGACY_LAYOUT_VERSION_MAX}
+            AND (ytmr_phone_layout_v1.lease_until IS NULL OR ytmr_phone_layout_v1.lease_until<=clock_timestamp())
+          RETURNING CAST(updated AS TEXT) AS updated`,[scope,JSON.stringify(layout),String(updated)]);
+        if(rows.length)return legacyVersion(rows[0].updated,true);
         if(!attempt)await new Promise(resolve=>setTimeout(resolve,6050));
       }
-      throw Error('Layout busy');
+      throw Error('Layout busy or version unavailable');
     }
-    const updated=Date.now();if(operations){if(!await operations.saveLayout(scope,layout,updated,false))throw Error('Layout write not confirmed');return {updated};}await query('INSERT INTO ytmr_phone_layout_v1(room,layout,updated) VALUES ($1,$2::jsonb,$3) ON CONFLICT(room) DO UPDATE SET layout=EXCLUDED.layout,updated=EXCLUDED.updated',[scope,JSON.stringify(layout),String(updated)]);return {updated};}
-  async function load(room){const scope=key(room);await init();if(operations){const row=await (leases?operations.readLayoutLease(scope):operations.loadLayout(scope));if(layoutJournal&&row){if(typeof row.updated!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(row.updated)||BigInt(row.updated)>9223372036854775807n)throw Error('Staged layout version unconfirmed');return {layout:row.layout,updated:row.updated};}return row?{layout:row.layout,updated:Number(row.updated)}:{layout:null};}const rows=await query(leases?
-    "UPDATE ytmr_phone_layout_v1 SET lease_until=clock_timestamp()+interval '6 seconds' WHERE room=$1 RETURNING layout::text AS layout,updated":
-    'SELECT layout::text AS layout,updated FROM ytmr_phone_layout_v1 WHERE room=$1',[scope]);return rows.length?{layout:cleanLayout(JSON.parse(rows[0].layout)),updated:Number(rows[0].updated)}:{layout:null};}
+    const updated=legacyVersion(Date.now(),true).updated;
+    const row=operations?await operations.saveLayout(scope,layout,updated,false,true):
+      (await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated) VALUES ($1,$2::jsonb,$3)
+        ON CONFLICT(room) DO UPDATE SET layout=EXCLUDED.layout,updated=GREATEST(EXCLUDED.updated,ytmr_phone_layout_v1.updated+1)
+        WHERE ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${LEGACY_LAYOUT_VERSION_MAX}
+        RETURNING CAST(updated AS TEXT) AS updated`,[scope,JSON.stringify(layout),String(updated)]))[0];
+    if(!row)throw Error('Layout version unavailable');
+    return legacyVersion(row.updated,true);}
+  async function load(room){const scope=key(room);await init();if(operations){const row=await (leases?operations.readLayoutLease(scope):operations.loadLayout(scope));if(layoutJournal&&row){if(typeof row.updated!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(row.updated)||BigInt(row.updated)>9223372036854775807n)throw Error('Staged layout version unconfirmed');return {layout:row.layout,updated:row.updated};}return row?{layout:row.layout,...legacyVersion(row.updated)}:{layout:null};}const rows=await query(leases?
+    "UPDATE ytmr_phone_layout_v1 SET lease_until=clock_timestamp()+interval '6 seconds' WHERE room=$1 RETURNING layout::text AS layout,CAST(updated AS TEXT) AS updated":
+    'SELECT layout::text AS layout,CAST(updated AS TEXT) AS updated FROM ytmr_phone_layout_v1 WHERE room=$1',[scope]);return rows.length?{layout:cleanLayout(JSON.parse(rows[0].layout)),...legacyVersion(rows[0].updated)}:{layout:null};}
   async function saveJournaled(room,input,request,context){
     const outcome=status=>Object.freeze({status,applicationAck:false,authorityGranted:false,productionEligible:false});
     // This is an internal staged intent, not the existing owner's public
@@ -77,5 +103,5 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
   }
   return {init,save,load,...(layoutJournal?{saveJournaled}:{})};
 }
-module.exports={cleanLayout,createPhoneLayoutStore};
+module.exports={cleanLayout,createPhoneLayoutStore,LEGACY_LAYOUT_VERSION_MAX};
 

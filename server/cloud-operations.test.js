@@ -199,6 +199,18 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
     assert.deepEqual(await api.saveLayout(room,layout,'9223372036854775807'),{updated:'9223372036854775807'});
     assert.deepEqual(await api.loadLayout(room),{layout,updated:'9223372036854775807'});
     assert.equal(await api.loadLayout(other),null);
+    // Full int64 remains supported, but no successor beyond the cap can
+    // accidentally turn SQLite integer arithmetic into a floating value.
+    assert.equal(await api.saveLayout(room,layout,'1'),null);
+    assert.deepEqual(await api.loadLayout(room),{layout,updated:'9223372036854775807'});
+    const legacy='c'.repeat(64);
+    assert.deepEqual(await api.saveLayout(legacy,layout,'1000',false,true),{updated:'1000'});
+    assert.deepEqual(await api.saveLayout(legacy,layout,'1000',false,true),{updated:'1001'});
+    assert.deepEqual(await api.saveLayout(legacy,layout,'999',false,true),{updated:'1002'});
+    assert.deepEqual(await api.loadLayout(legacy),{layout,updated:'1002'});
+    await assert.rejects(api.saveLayout(legacy,layout,'9223372036854775807',false,true),/version unavailable/);
+    assert.equal(await api.saveLayout(room,layout,'100',false,true),null);
+
     await api.flushOps({boot:'synthetic-ops',events:[{id:'global-op',scope:'*',kind:'relay_started',at:120},
       {id:'private-op',scope:room,kind:'pc_connected',at:121},{id:'foreign-op',scope:other,kind:'pc_connected',at:122}],
       points:[{id:'private-latency',scope:room,role:'pc',ms:12,at:121},{id:'foreign-latency',scope:other,role:'pc',ms:18,at:122}]});

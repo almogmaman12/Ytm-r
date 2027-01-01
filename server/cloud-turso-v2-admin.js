@@ -21,12 +21,20 @@ const fixed=(v,set)=>set.includes(v)?v:'unknown';
 function safeConfiguration(c){if(!c||typeof c!=='object')return null;const evidence={endpointStatus:fixed(c.endpointStatus,['available','denied','not_found','conflict','rate_limited','unknown']),sizeSyntax:fixed(c.sizeSyntax,['absent','null','units','bytes','numeric_bytes','invalid']),sizeWithinTestLimit:fixed(c.sizeWithinTestLimit,['unconfirmed','within','exceeds'])};
   for(const k of ['allowAttach','blockReads','blockWrites','deleteProtection'])evidence[k]=fixed(c[k],['absent','false','true','null','invalid']);return evidence;
 }
+function safeConfigurationRepair(value){
+  if(!value||typeof value!=='object'||Array.isArray(value))return null;
+  const initial=safeConfiguration(value.initial);
+  if(!initial)return null;
+  const stage=fixed(value.stage,['not_needed','ineligible_initial','pre_patch_identity_unconfirmed','patch_unconfirmed','post_patch_identity_unconfirmed','readback_unconfirmed','verified']);
+  return {initial,stage,...(Object.hasOwn(value,'patchStatus')?{patchStatus:fixed(value.patchStatus,['available','unknown','not_found','denied','conflict','rate_limited'])}:{})};
+}
 function safeReport(r){
+  const repair=safeConfigurationRepair(r?.configurationRepair);
   return {status:statuses.has(r?.status)?r.status:'blocked',reason:r?.reason?(reasons.has(r.reason)?r.reason:'other_blocked'):null,
     cleanup:cleanupStates.has(r?.cleanup)?r.cleanup:'not_requested',tables:Number.isSafeInteger(r?.tables)&&r.tables>=0&&r.tables<=18?r.tables:0,
     batches:Number.isSafeInteger(r?.batches)&&r.batches>=0&&r.batches<=36?r.batches:0,
     fenceVerified:r?.status==='verified'&&!!r?.fencing&&['staleRejected','unfencedRejected','rollbackVerified','singleWinner','ticketCleared'].every(k=>r.fencing[k]===true),
-    ...(r?.candidateConfiguration?{candidateConfiguration:safeConfiguration(r.candidateConfiguration)}:{}),eligible:false};
+    ...(r?.candidateConfiguration?{candidateConfiguration:safeConfiguration(r.candidateConfiguration)}:{}),...(repair?{configurationRepair:repair}:{}),eligible:false};
 }
 function createTursoV2Admin({env=process.env,store,crypt,now=Date.now,
   makeAtomic=()=>require('./cloud-atomic').tursoHTTP(env,globalThis.fetch,{maxResponseBytes:256*1024}),metadata=()=>preflightV2(env,{now}),

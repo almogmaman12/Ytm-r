@@ -65,8 +65,13 @@ test('explicit stored evidence mode cannot create or modify a proof; logs only e
       await assert.rejects(async()=>o.run([{sql:'UPDATE marker SET value=1'}]),/quota reserved/);
       assert.throws(()=>o.makeLifecycle(()=>true),/stored evidence only/);
       await o.run([{sql:'SELECT 1'}]);
-      return {status:'blocked',reason:'test_database_configuration_unconfirmed',cleanup:'verified',batches:0,candidateConfiguration:{endpointStatus:'available',sizeSyntax:'null',sizeWithinTestLimit:'unconfirmed',allowAttach:'absent',blockReads:'false',blockWrites:'false',deleteProtection:'false',raw:'not logged'}};
+      return {status:'blocked',reason:'test_database_configuration_unconfirmed',cleanup:'verified',batches:0,candidateConfiguration:{endpointStatus:'available',sizeSyntax:'null',sizeWithinTestLimit:'unconfirmed',allowAttach:'absent',blockReads:'false',blockWrites:'false',deleteProtection:'false',raw:'not logged'},configurationRepair:{stage:'post_patch_identity_unconfirmed',patchStatus:'available',initial:{endpointStatus:'available',sizeSyntax:'invalid',sizeWithinTestLimit:'unconfirmed',allowAttach:'absent',blockReads:'false',blockWrites:'false',deleteProtection:'false',raw:'not logged'},raw:'not logged'}};
     }})});
   const result=await f.runner.run();assert.equal(result.candidateConfiguration.allowAttach,'absent');assert.equal(result.candidateConfiguration.sizeSyntax,'null');
+  assert.equal(result.configurationRepair.stage,'post_patch_identity_unconfirmed');assert.equal(result.configurationRepair.patchStatus,'available');
+  assert.equal(result.configurationRepair.initial.allowAttach,'absent');
+  const hostile=safeReport({configurationRepair:{stage:'private-stage',patchStatus:'private-token',initial:{raw:'private-body',allowAttach:'private-flag'}}});
+  assert.equal(hostile.configurationRepair.stage,'unknown');assert.equal(hostile.configurationRepair.patchStatus,'unknown');
+  assert.equal(hostile.configurationRepair.initial.allowAttach,'unknown');assert(!JSON.stringify(hostile).includes('private'));
   assert.equal(result.cleanup,'verified');assert.equal(f.used(),1);assert(!JSON.stringify(f.logs).includes('not logged'));assert.equal(f.logs[0][0],'Turso isolated v2 stored evidence');
 });

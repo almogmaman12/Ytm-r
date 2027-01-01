@@ -33,4 +33,31 @@ for(const name of ['Neon','Supabase','Cloudflare D1','Turso'])test('actual activ
   const leased=createPhoneLayoutStore(raw,{...opts,leases:true});assert.equal((await leased.load(room)).updated,saved.updated);
   assert.equal(await ops.saveLayout(room,{...layout,density:'normal'},saved.updated+1,true),null);
   assert.deepEqual((await leased.load(room)).layout,layout);
+  const ahead='c'.repeat(64),high='d'.repeat(64);
+  const future=String(Date.now()+86400000);
+  assert.deepEqual(await ops.saveLayout(ahead,layout,future),{updated:future});
+  const res=await store.save(ahead,{...layout,density:'normal'});
+  assert.equal(res.updated,Number(future)+1);
+  assert.deepEqual(await store.load(ahead),{layout:{...layout,density:'normal'},updated:res.updated});
+  const max='9223372036854775807';assert.deepEqual(await ops.saveLayout(high,layout,max),{updated:max});
+  assert.deepEqual(await store.load(high),{layout,updated:null,version:max});
+  await assert.rejects(store.save(high,{...layout,density:'normal'}),/version unavailable/);
+  assert.deepEqual(await ops.loadLayout(high),{layout,updated:max});
+  assert.equal(await ops.saveLayoutIfCurrent(high,layout,max),null);
+  assert.deepEqual(await ops.loadLayout(high),{layout,updated:max});
+  if(pg){
+    const rawStore=createPhoneLayoutStore(raw);
+    const rawScope='e'.repeat(64);
+    await ops.saveLayout(rawScope,layout,future);
+    const rawSaved=await rawStore.save(rawScope,{...layout,density:'normal'});
+    assert.equal(rawSaved.updated,Number(future)+1);
+    assert.equal((await rawStore.load(rawScope)).updated,rawSaved.updated);
+    assert.deepEqual(await rawStore.load(high),{layout,updated:null,version:max});
+    await assert.rejects(rawStore.save(high,layout),/version unavailable/);
+    const rawLease=createPhoneLayoutStore(raw,{leases:true});
+    const leaseScope='f'.repeat(64);await ops.saveLayout(leaseScope,layout,future);
+    const leaseSaved=await rawLease.save(leaseScope,layout);
+    assert.equal(leaseSaved.updated,Number(future)+1);
+  }
+
 });

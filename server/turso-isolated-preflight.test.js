@@ -765,6 +765,21 @@ test('one bounded disposable configuration repair, fresh identity before and aft
     const report=await lifecycle(env,f.testConfig).validate();
     assert.equal(report.status,['safe','success'].includes(mode)?'verified':'blocked',mode);
     assert.equal(patches,['safe','changed_before','group_before','inventory_before','flags','initial_denied'].includes(mode)?0:1,mode);
+    const expectedStage={safe:'not_needed',success:'verified',unsafe_readback:'readback_unconfirmed',missing_readback:'readback_unconfirmed',
+      denied:'patch_unconfirmed',ambiguous:'patch_unconfirmed',changed_before:'pre_patch_identity_unconfirmed',group_before:'pre_patch_identity_unconfirmed',inventory_before:'pre_patch_identity_unconfirmed',
+      changed_after:'post_patch_identity_unconfirmed',changed_persistent:'post_patch_identity_unconfirmed',group_after:'post_patch_identity_unconfirmed',inventory_after:'post_patch_identity_unconfirmed',flags:'ineligible_initial',initial_denied:'ineligible_initial'};
+    assert.equal(report.configurationRepair.stage,expectedStage[mode],mode);
+    assert.equal(report.configurationRepair.patchStatus,patches?(mode==='denied'?'denied':mode==='ambiguous'?'unknown':'available'):undefined,mode);
+    assert.equal(report.configurationRepair.initial.endpointStatus,mode==='initial_denied'?'denied':'available',mode);
+    if(mode==='success'){
+      assert.equal(report.configurationRepair.initial.sizeSyntax,'invalid');
+      assert.equal(report.configurationRepair.initial.allowAttach,'absent');
+      assert.equal(report.candidateConfiguration.sizeWithinTestLimit,'within');
+      assert.equal(report.candidateConfiguration.allowAttach,'false');
+    }
+    if(mode==='unsafe_readback')assert.equal(report.candidateConfiguration.allowAttach,'absent');
+    if(expectedStage[mode].includes('identity_unconfirmed'))assert.deepEqual(report.candidateConfiguration,report.configurationRepair.initial);
+    if(!['safe','success'].includes(mode))assert.equal(report.batches,0,mode);
     assert.equal(f.calls.filter(([m,,p])=>m==='POST'&&p.includes('/auth/tokens')).length,['safe','success'].includes(mode)?1:0,mode);
     assert.equal(report.cleanup,mode==='changed_persistent'?'unconfirmed':'verified',mode);assert.equal(f.exists(),mode==='changed_persistent',mode);assert(!report.eligible);
     if(mode==='changed_persistent')assert.equal(f.calls.filter(([m])=>m==='DELETE').length,0);
@@ -821,6 +836,7 @@ test('composed v2 immutable proof and fixed lifecycle qualify only the isolated 
   const make=()=>createAppProofV2({...opts,allowV2:true,makeLifecycle:claimAttempt=>lifecycleV2(env,{...f.testConfig,claimAttempt,allowV2:true,permitBatch:()=>true})});
   const result=await make().check();
   assert.equal(result.status,'verified');assert.equal(result.cleanup,'verified');assert.equal(result.batches,36);assert.equal(result.eligible,false);
+  assert.equal(result.configurationRepair.stage,'not_needed');assert.equal(result.configurationRepair.initial.allowAttach,'false');
   assert.equal(f.count(),36);assert(!f.exists());
   assert.deepEqual(await make().check(),result);assert.equal(f.count(),36);
   assert.deepEqual(proofDb.prepare('SELECT * FROM '+TABLE).get(),originalProof);

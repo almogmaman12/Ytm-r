@@ -344,7 +344,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
       if(now()<snapshot.report.checkedAt||now()-snapshot.report.checkedAt>60000){
         report={status:'blocked',reason:'metadata_stale',eligible:false};return status();
       }
-      let expected=null,cleanup='unconfirmed',reason='creation_unconfirmed',batches=0,open=false,batchOutcomeUnknown=false,candidateConfiguration;
+      let expected=null,cleanup='unconfirmed',reason='creation_unconfirmed',batches=0,open=false,batchOutcomeUnknown=false,candidateConfiguration,configurationRepair;
       const pending=new Set();
       try{
         const groupBefore=await request('GET','/groups/'+snapshot.live.group);
@@ -398,8 +398,13 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         // ATTACH (a database token must never reach unrelated databases).
         const cfg=await request('GET',path+'/configuration');
         candidateConfiguration=configurationEvidence(cfg);
+        // Preserve closed, sanitized observations from each already-required
+        // step. The final report must distinguish a rejected repair from
+        // a successful PATCH whose independent verification failed.
+        configurationRepair={initial:candidateConfiguration,stage:'not_needed'};
         if(!safeTestConfiguration(candidateConfiguration)){
           reason='test_database_configuration_unconfirmed';
+          configurationRepair.stage='ineligible_initial';
           // Only an exact fresh disposable identity may receive the bounded
           // documented configuration repair. Never alter access-blocking
           // or delete-protection flags, or trust a PATCH response as readback.
@@ -409,11 +414,18 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
             const raw=databaseList(inventory.body),dbs=Array.isArray(raw)&&raw.length===snapshot.dbs.length+1?raw.map(safeDb):[];
             return fresh.status==='available'&&matchesNew(fresh.body?.database,expected)&&group.status==='available'&&sameGroup(safeGroup(group.body?.group),snapshot.group)&&inventory.status==='available'&&dbs.length===snapshot.dbs.length+1&&dbs.every(Boolean)&&new Set(dbs.map(x=>x.Name)).size===dbs.length&&new Set(dbs.map(x=>x.DbId)).size===dbs.length&&new Set(dbs.map(x=>x.Hostname)).size===dbs.length&&raw.some(row=>matchesNew(row,expected))&&snapshot.dbs.every(prior=>dbs.some(db=>fingerprint(db)===fingerprint(prior)));
           };
+          configurationRepair.stage='pre_patch_identity_unconfirmed';
           if(!await exactCandidate())return;
+          configurationRepair.stage='patch_unconfirmed';
           const repaired=await request('PATCH',path+'/configuration',{size_limit:String(MAX_SIZE),allow_attach:false});
-          if(repaired.status!=='available'||!await exactCandidate())return;
+          configurationRepair.patchStatus=repaired.status;
+          if(repaired.status!=='available')return;
+          configurationRepair.stage='post_patch_identity_unconfirmed';
+          if(!await exactCandidate())return;
+          configurationRepair.stage='readback_unconfirmed';
           candidateConfiguration=configurationEvidence(await request('GET',path+'/configuration'));
           if(!safeTestConfiguration(candidateConfiguration))return;
+          configurationRepair.stage='verified';
         }
         const token=await request('POST',path+'/auth/tokens?expiration=5m&authorization=full-access');
         const jwt=token.body?.jwt;
@@ -489,7 +501,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         // owned by this run. Never attempt cleanup based solely on name.
         report={status:!reason&&cleanup==='verified'?'verified':'blocked',
           reason:cleanup==='verified'?reason||undefined:reason||'cleanup_unconfirmed',cleanup,
-          batches,...(candidateConfiguration?{candidateConfiguration}:{}),checkedAt:now(),eligible:false};
+          batches,...(candidateConfiguration?{candidateConfiguration}:{}),...(configurationRepair?{configurationRepair}:{}),checkedAt:now(),eligible:false};
       }
     })();
     try{await flight;return status();}finally{flight=null;}

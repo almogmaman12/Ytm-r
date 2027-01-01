@@ -1374,6 +1374,19 @@ function cloudDraw(root,status,data){
           for(const [key,title] of [['sizeSyntax','Size limit format'],['allowAttach','Database attachment setting'],['blockReads','Read block setting'],['blockWrites','Write block setting'],['deleteProtection','Delete protection setting']])
             row(card,title,label(['bytes','numeric_bytes','units','null','absent','invalid','true','false'].includes(c[key])?c[key]:'unknown'));
         }
+        const repair=application.configurationRepair;
+        if(repair&&typeof repair==='object'&&!Array.isArray(repair)){
+          const stages={not_needed:'No repair needed',ineligible_initial:'Initial configuration not eligible for repair',
+            pre_patch_identity_unconfirmed:'Identity before repair unconfirmed',patch_unconfirmed:'Repair request unconfirmed',
+            post_patch_identity_unconfirmed:'Identity after repair unconfirmed',readback_unconfirmed:'Repair readback unconfirmed',
+            verified:'Repair readback verified'};
+          row(card,'Configuration repair stage',phoneT(typeof repair.stage==='string'&&Object.hasOwn(stages,repair.stage)?stages[repair.stage]:'Unknown'));
+          if(Object.hasOwn(repair,'patchStatus'))row(card,'Repair request',label(['available','denied','not_found','conflict','rate_limited','unknown'].includes(repair.patchStatus)?repair.patchStatus:'unknown'));
+          if(repair.initial&&typeof repair.initial==='object'){
+            row(card,'Initial size limit format',label(['bytes','numeric_bytes','units','null','absent','invalid'].includes(repair.initial.sizeSyntax)?repair.initial.sizeSyntax:'unknown'));
+            row(card,'Initial attachment setting',label(['absent','false','true','null','invalid'].includes(repair.initial.allowAttach)?repair.initial.allowAttach:'unknown'));
+          }
+        }
         for(const [key,title] of Object.entries({schema:'Schema creation',roundTrip:'Table round-trip',rollback:'Transaction rollback',
           paired:'Paired-device data',calendar:'Calendar data',layout:'Layout data',aiShare:'Document sharing data',backup:'Backup data',
           listening:'Listening history data',cleanup:'Synthetic record cleanup'})){

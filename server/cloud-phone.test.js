@@ -195,6 +195,8 @@ observedGroup.resilience.providerValidation.Turso.isolatedPreflight.existingConf
   endpointStatus:'available',sizeSyntax:'units',sizeWithinTestLimit:'exceeds',allowAttach:'absent',blockReads:'false',blockWrites:'false',deleteProtection:'true'};
 observedGroup.resilience.providerValidation.Turso.isolatedApplication.candidateConfiguration={
   endpointStatus:'available',sizeSyntax:'bytes',sizeWithinTestLimit:'within',allowAttach:'false',blockReads:'false',blockWrites:'false',deleteProtection:'false'};
+observedGroup.resilience.providerValidation.Turso.isolatedApplication.configurationRepair={
+  stage:'verified',patchStatus:'available',initial:{sizeSyntax:'invalid',allowAttach:'absent'}};
 
 Object.assign(observedGroup.resilience.providerValidation.Turso.isolatedPreflight.groupEvidence,
   {inventoryStatus:'available',accountGroups:0,accountLocations:0,inventoryGroups:1,inventoryLocations:1,check:'group_verified',inventoryAgreement:{groupCount:true,locationCount:true,selectedName:true,selectedUuid:true,selectedLocations:true,databaseMembership:true}});
@@ -202,6 +204,7 @@ refresh.onclick();receive(observedGroup);
 assert.match(results.textContent,/Group inventory metadata Available.*Billing cycle group count 0.*Billing cycle location count 0.*Verified inventory groups 1.*Verified inventory locations 1.*Billing group count compatibility Verified.*Selected group identity agreement Verified.*Database group membership agreement Verified.*Group verification detail Group verified/);
 assert.match(results.textContent,/Existing database configuration Available.*Size limit format Units.*Database attachment setting Absent.*Delete protection setting True/);
 assert.match(results.textContent,/Candidate configuration Available.*Size limit verification Within.*Size limit format Bytes.*Database attachment setting False.*Delete protection setting False/);
+assert.match(results.textContent,/Configuration repair stage Repair readback verified.*Repair request Available.*Initial size limit format Invalid.*Initial attachment setting Absent/);
 
 refresh.onclick();receive(report);
 
@@ -759,8 +762,13 @@ assert.match(hebrewRoot.textContent,/תעבורה יוצאת מהמטמון.*א�
 const malformed=structuredClone(detailed);
 malformed.resilience.shadow.advisory.state='untrusted-value-not-for-display';
 malformed.resilience.providerValidation.Redis.reason='private-raw-provider-text';
+malformed.resilience.providerValidation.Turso.isolatedApplication.configurationRepair={stage:'private-stage',patchStatus:'private-token',initial:{sizeSyntax:'private-data',allowAttach:'private-flag'}};
 refresh.onclick();receive(malformed);
-assert.doesNotMatch(results.textContent,/untrusted.value.not.for.display|private.raw.provider.text/);
+assert.doesNotMatch(results.textContent,/untrusted.value.not.for.display|private.raw.provider.text|private-stage|private-token|private-data|private-flag/);
+malformed.resilience.providerValidation.Turso.isolatedApplication.configurationRepair.stage={toString:null};
+refresh.onclick();receive(malformed);
+assert.match(results.textContent,/Configuration repair stage Unknown/);
+
 
 
 // Selection is read-only, provider names and reasons are allowlisted,
