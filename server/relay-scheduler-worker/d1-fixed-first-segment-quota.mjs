@@ -3,7 +3,7 @@
 // Actual provider observations, not a linearizable billing counter. No D1 SQL,
 // account mutation, generic query, retries or production credential fallback.
 import {createHash} from 'node:crypto';
-import {isVerifiedFixedFirstSegmentReview} from './d1-isolated-review-binding.mjs';
+import {isVerifiedFixedFirstSegmentReview,isVerifiedFixedFirstScopeReview} from './d1-isolated-review-binding.mjs';
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const tokenOK=x=>typeof x==='string'&&x.length>=20&&x.length<=512&&!/\s/.test(x),uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const keys=['RowsRead','RowsWritten','StorageBytes'],integer=x=>Number.isSafeInteger(x)&&x>=0,ensure=x=>{if(!x)throw Error('Isolated billing observation unconfirmed');};
@@ -22,10 +22,10 @@ async function bounded(r){
  try{for(;;){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;ensure(n<=262144);chunks.push(Buffer.from(value));}}catch{await reader.cancel().catch(()=>{});throw Error('Isolated billing observation unconfirmed');}finally{reader.releaseLock();}
  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-export async function observeFixedSegmentQuota({approval,analyticsToken,metadataToken,ordinal,fetchImpl,now=Date.now}={}){
- ensure(isVerifiedFixedFirstSegmentReview(approval));
+async function observeFixedQuota({approval,analyticsToken,metadataToken,ordinal,fetchImpl,now=Date.now}={},upload=false){
+ ensure(upload?isVerifiedFixedFirstScopeReview(approval)&&approval.githubAction==='upload':isVerifiedFixedFirstSegmentReview(approval));
  const a=approval,q=validateSegmentReserve(a),start=now();
- ensure(integer(start)&&start>=a.startAt&&start+25000<=a.expiresAt&&tokenOK(analyticsToken)&&tokenOK(metadataToken)&&analyticsToken!==metadataToken&&/^[a-f0-9]{32}$/.test(a.account)&&typeof fetchImpl==='function'&&Number.isInteger(ordinal)&&ordinal>=0&&ordinal<=7&&((a.segment==='before-activation'&&ordinal<=2)||(a.segment==='after-activation'&&ordinal>=3)));
+ ensure(integer(start)&&(upload||start>=a.startAt)&&start+25000<=a.expiresAt&&tokenOK(analyticsToken)&&tokenOK(metadataToken)&&analyticsToken!==metadataToken&&/^[a-f0-9]{32}$/.test(a.account)&&typeof fetchImpl==='function'&&Number.isInteger(ordinal)&&ordinal>=0&&ordinal<=7&&(upload?ordinal===0:((a.segment==='before-activation'&&ordinal<=2)||(a.segment==='after-activation'&&ordinal>=3))));
  const date=new Date(start).toISOString().slice(0,10),resetAt=Date.parse(date+'T00:00:00Z')+86400000;
  ensure(resetAt-start>=60000);
  const gql=await bounded(await fetchImpl('https://api.cloudflare.com/client/v4/graphql',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+analyticsToken,'Content-Type':'application/json'},body:JSON.stringify({query:QUERY,variables:{account:a.account,day:date}}),signal:AbortSignal.timeout(7000)}));
@@ -49,3 +49,6 @@ export async function observeFixedSegmentQuota({approval,analyticsToken,metadata
  const receipt={version:1,actualProviderMetrics:true,quality:q.quality,source:'Cloudflare D1 billing GraphQL and metadata inventory',accountDigest:a.accountDigest,artifactDigest:a.artifactDigest,databaseIds:a.databaseIds,ordinal,observedAt:start,receivedAt:end,resetAt,expiresAt:Math.min(a.expiresAt,start+60000,resetAt),limits,used,priorReserve:prior,remaining,reserved:q.perAttempt,maxWorkerRequests:1,maxNativeBatches:32,providerUsageMayLag:true,productionEligible:false};
  return Object.freeze({...receipt,quotaDigest:digest(receipt)});
 }
+
+export function observeFixedSegmentQuota(args){return observeFixedQuota(args,false);}
+export function observeFixedScopeUploadQuota(args){return observeFixedQuota({...args,ordinal:0},true);}

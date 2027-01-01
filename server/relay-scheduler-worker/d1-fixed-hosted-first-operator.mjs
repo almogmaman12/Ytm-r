@@ -5,7 +5,8 @@
 import {createHash} from 'node:crypto';
 import {prepareFirstHostedGroupArtifact} from './d1-fixed-hosted-first-bundle.mjs';
 import {firstHostedGroupPath} from '../cloud-d1-fixed-hosted-first-worker.mjs';
-import {isVerifiedFixedFirstReview,isVerifiedFixedFirstSegmentReview} from './d1-isolated-review-binding.mjs';
+import {isVerifiedFixedFirstReview,isVerifiedFixedFirstSegmentReview,isVerifiedFixedFirstScopeReview} from './d1-isolated-review-binding.mjs';
+import {observeFixedScopeUploadQuota} from './d1-fixed-first-segment-quota.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),digest=x=>hash(JSON.stringify(x)),equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),id=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x),uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x),sub=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(x),tokenOK=x=>typeof x==='string'&&x.length>=20&&x.length<=512&&!/\s/.test(x);
 const fail=()=>Error('Fixed first hosted operator unconfirmed; quarantine scope; no retry'),must=x=>{if(x!==true)throw fail();};
@@ -167,4 +168,61 @@ export async function readFixedFirstSegmentOperator({artifact,approval,readToken
   const proof=await readExact(artifact,a,readToken,fetchImpl,now,false);
   must(proof.deploymentDigest===a.deploymentDigest);
   return proof;
+}
+
+// Bootstrap read only: independently reviewed exact name, not a generic
+// discovery/list endpoint, no D1 reads, editor token or HMAC accepted.
+export async function discoverBlankFixedFirstScope({approval,readToken,fetchImpl,now=Date.now}={}){
+ must(isVerifiedFixedFirstScopeReview(approval));const a=approval;
+ must(a.githubAction==='discover-blank'&&a.fixedFirstScopeVersion===1&&a.authorized===true&&a.independentReviewVerified===true&&a.isolatedOnly===true&&a.freeOnly===true&&a.workerScopedTokenVerified===true&&a.readScope==='Individual Workers Content Read-Only'&&a.soleWriterVerified===true&&a.noRoutesOrTriggersVerified===true&&a.blankWorkerVerified===true&&id(a.account)&&a.accountDigest===hash(a.account)&&sub(a.accountSubdomain)&&a.workerName==='ytmr-v3-test-'+a.generation.slice(0,20)+'-worker'&&a.url==='https://'+a.workerName+'.'+a.accountSubdomain+'.workers.dev'+firstHostedGroupPath&&tokenOK(readToken)&&typeof fetchImpl==='function'&&now()<a.expiresAt&&hex(a.inventoryDigest)&&hex(a.routeEvidenceDigest)&&hex(a.freePlanEvidenceDigest));
+ must(Array.isArray(a.databaseIds)&&a.databaseIds.length===3&&a.databaseIds.every(uuid)&&new Set(a.databaseIds).size===3&&Array.isArray(a.excludedDatabaseIds)&&a.excludedDatabaseIds.length>0&&a.excludedDatabaseIds.every(uuid)&&a.databaseIds.every(x=>!a.excludedDatabaseIds.includes(x)));
+ const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/';
+ const fetch=async path=>{
+  must(now()<a.expiresAt);let res;
+  try{res=await fetchImpl(base+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+readToken,Accept:'application/json'},signal:AbortSignal.timeout(10000)});}catch{throw error('discovery','transport');}
+  if(!res||res.redirected||!res.ok)throw error('discovery',res?.redirected?'redirected':safeStatus(res?.status));
+  const j=JSON.parse(await bounded(res,1024*1024));must(j?.success===true&&!!j.result);return j.result;
+ };
+ const validate=w=>{must(id(w?.id)&&w.name===a.workerName&&w.subdomain?.url===a.url.slice(0,-firstHostedGroupPath.length)&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&Array.isArray(w.tail_consumers)&&w.tail_consumers.length===0&&w.references&&fields.every(k=>Array.isArray(w.references[k])&&w.references[k].length===0));return {workerId:w.id,name:w.name,url:w.subdomain.url};};
+ const w=validate(await fetch('workers/'+a.workerName));
+ const schedules=async()=>{const r=await fetch('scripts/'+a.workerName+'/schedules');must(Array.isArray(r.schedules)&&r.schedules.length===0);};
+ const deploy=async()=>{const r=await fetch('scripts/'+a.workerName+'/deployments?page=1&per_page=1'),d=r.deployments?.[0];must(Array.isArray(r.deployments)&&r.deployments.length===1&&uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0].percentage===100&&uuid(d.versions[0].version_id));return {id:d.id,version:d.versions[0].version_id};};
+ await schedules();const d=await deploy(),v=await fetch('workers/'+w.workerId+'/versions/'+d.version);
+ must(v.id===d.version&&Array.isArray(v.bindings)&&v.bindings.length===0);
+ must(equal(validate(await fetch('workers/'+w.workerId)),w)&&equal(await deploy(),d));await schedules();must(now()<a.expiresAt);
+ return freeze({productionEligible:false,verifiedBlankWorker:true,workerName:w.name,workerId:w.workerId,blankVersionId:d.version,blankDeploymentId:d.id,blankIdentityDigest:digest({worker:w.workerId,deployment:d.id,version:d.version,bindings:[]}),observedAt:now(),cleanupRequired:true});
+}
+export async function regenerateFixedFirstScopeUploadArtifact(approval,{now=Date.now}={}){
+ must(isVerifiedFixedFirstScopeReview(approval)&&approval.githubAction==='upload');return regenerateFixedFirstArtifactInternal(approval,{now});
+}
+// Existing blank-worker PUT path, but dynamically collects actual official
+// D1 billing/metadata (before and after the one-shot claim). No fabricated
+// remaining Worker invocation quota: this PUT is a management request, not
+// a Worker runtime invocation. Free-plan evidence and strict script bound
+// remain mandatory; current D1 observations separate and conservative.
+export async function uploadFixedFirstScopeOperator({artifact,approval,readToken,editorToken,analyticsToken,metadataToken,key,fetchImpl,claimUpload,now=Date.now}={}){
+ must(isVerifiedFixedFirstScopeReview(approval));
+ artifact=freeze(structuredClone(artifact));const a=validatedApproval(approval,artifact,now),rebuilt=await regenerateFixedFirstArtifactInternal(a,{now});must(equal(rebuilt,artifact));
+ must(a.fixedFirstScopeVersion===1&&a.githubAction==='upload'&&a.editorScope==='Individual Workers Editor'&&a.editorScopedTokenVerified===true&&[readToken,editorToken,analyticsToken,metadataToken].every(tokenOK)&&new Set([readToken,editorToken,analyticsToken,metadataToken]).size===4&&hex(key)&&key!==artifact.plan.namespace&&key!==artifact.plan.generation&&typeof claimUpload==='function'&&hex(a.expectedBlankDeploymentDigest)&&uuid(a.expectedBlankVersion)&&a.workerFreeScriptLimitVerified===true&&Buffer.byteLength(artifact.script)<=2*1024*1024);
+ const read=()=>readExact(artifact,a,readToken,fetchImpl,now,true),prior=await read();
+ must(prior.deploymentDigest===a.expectedBlankDeploymentDigest&&prior.versionId===a.expectedBlankVersion);
+ const observe=()=>observeFixedScopeUploadQuota({approval,analyticsToken,metadataToken,fetchImpl,now});
+ const before=await observe();must(await claimUpload(freeze({artifactDigest:artifact.artifactDigest,planDigest:artifact.plan.planDigest,blankDeploymentDigest:prior.deploymentDigest,workerId:a.workerId,quotaDigest:before.quotaDigest}))===true);
+ const again=await read();must(again.deploymentDigest===prior.deploymentDigest&&again.versionId===prior.versionId);
+ const q=await observe(),at=now();must(Number.isSafeInteger(at)&&at>=q.receivedAt&&q.observedAt>=before.observedAt&&at-q.observedAt<=60000&&at+25000<=q.expiresAt&&at<a.expiresAt);
+ const metadata={main_module:'worker.mjs',compatibility_date:'2026-12-25',compatibility_flags:['nodejs_compat'],logpush:false,observability:{enabled:false},bindings:[
+  ...Object.entries(plainVars(artifact)).map(([name,text])=>({name,type:'plain_text',text})),
+  ...names.map((name,i)=>({name,type:'d1',id:a.databaseIds[i]})),
+  {name:'D1_V3_HMAC_KEY',type:'secret_text',text:key}
+ ]};
+ const fd=new FormData();fd.append('metadata',new Blob([JSON.stringify(metadata)],{type:'application/json'}));fd.append('worker.mjs',new Blob([artifact.script],{type:'application/javascript+module'}),'worker.mjs');
+ const target='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/scripts/'+artifact.descriptor.worker;
+ const sendAt=now();must(Number.isSafeInteger(sendAt)&&sendAt>=at&&sendAt-q.observedAt<=60000&&sendAt+25000<=q.expiresAt&&sendAt<a.expiresAt);
+ let res;try{res=await fetchImpl(target,{method:'PUT',redirect:'error',headers:{Authorization:'Bearer '+editorToken},body:fd,signal:AbortSignal.timeout(10000)});}catch{throw error('upload','transport');}
+ if(!res||res.redirected||!res.ok)throw error('upload',res?.redirected?'redirected':safeStatus(res?.status));
+ let result;try{result=JSON.parse(await bounded(res,1024*1024));}catch{throw error('upload','body');}
+ must(result?.success===true&&now()<a.expiresAt);
+ const verified=await readExact(artifact,a,readToken,fetchImpl,now,false);
+ must(verified.deploymentDigest!==prior.deploymentDigest&&verified.versionId!==prior.versionId);
+ return freeze({...verified,quotaDigest:q.quotaDigest});
 }

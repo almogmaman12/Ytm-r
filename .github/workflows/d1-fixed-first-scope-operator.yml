@@ -1,0 +1,69 @@
+name: D1 fixed first scope discovery and upload (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Exact separately reviewed disposable scope action
+        required: true
+        type: choice
+        options:
+          - discover-blank
+          - upload
+permissions:
+  contents: read
+concurrency:
+  group: isolated-d1-fixed-first-segments-v1
+  cancel-in-progress: false
+jobs:
+  operator:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    environment: isolated-d1-fixed-first-segments-v1
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned compiler
+        working-directory: server/relay-scheduler-worker
+        run: npm ci --ignore-scripts
+      - name: Discover only exact approved blank Worker (read-only)
+        if: inputs.phase == 'discover-blank'
+        env:
+          PHASE: discover-blank
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_SCOPE_APPROVAL: ${{ secrets.YTMR_SCOPE_APPROVAL }}
+          YTMR_SCOPE_WORKER_READ_TOKEN: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-fixed-scope-$GITHUB_RUN_ID"
+          mkdir -m 700 -- "$dir"
+          trap 'rm -rf -- "$dir"' EXIT
+          node server/relay-scheduler-worker/d1-fixed-first-scope-cli.mjs "$dir"
+      - name: Exact one-time upload with live account read-only quota
+        if: inputs.phase == 'upload'
+        env:
+          PHASE: upload
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_SCOPE_APPROVAL: ${{ secrets.YTMR_SCOPE_APPROVAL }}
+          YTMR_SCOPE_WORKER_READ_TOKEN: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          YTMR_SCOPE_EDITOR_TOKEN: ${{ secrets.YTMR_SCOPE_EDITOR_TOKEN }}
+          YTMR_SCOPE_ANALYTICS_TOKEN: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
+          YTMR_SCOPE_METADATA_TOKEN: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
+          YTMR_SCOPE_HMAC: ${{ secrets.YTMR_SEGMENT_HMAC }}
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-fixed-scope-$GITHUB_RUN_ID"
+          mkdir -m 700 -- "$dir"
+          trap 'rm -rf -- "$dir"' EXIT
+          node server/relay-scheduler-worker/d1-fixed-first-scope-cli.mjs "$dir"
