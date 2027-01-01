@@ -6,6 +6,18 @@ const BASIC=new Set(['get_state','play','pause','toggle','next','previous','volu
 const tokenPattern=/^[A-Za-z0-9_-]{20,200}$/;
 const ready=ws=>ws?.readyState===1;
 const number=(value,min,max)=>typeof value==='number'&&Number.isFinite(value)&&value>=min&&value<=max;
+const searchId=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
+const searchQuery=v=>typeof v==='string'&&v.length>0&&v.length<=100&&v===v.trim()&&!/[\x00-\x1f\x7f-\x9f]/.test(v);
+function searchRows(rows){
+  if(!Array.isArray(rows)||rows.length>20)return null;
+  const out=[],seen=new Set(),plain=v=>typeof v==='string'?v.replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim().slice(0,160):'';
+  for(const row of rows){
+    if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.videoId!=='string'||!/^[A-Za-z0-9_-]{11}$/.test(row.videoId)||seen.has(row.videoId))continue;
+    const title=plain(row.title);if(!title)continue;
+    seen.add(row.videoId);out.push({title,subtitle:plain(row.subtitle)});
+  }
+  return out;
+}
 const safeArt=value=>{try{const u=new URL(value);if(u.protocol==='https:'&&!u.username&&!u.password&&u.href.length<=500)return u.href;}catch{}return '';};
 function command(msg){
   if(!msg||msg.type!=='cmd'||!BASIC.has(msg.cmd))return null;
@@ -27,7 +39,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
   let closing=false,attemptWindow=now(),attempts=0;
   const enabled=()=>typeof ownerCode()==='string'&&ownerCode().length>=8&&typeof pcCode()==='string'&&pcCode().length>=8&&ownerCode()!==pcCode();
   const send=(ws,value)=>{if(!ready(ws)||ws.bufferedAmount>65536)return false;try{ws.send(JSON.stringify(value));return true;}catch{return false;}};
-  const status=(room,ws)=>send(ws,{type:'pc_status',online:ready(room.pc),wake:false,helper:false,yt:false,version:'',ago:ready(room.pc)?0:-1,why:ready(room.pc)?'':'never',degraded:true});
+  const status=(room,ws)=>send(ws,{type:'pc_status',online:ready(room.pc),wake:false,helper:false,yt:false,version:'',ago:ready(room.pc)?0:-1,why:ready(room.pc)?'':'never',degraded:true,protectedSearch:ready(room.pc)&&room.searchPeer===room.pc});
   const broadcast=(room,value)=>{for(const phone of room.phones)send(phone,value);};
   const notify=room=>{for(const phone of room.phones)status(room,phone);};
   // Only the current authenticated PC can produce a live state. Opening a
@@ -37,6 +49,11 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
     if(!ready(room.pc)||(room.lastStateProbe!==null&&at-room.lastStateProbe<2000))return;
     if(send(room.pc,{type:'cmd',cmd:'get_state'}))room.lastStateProbe=at;
   };
+  function finishSearch(room,item,ok,results=[]){
+    if(room.search!==item)return;
+    clearTimeout(item.timer);room.search=null;
+    if(room.phones.has(item.phone))send(item.phone,{type:'protected_search_result',request:item.request,query:item.query,ok,results});
+  }
   function canAccept(token,role,ip){
     if(now()-attemptWindow>=60000){attemptWindow=now();attempts=0;}
     return attempts<120&&!closing&&enabled()&&tokenPattern.test(token)&&['pc','phone'].includes(role)&&!isBlocked(ip)&&clients.size<32&&(ipPending.get(ip)||0)<4;
@@ -48,7 +65,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
   function attach(ws,{token,role,ip}){
     if(!canAccept(token,role,ip)){ws.close(1013,'protected playback unavailable');return;}
     attempts++;clients.add(ws);ipPending.set(ip,(ipPending.get(ip)||0)+1);ws.isAlive=true;
-    let authenticated=false,room=null,closed=false,window=now(),calls=0;const seenReceipts=new Map();
+    let authenticated=false,room=null,closed=false,window=now(),calls=0;const seenReceipts=new Map(),seenSearch=new Map();
     const nonce=crypto.randomBytes(16).toString('hex');
     const releasePending=()=>{const n=(ipPending.get(ip)||1)-1;if(n<=0)ipPending.delete(ip);else ipPending.set(ip,n);};
     const authTimer=setTimeout(()=>ws.close(4003,'code required'),8000);authTimer.unref();
@@ -58,8 +75,8 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
     ws.on('close',()=>{
       if(closed)return;closed=true;clients.delete(ws);clearTimeout(authTimer);if(!authenticated)releasePending();
       if(!room)return;
-      if(room.pc===ws){room.pc=null;room.lastStateProbe=null;notify(room);}
-      room.phones.delete(ws);
+      if(room.pc===ws){room.pc=null;room.lastStateProbe=null;room.searchPeer=null;if(room.search)finishSearch(room,room.search,false);notify(room);}
+      room.phones.delete(ws);if(room.search?.phone===ws)finishSearch(room,room.search,false);
       for(const [id,p] of pending){if(p.pc===ws||p.phone===ws)finish(id,'unknown');}
       if(!room.pc&&!room.phones.size)rooms.delete(token);
     });
@@ -81,7 +98,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
           ws.close(1013,'protected room unavailable');return;
         }
         clearTimeout(authTimer);releasePending();authenticated=true;
-        room=existing||{pc:null,phones:new Set(),lastStateProbe:null,stateReported:false};rooms.set(token,room);
+        room=existing||{pc:null,phones:new Set(),lastStateProbe:null,stateReported:false,searchPeer:null,search:null,lastSearchAt:null};rooms.set(token,room);
         if(role==='pc')room.pc=ws;else room.phones.add(ws);
         log('Protected playback authenticated:',role,'both connected',!!room.pc&&room.phones.size>0);onActivity();
         send(ws,{type:'authed',serverTime:at,guarded:false,calendar:false,degraded:true});
@@ -100,6 +117,39 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
           !number(msg.expiresAt,at,at+20000)||!v||typeof v!=='object'||Array.isArray(v)||
           Object.keys(v).length!==1||typeof v.request!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(v.request))return;
         send(ws,{type:'connection_check',request:v.request,stage:'protected_snapshot',pc:ready(room.pc)});
+        return;
+      }
+      // Read-only live search has a dedicated protocol, never the old broadcast
+      // search/results path. No query or result reaches logs, the DB or a cache.
+      if(msg.type==='protected_search_capability'){
+        if(role==='pc'&&room.pc===ws&&Object.keys(msg).length===2&&typeof msg.available==='boolean'){
+          const peer=msg.available?ws:null;
+          if(room.searchPeer!==peer){room.searchPeer=peer;if(!peer&&room.search)finishSearch(room,room.search,false);notify(room);}
+        }
+        return;
+      }
+      if(msg.type==='protected_search_request'){
+        if(role!=='phone'||!room.phones.has(ws)||Object.keys(msg).length!==4||
+          !searchId(msg.request)||!searchQuery(msg.query)||!number(msg.expiresAt,at,at+20000))return;
+        for(const [id,until] of seenSearch)if(until<at)seenSearch.delete(id);
+        if(seenSearch.has(msg.request)||seenSearch.size>=128)return;
+        seenSearch.set(msg.request,msg.expiresAt);
+        const reject=()=>send(ws,{type:'protected_search_result',request:msg.request,query:msg.query,ok:false,results:[]});
+        if(!ready(room.pc)||room.searchPeer!==room.pc||room.search||
+          room.lastSearchAt!==null&&at-room.lastSearchAt<2000){reject();return;}
+        const item={phone:ws,pc:room.pc,request:msg.request,query:msg.query,expiresAt:msg.expiresAt,id:crypto.randomBytes(16).toString('hex')};
+        room.lastSearchAt=at;room.search=item;
+        item.timer=setTimeout(()=>finishSearch(room,item,false),Math.max(1,msg.expiresAt-at));item.timer.unref();
+        if(!send(item.pc,{type:'protected_search_request',id:item.id,query:item.query,expiresAt:item.expiresAt}))finishSearch(room,item,false);
+        return;
+      }
+      if(msg.type==='protected_search_result'){
+        const item=room.search;
+        if(role!=='pc'||room.pc!==ws||room.searchPeer!==ws||!item||item.pc!==ws||
+          Object.keys(msg).length!==5||msg.id!==item.id||msg.query!==item.query||typeof msg.ok!=='boolean')return;
+        if(at>item.expiresAt){finishSearch(room,item,false);return;}
+        const rows=searchRows(msg.results);
+        finishSearch(room,item,msg.ok===true&&rows!==null,msg.ok===true&&rows!==null?rows:[]);
         return;
       }
       onActivity();
@@ -138,9 +188,10 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
   function closeAll(){
     closing=true;
     for(const [id] of pending)finish(id,'unknown');
+    for(const room of rooms.values())if(room.search)finishSearch(room,room.search,false);
     for(const ws of clients)try{ws.close(1012,'relay recovered');}catch{}
     rooms.clear();
   }
   return {enabled,canAccept,attach,closeAll,active:()=>clients.size>0};
 }
-module.exports={createDegradedPlayback,command,stateOf};
+module.exports={createDegradedPlayback,command,stateOf,searchRows};

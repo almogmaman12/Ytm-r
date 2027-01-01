@@ -1,16 +1,16 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const src=fs.readFileSync(__dirname+'/phone/js/collections.js','utf8');
 function fixture(lang='en'){
- const calls=[],nodes=new Map(),cleared=[],timers=[];
+ const calls=[],nodes=new Map(),cleared=[],timers=[],lifecycle={};
  const $=id=>{if(!nodes.has(id))nodes.set(id,{_text:'',rows:[],handlers:{},get textContent(){return this._text;},set textContent(v){this._text=v;this.rows=[];},value:'',append(row){this.rows.push(row);},addEventListener(type,fn){this.handlers[type]=fn;},blur(){},close(){this.open=false;}});return nodes.get(id);};
  $('q').value='Fictional track';
- const ctx=vm.createContext({$,view:'search',ws:{relayDegraded:true,phoneAuthed:true,readyState:1,collectionIdentity:'owner|code'},phoneLocale:lang,phonePaused:false,token:'owner',code:'code',device:'',
+ let clock=1000;const ctx=vm.createContext({$,view:'search',document:{addEventListener:(n,fn)=>lifecycle[n]=fn},window:{addEventListener:(n,fn)=>lifecycle[n]=fn},performance:{now:()=>clock},crypto:{getRandomValues:a=>a.fill(7)},ws:{relayDegraded:true,phoneAuthed:true,readyState:1,collectionIdentity:'owner|code'},phoneLocale:lang,phonePaused:false,token:'owner',code:'code',device:'',
  getToken:()=>ctx.token,getCode:()=>ctx.code,getDevice:()=>ctx.device,commandIdentity:()=> (ctx.token||ctx.device)+'|'+ctx.code,
  phoneContextMatches:()=>true,trackRow:(r,button,onTap)=>({title:r.title,subtitle:r.subtitle,button,onTap}),phoneLibSnapshot:null,searchTimer:42,suggestTimer:44,clearTimeout:n=>cleared.push(n),cmd:(...args)=>{calls.push(args);return false;},phoneBrowse:false,browseReset(){ctx.phoneBrowse=false;},browseCache:new Map(),remember(){},searchKind:'song',lastQuery:'',prevSearch:null,autoArtist:'',currentResults:[],suggested:{},wantPlaylist:false,phonePlaylistTarget:null,mixCancel:false,mixCandidates:[],mixSelected:new Set(),phonePickType:'',phoneDrawRecent(){},drawLibrary(m){ctx.phoneLibSnapshot=m;},
  setTimeout(fn,ms){timers.push({fn,ms});return timers.length+100;},localStorage:{getItem:()=>JSON.stringify({items:[{title:'legacy unscoped'}]}),setItem(){}}});
  vm.runInContext(src.slice(src.indexOf("let libSection ="),src.indexOf('function drawLibrary('))+src.slice(src.indexOf("$('q').addEventListener('input',()=>{if(recoverySearchQuery")),ctx);
  const run=s=>vm.runInContext(s,ctx);
- return {ctx,$,calls,cleared,timers,run,submit:()=>$('searchForm').onsubmit({preventDefault(){}}),
+ return {ctx,$,calls,cleared,timers,run,lifecycle,advance:ms=>clock+=ms,submit:()=>$('searchForm').onsubmit({preventDefault(){}}),
  record:()=>run("ws.relayDegraded=false;renderLibrary({section:'home',items:[{title:'Fictional cached track'}]});ws.relayDegraded=true")};
 }
 for(const lang of ['en','he'])test('protected search preserves query and sends no request ('+lang+')',()=>{
@@ -142,4 +142,19 @@ test('recent card redraw during recovery does not read cached history, create ar
  f.run("ws.relayDegraded=false;phoneDrawRecent('history',{items:[{kind:'song',title:'Normal',videoId:'normal',thumb:'https://example.invalid/normal'}]})");
  assert.equal(f.$('libRecent').hidden,false);assert.equal(f.$('libRecentItems').rows.length,1);assert.equal(artUrls,1);
  assert.equal(typeof f.$('libRecentItems').rows[0].onclick,'function');assert.equal(f.$('libRecentItems').rows[0].disabled,false);
+});
+
+test('protected live search is explicit, request-bound, owner-only, read-only and expires without cached fallback',()=>{
+ const f=fixture('he'),frames=[];f.ctx.ws.send=x=>frames.push(JSON.parse(x));f.ctx.ws.protectedSearchAvailable=true;
+ f.submit();assert.equal(frames.length,1);assert.equal(f.calls.length,0);
+ const req=frames[0];assert.equal(req.type,'protected_search_request');assert.equal(req.query,'Fictional track');assert.match(req.request,/^[a-f0-9]{32}$/);
+ assert.match(f.$('searchMsg').textContent,/מחפש בזמן אמת/);
+ const good={type:'protected_search_result',request:req.request,query:req.query,ok:true,results:[{title:'Live fixture',subtitle:'Artist fixture',thumb:'https://private.invalid'}]};
+ f.ctx.msg={...good,query:'old query'};f.run('receiveProtectedLiveSearch(ws,msg)');assert.equal(f.$('results').rows.length,0);
+ f.ctx.msg=good;f.run('receiveProtectedLiveSearch({},msg)');assert.equal(f.$('results').rows.length,0);
+ f.run('receiveProtectedLiveSearch(ws,msg)');assert.deepEqual(f.$('results').rows,[{title:'Live fixture',subtitle:'Artist fixture',button:null,onTap:null}]);assert.match(f.$('searchMsg').textContent,/תוצאות חיות/);
+ f.ctx.msg={...good,results:[{title:'duplicate',subtitle:''}]};f.run('receiveProtectedLiveSearch(ws,msg)');assert.equal(f.$('results').rows[0].title,'Live fixture');
+ f.advance(30001);f.lifecycle.pageshow();assert.equal(f.$('results').rows.length,0);assert.doesNotMatch(f.$('searchMsg').textContent,/תוצאות חיות/);
+ f.submit();f.ctx.code='other';f.ctx.msg=good;f.run('receiveProtectedLiveSearch(ws,msg);collectionPruneRecovery()');assert.equal(f.$('results').rows.length,0);
+ assert.equal(f.calls.length,0);
 });

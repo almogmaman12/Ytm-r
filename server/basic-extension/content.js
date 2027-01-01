@@ -17,6 +17,7 @@
   if (!CFG.relay || !CFG.token) return;
   // Regular YouTube (only if the owner turned it on in the extension's settings). YouTube Music is the main target.
   const IS_YT = location.hostname === 'www.youtube.com';
+  const PROTECTED_SEARCH_SITE=location.hostname==='music.youtube.com';
 
   // ---- Lifecycle: exactly one live copy per tab ----
   // A newer copy (an update applied to an open tab) tells the older one to stop.
@@ -26,10 +27,11 @@
   let sock = null;
   let reconnectTimer = null;
   let directPeer=null;
+  let protectedSearchPending=null,pageProtectedSearch=false;
 
   function shutdown() {
     active = false;
-    closeDirect(false);
+    closeDirect(false);clearProtectedSearch();
     ac.abort();
     timers.forEach(clearInterval);
     clearTimeout(reconnectTimer);
@@ -172,7 +174,8 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg && msg.type === 'challenge') { answerChallenge(s, msg.nonce); return; }
-      if (msg && msg.type === 'authed') { s.directGuarded=msg.guarded===true;s.serverOffset=Number.isFinite(msg.serverTime)?msg.serverTime-Date.now():0;report(true); sendWs({ type: 'version', version: String(CFG.version || '') }); toPage('get_state'); return; }  // the relay accepted our code
+      if (msg && msg.type === 'authed') { s.directGuarded=msg.guarded===true;s.serverOffset=Number.isFinite(msg.serverTime)?msg.serverTime-Date.now():0;s.protectedSearchAuthed=msg.degraded===true;announceProtectedSearch();report(true); sendWs({ type: 'version', version: String(CFG.version || '') }); toPage('get_state'); return; }  // the relay accepted our code
+      if(msg?.type==='protected_search_request'){startProtectedSearch(msg,s);return;}
       if(msg?.type==='direct_offer'){directOffer(msg,s).catch(()=>{});return;}
       if(msg?.type==='direct_close'){if(directPeer?.id===msg.id)closeDirect(false);return;}
       if(msg?.type==='connection_probe'&&/^[a-f0-9]{32}$/.test(msg.id||'')){
@@ -185,7 +188,7 @@
     };
     s.onclose = (ev) => {
       if (sock !== s) return;
-      closeDirect(false);sock = null;
+      closeDirect(false);clearProtectedSearch();sock = null;
       if (ev.code === 4000) {
         // Another tab or computer connected with the same token.
         replaced = true;
@@ -228,7 +231,7 @@
     // No answer within 5 seconds: the connection died while the page slept. Replace it.
     setTimeout(() => {
       if (!active || sock !== s || lastRx >= asked) return;
-      closeDirect(false);sock = null; try { s.close(); } catch { /* ignore */ }
+      closeDirect(false);clearProtectedSearch();sock = null; try { s.close(); } catch { /* ignore */ }
       note('disconnected'); scheduleReconnect();
     }, 5000);
   };
@@ -240,7 +243,7 @@
     if (!sock || sock.readyState !== WebSocket.OPEN) return;
     if (Date.now() - lastRx > 150000) {
       const s = sock;
-      closeDirect(false);sock = null;
+      closeDirect(false);clearProtectedSearch();sock = null;
       try { s.close(); } catch { /* ignore */ }
       note('disconnected');
       scheduleReconnect();
@@ -608,6 +611,39 @@
   const toPage = (cmd, value, by) => window.postMessage(
     { source: 'ytmr-ext', cmd, value: value == null ? '' : String(value), by: by ? String(by) : '' }, location.origin);
 
+  // BEGIN protected search content bridge
+  function clearProtectedSearch(){
+    if(protectedSearchPending)clearTimeout(protectedSearchPending.timer);
+    protectedSearchPending=null;
+  }
+  function announceProtectedSearch(){
+    const s=sock;
+    if(!s||s.protectedSearchAuthed!==true)return;
+    const available=PROTECTED_SEARCH_SITE&&pageProtectedSearch===true;
+    if(s.protectedSearchAnnounced===available)return;
+    if(sendWs({type:'protected_search_capability',available})){s.protectedSearchAnnounced=available;if(!available)clearProtectedSearch();}
+  }
+  function startProtectedSearch(m,s){
+    if(!active||!PROTECTED_SEARCH_SITE||s!==sock||s.protectedSearchAuthed!==true||s.protectedSearchAnnounced!==true||!pageProtectedSearch||protectedSearchPending||
+      Object.keys(m).length!==4||typeof m.id!=='string'||!/^[a-f0-9]{32}$/.test(m.id)||typeof m.query!=='string'||
+      !m.query||m.query.length>100||m.query!==m.query.trim()||/[\x00-\x1f\x7f-\x9f]/.test(m.query))return;
+    const remaining=m.expiresAt-Date.now()-(s.serverOffset||0);
+    if(typeof m.expiresAt!=='number'||!Number.isFinite(remaining)||remaining<=0||remaining>20000)return;
+    const item={socket:s,id:m.id,query:m.query,deadline:performance.now()+remaining,expiresAt:m.expiresAt};
+    protectedSearchPending=item;item.timer=setTimeout(()=>{if(protectedSearchPending===item)clearProtectedSearch();},remaining);
+    window.postMessage({source:'ytmr-ext',cmd:'protected_search',id:item.id,query:item.query},location.origin);
+  }
+  function finishProtectedSearch(d,origin){
+    const item=protectedSearchPending;
+    if(!item||!PROTECTED_SEARCH_SITE||origin!==location.origin||item.socket!==sock||sock?.protectedSearchAuthed!==true||
+      !active||d.id!==item.id||d.query!==item.query||typeof d.ok!=='boolean'||!Array.isArray(d.results)||d.results.length>20)return;
+    if(performance.now()>item.deadline||Date.now()+(sock.serverOffset||0)>item.expiresAt){clearProtectedSearch();return;}
+    const results=d.results.filter(r=>typeof r?.videoId==='string'&&/^[A-Za-z0-9_-]{11}$/.test(r.videoId)).map(r=>({videoId:r.videoId,
+      title:typeof r?.title==='string'?r.title.slice(0,160):'',subtitle:typeof r?.subtitle==='string'?r.subtitle.slice(0,160):''}));
+    clearProtectedSearch();
+    sendWs({type:'protected_search_result',id:item.id,query:item.query,ok:d.ok,results:d.ok?results:[]});
+  }
+  // END protected search content bridge
   function pageReady() {
     if (pageIsReady) return Promise.resolve(true);
     toPage('ping');
@@ -623,7 +659,8 @@
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || ev.data.source !== 'ytmr-page') return;
     const d = ev.data;
-    if (d.type === 'hello') pageIsReady = true;
+    if (d.type === 'hello') {pageIsReady=true;if(ev.origin===location.origin){pageProtectedSearch=PROTECTED_SEARCH_SITE&&d.protectedSearch===true;announceProtectedSearch();}}
+    else if(d.type==='protected_search_result')finishProtectedSearch(d,ev.origin);
     else if(d.type==='playing_identity'){playingIdentity={videoId:/^[A-Za-z0-9_-]{11}$/.test(d.videoId||'')?d.videoId:'',title:typeof d.title==='string'?d.title.slice(0,300):''};reportSoon();}
     else if (d.type === 'volume') { if (isFinite(d.value)) { pageVolume = Number(d.value); reportSoon(); } }
     else if (d.type === 'queue') sendWs({ type: 'queue', items: Array.isArray(d.items) ? d.items : [] });

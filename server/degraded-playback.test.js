@@ -131,3 +131,53 @@ test('new protected owner never receives cached state, requests current PC at mo
   assert.deepEqual(third.messages.filter(m=>m.type==='state').map(m=>m.state.title),['new observation']);
   assert(!other.messages.some(m=>m.type==='state'));
 });
+
+test('protected search requires current authenticated owner and capable PC, binds nonce and query, strips metadata and never broadcasts',async t=>{
+  let clock=Date.now(),activity=0;
+  const gate=createDegradedPlayback({ownerCode:()=>OWNER,pcCode:()=>PC,now:()=>clock,onActivity:()=>activity++,
+    proofOk:(code,token,role,nonce,value)=>proof(code,token,role,nonce)===value});
+  const server=http.createServer(),wss=new WebSocketServer({noServer:true});
+  server.on('upgrade',(req,socket,head)=>{const u=new URL(req.url,'http://localhost');wss.handleUpgrade(req,socket,head,ws=>gate.attach(ws,{token:u.searchParams.get('token'),role:u.searchParams.get('role'),ip:'fixture'}));});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));const clients=[];
+  t.after(()=>{gate.closeAll();for(const s of clients)s.terminate();wss.close();server.close();});
+  async function open(role,token=TOKEN){
+    const s=new WebSocket('ws://127.0.0.1:'+server.address().port+'/?role='+role+'&token='+token),messages=[];
+    clients.push(s);s.on('message',x=>messages.push(JSON.parse(String(x))));await new Promise((r,j)=>{s.once('open',r);s.once('error',j);});
+    const challenge=await wait(messages,m=>m.type==='challenge');return {s,messages,nonce:challenge.nonce,role,token};
+  }
+  const send=(c,m)=>c.s.send(JSON.stringify(m));
+  async function login(c){send(c,{type:'auth',proof:proof(c.role==='pc'?PC:OWNER,c.token,c.role,c.nonce)});await wait(c.messages,m=>m.type==='authed');}
+  const pc=await open('pc'),one=await open('phone'),two=await open('phone'),other=await open('phone',OTHER);
+  const request=(id,q='fictional song')=>({type:'protected_search_request',request:id.repeat(32),query:q,expiresAt:clock+20000});
+  send(one,request('0'));await login(pc);await login(one);await login(two);await login(other);
+  await wait(one.messages,m=>m.type==='pc_status');assert(!one.messages.some(m=>m.type==='protected_search_result'));
+  send(one,request('1'));assert.equal((await wait(one.messages,m=>m.request==='1'.repeat(32))).ok,false);
+  assert(!pc.messages.some(m=>m.type==='protected_search_request'));
+  send(pc,{type:'protected_search_capability',available:true});await wait(one.messages,m=>m.type==='pc_status'&&m.protectedSearch===true);
+  const before=activity;
+  send(other,request('2'));assert.equal((await wait(other.messages,m=>m.request==='2'.repeat(32))).ok,false);
+  send(one,request('3'));const forwarded=await wait(pc.messages,m=>m.type==='protected_search_request');
+  assert.match(forwarded.id,/^[a-f0-9]{32}$/);assert.notEqual(forwarded.id,'3'.repeat(32));assert.equal(forwarded.query,'fictional song');
+  send(two,request('4'));assert.equal((await wait(two.messages,m=>m.request==='4'.repeat(32))).ok,false);
+  const result={type:'protected_search_result',id:forwarded.id,query:forwarded.query,ok:true,results:[
+    {videoId:'ABCDEFGHIJK',title:' Synthetic title ',subtitle:'Artist',thumb:'https://private.invalid',owner:'private'},
+    {videoId:'ABCDEFGHIJK',title:'Duplicate',subtitle:''}, {videoId:'invalid',title:'Malformed',subtitle:''}]};
+  send(pc,{...result,query:'wrong query'});send(pc,{...result,id:'a'.repeat(32)});
+  send(pc,{type:'results',query:forwarded.query,results:[{title:'legacy broadcast must not leak'}]});
+  await sleep(30);assert(!one.messages.some(m=>m.request==='3'.repeat(32)));
+  // Legacy packet is still denied; it may count as ordinary legacy activity,
+  // but the dedicated protocol itself never calls activity or DB startup.
+  const afterLegacy=activity;
+  send(pc,result);assert.deepEqual(await wait(one.messages,m=>m.request==='3'.repeat(32)),{
+    type:'protected_search_result',request:'3'.repeat(32),query:'fictional song',ok:true,results:[{title:'Synthetic title',subtitle:'Artist'}]});
+  send(pc,result);send(one,request('3'));await sleep(30);
+  assert.equal(one.messages.filter(m=>m.request==='3'.repeat(32)).length,1);
+  assert(!two.messages.some(m=>m.request==='3'.repeat(32)||JSON.stringify(m).includes('Synthetic title')));
+  assert(!other.messages.some(m=>m.request==='3'.repeat(32)||JSON.stringify(m).includes('Synthetic title')));
+  assert.equal(activity,afterLegacy);assert.equal(afterLegacy,before+1);
+  clock+=3000;send(one,request('5'));let next;
+  for(let i=0;i<100;i++){next=pc.messages.filter(m=>m.type==='protected_search_request').at(-1);if(next?.id!==forwarded.id)break;await sleep(10);}
+  assert(next&&next.id!==forwarded.id);
+  clock+=21000;send(pc,{...result,id:next.id,query:next.query});assert.equal((await wait(one.messages,m=>m.request==='5'.repeat(32))).ok,false);
+  assert.equal(pc.messages.filter(m=>m.type==='protected_search_request').length,2);
+});

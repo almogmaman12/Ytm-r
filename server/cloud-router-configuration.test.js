@@ -62,28 +62,29 @@ test('actual server raw selection and lazy startup stay fenced under explicit co
  const env={DATABASE_URL:synthetic,CLOUD_REQUIRE_ROUTER:'1',...witness};const databaseRouter=build(env);
  let raw=0,initialized=0,refresh=0,retry=0,prepared=0;
  const rawStart=source.indexOf('const rawQuery=databaseRouter?');const rawEnd=source.indexOf('const {ops,system}',rawStart);assert.ok(rawStart>=0&&rawEnd>rawStart);
- const makeRaw=new Function('databaseRouter','process','neonQuery',source.slice(rawStart,rawEnd)+'return {rawQuery,rawNamedOps};');
- const selected=makeRaw(databaseRouter,{env},()=>{raw++;throw Error('Unsafe raw fallback');});
+ const makeRaw=new Function('databaseRouter','legacyCatalog',source.slice(rawStart,rawEnd)+'return {rawQuery,rawNamedOps};');
+ const selected=makeRaw(databaseRouter,null);
  await assert.rejects(selected.rawQuery('SELECT 1'),/configuration unavailable/);await assert.rejects(selected.rawNamedOps.loadLayout('a'.repeat(64)),/configuration unavailable/);assert.equal(raw,0);
- const legacy=makeRaw(null,{env:{DATABASE_URL:synthetic}},()=>{raw++;return async()=>[];});assert.equal(raw,1);assert.deepEqual(await legacy.rawQuery('SELECT 1'),[]);assert.equal(legacy.rawNamedOps,null);
+ const legacy=makeRaw(null,{query:async()=>{raw++;return [];}});assert.equal(raw,0);assert.deepEqual(await legacy.rawQuery('SELECT 1'),[]);assert.equal(raw,1);assert.equal(legacy.rawNamedOps,null);
  // Execute the exact startup functions with no IO and real recovery-state
  // classification; initialization must halt before any service bootstrap.
  const start=source.indexOf('  async function start(){'),end=source.indexOf('  // Bind immediately.',start);assert.ok(start>=0&&end>start);
- const run=new Function('deps',`return async()=>{let shuttingDown=false,databaseReady=false;const {databaseRouter,startup,cloudManager,initializeLegacyRelayServices,console,setTimeout,process}=deps;${source.slice(start,end)};lastDemandAt=Date.now();await startWhenReady();return {databaseReady};}`);
- const startup=recoveryState();const result=await run({databaseRouter,startup,cloudManager:{prepare:async()=>{prepared++;},recoveryQuota:()=>null,refreshRecovery:async()=>{refresh++;throw Error('Unexpected provider refresh');}},initializeLegacyRelayServices:async()=>{initialized++;},console:{log(){},warn(){},error(){}},setTimeout:()=>{retry++;return 1;},process:{exit(){throw Error('Server would exit');}}})();
+ const run=new Function('deps',`return async()=>{let shuttingDown=false,databaseReady=false;const {databaseRouter,legacyCatalog,startup,cloudManager,initializeLegacyRelayServices,console,setTimeout,process}=deps;${source.slice(start,end)};lastDemandAt=Date.now();await startWhenReady();return {databaseReady};}`);
+ const startup=recoveryState();const result=await run({databaseRouter,legacyCatalog:null,startup,cloudManager:{prepare:async()=>{prepared++;},recoveryQuota:()=>null,refreshRecovery:async()=>{refresh++;throw Error('Unexpected provider refresh');}},initializeLegacyRelayServices:async()=>{initialized++;},console:{log(){},warn(){},error(){}},setTimeout:()=>{retry++;return 1;},process:{exit(){throw Error('Server would exit');}}})();
  assert.deepEqual(result,{databaseReady:false});assert.equal(initialized+prepared+refresh,0);assert.equal(retry,1);assert.equal(startup.publicStatus(false,databaseRouter.status(),null).state,'degraded');noIO();
 });
 
-test('actual protected upgrade path allows only isolated direct-code challenge, not normal or paired sessions',()=>{
+test('actual protected upgrade path allows only isolated direct-code challenge, not normal or paired sessions',async()=>{
  const {createDegradedPlayback}=require('./degraded-playback'),{EventEmitter}=require('node:events');
  const source=fs.readFileSync(require.resolve('./server.js'),'utf8');
  const start=source.indexOf("server.on('upgrade',"),end=source.indexOf("wss.on('connection',",start);assert.ok(start>=0&&end>start);
- const databaseRouter=build({DATABASE_URL:synthetic,CLOUD_REQUIRE_ROUTER:'1'});
+ const guarded=require('./legacy-catalog-gate').createLegacyCatalogGate(async()=>[{status:'guard_present'}]);await assert.rejects(guarded.verify());
+ for(const {databaseRouter,legacyCatalog} of [{databaseRouter:build({DATABASE_URL:synthetic,CLOUD_REQUIRE_ROUTER:'1'}),legacyCatalog:null},{databaseRouter:null,legacyCatalog:guarded}]){
  let upgrade,normal=0,init=0,failedProof=0;const rejects=[],protectedSockets=[];
  const degradedPlayback=createDegradedPlayback({ownerCode:()=> 'synthetic-owner-code',pcCode:()=> 'synthetic-pc-code',proofOk:()=>false,noteBadCode:()=>{failedProof++;}});
  class Socket extends EventEmitter{constructor(){super();this.readyState=1;this.bufferedAmount=0;this.sent=[];}send(raw){this.sent.push(JSON.parse(raw));}close(code){this.code=code;this.readyState=3;this.emit('close');}}
- const deps={relayTraffic:{upgrade(){}},server:{on:(name,fn)=>{assert.equal(name,'upgrade');upgrade=fn;}},databaseReady:false,databaseRouter,wss:{clients:new Set(),handleUpgrade:(_req,_socket,_head,fn)=>{const ws=new Socket();protectedSockets.push(ws);fn(ws);},emit:()=>{normal++;}},degradedPlayback,requestInitialization:()=>{init++;},rejectUpgrade:(_socket,code)=>rejects.push(code),isBlocked:()=>false,ops:{emit(){}},calendarSecure:()=>true,clientIp:()=> '127.0.0.1',deviceLabel:()=> 'fixture',MIN_TOKEN_LEN:20,MAX_CLIENTS:32,LOG_COMMANDS:false};
- new Function('deps',`const {relayTraffic,server,databaseReady,databaseRouter,wss,degradedPlayback,requestInitialization,rejectUpgrade,isBlocked,ops,calendarSecure,clientIp,deviceLabel,MIN_TOKEN_LEN,MAX_CLIENTS,LOG_COMMANDS}=deps;${source.slice(start,end)}`)(deps);
+ const deps={relayTraffic:{upgrade(){}},server:{on:(name,fn)=>{assert.equal(name,'upgrade');upgrade=fn;}},databaseReady:false,databaseRouter,legacyCatalog,wss:{clients:new Set(),handleUpgrade:(_req,_socket,_head,fn)=>{const ws=new Socket();protectedSockets.push(ws);fn(ws);},emit:()=>{normal++;}},degradedPlayback,requestInitialization:()=>{init++;},rejectUpgrade:(_socket,code)=>rejects.push(code),isBlocked:()=>false,ops:{emit(){}},calendarSecure:()=>true,clientIp:()=> '127.0.0.1',deviceLabel:()=> 'fixture',MIN_TOKEN_LEN:20,MAX_CLIENTS:32,LOG_COMMANDS:false};
+ new Function('deps',`const {relayTraffic,server,databaseReady,databaseRouter,legacyCatalog,wss,degradedPlayback,requestInitialization,rejectUpgrade,isBlocked,ops,calendarSecure,clientIp,deviceLabel,MIN_TOKEN_LEN,MAX_CLIENTS,LOG_COMMANDS}=deps;${source.slice(start,end)}`)(deps);
  const token='synthetic-room-token-1234';const request=url=>upgrade({url,headers:{}},new EventEmitter(),Buffer.alloc(0));
  for(const url of ['/ws?role=phone&pair=ABCDEFGH','/ws?role=phone&device='+('a'.repeat(16))+'.synthetic-device-key-1234','/ws?role=phone&token='+token,'/ws?role=agent&token='+token+'&recovery=1','/ws?role=native&token='+token+'&recovery=1','/ws?role=phone&token='+token+'&recovery=1&device=fake'])request(url);
  assert.equal(protectedSockets.length,0);assert.equal(normal,0);assert.equal(rejects.length,6);assert.ok(rejects.every(x=>x===503));
@@ -92,19 +93,21 @@ test('actual protected upgrade path allows only isolated direct-code challenge, 
  phone.emit('message',JSON.stringify({type:'auth',proof:'wrong-code'}));assert.equal(phone.code,4003);assert.equal(failedProof,1);
  request('/ws?role=pc&token='+token);assert.equal(protectedSockets.length,2);assert.equal(protectedSockets[1].sent[0].type,'challenge');
  degradedPlayback.closeAll();assert.equal(normal,0);assert.ok(init>0);noIO();
+ }
 });
 
 test('actual HTTP bind callback suppresses even explicit administrative Turso flags while router configuration is blocked',()=>{
  const source=fs.readFileSync(require.resolve('./server.js'),'utf8');
  const start=source.indexOf('  server.listen(PORT,()=>{'),end=source.indexOf('\n  });',start);assert.ok(start>=0&&end>start);
- const execute=new Function('deps',`const {server,PORT,console,process,shuttingDown,databaseRouter,cloudManager}=deps;${source.slice(start,end+6)}`);
+ const adminStart=source.indexOf('  let adminQualificationStarted=false;'),adminEnd=source.indexOf('  async function start(){',adminStart);assert.ok(adminStart>=0&&adminEnd>adminStart);
+ const execute=new Function('deps',`const {server,PORT,console,process,shuttingDown,databaseRouter,legacyCatalog,cloudManager}=deps;${source.slice(adminStart,adminEnd)}${source.slice(start,end+6)}`);
  const blocked=build({DATABASE_URL:synthetic,CLOUD_REQUIRE_ROUTER:'1'}),normal=build(full);assert.equal(blocked.configurationBlocked,true);assert.equal(normal.configurationBlocked,undefined);
  let calls=0,binds=0;
- const launch=(databaseRouter,env,shuttingDown=false)=>{const old=calls;execute({server:{listen:(port,fn)=>{assert.equal(port,3000);binds++;fn();}},PORT:3000,console:{log(){},warn(){}},process:{env},shuttingDown,databaseRouter,cloudManager:{runIsolatedTursoV2:()=>{calls++;return Promise.resolve();}}});return calls-old;};
+ const launch=(databaseRouter,env,shuttingDown=false,legacyCatalog=null)=>{const old=calls;execute({server:{listen:(port,fn)=>{assert.equal(port,3000);binds++;fn();}},PORT:3000,console:{log(){},warn(){}},process:{env},shuttingDown,databaseRouter,legacyCatalog,cloudManager:{runIsolatedTursoV2:()=>{calls++;return Promise.resolve();}}});return calls-old;};
  for(const flags of [{CLOUD_TURSO_SYNTHETIC_V2_TEST:'1'},{CLOUD_TURSO_SYNTHETIC_V2_REPORT:'1'},{CLOUD_TURSO_SYNTHETIC_V2_TEST:'1',CLOUD_TURSO_SYNTHETIC_V2_REPORT:'1'}]){
   assert.equal(launch(blocked,flags),0);assert.equal(launch(null,flags),1);assert.equal(launch(normal,flags),1);assert.equal(launch(normal,flags,true),0);
  }
- assert.equal(launch(normal,{}),0);assert.equal(launch(null,{}),0);assert.equal(binds,14);assert.equal(calls,6);noIO();normal.stopBackground();
+ assert.equal(launch(normal,{}),0);assert.equal(launch(null,{}),0);assert.equal(launch(null,{CLOUD_TURSO_SYNTHETIC_V2_TEST:'1'},false,{}),0);assert.equal(binds,15);assert.equal(calls,6);noIO();normal.stopBackground();
 });
 
 test('known blocked configuration reports coarse degraded status before demand and /livez remains independent',()=>{
@@ -112,10 +115,10 @@ test('known blocked configuration reports coarse degraded status before demand a
  const a=source.indexOf('function relayAvailability(){'),b=source.indexOf('const rawQuery=',a);assert.ok(a>=0&&b>a);
  const c=source.indexOf('let lastLivenessLog=0;'),d=source.indexOf("  if(pathname==='/release-notes.json')",c);assert.ok(c>=0&&d>c);
  const statusSource=source.slice(a,b),httpSource=source.slice(c,d);
- const make=new Function('deps',`const {databaseRouter,databaseReady,startup,cloudManager,plain,console,SECURITY_HEADERS}=deps;${statusSource}${httpSource}\n}\nreturn {relayAvailability,handleHttp};`);
+ const make=new Function('deps',`const {databaseRouter,legacyCatalog,databaseReady,startup,cloudManager,plain,console,SECURITY_HEADERS}=deps;${statusSource}${httpSource}\n}\nreturn {relayAvailability,handleHttp};`);
  const blocked=build({DATABASE_URL:synthetic,CLOUD_REQUIRE_ROUTER:'1'}),normal=build(full);let now=1000000,quotaReads=0,logs=0;
  const startup=recoveryState(()=>now);startup.idle();
- const deps={databaseRouter:blocked,databaseReady:false,startup,cloudManager:{recoveryQuota:()=>{quotaReads++;return null;}},console:{log(){logs++;}},SECURITY_HEADERS:{},plain:(res,code,body,headers)=>{res.writeHead(code,headers);return res.end(body);}};
+ const deps={databaseRouter:blocked,legacyCatalog:null,databaseReady:false,startup,cloudManager:{recoveryQuota:()=>{quotaReads++;return null;}},console:{log(){logs++;}},SECURITY_HEADERS:{},plain:(res,code,body,headers)=>{res.writeHead(code,headers);return res.end(body);}};
  const service=make(deps);assert.deepEqual(service.relayAvailability(),{state:'degraded',retryAfterSeconds:10});
  const liveReq=(method,url)=>{const res={writeHead(code,headers){this.code=code;this.headers=headers;},end(body){this.body=body;return this;}};service.handleHttp({method,url},res);return res;};
  const before=quotaReads;const live=liveReq('GET','/livez');assert.equal(live.code,200);assert.equal(live.body,'ok');assert.equal(quotaReads,before);assert.equal(logs,1);

@@ -374,10 +374,62 @@ let libTimer = null;
 // Recovery can only display an already authorized, fresh owner snapshot in this page.
 // Never trust legacy persistent cache entries as proof of a room's authorization.
 const LIB_RECOVERY_TTL=10*60000,libraryAuthorization=new WeakMap();
-let collectionProtecting=false,libraryRecoveryTimer=null,recoverySearchQuery='';
+let collectionProtecting=false,libraryRecoveryTimer=null,recoverySearchQuery='',protectedLiveSearch=null;
 function collectionProtected(){return collectionProtecting||ws?.relayDegraded===true;}
 function collectionCacheIdentity(){return !phonePaused&&(getToken()||getDevice())&&ws?.phoneAuthed===true&&ws.readyState===1&&ws.collectionIdentity===commandIdentity()&&phoneContextMatches(ws)?ws.collectionIdentity:'';}
 function collectionOwnerIdentity(){return getToken()&&getCode()&&!getDevice()?collectionCacheIdentity():'';}
+// BEGIN protected live search phone
+function protectedSearchAvailable(){
+  return ws?.relayDegraded===true&&ws.protectedSearchAvailable===true&&!!collectionOwnerIdentity();
+}
+function protectedSearchText(en,he){return phoneLocale==='he'?he:en;}
+function protectedLiveSearchCurrent(item){
+  return !!item&&item.socket===ws&&protectedSearchAvailable()&&$('q').value.trim().slice(0,100)===item.query&&performance.now()<=item.deadline&&Date.now()>=item.startedWall&&Date.now()<=item.deadlineWall;
+}
+function clearProtectedLiveSearch(){
+  if(!protectedLiveSearch)return;
+  clearTimeout(protectedLiveSearch.timer);protectedLiveSearch=null;
+  $('results').textContent='';$('searchResultCount').textContent='';$('searchEmpty').hidden=true;
+  $('searchMsg').textContent=collectionUnavailable('search');
+}
+function protectedSearchPeerStatus(sock,m){
+  if(sock!==ws||sock.relayDegraded!==true||sock.phoneAuthed!==true||!phoneContextMatches(sock))return;
+  sock.protectedSearchAvailable=m.online===true&&m.protectedSearch===true;
+  if(!protectedSearchAvailable())clearProtectedLiveSearch();
+  if(!protectedLiveSearch&&!recoverySearchQuery&&collectionProtected())$('searchMsg').textContent=collectionUnavailable('search');
+}
+function startProtectedLiveSearch(query){
+  if(!protectedSearchAvailable())return false;
+  clearProtectedLiveSearch();clearRecoverySearch();
+  if(searchKind!=='song'){
+    $('searchMsg').textContent=protectedSearchText('Protected live search supports songs only.','חיפוש חי במצב מוגן תומך בשירים בלבד.');return true;
+  }
+  if(!query||query.length>100||query!==query.trim()||/[\x00-\x1f\x7f-\x9f]/.test(query))return false;
+  let request;try{request=[...crypto.getRandomValues(new Uint8Array(16))].map(v=>v.toString(16).padStart(2,'0')).join('');}catch{return false;}
+  const socket=ws,startedWall=Date.now(),expiresAt=startedWall+(socket.serverOffset||0)+20000,item={socket,request,query,deadline:performance.now()+20000,startedWall,deadlineWall:startedWall+20000,phase:'pending'};
+  protectedLiveSearch=item;
+  $('results').textContent='';$('searchResultCount').textContent='';$('searchEmpty').hidden=true;
+  $('searchMsg').textContent=protectedSearchText('Searching live on your PC…','מחפש בזמן אמת במחשב…');
+  const fail=()=>{if(protectedLiveSearch!==item)return;clearProtectedLiveSearch();$('searchMsg').textContent=protectedSearchText('Live search could not complete. Try again.','החיפוש החי לא הושלם. נסו שוב.');};
+  item.timer=setTimeout(fail,20000);
+  try{socket.send(JSON.stringify({type:'protected_search_request',request,query,expiresAt}));}catch{fail();}
+  return true;
+}
+function receiveProtectedLiveSearch(sock,m){
+  const item=protectedLiveSearch;
+  if(!protectedLiveSearchCurrent(item)||sock!==item.socket||item.phase!=='pending'||m.request!==item.request||m.query!==item.query||
+    typeof m.ok!=='boolean'||!Array.isArray(m.results)||m.results.length>20)return;
+  clearTimeout(item.timer);
+  if(!m.ok){clearProtectedLiveSearch();$('searchMsg').textContent=protectedSearchText('Live search could not complete. Try again.','החיפוש החי לא הושלם. נסו שוב.');return;}
+  const list=$('results');list.textContent='';
+  const rows=m.results.filter(r=>r&&typeof r.title==='string'&&r.title.length>0&&r.title.length<=160&&typeof r.subtitle==='string'&&r.subtitle.length<=160);
+  $('searchResultCount').textContent=String(rows.length);
+  $('searchMsg').textContent=protectedSearchText('Live PC results · songs only · read only','תוצאות חיות מהמחשב · שירים בלבד · לקריאה בלבד');
+  for(const r of rows)list.append(trackRow({title:r.title,subtitle:r.subtitle},null,null));
+  item.phase='display';item.deadline=performance.now()+30000;item.startedWall=Date.now();item.deadlineWall=item.startedWall+30000;
+  item.timer=setTimeout(()=>{if(protectedLiveSearch===item)clearProtectedLiveSearch();},30000);
+}
+// END protected live search phone
 function authorizedRecoveryLibrary(m){
   const identity=collectionOwnerIdentity(),now=Date.now();
   return !!identity&&ws?.relayDegraded===true&&!!m&&libraryAuthorization.get(m)===identity&&Number.isFinite(m.at)&&m.at<=now&&now-m.at<LIB_RECOVERY_TTL;
@@ -414,6 +466,7 @@ function drawRecoverySearch(){
   for(const row of rows)list.append(trackRow(row,null,null));
 }
 function collectionPruneRecovery(){
+  if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();
   clearTimeout(libraryRecoveryTimer);
   for(const section of Object.keys(libCache))if(!authorizedRecoveryLibrary(libCache[section]))delete libCache[section];
   const expiry=Math.min(...Object.values(libCache).map(m=>m.at+LIB_RECOVERY_TTL));
@@ -422,15 +475,15 @@ function collectionPruneRecovery(){
 }
 function collectionUnavailable(kind,cached=false){
   if(collectionProtected()){
-    if(kind==='search')return phoneLocale==='he'?'החיפוש אינו זמין במצב ניגון מוגן.':'Search is unavailable in protected playback.';
+    if(kind==='search')return protectedSearchAvailable()?protectedSearchText('Live song search available · read only','חיפוש חי של שירים זמין · לקריאה בלבד'):(phoneLocale==='he'?'החיפוש אינו זמין במצב ניגון מוגן.':'Search is unavailable in protected playback.');
     return cached?(phoneLocale==='he'?'מציג את הספרייה השמורה · לקריאה בלבד · רענון לאחר התאוששות':'Showing saved library · read only · refresh after recovery'):(phoneLocale==='he'?'הספרייה אינה זמינה במצב ניגון מוגן.':'Library is unavailable in protected playback.');
   }
   return cached?'Showing saved library · PC offline':'Not connected to your PC yet.';
 }
 function collectionLeaveProtected(){
-  collectionProtecting=false;clearTimeout(libraryRecoveryTimer);clearRecoverySearch();$('libMix').disabled=false;
+  const hadLive=!!protectedLiveSearch;collectionProtecting=false;clearTimeout(libraryRecoveryTimer);clearProtectedLiveSearch();clearRecoverySearch();$('libMix').disabled=false;
   const label=phoneLocale==='he'?'החיפוש אינו זמין במצב ניגון מוגן.':'Search is unavailable in protected playback.';
-  if($('searchMsg').textContent===label)$('searchMsg').textContent='';
+  if(hadLive||$('searchMsg').textContent===label)$('searchMsg').textContent='';
 }
 function collectionInvalidateLibrary(){for(const section of Object.keys(libCache))delete libCache[section];clearRecoverySearch();collectionHideLibrary();}
 function collectionHideLibrary(){
@@ -439,7 +492,7 @@ function collectionHideLibrary(){
   $('libRecent').hidden=true;$('libMsg').textContent=collectionUnavailable('library');
 }
 function collectionClearSearch(){
-  clearRecoverySearch();clearTimeout(searchTimer);clearTimeout(suggestTimer);
+  clearProtectedLiveSearch();clearRecoverySearch();clearTimeout(searchTimer);clearTimeout(suggestTimer);
   browseReset();browseCache.clear();currentResults=[];lastQuery='';prevSearch=null;autoArtist='';suggested={query:'',items:[]};
     for(const id of ['results','searchResultCount','suggest'])$(id).textContent='';
     for(const id of ['suggest','backBtn','artistRadioBtn','searchEmpty'])$(id).hidden=true;
@@ -452,7 +505,8 @@ function collectionEnterProtected(){
   const entering=!collectionProtecting;collectionProtecting=true;
   clearTimeout(searchTimer);clearTimeout(libTimer);clearTimeout(suggestTimer);
   if(entering)collectionClearSearch();
-  if(!recoverySearchQuery)$('searchMsg').textContent=collectionUnavailable('search');$('libMix').disabled=true;
+  if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();
+  if(!recoverySearchQuery&&!protectedLiveSearch)$('searchMsg').textContent=collectionUnavailable('search');$('libMix').disabled=true;
   loadLibrary(false);
 }
 const LIB_KEY = 'lib_';
@@ -542,13 +596,16 @@ document.querySelectorAll('#libTabs .chip').forEach((b) => {
 });
 $('libRefresh').onclick = () => { buzz(); if(collectionProtected()){loadLibrary(false);return;} delete libCache[libSection]; loadLibrary(true); };
 
-$('q').addEventListener('input',()=>{if(recoverySearchQuery&&$('q').value.trim().slice(0,100)!==recoverySearchQuery)clearRecoverySearch();});
+$('q').addEventListener('input',()=>{if(recoverySearchQuery&&$('q').value.trim().slice(0,100)!==recoverySearchQuery)clearRecoverySearch();if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();});
+// Resume may have delayed a result-expiry timer; never show an expired live result as current.
+function protectedSearchResume(){if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();}
+document.addEventListener('visibilitychange',protectedSearchResume);window.addEventListener('pageshow',protectedSearchResume);
 $('searchForm').onsubmit = (e) => {
   e.preventDefault();
   const q = $('q').value.trim();
   if (!q) return;
   clearTimeout(searchTimer);
-  if(collectionProtected()){recoverySearchQuery=q.slice(0,100);collectionPruneRecovery();return;}
+  if(collectionProtected()){if(startProtectedLiveSearch(q.slice(0,100)))return;clearProtectedLiveSearch();recoverySearchQuery=q.slice(0,100);collectionPruneRecovery();return;}
   if(phoneBrowse)browseReset();
   $('q').blur();$('musicSearchClear').hidden=false;
   remember(q);

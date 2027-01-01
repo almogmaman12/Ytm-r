@@ -235,7 +235,16 @@ const hasAuthenticatedClient=()=>[...wss.clients].some(c=>c.joined&&c.readyState
 const {isUnconfirmedMutation}=require('./cloud-router');
 const {validLayoutExpectedVersion}=require('./phone-layout');
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores,hasAuthenticatedClient);
-let databaseReady=!databaseRouter;
+const legacyDatabaseUrl=!databaseRouter?process.env.DATABASE_URL:null;
+let legacyTransport;
+// Construct no connection and make no catalog request at HTTP bind. Every
+// raw legacy query is disabled until the same transport proves cold metadata
+// on genuine client demand, even if a service calls it prematurely.
+const legacyCatalog=legacyDatabaseUrl?require('./legacy-catalog-gate').createLegacyCatalogGate((sql,params)=>{
+  if(!legacyTransport)legacyTransport=neonQuery(legacyDatabaseUrl);
+  return legacyTransport(sql,params);
+}):null;
+let databaseReady=!databaseRouter&&!legacyCatalog;
 const startup=require('./relay-recovery').recoveryState();
 const relayScheduler=require('./relay-scheduler-client').client();
 const {createTrafficCounters,sampleRoomSessions}=require('./relay-traffic-counters');
@@ -243,14 +252,15 @@ const relayTraffic=createTrafficCounters();
 const degradedPlayback=require('./degraded-playback').createDegradedPlayback({ownerCode:accessCode,pcCode,proofOk,isBlocked,noteBadCode,onActivity:()=>{requestInitialization();relayScheduler.activity();},observeTraffic:relayTraffic.frame,log:console.log});
 let requestInitialization=()=>{};
 function relayAvailability(){
-  const routing=databaseRouter?.status();
+  const catalogRouting=legacyCatalog?.status();
+  const routing=databaseRouter?.status()||catalogRouting;
   const status=startup.publicStatus(databaseReady&&!databaseRouter?.uncertain(),routing,cloudManager.recoveryQuota());
   // An immutable configuration block is already known before demand. Keep
   // the existing coarse protected status and retry interval, not a fake idle
   // cold-start state or any private configuration detail.
-  return databaseRouter?.configurationBlocked?{...status,state:'degraded'}:status;
+  return databaseRouter?.configurationBlocked||catalogRouting?{...status,state:'degraded'}:status;
 }
-const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
+const rawQuery=databaseRouter?databaseRouter.query:legacyCatalog?.query||null;
 const rawNamedOps=databaseRouter?databaseRouter.named():null;
 const {ops,system}=createTelemetryServices({query:rawQuery,operations:rawNamedOps,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
@@ -600,7 +610,7 @@ server.on('upgrade', (req, socket, head) => {
   }
   requestInitialization();
   if(!databaseReady||databaseRouter?.uncertain()){
-    const coldFailure=!databaseReady&&databaseRouter?.status()?.failure;
+    const coldFailure=!databaseReady&&(databaseRouter?.status()?.failure||legacyCatalog?.status()?.failure);
     const direct=(!url.searchParams.has('device')&&!url.searchParams.has('pair')&&url.searchParams.getAll('token').length===1&&
       url.searchParams.getAll('role').length===1&&[...url.searchParams.keys()].every(k=>['role','token','recovery'].includes(k))&&
       (role==='pc'?!url.searchParams.has('recovery'):url.searchParams.getAll('recovery').length===1&&url.searchParams.get('recovery')==='1'));
@@ -1711,6 +1721,16 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 
+  let adminQualificationStarted=false;
+  function maybeRunIsolatedTursoAdmin(){
+    // A one-time explicitly authorized administrative qualification is not a
+    // startup dependency. Pure-memory legacy and valid explicit-router opt-ins
+    // keep their prior bind-time behavior; raw legacy awaits its catalog proof.
+    if(shuttingDown||adminQualificationStarted||databaseRouter?.configurationBlocked||
+      !(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1'||process.env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1'))return;
+    adminQualificationStarted=true;
+    void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
+  }
   async function start(){
     let authorityEstablished=false;
     const check=()=>{
@@ -1723,6 +1743,9 @@ if (require.main === module) {
       authorityEstablished=true;
       check();startup.initializing();
       await cloudManager.prepare();
+    }else if(legacyCatalog){
+      await legacyCatalog.verify();
+      check();startup.initializing();
     }
     check();await initializeLegacyRelayServices({cloudDevices,cloudCalendar,listening,aiShares,companionBackup,activity,system,ops,phoneLayout:primaryLayout},{
       existingDevices:[...devices.values()],
@@ -1751,6 +1774,7 @@ if (require.main === module) {
     startup.ready();
     databaseRouter?.start();
     cloudManager.start();
+    if(legacyCatalog)maybeRunIsolatedTursoAdmin();
     // Optional provider probe must never block startup or expose credentials.
     void cloudProbes.probe().then(result=>console.log('Optional cloud connectivity:',JSON.stringify(result.providers))).catch(()=>console.warn('Optional cloud connectivity unavailable'));
   }
@@ -1762,13 +1786,14 @@ if (require.main === module) {
     try{await start();}
     catch(e){
       if(shuttingDown)return;
-      if(!databaseRouter){console.error('Persistent database initialization failed');process.exit(1);}
+      const catalogRouting=legacyCatalog?.status();
+      if(!databaseRouter&&!catalogRouting){console.error('Persistent database initialization failed');process.exit(1);}
       databaseReady=false;
-      const wait=startup.failed(databaseRouter.status(),attempt,cloudManager.recoveryQuota());
+      const wait=startup.failed(databaseRouter?.status()||catalogRouting,attempt,cloudManager.recoveryQuota());
       console.warn('Cloud startup blocked; safe retry in',wait,'ms');
       // Read only provider management telemetry, never optional SQL/replication
       // or any authority mutation while cold-start proof is absent.
-      if(!databaseRouter.configurationBlocked)void cloudManager.refreshRecovery().then(()=>{
+      if(databaseRouter&&!databaseRouter.configurationBlocked)void cloudManager.refreshRecovery().then(()=>{
         if(shuttingDown)return;
         const quota=cloudManager.recoveryQuota();
         if(quota&&quota.at!==lastRecoveryQuotaAt){lastRecoveryQuotaAt=quota.at;
@@ -1799,11 +1824,9 @@ if (require.main === module) {
   };
   server.listen(PORT,()=>{
     console.log('YTM remote relay HTTP listening on :'+PORT);
-    // A one-time explicitly authorized administrative qualification is not a
-    // database startup dependency and is never initiated by /livez or user IO.
-    // The default path and explicitly blocked router configurations never
-    // initiate this qualification. No timer or public route.
-    if(!shuttingDown&&!databaseRouter?.configurationBlocked&&(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1'||process.env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1'))void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
+    // Raw legacy defers the explicit opt-in until real demand and a clear
+    // catalog; never use the administrative path to wake a legacy database.
+    if(!legacyCatalog)maybeRunIsolatedTursoAdmin();
   });
 }
 

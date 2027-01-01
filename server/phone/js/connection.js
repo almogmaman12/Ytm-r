@@ -200,8 +200,9 @@ function connect() {
     else if(m.type==='command_receipt')commandReceive(m);
     else if(m.type==='connection_check')connectionCheckReceive(m);
     else if(m.type==='native_status'&&connectionCheckNativeReceive(m))return;
-    else if (m.type === 'pc_status') setPc(m.online, m.wake, m.version, m.ago, m.why, m.helper, m.yt);
+    else if (m.type === 'pc_status') {if(sock.relayDegraded===true)protectedSearchPeerStatus(sock,m);setPc(m.online,m.wake,m.version,m.ago,m.why,m.helper,m.yt);}
     else if (m.type === 'state') {if(sock.relayDegraded===true)protectedPlaybackReceive(sock,m.state);else render(m.state);}
+    else if (m.type === 'protected_search_result') {if(sock.relayDegraded===true)receiveProtectedLiveSearch(sock,m);}
     else if (m.type === 'results') renderResults(m);
     else if (m.type === 'library') renderLibrary(m);
     else if (m.type === 'status') toast(m.message);
@@ -245,7 +246,7 @@ function connect() {
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
-    protectedPlaybackClear();passwordUiLeave();listeningInvalidate(true);
+    if(sock.relayDegraded===true)clearProtectedLiveSearch();protectedPlaybackClear();passwordUiLeave();listeningInvalidate(true);
     directStop(false);commandDisconnect();connectionCheckDisconnect();clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;dashboardResetConnection();clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
     $('app').dataset.pc = 'off';renderPlaybackIndicator();if(collectionProtected())collectionEnterProtected();else collectionHideLibrary();
     if(ev.code===4008){collectionInvalidateLibrary();phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
@@ -279,7 +280,7 @@ function connect() {
 function drop() {
   protectedPlaybackClear();passwordUiLeave();listeningInvalidate(true);
   directStop();commandDisconnect();connectionCheckDisconnect();
-  const s = ws;
+  const s = ws;if(s?.relayDegraded===true)clearProtectedLiveSearch();
   if(!s||s.phoneAuthed!==true||!phoneContextMatches(s)){collectionInvalidateLibrary();collectionClearSearch();}
   ws = null;if(collectionProtected())collectionEnterProtected();else collectionHideLibrary();wasOnline=false;dashboardResetConnection();$('app').dataset.pc='off';renderPlaybackIndicator();
   clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;

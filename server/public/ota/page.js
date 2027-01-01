@@ -44,6 +44,24 @@
   const runsText = (runs) => (runs || []).map((r) => r.text).join('');
   const getPlayer = () => document.getElementById('movie_player');
 
+  // Request-bound protected search: a fresh song/video query only, without
+  // normal result broadcast, queue metadata or local history/cache updates.
+  // This is a same-origin active-page response, not cryptographic provider
+  // provenance; the signed-in provider may record the ordinary search query.
+  // BEGIN protected search page bridge
+  async function protectedSearchReply(d,searchFn){
+    if(typeof d?.id!=='string'||!/^[a-f0-9]{32}$/.test(d.id)||typeof d.query!=='string'||
+      !d.query||d.query.length>100||d.query!==d.query.trim()||/[\x00-\x1f\x7f-\x9f]/.test(d.query))return;
+    const id=d.id,query=d.query;
+    try{
+      const rows=await searchFn(query);
+      if(!Array.isArray(rows))throw Error('invalid result');
+      const results=rows.slice(0,20).filter(r=>r?.kind==='song'&&typeof r.videoId==='string'&&/^[A-Za-z0-9_-]{11}$/.test(r.videoId)).map(r=>({
+        videoId:r.videoId,title:typeof r.title==='string'?r.title.slice(0,160):'',subtitle:typeof r.subtitle==='string'?r.subtitle.slice(0,160):''}));
+      post({type:'protected_search_result',id,query,ok:true,results});
+    }catch{post({type:'protected_search_result',id,query,ok:false,results:[]});}
+  }
+  // END protected search page bridge
   // ---- Regular YouTube (www.youtube.com) ----
   // Only the basics: volume, search for videos and a connection check. Everything else on this
   // file is about YouTube Music and is never started on this site.
@@ -245,7 +263,7 @@
     window.addEventListener('message', async (ev) => {
       if (ev.source !== window || !ev.data || ev.data.source !== 'ytmr-ext') return;
       const { cmd, value } = ev.data;
-      if (cmd === 'ping') post({ type: 'hello' });
+      if (cmd === 'ping') post({ type: 'hello', protectedSearch:false });
       else if (['play_next', 'queue_end', 'yt_jump', 'yt_remove', 'yt_remove_many', 'yt_reorder', 'yt_move_many', 'queue_clear', 'queue_restore'].includes(cmd)) await queueCmd(cmd, value, ev.data.by);
       else if (cmd === 'play_video') goTo(String(value));
       else if (cmd === 'next') {
@@ -290,7 +308,7 @@
     }, sig);
     const iv = setInterval(() => { reportVol(false); refreshAutos(); publishQ(false); }, 1500);
     sig.signal.addEventListener('abort', () => clearInterval(iv));
-    post({ type: 'hello' });
+    post({ type: 'hello', protectedSearch:false });
     reportVol(true);
   }
 
@@ -370,7 +388,7 @@
   // Songs: { kind:'song', videoId, title, subtitle, thumb }
   // Albums / playlists: { kind, playlistId, title, subtitle, thumb }   (playable as a whole)
   // Artists: { kind:'artist', browseId, title, subtitle, thumb }       (can be opened)
-  function parseAll(json, limit) {
+  function parseAll(json, limit,saveQueueCommands=true) {
     const found = [];
     collect(json, found);
     const seen = new Set();
@@ -404,9 +422,9 @@
         item = { kind: 'song', videoId, title, subtitle: subtitle.replace(/^(Song|Video)\s*•\s*/, ''), thumb };
         if (explicit) item.explicit = true;
         const next = findQueueCommand(r.menu, 'INSERT_AFTER_CURRENT_VIDEO');
-        if (next) remember_(playNextEndpoints, videoId, next);
+        if (next&&saveQueueCommands) remember_(playNextEndpoints, videoId, next);
         const end = findQueueCommand(r.menu, 'INSERT_AT_END');
-        if (end) remember_(addEndEndpoints, videoId, end);
+        if (end&&saveQueueCommands) remember_(addEndEndpoints, videoId, end);
       } else {
         const kind = kindOf(browseId, playlistId);
         if ((kind === 'album' || kind === 'playlist') && PLAYLIST_ID_RE.test(playlistId)) {
@@ -463,12 +481,12 @@
     } finally { clearTimeout(timeout); }
   }
 
-  async function search(query, kind = 'song') {
+  async function search(query, kind = 'song',saveQueueCommands=true) {
     if (!SEARCH_FILTERS[kind]) kind = 'song';
     const call = async (params) => {
       const body = { query };
       if (params) body.params = params;
-      return parseAll(await innertube('search', body), 40).filter((i) => i.kind === kind);
+      return parseAll(await innertube('search', body), 40,saveQueueCommands).filter((i) => i.kind === kind);
     };
     let results = await call(SEARCH_FILTERS[kind]);
     if (!results.length) results = await call(null); // fall back to unfiltered search
@@ -1507,7 +1525,9 @@
     if (ev.source !== window || !ev.data || ev.data.source !== 'ytmr-ext') return;
     const { cmd, value, by } = ev.data;
     if (cmd === 'ping') {
-      post({ type: 'hello' });
+      post({type:'hello',protectedSearch:location.hostname==='music.youtube.com'});
+    } else if(cmd==='protected_search'&&location.hostname==='music.youtube.com'&&ev.origin===location.origin){
+      await protectedSearchReply(ev.data,q=>search(q,'song',false));
     } else if (cmd === 'search') {
       try {
         // "kind|words" (kind = song, album, artist or playlist); plain words mean songs.
@@ -1592,7 +1612,7 @@
     }
   }, sig);
 
-  post({ type: 'hello' });
+  post({type:'hello',protectedSearch:location.hostname==='music.youtube.com'});
   publishQueue();
   reportVolume(true);
   publishPlayingIdentity();

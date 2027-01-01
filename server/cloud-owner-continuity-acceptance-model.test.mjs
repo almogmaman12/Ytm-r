@@ -19,13 +19,14 @@ function leaseValid(l){
  return l?.verified===true&&typeof l.owner==='string'&&l.owner.length>0&&valid(l.epoch)&&l.epoch>0&&valid(l.start)&&valid(l.end)&&l.end>l.start&&l.end-l.start<=MAX_LEASE;
 }
 const inside=(l,c)=>{const i=interval(c);return leaseValid(l)&&i!==null&&i.lo>=l.start&&i.hi<l.end;};
-function exactQuorum(q){
- return q?.verified===true&&Array.isArray(q.domains)&&q.domains.length===2&&new Set(q.domains).size===2&&q.domains.every(n=>DOMAINS.includes(n));
+// Existing default members are logical service IDs only, not supplier proof.
+function exactQuorum(q,members=DOMAINS){
+ return q?.verified===true&&Array.isArray(q.domains)&&q.domains.length===2&&new Set(q.domains).size===2&&[...q.domains].every(n=>members.includes(n));
 }
 // The prior grant must be read from independently verified durable authority,
 // not a process-local cache. This function never reconstructs missing history.
-function elect({quorum,clock,prior,priorHistoryVerified,owner,epoch,duration=MAX_LEASE}){
- if(!exactQuorum(quorum)||priorHistoryVerified!==true)return protectedResult('quorum_or_history_unconfirmed');
+function elect({quorum,clock,prior,priorHistoryVerified,owner,epoch,duration=MAX_LEASE},members=DOMAINS){
+ if(!exactQuorum(quorum,members)||priorHistoryVerified!==true)return protectedResult('quorum_or_history_unconfirmed');
  const i=interval(clock);if(!i||!valid(duration)||duration<1||duration>MAX_LEASE||!valid(i.hi+duration))return protectedResult('clock_unconfirmed');
  if(prior!==null&&(!leaseValid(prior)||i.lo<prior.end||epoch!==prior.epoch+1))return protectedResult('prior_grant_not_expired_or_epoch_invalid');
  if(prior===null&&epoch!==1)return protectedResult('initial_epoch_invalid');
@@ -33,6 +34,18 @@ function elect({quorum,clock,prior,priorHistoryVerified,owner,epoch,duration=MAX
  // Conservative lower bound must establish prior expiry before a new
  // grant. New start is upper bound; any observer may later need to wait.
  return {status:'lease_fixture',lease:Object.freeze({verified:true,owner,epoch,start:i.hi,end:i.hi+duration}),authorityGranted:false,productionEligible:false};
+}
+// Proposed supplier-group alternative ONLY in this test. Two services under
+// one known corporate group cannot be counted twice. Qualification is an
+// independently verified prerequisite, not inferred from health or names.
+// The representative is pinned for this synthetic configuration; replacing
+// it would require a separate verified membership transition/proof.
+function supplierElectionFixture(configuration){
+ if(!configuration||!['Supabase','Turso'].includes(configuration.representative)||configuration.supplierQualificationVerified!==true||
+    Object.keys(configuration).length!==2||!Object.hasOwn(configuration,'representative')||!Object.hasOwn(configuration,'supplierQualificationVerified'))
+   return ()=>protectedResult('supplier_qualification_unconfirmed');
+ const members=Object.freeze(['Cloudflare',configuration.representative,'Neon']);
+ return input=>elect(input,members);
 }
 function readableAuthorization(auth,c){
  const i=interval(c);
@@ -156,3 +169,32 @@ test('exact prior receipt read-back is not a fresh admission, and interval/deadl
  assert.equal(continuation({...args,operation:{id:'invalid',payloadDigest:operation.payloadDigest}}).status,'protected');
 });
 
+
+test('hypothetical fixed supplier-group quorum can elect without Neon but not without two qualified groups',()=>{
+ const run=supplierElectionFixture({representative:'Supabase',supplierQualificationVerified:true});
+ const init={clock:clock(1000),prior:null,priorHistoryVerified:true,owner:'Supabase',epoch:1};
+ for(const domains of [['Cloudflare','Supabase'],['Cloudflare','Neon'],['Supabase','Neon']]){
+  const got=run({...init,quorum:{verified:true,domains}});assert.equal(got.status,'lease_fixture');assert.equal(got.authorityGranted,false);assert.equal(got.productionEligible,false);
+ }
+ for(const domains of [['Supabase','Turso'],['Cloudflare','Turso'],['Neon','Turso'],['Cloudflare'],['Neon','Upstash'],['Cloudflare','Cloudflare'],new Array(2)]){
+  assert.equal(run({...init,quorum:{verified:true,domains}}).status,'protected');
+ }
+ const proposed=supplierElectionFixture({representative:'Supabase',supplierQualificationVerified:false});
+ assert.equal(proposed({...init,quorum:{verified:true,domains:['Cloudflare','Supabase']}}).status,'protected');
+ const alt=supplierElectionFixture({representative:'Turso',supplierQualificationVerified:true});
+ assert.equal(alt({...init,quorum:{verified:true,domains:['Cloudflare','Supabase']}}).status,'protected');
+ assert.equal(alt({...init,quorum:{verified:true,domains:['Cloudflare','Turso']}}).status,'lease_fixture');
+});
+test('hypothetical distinct-group quorum cannot replace a live lease, and no-quorum continuation still needs durable journal',()=>{
+ const run=supplierElectionFixture({representative:'Supabase',supplierQualificationVerified:true});
+ const grant=run({quorum:{verified:true,domains:['Cloudflare','Supabase']},clock:clock(1000),prior:null,priorHistoryVerified:true,owner:'Supabase',epoch:1}).lease;
+ const existing={...args,lease:grant};
+ assert.equal(continuation(existing).status,'commit_check_fixture');
+ assert.equal(continuation({...existing,journal:{...journal,durabilityVerified:false}}).status,'protected');
+ assert.equal(continuation({...existing,clock:clock(grant.end+10)}).status,'protected');
+ const next={quorum:{verified:true,domains:['Cloudflare','Neon']},prior:grant,priorHistoryVerified:true,owner:'Turso',epoch:2};
+ assert.equal(run({...next,clock:clock(grant.end+5)}).status,'protected');
+ assert.equal(run({...next,clock:clock(grant.end+50),priorHistoryVerified:false}).status,'protected');
+ const elected=run({...next,clock:clock(grant.end+50)});assert.equal(elected.status,'lease_fixture');assert.equal(elected.authorityGranted,false);
+ assert.equal(continuation({...existing,lease:elected.lease,owner:'Turso',epoch:2,clock:clock(elected.lease.start+100),authorization:{...auth,expires:5000},dataCurrent:false}).status,'protected');
+});
