@@ -2,7 +2,7 @@
 // Transport-neutral closed intent/result slot. No DDL, seed, vote, generic
 // SQL, provider I/O, ownership grant or application ACK in this protocol.
 const crypto=require('node:crypto');
-const {canonicalJson}=require('./cloud-portable');
+const {canonicalJson}=require('./cloud-portable.js');
 const domains=['Neon','Supabase','Cloudflare D1','Turso','Cloudflare DO'];
 const owners=domains.slice(0,4),MAX=9223372036854775807n,MAX_RAW=16384,MAX_BODY=8192;
 const hex=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x)&&x!=='0'.repeat(64);
@@ -17,6 +17,8 @@ const unavailable=()=>Error('Native write log slot unavailable');
 const conflict=()=>Object.assign(Error('Native write log slot conflict'),{code:'NATIVE_WRITE_LOG_CONFLICT'});
 const slots=new WeakSet(),isNativeWriteLogSlot=x=>slots.has(x);
 const bindingFields=['version','deploymentDigest','generation','authorityDigest','ownerProvider','ownerResourceDigest','ownerEpoch','journalDomain','journalResourceDigest','journalKeyDigest','scope','operationId','readAt','acceptedAt'];
+const doBindingFields=['version','deploymentDigest','generation','authorityDigest','ownerProvider','ownerResourceDigest','ownerEpoch','journalDomain','journalResourceDigest','journalKeyDigest','operationHandle','operationCommitment'];
+const doBaselineFields=['version','kind','namespace','generation','index','authorityDigest','checkpointDigest'];
 const headFields=['index','authorityDigest','headDigest','raw'];
 const entryFields=['version','kind','namespace','generation','index','authorityDigest','priorHeadDigest','ciphertext'];
 const proofFields=['version','kind','subjectDigest','issuedAt','expiresAt'];
@@ -56,20 +58,64 @@ function headOf(h){
  if(!exact(h,headFields)||!pos(h.index)||!hex(h.authorityDigest)||!hex(h.headDigest)||typeof h.raw!=='string'||Buffer.byteLength(h.raw)>MAX_RAW||sha(h.raw)!==h.headDigest)throw conflict();
  canonical(h.raw);return freeze(Object.fromEntries(headFields.map(k=>[k,h[k]])));
 }
+// DO-visible identity carries only authority metadata and two separately
+// keyed opaque commitments. The same UUID has the same deployment handle
+// even if scope, generation, epoch, or content changes; a changed request
+// gets a distinct commitment and cannot relabel an accepted operation.
+// K and the full binding remain inside the relay/native receipt boundary.
+function doBindingOf(input){
+ if(!exact(input,doBindingFields)||input.version!==1||
+    !['deploymentDigest','generation','authorityDigest','ownerResourceDigest','journalResourceDigest','journalKeyDigest','operationHandle','operationCommitment'].every(k=>hex(input[k]))||
+    !owners.includes(input.ownerProvider)||input.journalDomain!=='Cloudflare DO'||input.ownerResourceDigest===input.journalResourceDigest||
+    !pos(input.ownerEpoch)||input.generation===nativeWriteLogNamespace(input.deploymentDigest))throw unavailable();
+ return freeze(Object.fromEntries(doBindingFields.map(k=>[k,input[k]])));
+}
+function nativeWriteLogDoBinding(binding,key){
+ const b=bindingOf(binding),secret=keyBytes(key);
+ if(!secret||b.journalDomain!=='Cloudflare DO'||nativeWriteLogKeyDigest(key)!==b.journalKeyDigest)throw unavailable();
+ const salt=Buffer.from(b.deploymentDigest,'hex');
+ const h=label=>crypto.hkdfSync('sha256',secret,salt,label,32);
+ const handle=crypto.createHmac('sha256',h('ytmr-native-do-operation-handle-v1')).update(b.operationId).digest('hex');
+ const commitment=crypto.createHmac('sha256',h('ytmr-native-do-operation-binding-v1')).update(JSON.stringify(b)).digest('hex');
+ return doBindingOf({...Object.fromEntries(doBindingFields.slice(0,10).map(k=>[k,b[k]])),operationHandle:handle,operationCommitment:commitment});
+}
+// No arbitrary previous JSON can cross the DO privacy boundary. An
+// explicitly prepared baseline contains only fixed digest metadata;
+// historical entries contain only the exact encrypted outer record.
+function nativeWriteLogDoHead(namespace,generation,input){
+ if(!hex(namespace)||!hex(generation)||namespace===generation)throw unavailable();
+ const h=headOf(input),v=canonical(h.raw);
+ if(v.version!==1||v.namespace!==namespace||v.generation!==generation||v.index!==h.index||v.authorityDigest!==h.authorityDigest)throw conflict();
+ if(v.kind==='native-independent-app-log-baseline-v1'){
+  if(!exact(v,doBaselineFields)||!hex(v.checkpointDigest))throw conflict();
+ }else{
+  if(!exact(v,entryFields)||v.kind!=='native-independent-write-entry-v1'||!hex(v.priorHeadDigest)||typeof v.ciphertext!=='string')throw conflict();
+  const bytes=Buffer.from(v.ciphertext,'base64');
+  if(bytes.length<29||bytes.toString('base64')!==v.ciphertext)throw conflict();
+ }
+ return h;
+}
+function nativeWriteLogDoGrantSubject(opaqueBinding,retainedHead){
+ const b=doBindingOf(opaqueBinding),namespace=nativeWriteLogNamespace(b.deploymentDigest),h=nativeWriteLogDoHead(namespace,b.generation,retainedHead);
+ if(BigInt(h.index)>MAX-2n)throw unavailable();
+ return sha(JSON.stringify({kind:'native-alert-write-slot-grant-do-v1',binding:b,namespace,retainedHead:{index:h.index,authorityDigest:h.authorityDigest,headDigest:h.headDigest}}));
+}
 // This produces a subject to be SIGNED by an independently trusted current
 // owner/retained-head verifier. It does not create or authorize a proof.
 function nativeWriteLogGrantSubject(binding,retainedHead){
  const b=bindingOf(binding),h=headOf(retainedHead),namespace=nativeWriteLogNamespace(b.deploymentDigest);
- if(BigInt(h.index)>MAX-2n)throw unavailable();
+ if(b.journalDomain==='Cloudflare DO'||BigInt(h.index)>MAX-2n)throw unavailable();
  return sha(JSON.stringify({kind:'native-alert-write-slot-grant-v1',binding:b,namespace,retainedHead:{index:h.index,authorityDigest:h.authorityDigest,headDigest:h.headDigest}}));
 }
 function createNativeWriteLogSlot({binding,retainedHead,key,verificationKey,verificationKeyDigest,grantProof,now=Date.now}={}){
  const b=bindingOf(binding),floor=headOf(retainedHead),namespace=nativeWriteLogNamespace(b.deploymentDigest),secret=keyBytes(key);
  if(!secret||nativeWriteLogKeyDigest(key)!==b.journalKeyDigest||typeof now!=='function'||BigInt(floor.index)>MAX-2n)throw unavailable();
- const verifier=publicKey(verificationKey,verificationKeyDigest),subject=nativeWriteLogGrantSubject(b,floor);
+ const verifier=publicKey(verificationKey,verificationKeyDigest),opaqueBinding=b.journalDomain==='Cloudflare DO'?nativeWriteLogDoBinding(b,key):null;
+ const grantKind=opaqueBinding?'native-alert-write-slot-grant-do-v1':'native-alert-write-slot-grant-v1';
+ const subject=opaqueBinding?nativeWriteLogDoGrantSubject(opaqueBinding,floor):nativeWriteLogGrantSubject(b,floor);
  if(!exact(grantProof,['body','signature'])||typeof grantProof.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(grantProof.signature))throw unavailable();
  const signed=canonical(grantProof.body,4096),sig=Buffer.from(grantProof.signature,'base64url');
- if(!exact(signed,proofFields)||signed.version!==1||signed.kind!=='native-alert-write-slot-grant-v1'||signed.subjectDigest!==subject||
+ if(!exact(signed,proofFields)||signed.version!==1||signed.kind!==grantKind||signed.subjectDigest!==subject||
     !clock(signed.issuedAt)||!clock(signed.expiresAt)||signed.expiresAt<=signed.issuedAt||signed.expiresAt-signed.issuedAt>300000||b.acceptedAt<signed.issuedAt||b.acceptedAt>=signed.expiresAt||
     sig.length!==64||sig.toString('base64url')!==grantProof.signature||!crypto.verify(null,Buffer.from(grantProof.body),verifier,sig))throw unavailable();
  // Sticky fail-closed process-local rollback latch. A historical signature
@@ -81,7 +127,7 @@ function createNativeWriteLogSlot({binding,retainedHead,key,verificationKey,veri
  const containsTimestamp=at=>clock(at)&&b.acceptedAt<=at&&signed.issuedAt<=at&&at<signed.expiresAt;
  const current=()=>containsTimestamp(observeClock());
  function latestPinSubject(head){
-  const h=headOf(head);
+  const h=opaqueBinding?nativeWriteLogDoHead(namespace,b.generation,head):headOf(head);
   if(![floor.index,String(BigInt(floor.index)+1n),String(BigInt(floor.index)+2n)].includes(h.index)||
      h.index===floor.index&&JSON.stringify(h)!==JSON.stringify(floor))throw conflict();
   return sha(JSON.stringify({kind:'native-write-log-latest-pin-v1',grantSubjectDigest:subject,namespace,generation:b.generation,
@@ -172,8 +218,8 @@ function createNativeWriteLogSlot({binding,retainedHead,key,verificationKey,veri
   if(builtResult){if(JSON.stringify(result(builtResult,intentHead))!==JSON.stringify(body))throw conflict();return builtResult;}
   return builtResult=seal(body,indices.result,intentHead.headDigest);
  }
- const api=Object.freeze({binding:b,namespace,floor,indices,operation,operationDigest,grantSubjectDigest:subject,current,containsTimestamp,latestPinSubject,verifyLatestPin,
-   validateHead:headOf,decodeIntent:intent,decodeResult:result,buildIntent,buildResult,productionEligible:false,authorityGranted:false,applicationAck:false});
+ const api=Object.freeze({binding:b,opaqueBinding,namespace,floor,indices,operation,operationDigest,grantSubjectDigest:subject,grantProof:freeze({...grantProof}),verificationKeyDigest,current,containsTimestamp,latestPinSubject,verifyLatestPin,
+   validateHead:opaqueBinding?h=>nativeWriteLogDoHead(namespace,b.generation,h):headOf,decodeIntent:intent,decodeResult:result,buildIntent,buildResult,productionEligible:false,authorityGranted:false,applicationAck:false});
  slots.add(api);return api;
 }
-module.exports={createNativeWriteLogSlot,isNativeWriteLogSlot,nativeWriteLogNamespace,nativeWriteLogGrantSubject,nativeWriteLogKeyDigest};
+module.exports={createNativeWriteLogSlot,isNativeWriteLogSlot,nativeWriteLogNamespace,nativeWriteLogGrantSubject,nativeWriteLogKeyDigest,nativeWriteLogDoBinding,nativeWriteLogDoGrantSubject,nativeWriteLogDoHead};

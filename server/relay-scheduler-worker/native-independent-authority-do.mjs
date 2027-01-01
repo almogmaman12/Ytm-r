@@ -4,6 +4,7 @@
 // lease issuance, election grant, application ACK or hosted qualification.
 import {createHash,createHmac,hkdfSync,timingSafeEqual,randomBytes,createPublicKey,verify} from 'node:crypto';
 import {validateJournalRecord,checkJournalCas} from '../cloud-witness-journal.mjs';
+import {APP_PATH,APP_SCHEMA,applicationConfig,appMac,appAuthenticated,validateApplicationRequest,applicationTransaction,assertApplicationDrain,validateApplicationDrain} from './native-independent-application-log-do.mjs';
 const PATH='/v1/native-independent-authority',MAX_BODY=224*1024,MAX_RAW=65536,MAX_NONCES=256,READ_NONCES=192,WINDOW=30000,TTL=90000,MAX_HISTORY=8192,MAX_SUFFIX=16;
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)&&x!=='0'.repeat(64);
 const seq=x=>typeof x==='string'&&/^[1-9][0-9]{0,3}$/.test(x)&&Number(x)<=MAX_HISTORY;
@@ -56,22 +57,45 @@ async function bounded(req,max){
 }
 function record(raw,p){const v=validateJournalRecord(raw,p.namespace);if(!seq(v.sequence)||Buffer.byteLength(raw)>MAX_RAW)throw fail();return v;}
 function row(rows,p,verifier,at){if(rows.length!==1)throw fail();const r=rows[0];if(!exact(r,['sequence','raw','digest','priorDigest','proofRaw'])||!seq(r.sequence)||!hex(r.digest)||typeof r.raw!=='string'||hash(r.raw)!==r.digest||record(r.raw,p).sequence!==r.sequence)throw fail();if(r.sequence==='1'){if(r.priorDigest!==''||r.proofRaw!==''||r.digest!==p.genesisDigest)throw fail();}else{if(!hex(r.priorDigest))throw fail();transitionProof(canonical(r.proofRaw,8192),p,verifier,r.priorDigest,r.digest,at,false);}return r;}
+// The projected sequence is decimal TEXT for lossless transport. ORDER BY
+// must qualify the native INTEGER column, not its same-name text alias.
 const select='SELECT CAST(sequence AS TEXT) AS sequence,CASE WHEN length(CAST(record_raw AS BLOB))<='+MAX_RAW+' THEN record_raw END AS raw,record_digest AS digest,prior_digest AS priorDigest,CASE WHEN length(CAST(proof_raw AS BLOB))<=8192 THEN proof_raw END AS proofRaw FROM authority_history';
 function genesis(r,p){const v=record(r.raw,p),s=canonical(v.committed.raw,16384);if(r.sequence!=='1'||r.digest!==p.genesisDigest||v.phase!=='committed'||s.phase!=='retired_read_only'||s.index!=='1')throw fail();}
 function envPin(env){return {namespace:env.NATIVE_AUTHORITY_NAMESPACE,generation:env.NATIVE_AUTHORITY_GENERATION,deploymentDigest:env.NATIVE_AUTHORITY_DEPLOYMENT_DIGEST,objectId:env.NATIVE_AUTHORITY_OBJECT_ID,genesisDigest:env.NATIVE_AUTHORITY_GENESIS_DIGEST,endpointDigest:env.NATIVE_AUTHORITY_ENDPOINT_DIGEST,verifierDigest:env.NATIVE_AUTHORITY_VERIFIER_DIGEST,floorVerifierDigest:env.NATIVE_AUTHORITY_FLOOR_VERIFIER_DIGEST,budgetDigest:env.NATIVE_AUTHORITY_BUDGET_DIGEST};}
 function validatedRequest(raw,p,role,verificationKey,floorVerificationKey,at){
  if(p.verifierDigest===p.floorVerifierDigest)throw fail();
  const verifier=verifierKey(verificationKey,p),floorVerifier=verifierKey(floorVerificationKey,p,'floorVerifierDigest'),b=canonical(raw,MAX_BODY);
- if(b.version!==1||b.pinDigest!==hash(pinRaw(p))||!floorOK(b.floor)||!(b.op==='read'&&exact(b,['version','pinDigest','floor','floorProof','op'])||b.op==='cas'&&exact(b,['version','pinDigest','floor','floorProof','op','before','after','proof'])))throw fail();
+ if(b.version!==1||b.pinDigest!==hash(pinRaw(p))||!floorOK(b.floor)||!(b.op==='read'&&exact(b,['version','pinDigest','floor','floorProof','op'])||b.op==='cas'&&(exact(b,['version','pinDigest','floor','floorProof','op','before','after','proof'])||exact(b,['version','pinDigest','floor','floorProof','op','before','after','proof','appDrain']))))throw fail();
  const floor=checkedFloorProof(b.floorProof,p,floorVerifier,at);
  if(floor.sequence!==b.floor.sequence||floor.digest!==b.floor.digest)throw fail();
  if(b.op==='cas'){if(role!=='cas')throw fail();record(b.before,p);record(b.after,p);checkJournalCas(b.before,b.after,p.namespace);transitionProof(b.proof,p,verifier,hash(b.before),hash(b.after),at);if(hash(b.before)!==floor.digest||record(b.before,p).sequence!==floor.sequence)throw fail();}
  return {b,verifier,floorVerifier};
 }
+function nativeAdmission(ctx,p,budget,app,application,role,nonce,stamp,at){return ctx.storage.transactionSync(()=>{
+   const sql=ctx.storage.sql,defs=sql.exec("SELECT name,type,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name LIMIT 6").toArray();
+   const schema=app?{...SCHEMA,...APP_SCHEMA}:SCHEMA;
+   if(defs.length!==Object.keys(schema).length||defs.some(x=>x.type!=='table'||x.tbl_name!==x.name||schema[x.name]!==x.sql))throw fail();
+   const marker=sql.exec('SELECT id,pin_raw,last_at,budget_day,used_requests,reserved_reads,reserved_writes FROM authority_marker LIMIT 2').toArray();
+   if(marker.length!==1||marker[0].id!==1||marker[0].pin_raw!==pinRaw(p)||!Number.isSafeInteger(marker[0].last_at)||marker[0].last_at<0)throw fail();
+   const now=Date.now();if(now<at||now<marker[0].last_at||Math.abs(now-Number(stamp))>WINDOW)throw fail();
+   const d=day(now),m=marker[0];
+   if(typeof m.budget_day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(m.budget_day)||m.budget_day>d||![m.used_requests,m.reserved_reads,m.reserved_writes].every(x=>Number.isSafeInteger(x)&&x>=0)||m.reserved_reads!==m.used_requests*COST.reads||m.reserved_writes!==m.used_requests*COST.writes)throw fail();
+   const used=m.budget_day===d?{requests:m.used_requests,reads:m.reserved_reads,writes:m.reserved_writes}:{requests:0,reads:0,writes:0};
+   const nextBudget={requests:used.requests+COST.requests,reads:used.reads+COST.reads,writes:used.writes+COST.writes};
+   if(Object.keys(nextBudget).some(k=>nextBudget[k]+(application?app.pin.authorityReserveRequests*COST[k]:0)>budget[k]))return {status:429};
+   sql.exec('UPDATE authority_marker SET last_at=?,budget_day=?,used_requests=?,reserved_reads=?,reserved_writes=? WHERE id=1',now,d,nextBudget.requests,nextBudget.reads,nextBudget.writes);
+   const ct=()=>sql.exec('SELECT count(*) AS n FROM (SELECT nonce FROM authority_nonce LIMIT 257)').toArray()[0]?.n;
+   const existing=ct();if(!Number.isSafeInteger(existing)||existing<0||existing>MAX_NONCES)return {status:503};
+   if(sql.exec('SELECT nonce FROM authority_nonce WHERE nonce=?',nonce).toArray().length)return {status:409};
+   sql.exec('DELETE FROM authority_nonce WHERE nonce IN (SELECT nonce FROM authority_nonce WHERE expires_at<=? ORDER BY expires_at,nonce LIMIT 16)',now);
+   const n=ct();if(!Number.isSafeInteger(n)||n<0||n>=(role==='read'||application?READ_NONCES:MAX_NONCES))return {status:429};
+   sql.exec('INSERT INTO authority_nonce VALUES(?,?)',nonce,now+TTL);return {status:200,now};
+ });}
 export class NativeIndependentAuthority {
  constructor(ctx,env){this.ctx=ctx;this.sql=ctx.storage.sql;this.pin=Object.freeze(envPin(env));this.readKey=env.NATIVE_AUTHORITY_READ_KEY;this.casKey=env.NATIVE_AUTHORITY_CAS_KEY;this.enabled=env.NATIVE_AUTHORITY_ENABLED==='true';this.verificationKey=env.NATIVE_AUTHORITY_VERIFICATION_KEY;this.floorVerificationKey=env.NATIVE_AUTHORITY_FLOOR_VERIFICATION_KEY;this.env=env;}
  async fetch(req){
   const p=this.pin,url=new URL(req.url);
+  if(url.pathname===APP_PATH)return this.fetchApplication(req);
   if(url.pathname!==PATH||url.search||url.hash||req.method!=='POST')return deny(404);
   if(!this.enabled||!pinOK(p)||p.objectId!==this.ctx.id.toString()||p.endpointDigest!==hash(url.href)||!hex(this.readKey)||!hex(this.casKey)||this.readKey===this.casKey||Object.values(p).includes(this.readKey)||Object.values(p).includes(this.casKey))return deny(503);
   const role=req.headers.get('x-authority-role'),nonce=req.headers.get('x-authority-nonce'),stamp=req.headers.get('x-authority-timestamp'),sig=req.headers.get('x-authority-signature');
@@ -84,43 +108,26 @@ export class NativeIndependentAuthority {
   catch{return deny(400);}
   // Reserve before any history/floor lookup. Controlled replay/cap/invalid
   // nonce denials commit the conservative reservation, not a retry loop.
-  let admission;
-  try{admission=this.ctx.storage.transactionSync(()=>{
-   const sql=this.sql,defs=sql.exec("SELECT name,type,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name LIMIT 4").toArray();
-   if(defs.length!==3||defs.some(x=>x.type!=='table'||x.tbl_name!==x.name||SCHEMA[x.name]!==x.sql))throw fail();
-   const marker=sql.exec('SELECT id,pin_raw,last_at,budget_day,used_requests,reserved_reads,reserved_writes FROM authority_marker LIMIT 2').toArray();
-   if(marker.length!==1||marker[0].id!==1||marker[0].pin_raw!==pinRaw(p)||!Number.isSafeInteger(marker[0].last_at)||marker[0].last_at<0)throw fail();
-   const now=Date.now();if(now<at||now<marker[0].last_at||Math.abs(now-Number(stamp))>WINDOW)throw fail();
-   const d=day(now),m=marker[0];
-   if(typeof m.budget_day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(m.budget_day)||m.budget_day>d||![m.used_requests,m.reserved_reads,m.reserved_writes].every(x=>Number.isSafeInteger(x)&&x>=0)||m.reserved_reads!==m.used_requests*COST.reads||m.reserved_writes!==m.used_requests*COST.writes)throw fail();
-   const used=m.budget_day===d?{requests:m.used_requests,reads:m.reserved_reads,writes:m.reserved_writes}:{requests:0,reads:0,writes:0};
-   const nextBudget={requests:used.requests+COST.requests,reads:used.reads+COST.reads,writes:used.writes+COST.writes};
-   if(Object.keys(nextBudget).some(k=>nextBudget[k]>budget[k]))return {status:429};
-   sql.exec('UPDATE authority_marker SET last_at=?,budget_day=?,used_requests=?,reserved_reads=?,reserved_writes=? WHERE id=1',now,d,nextBudget.requests,nextBudget.reads,nextBudget.writes);
-   const ct=()=>sql.exec('SELECT count(*) AS n FROM (SELECT nonce FROM authority_nonce LIMIT 257)').toArray()[0]?.n;
-   const existing=ct();if(!Number.isSafeInteger(existing)||existing<0||existing>MAX_NONCES)return {status:503};
-   if(sql.exec('SELECT nonce FROM authority_nonce WHERE nonce=?',nonce).toArray().length)return {status:409};
-   sql.exec('DELETE FROM authority_nonce WHERE nonce IN (SELECT nonce FROM authority_nonce WHERE expires_at<=? ORDER BY expires_at,nonce LIMIT 16)',now);
-   const n=ct();if(!Number.isSafeInteger(n)||n<0||n>=(role==='read'?READ_NONCES:MAX_NONCES))return {status:429};
-   sql.exec('INSERT INTO authority_nonce VALUES(?,?)',nonce,now+TTL);return {status:200,now};
-  });}catch{return deny(503);}
+  let admission,app;
+  try{app=applicationConfig(this.env,p,hash(pinRaw(p)));if(b.op==='cas'){if(app)validateApplicationDrain(app,b.appDrain,b.floor.digest,at);else if(Object.hasOwn(b,'appDrain'))throw fail();}admission=nativeAdmission(this.ctx,p,budget,app,false,role,nonce,stamp,at);}catch{return deny(503);}
   if(admission.status!==200)return deny(admission.status);
   let result;
   try{result=this.ctx.storage.transactionSync(()=>{
    const sql=this.sql,now=Date.now();if(now<admission.now||Math.abs(now-Number(stamp))>WINDOW)throw fail();
    checkedFloorProof(b.floorProof,p,floorVerifier,now);
    if(b.op==='cas')transitionProof(b.proof,p,verifier,hash(b.before),hash(b.after),now);
-   const latest=row(sql.exec(select+' ORDER BY sequence DESC LIMIT 1').toArray(),p,verifier,now);
+   const latest=row(sql.exec(select+' ORDER BY authority_history.sequence DESC LIMIT 1').toArray(),p,verifier,now);
    genesis(row(sql.exec(select+' WHERE sequence=1').toArray(),p,verifier,now),p);
    const distance=Number(latest.sequence)-Number(b.floor.sequence);
    if(distance<0||distance>MAX_SUFFIX)throw fail();
-   const suffix=sql.exec(select+' WHERE sequence>=CAST(? AS INTEGER) AND sequence<=CAST(? AS INTEGER) ORDER BY sequence LIMIT '+(MAX_SUFFIX+1),b.floor.sequence,latest.sequence).toArray();
+   const suffix=sql.exec(select+' WHERE sequence>=CAST(? AS INTEGER) AND sequence<=CAST(? AS INTEGER) ORDER BY authority_history.sequence LIMIT '+(MAX_SUFFIX+1),b.floor.sequence,latest.sequence).toArray();
    if(suffix.length!==distance+1)throw fail();let prior=null;
    for(const entry of suffix){const next=row([entry],p,verifier,now);if(prior){if(Number(next.sequence)!==Number(prior.sequence)+1||next.priorDigest!==prior.digest)throw fail();checkJournalCas(prior.raw,next.raw,p.namespace);}else if(next.sequence!==b.floor.sequence||next.digest!==b.floor.digest)throw fail();prior=next;}
    if(prior.digest!==latest.digest)throw fail();
    const floorConfirmed=distance===0;
    if(b.op==='read')return {changed:false,head:latest,floorConfirmed};
    if(!floorConfirmed||latest.raw!==b.before)return {changed:false,head:latest,floorConfirmed};
+   if(app)assertApplicationDrain(sql,app,now,b.appDrain,b.floor.digest);
    const next=record(b.after,p),digest=hash(b.after);
    const inserted=sql.exec('INSERT INTO authority_history(sequence,record_raw,record_digest,prior_digest,proof_raw) VALUES(CAST(? AS INTEGER),?,?,?,?) RETURNING CAST(sequence AS TEXT) AS sequence',next.sequence,b.after,digest,latest.digest,JSON.stringify(b.proof)).toArray();
    if(inserted.length!==1||inserted[0].sequence!==next.sequence)throw fail();
@@ -131,13 +138,57 @@ export class NativeIndependentAuthority {
   // Default DO output gate waits for native storage commit before response.
   return new Response(body,{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','x-authority-signature':mac(resKey,parts(p,role,'response',nonce,'200',body))}});
  }
+ async fetchApplication(req){
+  const p=this.pin,url=new URL(req.url);
+  if(req.method!=='POST'||url.search||url.hash||!this.enabled||!pinOK(p)||p.objectId!==this.ctx.id.toString())return deny(404);
+  // Existing authority HTTPS digest binds the origin; app route is fixed.
+  const authorityUrl=new URL(url.href);authorityUrl.pathname=PATH;
+  if(p.endpointDigest!==hash(authorityUrl.href))return deny(503);
+  let app,budget,verifier,floorVerifier;try{app=applicationConfig(this.env,p,hash(pinRaw(p)));budget=envBudget(this.env);if(!app||hash(JSON.stringify(budget))!==p.budgetDigest)throw fail();verifier=verifierKey(this.verificationKey,p);floorVerifier=verifierKey(this.floorVerificationKey,p,'floorVerifierDigest');}catch{return deny(503);}
+  const role=req.headers.get('x-app-log-role'),nonce=req.headers.get('x-app-log-nonce'),stamp=req.headers.get('x-app-log-timestamp'),sig=req.headers.get('x-app-log-signature'),at=Date.now();
+  if(!['read','append'].includes(role)||!hex(nonce)||!/^\d{13}$/.test(stamp||'')||Math.abs(at-Number(stamp))>WINDOW)return deny(401);
+  let raw;try{raw=await bounded(req,MAX_BODY);}catch{return deny(413);}
+  if(!appAuthenticated(app,p,role,nonce,stamp,raw,sig))return deny(401);
+  const checkFloor=(floor,proof,now)=>{if(!floorOK(floor))throw fail();const v=checkedFloorProof(proof,p,floorVerifier,now);if(!floorOK(v)||v.sequence!==floor.sequence||v.digest!==floor.digest)throw fail();};
+  let request;try{request=validateApplicationRequest(raw,p,app,role,at,checkFloor);}catch{return deny(400);}
+  let admission;try{admission=nativeAdmission(this.ctx,p,budget,app,true,role,nonce,stamp,at);}catch{return deny(503);}
+  if(admission.status!==200)return deny(admission.status);
+  let result;
+  try{result=this.ctx.storage.transactionSync(()=>{
+   const sql=this.sql,now=Date.now();if(now<admission.now||Math.abs(now-Number(stamp))>WINDOW)throw fail();
+   const checked=validateApplicationRequest(raw,p,app,role,now,checkFloor);
+   const latest=row(sql.exec(select+' ORDER BY authority_history.sequence DESC LIMIT 1').toArray(),p,verifier,now);
+   genesis(row(sql.exec(select+' WHERE sequence=1').toArray(),p,verifier,now),p);
+   if(latest.sequence!==checked.x.authorityFloor.sequence||latest.digest!==checked.x.authorityFloor.digest)throw fail();
+   if(latest.sequence!=='1'){const prior=row(sql.exec(select+' WHERE sequence=CAST(? AS INTEGER)',String(Number(latest.sequence)-1)).toArray(),p,verifier,now);if(latest.priorDigest!==prior.digest)throw fail();checkJournalCas(prior.raw,latest.raw,p.namespace);}
+   const j=record(latest.raw,p);if(j.phase!=='committed')throw fail();const active=canonical(j.committed.raw,16384);
+   return applicationTransaction(sql,p,app,checked,{phase:active.phase,owner:active.owner,epoch:active.epoch,digest:j.committed.digest},now);
+  });}catch{return deny(503);}
+  const body=JSON.stringify({version:1,pinDigest:hash(pinRaw(p)),appPinDigest:app.digest,role,op:request.x.op,nonce,authorityFloor:request.x.authorityFloor,changed:result.changed,heads:result.heads,globalHead:result.globalHead,latestConfirmed:result.latestConfirmed,productionEligible:false,authorityGranted:false,applicationAck:false});
+  if(Buffer.byteLength(body)>MAX_BODY)return deny(503);
+  return new Response(body,{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','x-app-log-signature':appMac(app,p,role,'response',nonce,'200',body)}});
+ }
+
 }
 // Optional separate Worker entry. Existing scheduler never imports/binds it.
 // Authenticate before forwarding to the sole pinned object; no app DB
 // bindings, generic route, implicit startup or fallback.
+async function forwardApplication(req,env,p,url){
+ const base=new URL(url.href);base.pathname=PATH;if(!pinOK(p)||p.endpointDigest!==hash(base.href))return deny(503);
+ let app,floorVerifier;try{app=applicationConfig(env,p,hash(pinRaw(p)));if(!app||hash(JSON.stringify(envBudget(env)))!==p.budgetDigest)throw fail();floorVerifier=verifierKey(env.NATIVE_AUTHORITY_FLOOR_VERIFICATION_KEY,p,'floorVerifierDigest');}catch{return deny(503);}
+ const role=req.headers.get('x-app-log-role'),nonce=req.headers.get('x-app-log-nonce'),stamp=req.headers.get('x-app-log-timestamp'),sig=req.headers.get('x-app-log-signature'),at=Date.now();
+ if(!['read','append'].includes(role)||!hex(nonce)||!/^\d{13}$/.test(stamp||'')||Math.abs(at-Number(stamp))>WINDOW)return deny(401);
+ let raw;try{raw=await bounded(req,MAX_BODY);}catch{return deny(413);}
+ if(!appAuthenticated(app,p,role,nonce,stamp,raw,sig))return deny(401);
+ const checkFloor=(floor,proof,now)=>{if(!floorOK(floor))throw fail();const v=checkedFloorProof(proof,p,floorVerifier,now);if(v.sequence!==floor.sequence||v.digest!==floor.digest)throw fail();};
+ try{validateApplicationRequest(raw,p,app,role,at,checkFloor);}catch{return deny(400);}
+ try{const gate=await env.NATIVE_APP_LOG_RATE_LIMITER.limit({key:'native-app-log:'+app.digest});if(gate?.success!==true)return deny(429);const ns=env.NATIVE_AUTHORITY_DO,id=ns.idFromString(p.objectId);if(id.toString()!==p.objectId)throw fail();return await ns.get(id).fetch(new Request(url.href,{method:'POST',headers:req.headers,body:raw}));}catch{return deny(503);}
+}
 export default {async fetch(req,env){
  const p=envPin(env),url=new URL(req.url);
- if(env.NATIVE_AUTHORITY_ENABLED!=='true'||url.pathname!==PATH||url.search||url.hash||req.method!=='POST')return deny(404);
+ if(env.NATIVE_AUTHORITY_ENABLED!=='true'||url.search||url.hash||req.method!=='POST')return deny(404);
+ if(url.pathname===APP_PATH)return forwardApplication(req,env,p,url);
+ if(url.pathname!==PATH)return deny(404);
  if(!pinOK(p)||p.endpointDigest!==hash(url.href)||!hex(env.NATIVE_AUTHORITY_READ_KEY)||!hex(env.NATIVE_AUTHORITY_CAS_KEY)||env.NATIVE_AUTHORITY_READ_KEY===env.NATIVE_AUTHORITY_CAS_KEY||Object.values(p).includes(env.NATIVE_AUTHORITY_READ_KEY)||Object.values(p).includes(env.NATIVE_AUTHORITY_CAS_KEY))return deny(503);
  try{if(hash(JSON.stringify(envBudget(env)))!==p.budgetDigest)throw fail();}catch{return deny(503);}
  const role=req.headers.get('x-authority-role'),nonce=req.headers.get('x-authority-nonce'),stamp=req.headers.get('x-authority-timestamp'),sig=req.headers.get('x-authority-signature');
@@ -145,7 +196,7 @@ export default {async fetch(req,env){
  let raw;try{raw=await bounded(req,MAX_BODY);}catch{return deny(413);}
  const root=role==='read'?env.NATIVE_AUTHORITY_READ_KEY:env.NATIVE_AUTHORITY_CAS_KEY;
  if(!equalMac(sig,mac(key(root,p,label(role,'request')),parts(p,role,'request',nonce,stamp,raw))))return deny(401);
- try{validatedRequest(raw,p,role,env.NATIVE_AUTHORITY_VERIFICATION_KEY,env.NATIVE_AUTHORITY_FLOOR_VERIFICATION_KEY,Date.now());}catch{return deny(400);}
+ try{const at=Date.now(),{b}=validatedRequest(raw,p,role,env.NATIVE_AUTHORITY_VERIFICATION_KEY,env.NATIVE_AUTHORITY_FLOOR_VERIFICATION_KEY,at),app=applicationConfig(env,p,hash(pinRaw(p)));if(b.op==='cas'){if(app)validateApplicationDrain(app,b.appDrain,b.floor.digest,at);else if(Object.hasOwn(b,'appDrain'))throw fail();}}catch{return deny(400);}
  try{
   const gate=await env.NATIVE_AUTHORITY_RATE_LIMITER.limit({key:'native-authority:'+hash(pinRaw(p))});
   if(gate?.success!==true)return deny(429);
@@ -193,6 +244,6 @@ export function createNativeDoAuthorityClient({endpointUrl,pin,role,key:root,flo
  function read(){return serial(async()=>{const r=await send('read');return r.head.raw;});}
  function readCommittedAuthority(){return serial(async()=>{const r=await send('read'),j=record(r.head.raw,p);if(!r.floorConfirmed||j.phase!=='committed')throw fail();return j.committed.raw;});}
  const api={read,readCommittedAuthority,status:()=>{const at=now();return Object.freeze({uncertainCas:uncertain,retainedFloor:{...external},observedFloor:{...seen},externalFloorConfirmed:externalConfirmed&&Number.isSafeInteger(at)&&at>=confirmedAt&&at<confirmedUntil,productionEligible:false,authorityGranted:false,applicationAck:false});}};
- if(role==='cas')api.cas=(before,after,proof)=>{const signed=structuredClone(proof);return serial(async()=>{record(before,p);record(after,p);checkJournalCas(before,after,p.namespace);transitionProof(signed,p,verifier,hash(before),hash(after),now());return (await send('cas',{before,after,proof:signed})).changed;});};
+ if(role==='cas')api.cas=(before,after,proof,appDrain)=>{const signed=structuredClone(proof),drain=appDrain===undefined?null:structuredClone(appDrain);return serial(async()=>{record(before,p);record(after,p);checkJournalCas(before,after,p.namespace);transitionProof(signed,p,verifier,hash(before),hash(after),now());return (await send('cas',{before,after,proof:signed,...(drain?{appDrain:drain}:{})})).changed;});};
  return Object.freeze(api);
 }

@@ -239,7 +239,7 @@ function createNativeAlertReceipts({router,key,now=Date.now}={}){
  // A real durable PG mirror intent readback is required before this exact
  // legacy owner operation, and its receipt is cryptographically distinct.
  async function applyRetainedIntent(admitted,{verifyOwner,onMutation=()=>{}}={}){
-  const independent=require('./cloud-pg-native-write-log').nativePgWriteLogAdmission(admitted);
+  const independent=require('./cloud-pg-native-write-log').nativePgWriteLogAdmission(admitted)??require('./cloud-native-do-write-log').nativeDoWriteLogAdmission(admitted);
   if(!independent||typeof verifyOwner!=='function'||!independent.slot.current())throw rejected();
   const b=independent.slot.binding;
   if(!['Neon','Supabase'].includes(b.ownerProvider))throw rejected();

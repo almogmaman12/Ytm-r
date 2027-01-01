@@ -929,6 +929,14 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
       if(calendarSecure())passwordVaultRouter.handle(room,ws,role,calendarOwner(),msg,raw.length,overLimit(8));
       return;
     }
+    if(msg.type==='wake_target_proof_result'){
+      // A fixed third-purpose response is accepted only on the exact
+      // already authenticated current target. Production has no qualified
+      // target proof router, independent nonce floor or enabled challenge.
+      if(databaseReady&&databaseRouter?.uncertain()===false)
+        wakeOwnerRouter.handleTarget({room,ws,roleName:role,msg,rawLength:raw.length,limited:overLimit(8),roomScope:roomKey(token)});
+      return;
+    }
     if(msg.type==='wake_owner_request'){
       // No protected-mode/guest expansion. Exact current owner authorization
       // and normal authenticated target presence must be rechecked across

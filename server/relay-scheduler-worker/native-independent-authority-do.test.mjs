@@ -43,11 +43,16 @@ test('native Workerd DO authority has no application DB, fixed signed exact CAS,
  const verificationKey=publicKey.export({type:'spki',format:'pem'}),verifierDigest=sha(publicKey.export({type:'spki',format:'der'}));
  const floorSigner=generateKeyPairSync('ed25519'),floorVerificationKey=floorSigner.publicKey.export({type:'spki',format:'pem'}),floorVerifierDigest=sha(floorSigner.publicKey.export({type:'spki',format:'der'}));
  let mf,stub,objectId=h('9'),calls=0,budget=true;
+ // Source-only safety gate: any global Workerd fetch/connect is handled
+ // locally, never forwarded to an external endpoint.
+ let outboundAttempts=0;
  const start=(enabled=true,rate=200)=>new Miniflare(convertV4MiniflareOptions({name:'ytmr-native-do-authority-local-test',modulesRoot:server,modules:[
   {type:'ESModule',path:join(here,'native-authority-local-entry.mjs'),contents:entry},
   {type:'ESModule',path:join(here,'native-independent-authority-do.mjs')},
+  {type:'ESModule',path:join(here,'native-independent-application-log-do.mjs')},
+  {type:'CommonJS',path:join(server,'cloud-native-write-log-protocol.js')},
   {type:'ESModule',path:join(server,'cloud-witness-journal.mjs')},
-  {type:'CommonJS',path:join(server,'cloud-portable.js')}],compatibilityDate:'2026-12-25',compatibilityFlags:['nodejs_compat'],
+  {type:'CommonJS',path:join(server,'cloud-portable.js')}],compatibilityDate:'2026-12-25',compatibilityFlags:['nodejs_compat'],cf:false,outboundService:()=>{outboundAttempts++;return new Response('Outbound network disabled for local fixture',{status:502});},
   durableObjects:{NATIVE_AUTHORITY_DO:{className:'LocalQualificationOnly',useSQLite:true}},resourcePersistencePath:dir,
   ...(rate?{ratelimits:{NATIVE_AUTHORITY_RATE_LIMITER:{namespace_id:rate===1?'1730':'1729',simple:{limit:rate,period:60}}}}:{}),
   bindings:{NATIVE_AUTHORITY_ENABLED:enabled?'true':'false',NATIVE_AUTHORITY_NAMESPACE:namespace,NATIVE_AUTHORITY_GENERATION:generation,NATIVE_AUTHORITY_DEPLOYMENT_DIGEST:deploymentDigest,NATIVE_AUTHORITY_OBJECT_ID:objectId,NATIVE_AUTHORITY_GENESIS_DIGEST:genesisDigest,NATIVE_AUTHORITY_ENDPOINT_DIGEST:endpointDigest,NATIVE_AUTHORITY_VERIFIER_DIGEST:verifierDigest,NATIVE_AUTHORITY_FLOOR_VERIFIER_DIGEST:floorVerifierDigest,NATIVE_AUTHORITY_FLOOR_VERIFICATION_KEY:floorVerificationKey,NATIVE_AUTHORITY_BUDGET_DIGEST:budgetDigest,NATIVE_AUTHORITY_DAILY_REQUESTS:String(dailyBudget.requests),NATIVE_AUTHORITY_DAILY_READ_ROWS:String(dailyBudget.reads),NATIVE_AUTHORITY_DAILY_WRITE_ROWS:String(dailyBudget.writes),NATIVE_AUTHORITY_VERIFICATION_KEY:verificationKey,NATIVE_AUTHORITY_READ_KEY:readerKey,NATIVE_AUTHORITY_CAS_KEY:root},telemetry:{enabled:false}}));
@@ -114,5 +119,5 @@ test('native Workerd DO authority has no application DB, fixed signed exact CAS,
   await assert.rejects(make('read',{floor:anchor}).read()); // independently retained floor cannot be discarded
   assert.equal((await stub.fetch('https://fixture.invalid/fixture-inject-trigger',{method:'POST'})).status,201);
   await assert.rejects(make('read').read()); // schema tamper; no mutation through unexpected trigger
- }finally{await mf?.dispose();await rm(dir,{recursive:true,force:true});}
+ }finally{await mf?.dispose();await rm(dir,{recursive:true,force:true});assert.equal(outboundAttempts,0,'No Workerd outbound network attempts');}
 });

@@ -108,7 +108,7 @@ const nextHead=r=>({sequence:r.priorHead.sequence+1,digest:digest(wire([DOMAIN,'
 const stepReceiptPayload=r=>wire([DOMAIN,'committed-step',r.requestDigest,r.head.sequence,r.head.digest,r.observedAt,r.expiresAt]);
 const committedReceiptPayload=r=>wire([DOMAIN,'committed-issuance',r.roomScope,r.role,r.envelopeDigest,r.head.sequence,r.head.digest,r.observedAt,r.expiresAt]);
 function freshReceipt(r,at){return time(r.observedAt)&&time(r.expiresAt)&&r.observedAt<=at&&at-r.observedAt<=15000&&at<r.expiresAt&&r.expiresAt-r.observedAt<=15000;}
-const instances=new WeakSet();
+const instances=new WeakSet(),targetVerifiers=new WeakMap();
 function createRelayWakeIssuer({issuerPkcs8Hex,floorPublicKey,retainedHeadPublicKey,readBinding,readRetainedHead,commitStep,readCommitted,verifyTargetIdentity,clock=Date.now}={}){
  if(![readBinding,readRetainedHead,commitStep,readCommitted,verifyTargetIdentity,clock].every(x=>typeof x==='function')||!is(floorPublicKey,KEY)||!is(retainedHeadPublicKey,KEY)||floorPublicKey===retainedHeadPublicKey)throw Error('Qualified independent wake floor required');
  const signer=issuerSigner(issuerPkcs8Hex);if([floorPublicKey,retainedHeadPublicKey].includes(signer.publicKey))throw Error('Independent issuer key required');
@@ -126,7 +126,8 @@ function createRelayWakeIssuer({issuerPkcs8Hex,floorPublicKey,retainedHeadPublic
   if(!exact(r,['roomScope','role','binding','bindingDigest','head','observedAt','expiresAt','signature'])||r.roomScope!==session.roomScope||r.role!==session.role||!validHead(r.head)||
     !validBinding(r.binding,signer.publicKey,floorPublicKey,retainedHeadPublicKey,when)||r.binding.roomScope!==session.roomScope||r.binding.role!==session.role||
     r.bindingDigest!==bindingDigest(r.binding)||!freshReceipt(r,when)||!verifyPoint(floorPublicKey,r.signature,bindingReceiptPayload(r))||
-    !stillCurrent()||await bounded(ctx=>verifyTargetIdentity({session,binding:r.binding,bindingDigest:r.bindingDigest},ctx))!==true||
+    !stillCurrent()||!await retained(session,r.head,at)||!stillCurrent()||
+    await bounded(ctx=>verifyTargetIdentity({session,binding:r.binding,bindingDigest:r.bindingDigest,head:r.head,bindingReceipt:r},ctx))!==true||
     !await retained(session,r.head,at)||!stillCurrent()||!freshReceipt(r,at())||!validBinding(r.binding,signer.publicKey,floorPublicKey,retainedHeadPublicKey,at()))return null;
   return {binding:structuredClone(r.binding),bindingDigest:r.bindingDigest,head:structuredClone(r.head)};
  }
@@ -203,14 +204,15 @@ function createRelayWakeIssuer({issuerPkcs8Hex,floorPublicKey,retainedHeadPublic
   finally{pending.delete(ticketNonce);}
  }
  function cancelSession(id){if(!is(id,HEX))return;for(const [n,p] of pending)if(p.session.ownerSessionId===id||p.session.targetSessionId===id)pending.delete(n);}
- const issuer=Object.freeze({begin,complete,cancelSession});instances.add(issuer);return issuer;
+ const issuer=Object.freeze({begin,complete,cancelSession});instances.add(issuer);targetVerifiers.set(issuer,verifyTargetIdentity);return issuer;
 }
 // Real relay boundary: no wire request can choose a key, role outside the
 // two current targets, scope, arbitrary payload, external origin or floor.
 // Current production supplies no issuer; this handles the reserved command
 // with a scoped unavailable response and touches no provider.
-function createWakeOwnerRouter(send,{issuer=null}={}){
- if(typeof send!=='function'||issuer!==null&&!instances.has(issuer))throw Error('Unqualified wake owner route');
+function createWakeOwnerRouter(send,{issuer=null,targetProof=null}={}){
+ if(typeof send!=='function'||issuer!==null&&!instances.has(issuer)||targetProof!==null&&
+   (!issuer||!require('./relay-wake-target-proof').isWakeTargetProof(targetProof)||targetVerifiers.get(issuer)!==targetProof.verifyTargetIdentity))throw Error('Unqualified wake owner route');
  const sessionIds=new WeakMap(),closed=new WeakSet(),idFor=ws=>{if(!sessionIds.has(ws))sessionIds.set(ws,nonce());return sessionIds.get(ws);};
  async function handle(room,ws,roleName,owner,msg,rawLength,limited,{roomScope,verifyOwner}={}){
   if(msg?.type!=='wake_owner_request')return false;
@@ -223,7 +225,11 @@ function createWakeOwnerRouter(send,{issuer=null}={}){
   if(!current())return true;
   if(!issuer){reply({error:'Wake enrollment unavailable until verified independent authority is ready.'});return true;}
   const s=roster({roomScope,role:msg.target,ownerSessionId:idFor(ws),targetSessionId:idFor(peer)});
-  const result=action==='begin'?await issuer.begin(s,current):await issuer.complete(s,msg.ticketNonce,msg.assertion,current);
+  const release=targetProof?.bindSession(s,{owner:ws,target:peer,stillCurrent:current});
+  if(targetProof&&!release){reply({error:'Wake enrollment target unavailable.'});return true;}
+  let result;
+  try{result=action==='begin'?await issuer.begin(s,current):await issuer.complete(s,msg.ticketNonce,msg.assertion,current);}
+  finally{release?.();}
   if(!current())return true;
   if(!result)return reply({error:'Wake enrollment unconfirmed.'}),true;
   // Envelope goes only to the exact authenticated target, never the phone,
@@ -234,7 +240,10 @@ function createWakeOwnerRouter(send,{issuer=null}={}){
   }else reply(result);
   return true;
  }
- function disconnect(ws){if(!ws)return;closed.add(ws);const sid=sessionIds.get(ws);if(sid)issuer?.cancelSession(sid);}
- return Object.freeze({handle,disconnect});
+ function handleTarget(input){if(input?.msg?.type!=='wake_target_proof_result')return false;
+  return targetProof?targetProof.receive(input):true;
+ }
+ function disconnect(ws){if(!ws)return;closed.add(ws);targetProof?.disconnect(ws);const sid=sessionIds.get(ws);if(sid)issuer?.cancelSession(sid);}
+ return Object.freeze({handle,handleTarget,disconnect});
 }
 module.exports={createRelayWakeIssuer,createWakeOwnerRouter,verifyOwnerAssertion,approvalPayload,issuerEnvelopePayload,bindingDigest,bindingReceiptPayload,headReceiptPayload,stepDigest,nextHead,stepReceiptPayload,committedReceiptPayload};

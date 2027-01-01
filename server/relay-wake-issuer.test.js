@@ -6,7 +6,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const {generateKeyPairSync,sign,verify,createHash,randomBytes}=require('node:crypto');
 const {mkdtempSync,rmSync,readFileSync}=require('node:fs'),{tmpdir}=require('node:os'),{join}=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
-const issuer=require('./relay-wake-issuer');
+const issuer=require('./relay-wake-issuer'),targetModule=require('./relay-wake-target-proof');
 const sha=x=>createHash('sha256').update(x).digest('hex'),id=()=>randomBytes(16).toString('hex'),wire=x=>Buffer.from(JSON.stringify(x));
 function key(){const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),j=publicKey.export({format:'jwk'});
  return {privateKey,publicKey,pkcs8:privateKey.export({type:'pkcs8',format:'der'}).toString('hex'),spki:publicKey.export({type:'spki',format:'der'}).toString('base64url'),
@@ -17,11 +17,11 @@ function assertion(pin,ticket,passkey,{origin=pin.origin,flags=5,challenge=ticke
  const client=wire({type:'webauthn.get',origin,challenge,crossOrigin:false});
  return {credentialId:pin.credentialId,authenticatorData:auth.toString('base64url'),clientDataJSON:client.toString('base64url'),signature:sign('sha256',Buffer.concat([auth,createHash('sha256').update(client).digest()]),passkey.privateKey).toString('base64url')};
 }
-function harness({fault=null}={}){
+function harness({fault=null,roundtrip=false,roundtripFault=null}={}){
  const folder=mkdtempSync(join(tmpdir(),'ytmr-relay-wake-floor-')),floorFile=join(folder,'floor.sqlite'),retainedFile=join(folder,'retained.sqlite');
  const floor=new DatabaseSync(floorFile),retained=new DatabaseSync(retainedFile);
  for(const db of [floor,retained])db.exec('PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL');
- const passkey=key(),device=key(),broker=key(),issuerKey=key(),floorKey=key(),retainedKey=key(),at=1800000000000;
+ const passkey=key(),device=key(),broker=key(),issuerKey=key(),floorKey=key(),retainedKey=key(),nonceKey=key();let at=1800000000000;
  const binding={roomScope:sha('synthetic-room'),scope:id(),instance:id(),role:'agent',ownerScope:id(),ownerPin:{credentialId:randomBytes(32).toString('base64url'),publicKey:passkey.spki,origin:'https://owner.fixture.invalid'},devicePublicKey:device.raw,brokerOrigin:'https://broker.fixture.invalid',brokerPublicKey:broker.raw,clientOrigin:'chrome-extension://'+'a'.repeat(32),issuerPublicKey:issuerKey.raw,qualificationDigest:sha('fictional-qualified'),qualificationExpiresAt:at+900000,consentGeneration:2,generation:0,active:true};
  const head={sequence:0,digest:sha('retained-genesis')};
  floor.exec('CREATE TABLE state(id INTEGER PRIMARY KEY,binding TEXT NOT NULL,head TEXT NOT NULL);CREATE TABLE tickets(nonce TEXT PRIMARY KEY,approval TEXT NOT NULL,ticket TEXT NOT NULL,session TEXT NOT NULL,phase TEXT NOT NULL,assertion TEXT,envelope TEXT);CREATE TABLE steps(sequence INTEGER PRIMARY KEY,digest TEXT NOT NULL,request TEXT NOT NULL,operation TEXT NOT NULL)');
@@ -62,14 +62,52 @@ function harness({fault=null}={}){
    if(!rows.some(x=>sha(x.envelope)===q.envelopeDigest))return null;
    return signed({...q,head:live().head,observedAt:at,expiresAt:at+10000},floorKey,issuer.committedReceiptPayload);
   }};
- const cap=issuer.createRelayWakeIssuer(callbacks),phone={joined:true,readyState:1},peer={joined:true,readyState:1},room={phones:new Set([phone]),agent:peer,native:null},messages=[];
- const router=issuer.createWakeOwnerRouter((ws,data)=>{messages.push({ws,data});return true;},{issuer:cap});
+ const phone={joined:true,readyState:1},peer={joined:true,readyState:1},room={phones:new Set([phone]),agent:peer,native:null},messages=[];
+ const nonceFile=join(folder,'target-nonce.sqlite'),nonceDb=roundtrip?new DatabaseSync(nonceFile):null;
+ if(nonceDb)nonceDb.exec('PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;CREATE TABLE nonce(nonce TEXT PRIMARY KEY,digest TEXT NOT NULL,phase TEXT NOT NULL,receipt TEXT NOT NULL)');
+ let router,consumes=0,reserves=0,targetProof=null;
+ const replyTarget=(ws,msg)=>router.handleTarget({room,ws,roleName:'agent',msg,rawLength:1024,limited:false,roomScope:binding.roomScope});
+ const send=(ws,data)=>{
+   messages.push({ws,data});
+   if(data.type==='wake_target_proof_challenge'){
+     assert.equal(ws,peer);const c=data.challenge,r=data.reservation;
+     assert.equal(r.challengeDigest,targetModule.challengeDigest(c));assert.equal(c.ownerPinDigest,sha(wire([binding.ownerPin.credentialId,binding.ownerPin.publicKey,binding.ownerPin.origin])));
+     assert.equal(c.clientOrigin,binding.clientOrigin);assert.equal(c.headDigest,live().head.digest);
+     const response={type:'wake_target_proof_result',nonce:c.nonce,signature:device.sign(targetModule.payload(c))};
+     if(roundtripFault==='wrong_domain')response.signature=device.sign(wire(['YTM_WAKE_ENROLL_P256_V2','device-possession',c.nonce]));
+     if(roundtripFault==='wrong_socket'){replyTarget({joined:true,readyState:1},response);at=c.expiresAt+1;}
+     if(roundtripFault==='replaced'){room.agent={joined:true,readyState:1};replyTarget(peer,response);router.disconnect(peer);return true;}
+     replyTarget(peer,response);replyTarget(peer,response); // exact replay must not consume again
+   }
+   return true;
+ };
+ if(roundtrip){
+   const issue=(c,phase,previous)=>signed({challengeDigest:targetModule.challengeDigest(c),nonce:c.nonce,phase,previousReceiptDigest:previous,observedAt:at,expiresAt:c.expiresAt},nonceKey,targetModule.receiptPayload);
+   const lookupNonce=n=>nonceDb.prepare('SELECT * FROM nonce WHERE nonce=?').get(n);
+   targetProof=targetModule.createWakeTargetProof({send,floorPublicKey:floorKey.raw,retainedHeadPublicKey:retainedKey.raw,nonceFloorPublicKey:nonceKey.raw,readRetainedHead:callbacks.readRetainedHead,clock:()=>at,
+     reserveChallenge:async c=>{
+       reserves++;const r=issue(c,'reserved',null);nonceDb.exec('BEGIN IMMEDIATE');try{assert(!lookupNonce(c.nonce));nonceDb.prepare('INSERT INTO nonce VALUES(?,?,?,?)').run(c.nonce,r.challengeDigest,'reserved',JSON.stringify(r));nonceDb.exec('COMMIT');}catch(e){nonceDb.exec('ROLLBACK');throw e;}
+       assert.equal(lookupNonce(c.nonce).receipt,JSON.stringify(r));return r;
+     },
+     consumeChallenge:async(c,r)=>{
+       consumes++;const out=issue(c,'consumed',targetModule.receiptDigest(r));nonceDb.exec('BEGIN IMMEDIATE');try{
+         assert.equal(lookupNonce(c.nonce)?.receipt,JSON.stringify(r));
+         assert.equal(nonceDb.prepare("UPDATE nonce SET phase='consumed',receipt=? WHERE nonce=? AND digest=? AND phase='reserved'").run(JSON.stringify(out),c.nonce,out.challengeDigest).changes,1);nonceDb.exec('COMMIT');
+       }catch(e){nonceDb.exec('ROLLBACK');throw e;}
+       assert.equal(lookupNonce(c.nonce).receipt,JSON.stringify(out));
+       if(roundtripFault==='retained_drift')retained.prepare('UPDATE retained SET head=? WHERE id=1').run(JSON.stringify({sequence:999,digest:sha('drift')}));
+       if(roundtripFault==='lost_consume')throw Error('Synthetic lost durable consume ACK');
+       return out;
+     }});
+   callbacks.verifyTargetIdentity=targetProof.verifyTargetIdentity;
+ }
+ const cap=issuer.createRelayWakeIssuer(callbacks);router=issuer.createWakeOwnerRouter(send,{issuer:cap,...(targetProof?{targetProof}:{})});
  const opts={roomScope:binding.roomScope,verifyOwner:()=>ownerAllowed};
  const handle=(msg,ws=phone,role='phone',owner=true)=>router.handle(room,ws,role,owner,{type:'wake_owner_request',request:id(),target:'agent',...msg},1024,false,opts);
  const begin=async()=>{await handle({action:'begin'});return messages.at(-1)?.data;};
  const complete=(ticket,proof=assertion(binding.ownerPin,ticket,passkey))=>handle({action:'complete',ticketNonce:ticket.nonce,assertion:proof});
- const close=()=>{floor.close();retained.close();rmSync(folder,{recursive:true,force:true});};
- return {binding,issuerKey,passkey,room,phone,peer,messages,begin,complete,handle,router,close,live,lookup,opts,get calls(){return calls;},set hook(fn){hook=fn;},set ownerAllowed(v){ownerAllowed=v;},set targetAllowed(v){targetAllowed=v;}};
+ const close=()=>{floor.close();retained.close();nonceDb?.close();rmSync(folder,{recursive:true,force:true});};
+ return {binding,issuerKey,passkey,room,phone,peer,messages,begin,complete,handle,router,close,live,lookup,opts,nonceFile,replyTarget,nonceRows:()=>nonceDb?.prepare('SELECT * FROM nonce').all(),get reserves(){return reserves;},get consumes(){return consumes;},get calls(){return calls;},set hook(fn){hook=fn;},set ownerAllowed(v){ownerAllowed=v;},set targetAllowed(v){targetAllowed=v;}};
 }
 test('real owner relay boundary + durable signed independent head + exact WebAuthn/issuer envelope, one-use and target only',async()=>{
  const h=harness();
@@ -130,4 +168,20 @@ test('owner assertion rejects unexpected attestation/extensions and trailing aut
 
 test('a target adapter cannot mutate an independently signed binding during asynchronous verification',async()=>{
  const h=harness({fault:'mutate_signed_binding'});try{const result=await h.begin();assert(!result?.ticket);assert.equal(h.live().head.sequence,0);assert(!h.messages.some(x=>x.data.type==='wake_issuer_envelope'));}finally{h.close();}
+});
+
+test('actual issuer owner route performs third-purpose same-target proof before durable enrollment; replay and reopen exact nonce',async()=>{
+ const h=harness({roundtrip:true});try{const start=await h.begin();assert(start.ticket);await h.complete(start.ticket);assert(h.messages.some(x=>x.data.type==='wake_issuer_envelope'&&x.ws===h.peer));
+  const challenges=h.messages.filter(x=>x.data.type==='wake_target_proof_challenge');assert(challenges.length>=3);assert(challenges.every(x=>x.ws===h.peer));assert.equal(h.reserves,h.consumes);assert.equal(h.reserves,challenges.length);
+  const old=h.consumes;h.replyTarget(h.peer,{type:'wake_target_proof_result',nonce:challenges[0].data.challenge.nonce,signature:'0'.repeat(128)});assert.equal(h.consumes,old);
+  const reopened=new DatabaseSync(h.nonceFile);try{const rows=reopened.prepare('SELECT phase FROM nonce').all();assert.equal(rows.length,old);assert(rows.every(x=>x.phase==='consumed'));}finally{reopened.close();}
+ }finally{h.close();}
+});
+test('wrong-purpose proof, wrong socket/expired response, replaced target and stale or ambiguous durable floor never produce owner ticket',async()=>{
+ for(const fault of ['wrong_domain','wrong_socket','replaced','retained_drift','lost_consume']){const h=harness({roundtrip:true,roundtripFault:fault});try{const start=await h.begin();assert(!start?.ticket,fault);assert(!h.messages.some(x=>x.data.type==='wake_issuer_envelope'),fault);assert.equal(h.live().head.sequence,0);assert.equal(h.reserves,1);
+  const shouldConsume=['wrong_domain','retained_drift','lost_consume'].includes(fault);assert.equal(h.consumes,shouldConsume?1:0,fault);assert.equal(h.nonceRows()[0].phase,shouldConsume?'consumed':'reserved',fault);
+ }finally{h.close();}}
+});
+test('production default target-proof result route is closed even on a current authenticated target',()=>{
+ const disabled=issuer.createWakeOwnerRouter(()=>{throw Error('Unexpected send');});assert.equal(disabled.handleTarget({msg:{type:'wake_target_proof_result',nonce:id(),signature:'0'.repeat(128)},roleName:'agent'}),true);
 });
