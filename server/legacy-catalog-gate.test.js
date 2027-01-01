@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
 const {PGlite}=require('@electric-sql/pglite');
-const {createLegacyCatalogGate}=require('./legacy-catalog-gate'),{recoveryState}=require('./relay-recovery');
+const {createLegacyCatalogGate}=require('./legacy-catalog-gate'),{recoveryState,createRecoveryDemand}=require('./relay-recovery');
 const fails=code=>e=>e.code===code&&!e.message.includes('secret');
 const drain=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -57,13 +57,13 @@ test('actual local PostgreSQL catalogs detect each exact writer artifact, not le
 test('actual relay startup gates raw legacy service initialization and defers explicit admin until genuine demand and proof',async()=>{
  const source=fs.readFileSync(require.resolve('./server.js'),'utf8');
  const start=source.indexOf('  let adminQualificationStarted=false;'),end=source.indexOf('  // Bind immediately.',start);assert.ok(start>=0&&end>start);
- const make=new Function('deps',`return async()=>{let shuttingDown=false,databaseReady=false;const {databaseRouter,legacyCatalog,startup,cloudManager,initializeLegacyRelayServices,console,setTimeout,process,cloudQuery,cloudDevices,cloudCalendar,listening,aiShares,companionBackup,activity,system,ops,primaryLayout,devices,degradedPlayback,cloudProbes}=deps;${source.slice(start,end)};lastDemandAt=Date.now();await startWhenReady();return {databaseReady};}`);
+ const make=new Function('deps',`return async()=>{let shuttingDown=false,databaseReady=false;const {databaseRouter,legacyCatalog,startup,createRecoveryDemand,cloudManager,initializeLegacyRelayServices,console,setTimeout,process,cloudQuery,cloudDevices,cloudCalendar,listening,aiShares,companionBackup,activity,system,ops,primaryLayout,devices,degradedPlayback,cloudProbes}=deps;${source.slice(start,end)};recoveryDemand.note();await startWhenReady();return {databaseReady};}`);
  for(const outcome of ['clear','guard_present','unconfirmed']){
   let calls=0,prepare=0,init=0,refresh=0,admin=0,retry=0,normal=0;const sequence=[];
   const gate=createLegacyCatalogGate(async sql=>{calls++;if(sql.startsWith('SELECT CASE WHEN')){sequence.push('catalog');if(outcome==='unconfirmed')throw Error('secret denied');return [{status:outcome}];}sequence.push('service');return [];});
   await assert.rejects(gate.query('SELECT private'),fails('LEGACY_CATALOG_UNCONFIRMED'));assert.equal(calls,0);
   const startup=recoveryState();startup.idle();
-  const deps={databaseRouter:null,legacyCatalog:gate,startup,cloudManager:{prepare:async()=>{prepare++;},start:()=>{},recoveryQuota:()=>null,refreshRecovery:async()=>{refresh++;throw Error('Unexpected refresh');},runIsolatedTursoV2:async()=>{admin++;sequence.push('admin');}},initializeLegacyRelayServices:async()=>{init++;await gate.query('SELECT fixture service');},console:{log(){},warn(){},error(){}},setTimeout:()=>{retry++;return 1;},process:{env:{CLOUD_TURSO_SYNTHETIC_V2_TEST:'1'},exit(){throw Error('Server would exit');}},cloudQuery:gate.query,cloudDevices:{},cloudCalendar:{},listening:{},aiShares:{},companionBackup:{},activity:{mode:'neon'},system:{},ops:{mode:'neon'},primaryLayout:{},devices:new Map(),degradedPlayback:{closeAll(){normal++;}},cloudProbes:{probe:async()=>({providers:[]})}};
+  const deps={databaseRouter:null,legacyCatalog:gate,startup,createRecoveryDemand,cloudManager:{prepare:async()=>{prepare++;},start:()=>{},recoveryQuota:()=>null,refreshRecovery:async()=>{refresh++;throw Error('Unexpected refresh');},runIsolatedTursoV2:async()=>{admin++;sequence.push('admin');}},initializeLegacyRelayServices:async()=>{init++;await gate.query('SELECT fixture service');},console:{log(){},warn(){},error(){}},setTimeout:()=>{retry++;return 1;},process:{env:{CLOUD_TURSO_SYNTHETIC_V2_TEST:'1'},exit(){throw Error('Server would exit');}},cloudQuery:gate.query,cloudDevices:{},cloudCalendar:{},listening:{},aiShares:{},companionBackup:{},activity:{mode:'neon'},system:{},ops:{mode:'neon'},primaryLayout:{},devices:new Map(),degradedPlayback:{closeAll(){normal++;}},cloudProbes:{probe:async()=>({providers:[]})}};
   const result=await make(deps)();
   if(outcome==='clear'){assert.deepEqual(result,{databaseReady:true});assert.deepEqual(sequence,['catalog','service','admin']);assert.equal(calls,2);assert.equal(init,1);assert.equal(admin,1);assert.equal(normal,1);assert.equal(retry,0);assert.equal(startup.publicStatus(true,null,null).state,'ready');}
   else{assert.deepEqual(result,{databaseReady:false});assert.deepEqual(sequence,['catalog']);assert.equal(calls,1);assert.equal(init+admin+normal,0);assert.equal(retry,1);assert.equal(startup.publicStatus(false,gate.status(),null).state,'degraded');await assert.rejects(gate.query('SELECT private'));assert.equal(calls,1);}

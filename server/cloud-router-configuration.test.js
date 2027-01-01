@@ -11,7 +11,7 @@ class FixturePool {
 pg.Pool=FixturePool;
 const {createRouter,isUnconfirmedMutation}=require('./cloud-router');
 pg.Pool=originalPool;
-const {storage}=require('./cloud-storage'),{methods}=require('./cloud-named-dispatch'),{recoveryState}=require('./relay-recovery');
+const {storage}=require('./cloud-storage'),{methods}=require('./cloud-named-dispatch'),{recoveryState,createRecoveryDemand}=require('./relay-recovery');
 const synthetic='postgres://synthetic:secret-fixture@fixture.neon.tech/db';
 const replica='postgres://ytmr_live.abcdefghijklmnopqrst:secret-replica@aw-0-us-east-1.pooler.supabase.com/db';
 const witness={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_D1_DATABASE_ID:'12345678-1234-4234-8234-123456789abc',CLOUDFLARE_API_TOKEN:'secret-witness-fixture'};
@@ -69,8 +69,8 @@ test('actual server raw selection and lazy startup stay fenced under explicit co
  // Execute the exact startup functions with no IO and real recovery-state
  // classification; initialization must halt before any service bootstrap.
  const start=source.indexOf('  async function start(){'),end=source.indexOf('  // Bind immediately.',start);assert.ok(start>=0&&end>start);
- const run=new Function('deps',`return async()=>{let shuttingDown=false,databaseReady=false;const {databaseRouter,legacyCatalog,startup,cloudManager,initializeLegacyRelayServices,console,setTimeout,process}=deps;${source.slice(start,end)};lastDemandAt=Date.now();await startWhenReady();return {databaseReady};}`);
- const startup=recoveryState();const result=await run({databaseRouter,legacyCatalog:null,startup,cloudManager:{prepare:async()=>{prepared++;},recoveryQuota:()=>null,refreshRecovery:async()=>{refresh++;throw Error('Unexpected provider refresh');}},initializeLegacyRelayServices:async()=>{initialized++;},console:{log(){},warn(){},error(){}},setTimeout:()=>{retry++;return 1;},process:{exit(){throw Error('Server would exit');}}})();
+ const run=new Function('deps',`return async()=>{let shuttingDown=false,databaseReady=false;const {databaseRouter,legacyCatalog,startup,createRecoveryDemand,cloudManager,initializeLegacyRelayServices,console,setTimeout,process}=deps;${source.slice(start,end)};recoveryDemand.note();await startWhenReady();return {databaseReady};}`);
+ const startup=recoveryState();const result=await run({databaseRouter,legacyCatalog:null,startup,createRecoveryDemand,cloudManager:{prepare:async()=>{prepared++;},recoveryQuota:()=>null,refreshRecovery:async()=>{refresh++;throw Error('Unexpected provider refresh');}},initializeLegacyRelayServices:async()=>{initialized++;},console:{log(){},warn(){},error(){}},setTimeout:()=>{retry++;return 1;},process:{exit(){throw Error('Server would exit');}}})();
  assert.deepEqual(result,{databaseReady:false});assert.equal(initialized+prepared+refresh,0);assert.equal(retry,1);assert.equal(startup.publicStatus(false,databaseRouter.status(),null).state,'degraded');noIO();
 });
 
