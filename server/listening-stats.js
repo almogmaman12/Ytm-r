@@ -1,7 +1,7 @@
 'use strict';
 const {randomUUID,createHash}=require('node:crypto');
 const {canonicalJson}=require('./cloud-portable');
-const {exactListeningSettingsRow,listeningExpectedRows,listeningReturning,confirmListeningBatch}=require('./cloud-batch-ops');
+const {exactListeningSettingsRow,listeningExpectedRows,listeningReturning,confirmListeningBatch,listeningClearSQL,confirmListeningClear,listeningPruneSQL}=require('./cloud-batch-ops');
 const DEFAULT={enabled:false,includeYoutube:false,allowPaired:false,retentionDays:0};
 const DAY=86400000,SESSION_GAP=5*60000,HISTORY_GAP=15*60000;
 function cleanArtwork(value){
@@ -223,7 +223,7 @@ function createListeningStore(query,now=Date.now,{operations,schemaInitializer}=
     if(!available)return;
     for(const [scope,a] of active)if(now()-a.prevAt>SESSION_GAP)end(scope);
     if(now()-lastPrune<DAY)return;
-    return serial(async()=>{try{await init();if(operations)await operations.pruneListening();else await query("DELETE FROM ytmr_listening_sessions_v1 s USING ytmr_listening_settings_v1 p WHERE s.room=p.room AND (p.data->>'retentionDays')::int>0 AND s.day < CURRENT_DATE-((p.data->>'retentionDays')::int-1)");lastPrune=now();}catch{}});
+    return serial(async()=>{try{await init();if(operations)await operations.pruneListening();else await query(listeningPruneSQL('postgres'));lastPrune=now();}catch{}});
   }
   async function request(scope,action,value,paired=false){
     if(!validScope(scope)||!available)throw Error('Persistent database is required for listening statistics');
@@ -263,8 +263,11 @@ function createListeningStore(query,now=Date.now,{operations,schemaInitializer}=
         if(paired||value.confirm!==true)throw Error('Confirmation required');
         // Serialized with writes: no buffered record can resurrect deleted history.
         active.delete(scope);for(const [k,r] of pending)if(r.room===scope)pending.delete(k);
-        if(operations)await operations.clearListening(scope);
-        else await query("DELETE FROM ytmr_listening_sessions_v1 WHERE room=$1",[scope]);
+        try{
+          const confirmed=operations?await operations.clearListening(scope):
+            confirmListeningClear('postgres',await query(listeningClearSQL('postgres'),[scope]),scope);
+          if(confirmed!==true)throw Error();
+        }catch{throw Error('Listening history deletion could not be confirmed. Check history before trying again.');}
         return {cleared:true,settings:p};
       }
       const [from,to]=cleanRange(value);

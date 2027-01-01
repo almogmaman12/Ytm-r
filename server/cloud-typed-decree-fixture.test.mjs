@@ -11,7 +11,7 @@ import checkpoint from './cloud-checkpoints.js';
 import layouts from './phone-layout.js';
 import {createAcceptedHeadReceiptFixture,createAcceptedHeadReceiptAtomicFixture} from './cloud-accepted-head-receipt-fixture.mjs';
 import {createCertifiedReceiptCopiesFixture} from './cloud-certified-receipt-copies-fixture.mjs';
-import {createIsolatedTypedHistorySlot,isolatedTypedHistorySeed,createIsolatedTypedHistory,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
+import {createIsolatedTypedHistorySlot,createIsolatedTypedHistoryInspector,isolatedTypedHistorySeed,createIsolatedTypedHistory,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
 import {createIsolatedPersistentDecreeAcceptor,createIsolatedSingleDecree,isolatedTypedDecreeBinding} from './cloud-quorum-single-decree-fixture.mjs';
 const {schemaVersion,canonicalRow,statements,migration}=portable;
 const sha=x=>createHash('sha256').update(x).digest('hex');
@@ -119,6 +119,9 @@ test('accepted-head receipts reject an undecodable successor before HMAC pinning
  const f=await fixture(t),db=new DatabaseSync(':memory:'),key=Buffer.alloc(32,17);t.after(()=>db.close());
  const options={mode:'fixture',db,key,seedRaw:f.seed.raw,typedConfig:f.config};
  const store=createAcceptedHeadReceiptFixture({...options,initialize:true}),prior=store.read();
+ const inspector=createIsolatedTypedHistoryInspector(f.config,f.seed.raw),head=inspector.inspect(f.a),expectedHead=f.codec.inspect(f.a).head;
+ assert.deepEqual(head,expectedHead);head.proof.digest='0'.repeat(64);
+ assert.deepEqual(inspector.inspect(f.a),expectedHead); // never expose memo metadata by reference
  const bad=JSON.parse(f.a),entry=bad.entries[0];
  // The record is structurally self-consistent, but its encrypted payload
  // cannot authenticate. Recompute both public record-digest references.
@@ -126,6 +129,8 @@ test('accepted-head receipts reject an undecodable successor before HMAC pinning
  const {recordDigest:discarded,...header}=entry;
  entry.recordDigest=sha(JSON.stringify(header));bad.head.recordDigest=entry.recordDigest;
  const forged=JSON.stringify(bad);
+ assert.throws(()=>inspector.inspect(forged)); // changed ciphertext is never a cache hit
+ assert.deepEqual(inspector.inspect(f.a),expectedHead);
  assert.throws(()=>store.accept(prior.raw,forged),/accepted history unconfirmed/);
  assert.deepEqual(store.read(),prior);
  // Simulate an older fixture version having signed the bogus bytes.
@@ -142,6 +147,14 @@ test('accepted-head receipts reject an undecodable successor before HMAC pinning
  const reopened=createAcceptedHeadReceiptFixture({...options,expected});
  assert.equal(reopened.accept(prior.raw,f.a),true);
  assert.equal(reopened.verifyHead(f.codec.inspect(f.a).head),true);
+ const terminal=reopened.read(); // warm exact immutable ciphertext cache
+ db.prepare('UPDATE fixture_accepted_head SET receipt=? WHERE seq=1').run('0'.repeat(64));
+ assert.throws(()=>reopened.read(),/accepted history unconfirmed/); // fresh MAC check still mandatory
+ db.prepare('UPDATE fixture_accepted_head SET receipt=? WHERE seq=1').run(terminal.receipt);
+ assert.deepEqual(reopened.read(),terminal);
+ db.prepare('DELETE FROM fixture_accepted_head WHERE seq=1').run();
+ assert.throws(()=>reopened.read(),/accepted history unconfirmed/); // warm retained floor still mandatory
+ assert.throws(()=>createAcceptedHeadReceiptFixture({...options,expected:{sequence:terminal.sequence,receipt:terminal.receipt}}),/accepted history unconfirmed/);
 });
 function receiptCopies(t,f){
  const directory=mkdtempSync(join(tmpdir(),'ytmr-copy-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));

@@ -196,7 +196,7 @@ test('calendar cache never reports a known rejected snapshot saved, does not ret
  const {createCalendarCache,TTL}=require('./calendar-cache'),{roomKey}=require('./calendar-neon');
  const token='synthetic-room',other='synthetic-other',calls=[],status=[];let now=1700000000000,mode='reject';
  const cloud={loadSnapshots:async()=>[[roomKey(token),{at:now-1,items:[{title:'Previously confirmed'}]}]],
-  writeSnapshot:async(key,value)=>{calls.push({key,value});if(!value)return [];if(mode==='lost')throw Error('unconfirmed');
+  writeSnapshot:async(key,value)=>{calls.push({key,value});if(!value)return {status:'absent'};if(mode==='lost')throw Error('unconfirmed');
     return {status:mode==='reject'?'not_applied':'persisted'};}};
  const cache=createCalendarCache('unused',{cloud,now:()=>now,onStatus:(k,ok)=>status.push([k,ok]),warn:()=>{}});
  await cache.init();assert.equal(cache.diagnostics(token).savedAt,now-1);
@@ -230,7 +230,7 @@ test('calendar cache distinguishes implicit expiry from explicit removal while r
    const cloud={loadSnapshots:async()=>[],writeSnapshot:(key,value)=>{
      calls.push({key,value});
      if(value)return new Promise(resolve=>{resolveWrite=resolve;});
-     return Promise.resolve([]);
+     return Promise.resolve({status:'absent'});
    }};
    const cache=createCalendarCache('unused',{cloud,now:()=>now,warn:()=>{}});
    await cache.init();cache.put(token,{at:now,items:[{title:'Deferred write'}]});
@@ -265,7 +265,7 @@ test('ambiguous calendar write at expiry stays pending until resolved, then uses
    calls.push({key,value,cutoff});
    if(calls.length===1)return new Promise((_,reject)=>{rejectWrite=reject;});
    if(calls.length===2)return new Promise(resolve=>{resolveRetry=resolve;});
-   return Promise.resolve([]);
+   return Promise.resolve({status:cutoff===undefined?'absent':'not_applied'});
  }};
  const cache=createCalendarCache('unused',{cloud,now:()=>now,warn:()=>{}});
  await cache.init();cache.put(token,{at:now,items:[{title:'Deferred'}]});const first=cache.flush();
@@ -286,12 +286,12 @@ test('explicit calendar removal survives an in-flight conditional expiry and cap
  const cloud={loadSnapshots:async()=>[[roomKey(token),{at:now,items:[{title:'Previously confirmed'}]}]],writeSnapshot:(key,value,cutoff)=>{
    calls.push({key,value,cutoff});
    if(calls.length===1)return new Promise(resolve=>{resolveExpiry=resolve;});
-   return Promise.resolve([]);
+   return Promise.resolve({status:'absent'});
  }};
  const cache=createCalendarCache('unused',{cloud,now:()=>now,warn:()=>{}});
  await cache.init();now+=TTL+1;assert.equal(cache.get(token),null);const pending=cache.flush();
  assert.deepEqual(calls[0],{key:roomKey(token),value:null,cutoff:now-TTL});
- cache.remove(token);resolveExpiry([]);assert.equal(await pending,true);
+ cache.remove(token);resolveExpiry({status:'not_applied'});assert.equal(await pending,true);
  assert.deepEqual(calls[1],{key:roomKey(token),value:null,cutoff:undefined});
  cache.remove(token);await cache.flush();assert.equal(calls.length,2);
  const capCalls=[],capCloud={loadSnapshots:async()=>Array.from({length:100},(_,i)=>[roomKey('cap-'+i),{at:now,items:[{title:'Cache'}]}]),

@@ -22,6 +22,7 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
   if(!cloud)try{const rows=JSON.parse(io.readFileSync(file,'utf8'));for(const row of Array.isArray(rows)?rows:[]){if(!Array.isArray(row))continue;const [k,c]=row;if(/^[0-9a-f]{64}$/.test(k)&&valid(c))data.set(k,{...c,items:c.items.slice(0,80)});}prune();}catch{}
   let lastWriteOk=true;
   const dirty=new Map(),saved=new Map(),failedKeys=new Set(),confirmedDeletes=new Map(),rejected=new Map(),expiryDeletes=new Map();
+  const blockedDeletes=new Set();
   let inflight=null;
   // Only write changed content or refresh the durable timestamp every hour.
   // Queue changes per room; retry on failure without falling back to a temporary disk.
@@ -51,14 +52,18 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
     inflight=(async()=>{
       let allApplied=true;
       while(dirty.size){
-        const [k,c]=dirty.entries().next().value;
+        const entry=[...dirty].find(([key])=>!blockedDeletes.has(key));
+        if(!entry)break;
+        const [k,c]=entry;
         const cutoff=c?.expireBefore,expiry=cutoff!==undefined,explicit=c===null;
         let outcome;
         try{
           outcome=await cloud.writeSnapshot(k,expiry?null:c,cutoff);
-          if(!expiry&&!explicit&&!['persisted','not_applied'].includes(outcome?.status))throw Error('Calendar snapshot outcome unconfirmed');
+          const allowed=expiry?['removed','not_applied']:explicit?['removed','absent']:['persisted','not_applied'];
+          if(!outcome||typeof outcome!=='object'||Array.isArray(outcome)||Object.keys(outcome).length!==1||!Object.hasOwn(outcome,'status')||!allowed.includes(outcome.status))throw Error('Calendar snapshot outcome unconfirmed');
         }
-        catch{if(lastWriteOk)warn();lastWriteOk=false;if(!failedKeys.has(k)){failedKeys.add(k);onStatus(k,false);}return false;}
+        catch{if(expiry||explicit){saved.delete(k);if(dirty.get(k)===c)blockedDeletes.add(k);}
+          if(lastWriteOk)warn();lastWriteOk=false;if(!failedKeys.has(k)){failedKeys.add(k);onStatus(k,false);}return false;}
         if(!expiry&&!explicit&&outcome.status==='not_applied'){
           // The authoritative row is not this snapshot. Do not keep an old
           // saved floor or delete an unseen newer row when this cache expires.
@@ -92,7 +97,7 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
         }
         lastWriteOk=true;
       }
-      return allApplied&&rejected.size===0;
+      return allApplied&&rejected.size===0&&dirty.size===0;
     })().finally(()=>{inflight=null;});
     return inflight;
   }
@@ -113,7 +118,7 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
     while(next.size>MAX_ROOMS)next.delete(next.keys().next().value);
     // Load does not itself create a pending write/delete, even when a
     // previous cache contained entries no longer present in the result.
-    data.clear();saved.clear();failedKeys.clear();confirmedDeletes.clear();rejected.clear();expiryDeletes.clear();
+    data.clear();saved.clear();failedKeys.clear();confirmedDeletes.clear();rejected.clear();expiryDeletes.clear();blockedDeletes.clear();
     for(const [k,c] of next){data.set(k,c);saved.set(k,c);}
     lastWriteOk=true;
   }
@@ -133,7 +138,7 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
     if(valid(previous)&&(previous.at>value.at||(!value.items.length&&previous.items.length&&value.emptyConfirmed!==true)))return false;
     const snapshot={type:'calendar',status:'cached',at:value.at,items:value.items.slice(0,80).map(x=>({...x,live:false})),emptyConfirmed:value.emptyConfirmed===true};
     if(JSON.stringify(previous)===JSON.stringify(snapshot)){if(!lastWriteOk)persist();return true;}
-    confirmedDeletes.delete(k);expiryDeletes.delete(k);data.delete(k);data.set(k,snapshot);prune();persist();return true;
+    confirmedDeletes.delete(k);expiryDeletes.delete(k);blockedDeletes.delete(k);data.delete(k);data.set(k,snapshot);prune();persist();return true;
   }
   function remove(token){
     const k=key(token);
@@ -141,7 +146,9 @@ function createCalendarCache(file,{now=Date.now,io=fs,warn=()=>console.warn('Cal
       const hadData=data.delete(k),confirmed=confirmedDeletes.get(k),at=now();
       rejected.delete(k);expiryDeletes.delete(k);
       if(!hadData&&!saved.has(k)&&!dirty.has(k)&&!failedKeys.has(k)&&confirmed!==undefined&&at>=confirmed&&at-confirmed<DELETE_CONFIRM_TTL)return;
-      dirty.set(k,null);persist();
+      // A new authenticated disabled frame may explicitly retry an uncertain
+      // deletion; background sweeps alone must never blindly replay it.
+      blockedDeletes.delete(k);dirty.set(k,null);persist();
     }else if(data.delete(k))persist();
   }
   function sweep(){if(prune()||!lastWriteOk||dirty.size)persist();}

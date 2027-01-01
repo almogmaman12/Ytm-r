@@ -31,7 +31,7 @@ function createNativeEvidenceAssessment({configuration,observers,now=Date.now,ca
      !Array.from({length:c.excludedLiveResourceDigests.length},(_,i)=>Object.hasOwn(c.excludedLiveResourceDigests,i)&&hex(c.excludedLiveResourceDigests[i])).every(Boolean)||new Set(c.excludedLiveResourceDigests).size!==c.excludedLiveResourceDigests.length)
    return blocked('blocked','configuration_unconfirmed');
   if(!c.verificationKey||!c.verificationKeyDigest)return blocked('blocked','trusted_verifier_unavailable');
-  if(typeof c.verificationKey!=='string'||c.verificationKey.length>4096||!c.verificationKey.startsWith('-----BEGIN PUBLIC KEY-----')||!hex(c.verificationKeyDigest))
+  if(typeof c.verificationKey!=='string'||!/^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/]{59}=\n-----END PUBLIC KEY-----\n$/.test(c.verificationKey)||!hex(c.verificationKeyDigest))
    return blocked('blocked','configuration_unconfirmed');
   if(!c.evidence)return blocked('blocked','signed_evidence_unavailable');
   if(!exact(c.evidence,['body','signature'])||typeof c.evidence.body!=='string'||Buffer.byteLength(c.evidence.body)>16384||typeof c.evidence.signature!=='string'||c.evidence.signature.length>128)

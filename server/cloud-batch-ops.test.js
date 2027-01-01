@@ -114,7 +114,7 @@ test('portable system, operations and listening batches match across four isolat
     await adapter.clearListening(room);
     assert.equal((await adapter.listeningStats(room,at,at)).ms,'0');
     assert.equal((await adapter.listeningStats('b'.repeat(64),at,at)).ms,'9000');
-    await adapter.setListeningSettings(room,'{"retentionDays": 30}');
+    await adapter.setListeningSettings(room,'{"enabled":false,"includeYoutube":false,"allowPaired":false,"retentionDays":30}');
     await adapter.upsertListening([session(1,{day:'2000-01-01'}),session(2,{day:'9999-12-31'})]);
     await adapter.pruneListening();
     assert.deepEqual((await adapter.exportListening(room,'2000-01-01','9999-12-31')).rows.map(row=>row.day),['9999-12-31']);

@@ -112,3 +112,10 @@ test('V2 complete named inventory is mandatory even for independently signed rep
  assert.equal((await f.make({readEvidence:async()=>f.envelope({...f.r,operationInventoryDigest:fake('partial-or-old-registry')})}).assess()).reason,'scope_or_build_mismatch');
  assert.equal(f.counts().observes,0);
 });
+
+test('independent verifier pin accepts only exact canonical public-only Ed25519 PEM, never private material',()=>{
+ const f=fixture(),secret=pair.privateKey.export({format:'pem',type:'pkcs8'});
+ for(const verificationKey of [secret,pair.privateKey,pair.publicKey,pub+secret,pub+pub,pub+'\n',pub.replace(/\n/g,'\r\n'),pub.replace(/[A-Za-z0-9+/]{59}=/,'A'.repeat(59)+'='),null])
+  assert.throws(()=>f.make({verificationKey}),/Untrusted evidence verifier/);
+ assert.deepEqual(f.counts(),{reads:0,observes:0});
+});

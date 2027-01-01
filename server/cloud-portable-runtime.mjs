@@ -11,6 +11,7 @@ import dispatch from './cloud-named-dispatch.js';
 import serviceStartup from './relay-service-startup.js';
 import calendarCache from './calendar-cache.js';
 import deviceStore from './neon-store.js';
+import cloudOperations from './cloud-operations.js';
 
 const names=['Neon','Supabase','Cloudflare D1','Turso'];
 const keys=['cloudDevices','cloudCalendar','activity','aiShares','companionBackup','phoneLayout','listening','system','ops'];
@@ -128,7 +129,7 @@ export function createPortableRuntime({chainOptions,adapters,measure,pcCode,cale
       const deviceRows=await operations.readHostDevices();
       const at=now();if(!Number.isSafeInteger(at)||at<calendarCache.TTL)throw Error('Invalid host clock');
       const rows=await operations.readHostCalendarSnapshots(String(at-calendarCache.TTL));
-      const subscriptionRows=await operations.readHostPushSubscriptions(pushKeyId);
+      const subscriptionRows=cloudOperations.confirmHostPushSubscriptionRows(await operations.readHostPushSubscriptions(pushKeyId),pushKeyId);
       if(!Array.isArray(deviceRows)||deviceRows.length>10000||!Array.isArray(rows)||rows.length>100||
         !Array.isArray(subscriptionRows)||subscriptionRows.length>1000)throw Error('Host bootstrap unconfirmed');
       let bytes=0;const parse=(raw,max)=>{if(typeof raw!=='string')throw Error('Host row unconfirmed');const length=Buffer.byteLength(raw);if(length>max||(bytes+=length)>16*1024*1024)throw Error('Host bootstrap exceeds byte bound');return JSON.parse(raw);};

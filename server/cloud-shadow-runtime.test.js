@@ -38,7 +38,7 @@ test('shadow runtime is gated, quota-aware, captures once and never elects an ad
   await disabled.tick();assert.equal(captures,0);assert.equal(disabled.status().phase,'disabled');
   const runtime=createShadowRuntime({enabled:true,router,target:target.adapter,budget:()=>permission,now:()=>now});
   await runtime.tick();assert.equal(runtime.status().phase,'deferred');
-  permission=true;await runtime.tick();assert.equal(runtime.status().phase,'unprovisioned');
+  permission=true;await runtime.sync();assert.equal(runtime.status().phase,'unprovisioned');
   assert.equal(captures,0);
   await runtime.initialize();assert.equal(runtime.status().phase,'verified');
   assert.equal(captures,1);assert(confirms>0);assert.equal(runtime.status().eligible,false);
@@ -86,7 +86,7 @@ test('startup waits for a sealed source without provisioning or consuming target
   assert.equal(requests,0);assert.equal(captures,0);
   assert.equal(runtime.status().reason,'source_not_sealed');assert.equal(runtime.status().lastAttempt,null);
   assert.equal(messages.length,1,'defer reason logs only on state change');
-  sourceReady=true;await runtime.tick();assert.equal(runtime.status().phase,'unprovisioned');
+  sourceReady=true;await runtime.sync();assert.equal(runtime.status().phase,'unprovisioned');
   await runtime.initialize();assert.equal(runtime.status().phase,'deferred');assert.equal(captures,1);
 });
 test('immutable capture can complete after source advances but remains historical and never eligible',async t=>{
@@ -125,7 +125,7 @@ test('a finite shadow attempt reserves the maximum local budget before target or
   const runtime=createShadowRuntime({enabled:true,target:counted,router:{portableSnapshot:async()=>null,confirmSeal:async()=>false},
     budget:()=>true,reserveBudget:n=>{amount=n;return permit;}});
   await runtime.tick();assert.equal(amount,120);assert.equal(requests,0);assert.equal(runtime.status().reason,'quota_reserved');
-  permit=true;await runtime.tick();assert.equal(runtime.status().phase,'unprovisioned');assert(requests>0);
+  permit=true;await runtime.sync();assert.equal(runtime.status().phase,'unprovisioned');assert(requests>0);
 });
 
 test('15k-row fixture captures PG pages and copies Turso batches under independent bounded budgets',async t=>{
@@ -248,4 +248,32 @@ test('schema metadata includes trigger targets without a redundant guarded trans
     }};
     await assert.rejects(schemaState(raced));assert.equal(attempted,2);
   }
+});
+
+
+test('automatic shadow preflight deferrals have separate reason cooldowns before any copy attempt, with explicit sync bypass',async t=>{
+  const target=sqlite(t,'turso');
+  let at=10_000_000,quota=false,sealed=false,availableChecks=0,sourceChecks=0,reserveChecks=0,requests=0,captures=0;
+  const log=[],counted={...target.adapter,run:async b=>{requests++;return target.adapter.run(b);}};
+  const runtime=createShadowRuntime({enabled:true,target:counted,
+    router:{portableSnapshot:async()=>{captures++;return null;},confirmSeal:async()=>false},
+    budget:()=>{availableChecks++;return quota;},sourceReady:()=>{sourceChecks++;return sealed;},
+    reserveBudget:()=>{reserveChecks++;return true;},now:()=>at,log:(...x)=>log.push(x)});
+  await runtime.tick();assert.equal(runtime.status().reason,'quota_reserved');
+  assert.equal(runtime.status().lastAttempt,null);assert.equal(runtime.status().nextCheck,at+3600000);
+  assert.equal(availableChecks,1);assert.equal(sourceChecks,0);assert.equal(reserveChecks,0);
+  for(let minute=1;minute<60;minute++){at+=60000;quota=minute%2===0;await runtime.tick();}
+  assert.equal(availableChecks,1);assert.equal(log.length,1);assert.equal(requests,0);assert.equal(captures,0);
+  at+=60000;quota=true;sealed=false;await runtime.tick();
+  assert.equal(runtime.status().reason,'source_not_sealed');assert.equal(runtime.status().nextCheck,at+300000);
+  assert.equal(availableChecks,2);assert.equal(sourceChecks,1);assert.equal(log.length,2);
+  for(let minute=1;minute<5;minute++){at+=60000;quota=false;await runtime.tick();}
+  assert.equal(availableChecks,2);assert.equal(log.length,2);assert.equal(requests,0);
+  at+=60000;await runtime.tick();assert.equal(runtime.status().reason,'quota_reserved');
+  assert.equal(availableChecks,3);assert.equal(log.length,3);assert.equal(runtime.status().lastAttempt,null);
+  quota=sealed=true;await runtime.sync();
+  assert.equal(runtime.status().phase,'unprovisioned');assert.equal(runtime.status().lastAttempt,at);
+  assert(requests>0);assert.equal(captures,0);assert.equal(reserveChecks,1);
+  // The existing real-attempt floor still blocks immediate ordinary sync.
+  const prior=requests;await runtime.sync();assert.equal(requests,prior);
 });

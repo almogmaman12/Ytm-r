@@ -116,7 +116,7 @@ for(const provider of ['Neon','Supabase','Cloudflare D1','Turso'])test(provider+
   assert.equal(await system.flush(),false);
   assert.equal(await system.flush(),true);
   assert.equal(await system.flush(),true);
-  assert.equal(batchCalls,2);
+  assert.equal(batchCalls,3,'two dispatches and one bounded scoped duplicate readback');
   const h=await system.history('room-a');
   assert.equal(h.entries.filter(e=>e.kind==='pc_connected').length,1);
   assert.equal(h.entries.filter(e=>e.kind==='helper_connected').length,0);
@@ -134,7 +134,7 @@ for(const provider of ['Neon','Supabase','Cloudflare D1','Turso'])test(provider+
   ops.measure('SELECT * FROM ytmr_calendar_v1',4,false);
   assert.equal(await ops.flush(),true);
   assert.equal(await ops.flush(),true);
-  assert.equal(batchCalls,2);
+  assert.equal(batchCalls,3,'two dispatches plus exactly one scoped readback for definite immutable duplicates');
   assert.equal((await ops.list('room-a')).filter(e=>e.kind==='paired').length,1);
   assert.equal((await ops.list('room-a')).filter(e=>e.kind==='calendar_allowed').length,0);
   assert.deepEqual((await ops.analytics('room-a')).map(x=>x.ms),[31]);

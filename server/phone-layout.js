@@ -1,4 +1,10 @@
 'use strict';
+const {canonicalJson}=require('./cloud-portable');
+const uncertainLayoutMutations=new WeakSet();
+function layoutMutationUnconfirmed(){
+  const error=Error('Layout save outcome unconfirmed');uncertainLayoutMutations.add(error);return error;
+}
+const isLayoutMutationUnconfirmed=error=>!!error&&(typeof error==='object'||typeof error==='function')&&uncertainLayoutMutations.has(error);
 const CARDS=['music','pc','chrome','calendar','health'];
 const NAV=['dashboard','playing','search','library','queue','pc'];
 const ACTIONS=['toggle','next','previous','site','calendar','sync','pc','health','settings'];
@@ -21,6 +27,53 @@ function legacyVersion(value,forWrite=false){
     return {updated:null,version:raw};
   }
   return {updated:Number(raw)};
+}
+function confirmLayoutVersion(value,requested,expected,upper=LEGACY_LAYOUT_VERSION_MAX){
+  try{
+    if(typeof value!=='string')throw Error();
+    const actual=BigInt(exactVersion(value)),base=BigInt(exactVersion(requested)),limit=BigInt(upper);
+    if(actual<base||actual>limit)throw Error();
+    if(expected===null&&actual!==base)throw Error();
+    if(typeof expected==='string'){
+      const prior=BigInt(exactVersion(expected))+1n,want=prior>base?prior:base;
+      if(actual!==want)throw Error();
+    }
+    return {updated:value};
+  }catch{throw layoutMutationUnconfirmed();}
+}
+function confirmLayoutSave(rows,scope,input,requested,expected,upper=LEGACY_LAYOUT_VERSION_MAX){
+  if(Array.isArray(rows)&&rows.length===0)return null;
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  try{
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==3||
+      !['room','layout','updated'].every(k=>Object.hasOwn(row,k))||row.room!==scope||typeof row.layout!=='string'||
+      canonicalJson(row.layout)!==canonicalJson(JSON.stringify(input)))throw Error();
+    return confirmLayoutVersion(row.updated,requested,expected,upper);
+  }catch{throw layoutMutationUnconfirmed();}
+}
+function confirmNamedLayoutSave(row,requested,expected){
+  if(row===null)return null;
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==1||!Object.hasOwn(row,'updated'))throw layoutMutationUnconfirmed();
+  return confirmLayoutVersion(row.updated,requested,expected);
+}
+function confirmLayoutRead(rows,scope,leases=false){
+  if(Array.isArray(rows)&&rows.length===0)return null;
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  const keys=leases?['room','layout','updated','lease_valid']:['room','layout','updated'];
+  try{
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==keys.length||
+      !keys.every(k=>Object.hasOwn(row,k))||row.room!==scope||typeof row.layout!=='string'||typeof row.updated!=='string'||
+      leases&&row.lease_valid!=='1')throw Error();
+    return {layout:cleanLayout(JSON.parse(row.layout)),updated:exactVersion(row.updated)};
+  }catch{throw Error('Layout read outcome unconfirmed');}
+}
+function confirmNamedLayoutRead(row){
+  if(row===null)return null;
+  try{
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==2||
+      !['layout','updated'].every(k=>Object.hasOwn(row,k))||typeof row.updated!=='string')throw Error();
+    return {layout:cleanLayout(row.layout),updated:exactVersion(row.updated)};
+  }catch{throw Error('Layout read outcome unconfirmed');}
 }
 function cleanLayout(v){
   if(!v||typeof v!=='object'||!Array.isArray(v.cards)||!Array.isArray(v.nav)||!Array.isArray(v.actions))throw Error('Invalid layout');
@@ -51,7 +104,7 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
     const leaseUpdate=leases?",lease_until=clock_timestamp()+interval '6 seconds'":'';
     const leaseGuard=leases?' AND (ytmr_phone_layout_v1.lease_until IS NULL OR ytmr_phone_layout_v1.lease_until<=clock_timestamp())':'';
     const upperGuard=`ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${LEGACY_LAYOUT_VERSION_MAX}`;
-    const returning=' RETURNING CAST(updated AS TEXT) AS updated';
+    const returning=' RETURNING room,CAST(layout AS TEXT) AS layout,CAST(updated AS TEXT) AS updated';
     if(typeof expected==='string')return query(`UPDATE ytmr_phone_layout_v1 SET layout=$2::jsonb,updated=GREATEST($3::bigint,ytmr_phone_layout_v1.updated+1)${leaseUpdate}
       WHERE room=$1 AND updated=$4::bigint AND ${upperGuard}${leaseGuard}${returning}`,[...values,expected]);
     const conflict=expected===null?'DO NOTHING':`DO UPDATE SET layout=EXCLUDED.layout,updated=GREATEST(EXCLUDED.updated,ytmr_phone_layout_v1.updated+1)${leaseUpdate}
@@ -68,22 +121,28 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
       // RETURNING result proves no write occurred. Transport failures propagate.
       for(let attempt=0;attempt<2;attempt++){
         const updated=legacyVersion(Date.now(),true).updated;
-        const found=operations?await operations.saveLayout(scope,layout,updated,true,true,expectedVersion):null;
-        const rows=operations?(found?[found]:[]):await rawSave(scope,layout,updated,expectedVersion);
-        if(rows.length)return legacyVersion(rows[0].updated,true);
+        const row=operations?confirmNamedLayoutSave(await operations.saveLayout(scope,layout,updated,true,true,expectedVersion),updated,expectedVersion):
+          confirmLayoutSave(await rawSave(scope,layout,updated,expectedVersion),scope,layout,updated,expectedVersion);
+        if(row!==null)return legacyVersion(row.updated,true);
         if(!attempt)await new Promise(resolve=>setTimeout(resolve,6050));
       }
       if(expectedVersion!==undefined)return conflict();
       throw Error('Layout busy or version unavailable');
     }
     const updated=legacyVersion(Date.now(),true).updated;
-    const row=operations?await operations.saveLayout(scope,layout,updated,false,true,expectedVersion):
-      (await rawSave(scope,layout,updated,expectedVersion))[0];
+    const row=operations?confirmNamedLayoutSave(await operations.saveLayout(scope,layout,updated,false,true,expectedVersion),updated,expectedVersion):
+      confirmLayoutSave(await rawSave(scope,layout,updated,expectedVersion),scope,layout,updated,expectedVersion);
     if(!row){if(expectedVersion!==undefined)return conflict();throw Error('Layout version unavailable');}
     return legacyVersion(row.updated,true);}
-  async function load(room){const scope=key(room);await init();if(operations){const row=await (leases?operations.readLayoutLease(scope):operations.loadLayout(scope));if(layoutJournal&&row){if(typeof row.updated!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(row.updated)||BigInt(row.updated)>9223372036854775807n)throw Error('Staged layout version unconfirmed');return {layout:row.layout,updated:row.updated};}return row?{layout:row.layout,...legacyVersion(row.updated)}:{layout:null};}const rows=await query(leases?
-    "UPDATE ytmr_phone_layout_v1 SET lease_until=clock_timestamp()+interval '6 seconds' WHERE room=$1 RETURNING layout::text AS layout,CAST(updated AS TEXT) AS updated":
-    'SELECT layout::text AS layout,CAST(updated AS TEXT) AS updated FROM ytmr_phone_layout_v1 WHERE room=$1',[scope]);return rows.length?{layout:cleanLayout(JSON.parse(rows[0].layout)),...legacyVersion(rows[0].updated)}:{layout:null};}
+  async function load(room){
+    const scope=key(room);await init();
+    const row=operations?confirmNamedLayoutRead(await (leases?operations.readLayoutLease(scope):operations.loadLayout(scope))):
+      confirmLayoutRead(await query(leases?
+        "UPDATE ytmr_phone_layout_v1 SET lease_until=GREATEST(lease_until,clock_timestamp()+interval '6 seconds') WHERE room=$1 RETURNING room,layout::text AS layout,CAST(updated AS TEXT) AS updated,CAST(CASE WHEN lease_until>=statement_timestamp()+interval '6 seconds' THEN 1 ELSE 0 END AS TEXT) AS lease_valid":
+        'SELECT room,layout::text AS layout,CAST(updated AS TEXT) AS updated FROM ytmr_phone_layout_v1 WHERE room=$1',[scope]),scope,leases);
+    if(!row)return {layout:null};
+    return layoutJournal?{layout:row.layout,updated:row.updated}:{layout:row.layout,...legacyVersion(row.updated)};
+  }
   async function saveJournaled(room,input,request,context){
     const outcome=status=>Object.freeze({status,applicationAck:false,authorityGranted:false,productionEligible:false});
     // This is an internal staged intent, not the existing owner's public
@@ -115,5 +174,5 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
   }
   return {init,save,load,...(layoutJournal?{saveJournaled}:{})};
 }
-module.exports={cleanLayout,createPhoneLayoutStore,LEGACY_LAYOUT_VERSION_MAX,validLayoutExpectedVersion};
+module.exports={cleanLayout,createPhoneLayoutStore,LEGACY_LAYOUT_VERSION_MAX,validLayoutExpectedVersion,confirmLayoutSave,isLayoutMutationUnconfirmed,layoutMutationUnconfirmed,confirmLayoutRead};
 

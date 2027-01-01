@@ -43,9 +43,9 @@ const purpose='archived-native-ordered-prefix-fixture-v1';
 function unpack(data){return {...data,rows:new Map(data.rows.map(([n,r])=>[n,new Map(r)]))};}
 test('current certified A→B archive replays native prefix strictly in original reservation order',async t=>{
  const root=mkdtempSync(join(tmpdir(),'ytmr-native-prefix-')),nativePath=join(root,'pg');
- let pg=new PGlite(nativePath),resDb=null;const pinHandles=[],voteHandles=[],archives={};
+ let pg=new PGlite(nativePath),resDb=null,nativeWrites=0;const pinHandles=[],voteHandles=[],archives={};
  t.after(async()=>{await pg.close();for(const v of voteHandles)v.close();for(const p of pinHandles)p.close();for(const s of Object.values(archives))s.close();resDb?.close();rmSync(root,{recursive:true,force:true});});
- const ep=postgres.endpoint('Neon',{async connect(){return{release(){},async query(sql,p){const text=typeof sql==='string'?sql:sql.text;if(text.startsWith('BEGIN;'))return pg.exec(text);return typeof sql==='string'?pg.query(sql,p):pg.query(sql.text,sql.values);}};}},()=>{});
+ const ep=postgres.endpoint('Neon',{async connect(){return{release(){},async query(sql,p){const text=typeof sql==='string'?sql:sql.text;if(/^(INSERT|UPDATE|DELETE) /i.test(text))nativeWrites++;if(text.startsWith('BEGIN;'))return pg.exec(text);return typeof sql==='string'?pg.query(sql,p):pg.query(sql.text,sql.values);}};}},()=>{});
  const tx=fn=>ep.transaction(fn),snap=q=>checkpoint.inventory({provider:'postgres',run:batch(q)});
  await ep.init();await tx(async q=>{for(const m of recovery.postgresRecoveryMigration())await q(m.sql);
   for(const [table,row] of [[prefsTable,priorRow],[prefsTable,foreignRow],[shareTable,unrelatedShare]]){const x=statements('postgres',table).upsert(row);await q(x.sql,x.params);}
@@ -86,13 +86,13 @@ test('current certified A→B archive replays native prefix strictly in original
  // Independent archives retain A first, then B; an offline provider keeps
  // its known trusted seed floor, never pretending it has caught up.
  for(const [i,domain] of domains.entries()){
-  const path=join(root,domain+'.sqlite'),key=Buffer.alloc(32,70+i);let db=new DatabaseSync(path),store,offline=false,lose=false,writes=0;
+  const path=join(root,domain+'.sqlite'),key=Buffer.alloc(32,70+i);let db=new DatabaseSync(path),store,offline=false,lose=false,writes=0,reads=0;
   const opts={mode:'fixture',key,seedRaw:seed.raw,typedConfig};store=createAcceptedHeadReceiptFixture({...opts,db,initialize:true});
   const floor=()=>{const {sequence,receipt}=store.read();return{sequence,receipt};};
   archives[domain]={domain,identity:sha('archive-prefix-native:'+domain),productionEligible:false,
-   read:async()=>{if(offline)throw Error('archive offline');return store.read();},
+   read:async()=>{reads++;if(offline)throw Error('archive offline');return store.read();},
    accept:async(before,after)=>{if(offline)throw Error('archive offline');writes++;const r=store.accept(before,after);if(lose){lose=false;throw Error('lost copy ACK');}return r;},
-   offline:v=>{offline=v;},lose:()=>{lose=true;},writes:()=>writes,floor,
+   offline:v=>{offline=v;},lose:()=>{lose=true;},writes:()=>writes,reads:()=>reads,floor,
    close:()=>db.close(),reopen(expected){db.close();db=new DatabaseSync(path);store=createAcceptedHeadReceiptFixture({...opts,db,expected});}};
  }
  const copyA=createCertifiedReceiptCopiesFixture({mode:'fixture',stores:archives,verifyCertificate:decreeA.verifyTypedArchiveRequest});
@@ -135,6 +135,27 @@ test('current certified A→B archive replays native prefix strictly in original
  });
  const make=(id,reserve)=>createArchivedNativeOrderedPrefixFixture(opts(id,reserve));
  let bridgeA=make(opA,reserveA),bridgeB=make(opB,reserveB);
+ let receiptAllowed=true,receiptReplay=false,receiptWrongHead=false,receiptAfterFault=null;const receiptChallenges=[],receiptNonces=new Set();
+ async function historical(bridge){
+  const result=noAck(await bridge.verifyHistoricalNativeCommit({mode:'fixture',transaction:tx,verifyReceiptAdmission:async r=>{
+   assertOpaque(r);assert.equal(r.purpose,'historical-native-receipt-read-fixture-v1');
+   assert.match(r.nonce,/^[a-f0-9]{64}$/);assert.equal(receiptNonces.has(r.nonce),false);receiptNonces.add(r.nonce);
+   assert.equal(r.expiresAt-r.issuedAt,5000);receiptChallenges.push(r);
+   if(receiptReplay)return {...receiptChallenges[0],allowed:true};
+   if(receiptWrongHead)return {...r,currentHead:headA,allowed:true};
+   // Withdraw one evidence source AFTER the initial full archived capture
+   // but BEFORE native proof finishes; fresh under-guard revalidation
+   // must reject even though the earlier immutable bytes were valid.
+   if(r.phase==='before'){
+    if(receiptAfterFault==='reservation')resAllowed=false;
+    if(receiptAfterFault==='pin')pinAllowed=false;
+    if(receiptAfterFault==='capture')captureAllowed=false;
+    if(receiptAfterFault==='archive')archives.Cloudflare.offline(true);
+   }
+   return {...r,allowed:receiptAllowed&&eq(r.binding,bindingA)&&eq(r.currentHead,headB)&&!(receiptAfterFault==='admission'&&r.phase==='after')};
+  }}));
+  assertOpaque(result);assert.equal(Object.hasOwn(result,'decision'),false);return result;
+ }
  for(const [bridge,binding] of [[bridgeA,bindingA],[bridgeB,bindingB]]){const x=noAck(await bridge.verifyArchive());assert.equal(x.status,'verified_fixture_acceptance');assert.deepEqual(x.binding,binding);assertOpaque(x);assert.equal(Object.hasOwn(x,'decision'),false);}
  assert.throws(()=>createArchivedNativeOrderedPrefixFixture({...opts(opA,reserveA),after:rawA}),/invalid archive|history_conflict/);
  const tampered=JSON.parse(rawB);tampered.entries[0].cipher='AAAA';
@@ -144,6 +165,12 @@ test('current certified A→B archive replays native prefix strictly in original
  resDb.prepare('UPDATE reservation SET record=? WHERE op=?').run(JSON.stringify({...rowA,rawDigest:sha(rawB)}),opA);
  assert.equal(noAck(await bridgeA.verifyArchive()).status,'protected');
  resDb.prepare('UPDATE reservation SET record=? WHERE op=?').run(JSON.stringify(rowA),opA);
+ // Reusing immutable typed derivation never reuses current acceptance.
+ // Every positive phase still reads both exact archive copies repeatedly
+ // and reloads the original reservation; subsequent outages deny below.
+ const archiveReads=()=>Object.values(archives).reduce((n,s)=>n+s.reads(),0),beforeReads=archiveReads(),beforeReservationReads=resReads;
+ assert.equal((await bridgeA.verifyAccepted(bindingA)).verified,true);
+ assert.ok(archiveReads()-beforeReads>=6);assert.ok(resReads-beforeReservationReads>=3);
  assert.deepEqual(await bridgeA.verifyAccepted({...bindingA,document:'arbitrary private text'}),{binding:null,verified:false});
  assert.equal((await bridgeA.verifyAccepted({...bindingA,baseDigest:bindingB.baseDigest})).verified,false);
  for(const fault of ['capture','pin','reservation']){
@@ -163,6 +190,7 @@ test('current certified A→B archive replays native prefix strictly in original
  assert.equal((await tx(q=>q('SELECT count(*)::text AS n FROM fixture_layout_native_attempt')))[0].n,'0');
  nativeAllowed=false;await assert.rejects(nativeA.claim(null,a),/fixture admission unavailable/);nativeAllowed=true;
  assert.equal(noAck(await nativeA.claim(null,a)).status,'claimed_fixture');
+ assert.equal((await historical(bridgeA)).status,'protected','no native A yet');
  // Lost claim response; restart everything and recover A under B's latest
  // certified archive, not A's obsolete head/pin.
  await pg.close();pg=new PGlite(nativePath);reopenProofs();bridgeA=make(opA,reserveA);bridgeB=make(opB,reserveB);
@@ -176,6 +204,8 @@ test('current certified A→B archive replays native prefix strictly in original
  await pg.close();pg=new PGlite(nativePath);reopenProofs();bridgeA=make(opA,reserveA);bridgeB=make(opB,reserveB);
  nativeA=await prepared(bridgeA,bindingA);nativeB=await prepared(bridgeB,bindingB);
  assert.equal(noAck(await nativeA.read()).status,'committed_fixture');
+ // Accepted B has not materialized; A is current-native, not historical.
+ const firstHistoricalWrites=nativeWrites;assert.equal((await historical(bridgeA)).status,'protected');assert.equal(nativeWrites,firstHistoricalWrites);
  const afterA=await tx(snap),guardA=await tx(q=>postgres.guard(q));assert.equal(afterA.digest,decisionA.proof.digest);assert.equal(guardA.revision,decisionA.proof.cursor);
  assert.equal(noAck(await nativeB.claim(null,c)).status,'claimed_fixture');
  await nativeB.materialize(c); // separately lost ACK
@@ -186,6 +216,39 @@ test('current certified A→B archive replays native prefix strictly in original
  // historical receipt. It cannot falsely claim A is the current head or
  // redispatch it. Historical ACK proof remains a separate contract.
  await assert.rejects(nativeA.materialize(b),/receipt conflict/);
+ // New read-only historical contract proves A only against *current* fully
+ // materialized B inventory and exact original A reservation/attempt.
+ // It cannot return an application ACK or call any native mutation.
+ const historicalWrites=nativeWrites;
+ assert.equal(noAck(await bridgeA.verifyHistoricalNativeCommit({mode:'fixture',transaction:tx})).status,'protected');
+ assert.equal((await historical(bridgeB)).status,'protected','B is current, not historical');
+ for(const fault of ['allowed','replay','wrongHead']){
+  if(fault==='allowed')receiptAllowed=false;if(fault==='replay')receiptReplay=true;if(fault==='wrongHead')receiptWrongHead=true;
+  assert.equal((await historical(bridgeA)).status,'protected');receiptAllowed=true;receiptReplay=receiptWrongHead=false;
+ }
+ for(const fault of ['reservation','pin','capture','archive','admission']){
+  receiptAfterFault=fault;assert.equal((await historical(bridgeA)).status,'protected');
+  receiptAfterFault=null;resAllowed=pinAllowed=captureAllowed=true;archives.Cloudflare.offline(false);
+ }
+ const historicalA=await historical(bridgeA);assert.equal(historicalA.status,'verified_fixture_historical_receipt');assert.deepEqual(historicalA.binding,bindingA);
+ assert.deepEqual(historicalA.currentHead,headB);assert.equal(historicalA.receiptDigest,bindingA.receiptDigest);assert.equal(Object.hasOwn(historicalA,'attemptId'),false);
+ assert.equal(nativeWrites,historicalWrites);
+ // Native attempt evidence is distinct from receipt/inventory: corrupting
+ // its commit flag or immutable retry history without changing any app
+ // table still prevents a historical confirmation.
+ const attemptBefore=(await tx(q=>q('SELECT op,binding,reservation,attempts,committed FROM fixture_warning_native_attempt WHERE op=$1',[opA])))[0];
+ await tx(q=>q('UPDATE fixture_warning_native_attempt SET committed=false WHERE op=$1',[opA]));
+ assert.equal((await historical(bridgeA)).status,'protected');
+ await tx(q=>q('UPDATE fixture_warning_native_attempt SET committed=true,attempts=$2 WHERE op=$1',[opA,JSON.stringify([a,a])]));
+ assert.equal((await historical(bridgeA)).status,'protected');
+ // A coherently changed but structurally valid local retry token is not
+ // independently authenticated by the accepted application receipt.
+ // Historical proof remains receipt-only and must not expose any token.
+ await tx(q=>q('UPDATE fixture_warning_native_attempt SET attempts=$2 WHERE op=$1',[opA,JSON.stringify([c])]));
+ const observedOnly=await historical(bridgeA);assert.equal(observedOnly.status,'verified_fixture_historical_receipt');assert.equal(Object.hasOwn(observedOnly,'attemptId'),false);
+ await tx(q=>q('UPDATE fixture_warning_native_attempt SET attempts=$2 WHERE op=$1',[opA,attemptBefore.attempts]));
+ assert.equal((await historical(bridgeA)).status,'verified_fixture_historical_receipt');
+ archives.Cloudflare.offline(true);assert.equal((await historical(bridgeA)).status,'protected');archives.Cloudflare.offline(false);
  const final=await tx(snap),after=await tx(q=>postgres.guard(q));
  assert.equal(final.digest,decisionB.proof.digest);assert.equal(after.revision,decisionB.proof.cursor);assert.equal(BigInt(after.revision)-BigInt(guard.revision),5n);
  assert.deepEqual(final.rows.get(prefsTable).get(JSON.stringify({scope})).value,decisionA.effect.after);
@@ -195,4 +258,10 @@ test('current certified A→B archive replays native prefix strictly in original
  assert.equal(resDb.prepare('SELECT record FROM reservation WHERE op=?').get(opA).record,JSON.stringify(rowA));
  assert.equal(resDb.prepare('SELECT record FROM reservation WHERE op=?').get(opB).record,JSON.stringify(rowB));
  assert.equal(resDb.prepare('SELECT count(*) AS n FROM reservation').get().n,2);assert.equal(writes(),4);assert.ok(resReads>0);
+ // A later B receipt/inventory change invalidates historical A proof too:
+ // no cached confirmation, no hidden repair or replay to recover it.
+ await tx(async q=>{await q("SELECT set_config('ytmr.writer_epoch','1',true)");await q('UPDATE ytmr_private_config_v1 SET data=$2::jsonb WHERE name=$1',[decisionB.effect.receipt.name,'{}']);});
+ const corrupted=await tx(snap),corruptGuard=await tx(q=>postgres.guard(q)),afterTamperWrites=nativeWrites;
+ assert.notEqual(corrupted.digest,final.digest);assert.equal((await historical(bridgeA)).status,'protected');
+ assert.equal(nativeWrites,afterTamperWrites);assert.equal((await tx(snap)).digest,corrupted.digest);assert.deepEqual(await tx(q=>postgres.guard(q)),corruptGuard);
 });

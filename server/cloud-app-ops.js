@@ -2,7 +2,7 @@
 
 const { encodeValue, canonicalJson } = require('./cloud-portable');
 const { cleanDevices, validDevice, deviceMutationScope, confirmedDeviceMutation } = require('./neon-store');
-const { cleanLayout, LEGACY_LAYOUT_VERSION_MAX, validLayoutExpectedVersion } = require('./phone-layout');
+const { cleanLayout, LEGACY_LAYOUT_VERSION_MAX, validLayoutExpectedVersion, confirmLayoutSave, layoutMutationUnconfirmed, confirmLayoutRead } = require('./phone-layout');
 
 function identifier(value, pattern, description) {
   if (typeof value !== 'string' || !pattern.test(value)) throw Error('Invalid '+description);
@@ -254,7 +254,7 @@ function createAppOps(provider,runAtomic) {
   const revision=pg?"floor(extract(epoch from clock_timestamp())*1000)::bigint":
     "(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
   const later=pg?'GREATEST':'MAX';
-  const projection='CAST(layout AS TEXT) AS layout,CAST(updated AS TEXT) AS updated';
+  const projection='room,CAST(layout AS TEXT) AS layout,CAST(updated AS TEXT) AS updated';
   async function query(sql,params) {
     const [rows]=await runAtomic([{sql,params}]);
     return rows;
@@ -351,35 +351,43 @@ function createAppOps(provider,runAtomic) {
     const upper=legacyNumeric?LEGACY_LAYOUT_VERSION_MAX:'9223372036854775807';
     const version=natural64(updated);
     if(BigInt(version)>BigInt(upper))throw Error('Layout version unavailable');
-    const values=[scope(room),JSON.stringify(cleanLayout(input)),version];
+    const layout=cleanLayout(input),values=[scope(room),JSON.stringify(layout),version];
     if(expectedVersion!==undefined&&!validLayoutExpectedVersion(expectedVersion))throw Error('Invalid expected layout version');
+    const save=async(sql,params)=>{
+      const result=await runAtomic([{sql,params}]);
+      if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw layoutMutationUnconfirmed();
+      return confirmLayoutSave(result[0],room,layout,version,expectedVersion,upper);
+    };
     let row;
     if(typeof expectedVersion==='string'){
-      [row]=await query(`UPDATE ytmr_phone_layout_v1 SET layout=${param(2,'jsonb')},updated=${later}(${param(3,'bigint')},ytmr_phone_layout_v1.updated+1)${leases?',lease_until='+lease:''}
+      row=await save(`UPDATE ytmr_phone_layout_v1 SET layout=${param(2,'jsonb')},updated=${later}(${param(3,'bigint')},ytmr_phone_layout_v1.updated+1)${leases?',lease_until='+lease:''}
         WHERE room=${param(1)} AND updated=${param(4,'bigint')} AND ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${upper}
         ${leases?'AND (ytmr_phone_layout_v1.lease_until IS NULL OR ytmr_phone_layout_v1.lease_until<='+clock+')':''}
-        RETURNING CAST(updated AS TEXT) AS updated`,[...values,expectedVersion]);
+        RETURNING room,CAST(layout AS TEXT) AS layout,CAST(updated AS TEXT) AS updated`,[...values,expectedVersion]);
     }else if(expectedVersion===null){
-      [row]=await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated${leases?',lease_until':''})
+      row=await save(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated${leases?',lease_until':''})
         VALUES (${param(1)},${param(2,'jsonb')},${param(3,'bigint')}${leases?','+lease:''})
-        ON CONFLICT(room) DO NOTHING RETURNING CAST(updated AS TEXT) AS updated`,values);
-    }else [row]=await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated${leases?',lease_until':''})
+        ON CONFLICT(room) DO NOTHING RETURNING room,CAST(layout AS TEXT) AS layout,CAST(updated AS TEXT) AS updated`,values);
+    }else row=await save(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated${leases?',lease_until':''})
       VALUES (${param(1)},${param(2,'jsonb')},${param(3,'bigint')}${leases?','+lease:''})
       ON CONFLICT(room) DO UPDATE SET layout=excluded.layout,updated=${later}(excluded.updated,ytmr_phone_layout_v1.updated+1)${leases?',lease_until='+lease:''}
       WHERE ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${upper}
       ${leases?'AND (ytmr_phone_layout_v1.lease_until IS NULL OR ytmr_phone_layout_v1.lease_until<='+clock+')':''}
-      RETURNING CAST(updated AS TEXT) AS updated`,values);
-    return row?{updated:natural64(row.updated)}:null;
+      RETURNING room,CAST(layout AS TEXT) AS layout,CAST(updated AS TEXT) AS updated`,values);
+    return row;
   }
   async function loadLayout(room) {
-    const [row]=await query(`SELECT ${projection} FROM ytmr_phone_layout_v1 WHERE room=${param(1)}`,[scope(room)]);
-    return row?{layout:cleanLayout(JSON.parse(row.layout)),updated:natural64(row.updated)}:null;
+    const result=await runAtomic([{sql:`SELECT ${projection} FROM ytmr_phone_layout_v1 WHERE room=${param(1)}`,params:[scope(room)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Layout read outcome unconfirmed');
+    return confirmLayoutRead(result[0],room);
   }
   async function readLayoutLease(room) {
     const expires=pg?`GREATEST(lease_until,${lease})`:`MAX(COALESCE(lease_until,''),${lease})`;
-    const [row]=await query(`UPDATE ytmr_phone_layout_v1 SET lease_until=${expires}
-      WHERE room=${param(1)} RETURNING ${projection}`,[scope(room)]);
-    return row?{layout:cleanLayout(JSON.parse(row.layout)),updated:natural64(row.updated)}:null;
+    const valid=pg?"lease_until>=statement_timestamp()+interval '6 seconds'":`julianday(lease_until) IS NOT NULL AND lease_until>=${lease}`;
+    const result=await runAtomic([{sql:`UPDATE ytmr_phone_layout_v1 SET lease_until=${expires}
+      WHERE room=${param(1)} RETURNING ${projection},CAST(CASE WHEN ${valid} THEN 1 ELSE 0 END AS TEXT) AS lease_valid`,params:[scope(room)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Layout read outcome unconfirmed');
+    return confirmLayoutRead(result[0],room,true);
   }
   async function saveLayoutIfCurrent(room,input,expected) {
     const params=[scope(room),JSON.stringify(cleanLayout(input))];

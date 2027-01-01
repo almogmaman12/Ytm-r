@@ -112,7 +112,7 @@ test('isolated native Ops totals retry: separate synthetic global permission, ex
  await confirmBase();
  await tx(async q=>{await q("CREATE FUNCTION fixture_skip_ops_totals() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$");
   await q('CREATE TRIGGER fixture_skip_ops_totals BEFORE UPDATE ON ytmr_ops_metrics_v1 FOR EACH ROW EXECUTE FUNCTION fixture_skip_ops_totals()');});
- await assert.rejects(fresh.materialize(b),/metric write unconfirmed/);
+ await assert.rejects(fresh.materialize(b),/Ops telemetry outcome unconfirmed/);
  await confirmBase();assert.equal(noAck(await fresh.read()).attemptId,b);
  await tx(async q=>{await q('DROP TRIGGER fixture_skip_ops_totals ON ytmr_ops_metrics_v1');await q('DROP FUNCTION fixture_skip_ops_totals()');});
  control.denyCommit=true;await assert.rejects(fresh.materialize(b),/fixture admission unavailable/);control.denyCommit=false;
@@ -132,7 +132,7 @@ test('isolated native Ops totals retry: separate synthetic global permission, ex
  assert.deepEqual(final.rows.get(events),base.rows.get(events));assert.deepEqual(final.rows.get(points),base.rows.get(points));assert.equal(forbiddenWrites.length,0);
  assert.equal(final.rows.get(receipts).size,1);assert.equal(writes.length,4);
  for(const write of writes){
-  assert.match(write.sql,/INSERT INTO ytmr_ops_metrics_v1 .* ON CONFLICT \(boot,day,name\) DO UPDATE SET calls=excluded.calls, errors=excluded.errors, ms=excluded.ms$/);
+  assert.match(write.sql,/INSERT INTO ytmr_ops_metrics_v1 .* ON CONFLICT \(boot,day,name\) DO UPDATE SET calls=GREATEST\(ytmr_ops_metrics_v1\.calls,excluded\.calls\), errors=GREATEST\(ytmr_ops_metrics_v1\.errors,excluded\.errors\), ms=GREATEST\(ytmr_ops_metrics_v1\.ms,excluded\.ms\) RETURNING boot,day,name,CAST\(calls AS TEXT\) AS calls,CAST\(errors AS TEXT\) AS errors,CAST\(ms AS TEXT\) AS ms$/);
   assert.deepEqual(JSON.parse(write.params[0]),[decision.effect.after]);
  }
  const challengesBefore=challenges.length;

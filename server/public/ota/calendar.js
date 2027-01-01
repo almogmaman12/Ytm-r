@@ -105,14 +105,29 @@
     if(!agenda)for(const cell of grid.querySelectorAll('[data-datekey],[data-date]')){const d=dateOf(cell);if(d)days.add(d);}
     return {status:'ok',items,days:[...days].slice(0,62)};
   }
-  async function scan() {
+  // Coalesce one mutation-only duplicate in a hidden tab after a successful
+  // local grab. Never suppress periodic scans or empty-view confirmation.
+  let lastGrab=null,pendingGrabs=0,activeScans=0,latestScan=null;
+  async function scan(mutation=false) {
     if (stopped) return;
+    const token={},exclusiveScan=activeScans===0;latestScan=token;activeScans++;
     try {
       const allowed = await chrome.runtime.sendMessage({ type: 'calendar-check' });
-      if (!stopped && allowed?.ok) await chrome.runtime.sendMessage({ type: 'calendar-grab', ...grab() });
-    } catch {}
+      if (stopped || !allowed?.ok) {lastGrab=null;return;}
+      const data=grab();
+      let wire=null;try{if(data.status==='ok'&&data.items.length>0)wire=JSON.stringify(data);}catch{}
+      const at=globalThis.performance?.now?.();
+      if(mutation===true&&document.hidden===true&&exclusiveScan&&activeScans===1&&latestScan===token&&pendingGrabs===0&&wire!==null&&lastGrab&&!lastGrab.skipped&&lastGrab.wire===wire&&
+        Number.isFinite(at)&&at>=lastGrab.at&&at-lastGrab.at<10000){lastGrab.skipped=true;return;}
+      lastGrab=null;const alone=pendingGrabs===0;pendingGrabs++;
+      try{
+        const ack=await chrome.runtime.sendMessage({type:'calendar-grab',...data});
+        const confirmedAt=globalThis.performance?.now?.();
+        if(!stopped&&ack?.ok===true&&exclusiveScan&&activeScans===1&&alone&&pendingGrabs===1&&latestScan===token&&wire!==null&&Number.isFinite(confirmedAt))lastGrab={wire,at:confirmedAt,skipped:false};
+      }finally{pendingGrabs--;}
+    } catch {lastGrab=null;}finally{activeScans--;}
   }
-  const observer = new MutationObserver(() => { clearTimeout(debounce); debounce = setTimeout(scan, 1200); });
+  const observer = new MutationObserver(() => { clearTimeout(debounce); debounce = setTimeout(()=>scan(true), 1200); });
   observer.observe(document.documentElement, { childList:true, subtree:true, characterData:true });
   interval = setInterval(scan, 30000);
   globalThis.__YTMR_CALENDAR_STOP__ = () => { stopped = true; observer.disconnect(); clearInterval(interval); clearTimeout(debounce); };

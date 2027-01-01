@@ -65,8 +65,9 @@ export function nativeQualification({candidate,excludedLiveResourceDigests,verif
   // private key, creates an attestation, or accepts caller-selected keys.
   // Both key and fingerprint MUST come from independently pinned trusted
   // server configuration, never UI, request body, or evidence envelope.
-  const key=createPublicKey(verificationKey);
-  if(key.asymmetricKeyType!=='ed25519'||hash(key.export({type:'spki',format:'der'}))!==verificationKeyDigest)throw Error('Untrusted evidence verifier');
+  if(typeof verificationKey!=='string'||!/^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/]{59}=\n-----END PUBLIC KEY-----\n$/.test(verificationKey))throw Error('Untrusted evidence verifier');
+  let key;try{key=createPublicKey(verificationKey);}catch{throw Error('Untrusted evidence verifier');}
+  if(key.type!=='public'||key.asymmetricKeyType!=='ed25519'||key.export({format:'pem',type:'spki'})!==verificationKey||hash(key.export({type:'spki',format:'der'}))!==verificationKeyDigest)throw Error('Untrusted evidence verifier');
   const expected=Object.freeze({...candidate}),excluded=new Set(excludedLiveResourceDigests),inventoryDigest=hash(JSON.stringify([...excluded].sort())),operationInventoryDigest=nativeQualificationOperationInventoryDigest();
   const base=(status,reason,checkedAt)=>Object.freeze({provider:expected.provider,status,reason,checkedAt,capabilityConfirmed:false,productionEligible:false});
   let flight;

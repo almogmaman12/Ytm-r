@@ -5,6 +5,14 @@ const {canonicalJson,encodeValue}=require('./cloud-portable');
 const {pushMutationReturning,confirmPushMutation}=require('./cloud-operations');
 const roomKey=token=>crypto.createHash('sha256').update('ytmr-calendar-v1\0'+token).digest('hex');
 const hashKey=key=>crypto.createHash('sha256').update(key).digest('hex');
+function confirmCalendarDeletion(rows,key,cutoff=undefined){
+  if(Array.isArray(rows)&&rows.length===0)return Object.freeze({status:cutoff===undefined?'absent':'not_applied'});
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==2||
+    !['room_key','at_ms'].every(k=>Object.hasOwn(row,k))||row.room_key!==key||typeof row.at_ms!=='string')throw Error('Calendar deletion outcome unconfirmed');
+  try{const at=BigInt(encodeValue('int64',row.at_ms));if(at<0n||cutoff!==undefined&&at>BigInt(cutoff))throw Error();}catch{throw Error('Calendar deletion outcome unconfirmed');}
+  return Object.freeze({status:'removed'});
+}
 function createCalendarCloud(query,operations=null,{schemaInitializer=null,calendarJournal=null}={}){
   // Separate staged, non-production service. Do not expose ordinary calendar,
   // consent, subscription, notification or read-shaped mutation methods here.
@@ -54,9 +62,11 @@ function createCalendarCloud(query,operations=null,{schemaInitializer=null,calen
   async function writeSnapshot(key,snapshot,cutoff=undefined){
     if(!snapshot){
       if(cutoff!==undefined&&!Number.isSafeInteger(cutoff))throw Error('Invalid calendar expiry cutoff');
-      if(operations)return operations.deleteCalendar(key,cutoff===undefined?undefined:String(cutoff));
-      return cutoff===undefined?query('DELETE FROM ytmr_calendar_v1 WHERE room_key=$1',[key]):
-        query('DELETE FROM ytmr_calendar_v1 WHERE room_key=$1 AND at_ms<=$2::bigint',[key,String(cutoff)]);
+      const projection=' RETURNING room_key,CAST(at_ms AS TEXT) AS at_ms';
+      const rows=operations?await operations.deleteCalendar(key,cutoff===undefined?undefined:String(cutoff)):
+        await (cutoff===undefined?query('DELETE FROM ytmr_calendar_v1 WHERE room_key=$1'+projection,[key]):
+          query('DELETE FROM ytmr_calendar_v1 WHERE room_key=$1 AND at_ms<=$2::bigint'+projection,[key,String(cutoff)]));
+      return confirmCalendarDeletion(rows,key,cutoff);
     }
     if(cutoff!==undefined)throw Error('Unexpected calendar expiry cutoff');
     const at=String(snapshot.at),data=canonicalJson(JSON.stringify(snapshot));
@@ -68,7 +78,7 @@ function createCalendarCloud(query,operations=null,{schemaInitializer=null,calen
     // Empty confirmed result is an intentional stale/conflicting no-op,
     // not persisted. Never infer success from transport acknowledgement alone.
     if(Array.isArray(rows)&&rows.length===0)return Object.freeze({status:'not_applied'});
-    if(!Array.isArray(rows)||rows.length!==1||rows[0]?.room_key!==key||rows[0]?.at_ms!==at||
+    if(!Array.isArray(rows)||rows.length!==1||!Object.hasOwn(rows,0)||rows[0]?.room_key!==key||rows[0]?.at_ms!==at||
        typeof rows[0]?.data!=='string'||canonicalJson(rows[0].data)!==data)throw Error('Calendar snapshot outcome unconfirmed');
     return Object.freeze({status:'persisted'});
   }
@@ -123,4 +133,4 @@ function createCalendarCloud(query,operations=null,{schemaInitializer=null,calen
   }
   return {init,loadSnapshots,writeSnapshot,vapid,loadSubscriptions,subscribe,unsubscribe,saveSent};
 }
-module.exports={createCalendarCloud,roomKey,hashKey};
+module.exports={createCalendarCloud,roomKey,hashKey,confirmCalendarDeletion};

@@ -233,7 +233,7 @@ const stores=require('./cloud-storage').storage(process.env,globalThis.fetch,Dat
 const cloudProbes=createCloudProbes(process.env,globalThis.fetch,stores);
 const hasAuthenticatedClient=()=>[...wss.clients].some(c=>c.joined&&c.readyState===1);
 const {isUnconfirmedMutation}=require('./cloud-router');
-const {validLayoutExpectedVersion}=require('./phone-layout');
+const {validLayoutExpectedVersion,isLayoutMutationUnconfirmed}=require('./phone-layout');
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores,hasAuthenticatedClient);
 const legacyDatabaseUrl=!databaseRouter?process.env.DATABASE_URL:null;
 let legacyTransport;
@@ -1162,7 +1162,7 @@ wss.on('connection', async (ws, info) => {
         if(phoneLayoutBusy||Date.now()-lastPhoneLayout<3000)return reply({error:'Please wait before another cloud layout request.'});
         lastPhoneLayout=Date.now();phoneLayoutBusy=true;
         try{const result=action==='save'?await phoneLayout.save(roomKey(token),msg.value.layout,expectedVersion):await phoneLayout.load(roomKey(token));reply(result);}
-        catch(e){reply(action==='save'&&isUnconfirmedMutation(e)?{outcome:'pending_confirmation',error:'Cloud layout save is unconfirmed. Do not retry until verified.'}:{error:'Cloud layout request failed. Local layout is unchanged.'});}
+        catch(e){reply(action==='save'&&(isUnconfirmedMutation(e)||isLayoutMutationUnconfirmed(e))?{outcome:'pending_confirmation',error:'Cloud layout save is unconfirmed. Do not retry until verified.'}:{error:'Cloud layout request failed. Local layout is unchanged.'});}
         finally{phoneLayoutBusy=false;}
         return;
       }

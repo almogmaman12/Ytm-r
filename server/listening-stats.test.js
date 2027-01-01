@@ -46,7 +46,7 @@ assert.equal(grouped.length,2);assert.equal(grouped[0].segments,2);assert.equal(
       }
       return confirmed;
     }
-    if(q.startsWith('DELETE FROM ytmr_listening_sessions_v1 WHERE')){for(const [k,r] of db)if(r.room===p[0])db.delete(k);return [];}
+    if(q.startsWith('WITH removed AS (DELETE FROM ytmr_listening_sessions_v1 WHERE')){let deleted=0;for(const [k,r] of db)if(r.room===p[0]){db.delete(k);deleted++;}return [{room:p[0],expected:String(deleted),deleted:String(deleted),scoped:'1'}];}
     if(q.startsWith('SELECT id::text'))return [...db.values()].filter(r=>r.room===p[0]&&r.day>=p[1]&&r.day<=p[2]);
     if(q.startsWith('WITH r AS'))return [{data:JSON.stringify({ms:[...db.values()].filter(r=>r.room===p[0]).reduce((n,r)=>n+r.listened,0)})}];
     if(q.startsWith('DELETE FROM'))return [];

@@ -1,7 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
 const {roomKey}=require('./calendar-neon');
-const {relayStartIdentity,confirmRelayStart,confirmRelayCheckpoint}=require('./cloud-batch-ops');
+const {relayStartIdentity,confirmRelayStart,systemProofExpected,confirmSystemProof,decodeRawSystemProof,opsProofReturning}=require('./cloud-batch-ops');
 const DAY=86400000,TTL=30*DAY;
 const dayKey=t=>new Date(t).toISOString().slice(0,10);
 const TABLES=[['Paired devices','ytmr_devices_v1'],['Calendar cache','ytmr_calendar_v1'],['Notifications','ytmr_push_v1'],['Private configuration','ytmr_private_config_v1'],['Device activity','ytmr_device_activity_v1'],['Connection history','ytmr_connections_v1'],['Relay sessions','ytmr_relay_sessions_v1'],['Usage metrics','ytmr_usage_v1'],['Migration records','ytmr_migrations_v1'],['System logs','ytmr_ops_events_v1'],['Latency samples','ytmr_ops_latency_v1'],['Feature metrics','ytmr_ops_metrics_v1'],['Alert preferences','ytmr_ops_prefs_v1']];
@@ -54,7 +54,7 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
     return flush();
   }
   function observe(active){
-    if(!ready||!active||now()-lastBeat<1800000)return;
+    if(!ready||ended!==null||!active||now()-lastBeat<1800000)return;
     lastBeat=now();lastObserved=lastBeat;dirtySession=true;
   }
   async function flush(){
@@ -68,28 +68,47 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
         const batch=events.slice(),stamp=lastObserved,stop=ended,saveSession=dirtySession;
         if(batch.length||usage.length||saveSession){
           // Keep the checkpoints pending until all three changes commit together.
-          if(operations){
-            const result=await operations.flushSystem({boot,events:batch,totals:usage,...(saveSession?{checkpoint:{observed:stamp,ended:stop}}:{})});
-            if(saveSession)confirmRelayCheckpoint([result],boot,stamp,stop);
-          }else{
+          const checkpoint=saveSession?{observed:stamp,ended:stop}:null;
+          const input={boot,events:batch,totals:usage,...(checkpoint?{checkpoint}:{}),proof:true},expected=systemProofExpected(input);
+          let proof;
+          if(operations)proof=await operations.flushSystem(input);
+          else{
             const rows=await raw(`WITH connection_events AS (
-            INSERT INTO ytmr_connections_v1 (id,scope,at_ms,kind)
-            SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind'
-            FROM jsonb_array_elements($2::jsonb) t(x) ON CONFLICT DO NOTHING
-          ), usage_totals AS (
-            INSERT INTO ytmr_usage_v1 (boot,day,calls,errors,ms)
-            SELECT $1,x->>'day',(x->>'calls')::bigint,(x->>'errors')::bigint,(x->>'ms')::bigint
-            FROM jsonb_array_elements($3::jsonb) t(x)
-            ON CONFLICT (boot,day) DO UPDATE SET calls=EXCLUDED.calls,errors=EXCLUDED.errors,ms=EXCLUDED.ms
-          ), session_checkpoint AS (
-            UPDATE ytmr_relay_sessions_v1 SET observed_ms=GREATEST(observed_ms,$4::bigint),ended_ms=$5::bigint
-            WHERE id=$1 AND $6::boolean
-            RETURNING id,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms
-          ) SELECT id,observed_ms,ended_ms FROM session_checkpoint`,[boot,JSON.stringify(batch),JSON.stringify(usage),String(stamp),stop===null?null:String(stop),String(saveSession)]);
-            if(saveSession)confirmRelayCheckpoint(rows,boot,stamp,stop);
+              INSERT INTO ytmr_connections_v1 (id,scope,at_ms,kind)
+              SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind'
+              FROM jsonb_array_elements($2::jsonb) t(x) ON CONFLICT DO NOTHING
+              RETURNING `+opsProofReturning('connections')+`
+            ), usage_totals AS (
+              INSERT INTO ytmr_usage_v1 (boot,day,calls,errors,ms)
+              SELECT $1,x->>'day',(x->>'calls')::bigint,(x->>'errors')::bigint,(x->>'ms')::bigint
+              FROM jsonb_array_elements($3::jsonb) t(x)
+              ON CONFLICT (boot,day) DO UPDATE SET
+              calls=GREATEST(ytmr_usage_v1.calls,EXCLUDED.calls),
+              errors=GREATEST(ytmr_usage_v1.errors,EXCLUDED.errors),
+              ms=GREATEST(ytmr_usage_v1.ms,EXCLUDED.ms)
+              RETURNING `+opsProofReturning('usage')+`
+            ), session_checkpoint AS (
+              UPDATE ytmr_relay_sessions_v1 SET observed_ms=GREATEST(observed_ms,$4::bigint),ended_ms=$5::bigint
+              WHERE id=$1 AND $6::boolean AND ended_ms IS NULL
+              RETURNING id,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms
+            ), verified_checkpoint AS (
+              SELECT * FROM session_checkpoint
+              UNION ALL SELECT r.id,CAST(r.observed_ms AS TEXT),CAST(r.ended_ms AS TEXT)
+              FROM ytmr_relay_sessions_v1 r WHERE $6::boolean AND $5::bigint IS NOT NULL AND r.id=$1 AND r.ended_ms=$5::bigint
+              AND NOT EXISTS(SELECT 1 FROM session_checkpoint)
+            ), verified_connections AS (
+              SELECT * FROM connection_events
+              UNION ALL SELECT `+opsProofReturning('connections','e.')+` FROM ytmr_connections_v1 e
+              JOIN jsonb_array_elements($2::jsonb) t(x) ON e.id=x->>'id' AND e.scope=x->>'scope'
+              WHERE NOT EXISTS(SELECT 1 FROM connection_events i WHERE i.id=e.id)
+            ) SELECT coalesce((SELECT jsonb_agg(v) FROM verified_connections v),'[]'::jsonb)::text AS connections,
+              coalesce((SELECT jsonb_agg(v) FROM usage_totals v),'[]'::jsonb)::text AS usage,
+              coalesce((SELECT jsonb_agg(v) FROM verified_checkpoint v),'[]'::jsonb)::text AS checkpoint`,[boot,JSON.stringify(batch),JSON.stringify(usage),String(stamp),stop===null?null:String(stop),String(saveSession)]);
+            proof=decodeRawSystemProof(rows,boot,checkpoint);
           }
-          const ids=new Set(batch.map(r=>r.id));
-          for(let i=events.length-1;i>=0;i--)if(ids.has(events[i].id))events.splice(i,1);
+          confirmSystemProof(proof,expected,boot,checkpoint);
+          const done=new Set(batch);
+          for(let i=events.length-1;i>=0;i--)if(done.has(events[i]))events.splice(i,1);
           for(const u of usage){const d=days.get(u.day);if(d){d.saved=u.calls;d.savedMs=u.ms;d.savedErrors=u.errors;d.dirty=false;}}
           if(saveSession&&stamp===lastObserved&&stop===ended)dirtySession=false;
         }
@@ -108,7 +127,7 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
   }
   async function stop(){
     if(!ready)return;
-    ended=lastObserved=now();dirtySession=true;recordGlobal('relay_stopped');
+    if(ended===null){ended=lastObserved=Math.max(lastObserved,now());dirtySession=true;recordGlobal('relay_stopped');}
     await flush();await flush();
   }
   async function history(token){

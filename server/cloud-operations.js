@@ -2,7 +2,7 @@
 // Server-only, gated adapter API. No client-supplied identifiers or SQL.
 // All authentication, room ownership and writer fencing remain required
 // above these operations. A portable transport cannot elect a primary.
-const {statements,encodeValue,schemas}=require('./cloud-portable');
+const {statements,encodeValue,schemas,canonicalJson}=require('./cloud-portable');
 const {createAppOps}=require('./cloud-app-ops');
 const {createBatchOps}=require('./cloud-batch-ops');
 const aggregate=require('./cloud-exact-aggregate');
@@ -40,6 +40,31 @@ function confirmPushMutation(rows,action,endpoint,scope,key){
     !fields.every(k=>Object.hasOwn(row,k))||row.endpoint!==endpoint||row.room_key!==scope||row.key_id!==key||
     (action!=='unsubscribe'&&row.applied!=='1'))throw Error('Notification mutation unconfirmed');
   return true;
+}
+// The isolated portable host bootstrap is read-only; key equality must
+// be proven in the result, rather than inferred from dispatching a WHERE.
+// No legacy mismatch deletion, key activation, push delivery or auth grant.
+function confirmHostPushSubscriptionRows(rows,key){
+  const validKey=typeof key==='string'&&key.length>0&&key.length<=256;
+  if(!validKey||!Array.isArray(rows)||rows.length>1000)throw Error('Host subscription load unconfirmed');
+  const fields=['endpoint','room_key','key_id','sent','push_keys'],endpoints=new Set();
+  let bytes=0;
+  function jsonObject(raw,limit){
+    if(typeof raw!=='string'||Buffer.byteLength(raw)>limit||(bytes+=Buffer.byteLength(raw))>16*1024*1024)throw Error();
+    if(canonicalJson(raw)[0]!=='{')throw Error();
+  }
+  try{
+    for(const row of rows){
+      if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==fields.length||
+        !fields.every(k=>Object.hasOwn(row,k))||row.key_id!==key||typeof row.endpoint!=='string'||
+        !row.endpoint||row.endpoint.length>500||endpoints.has(row.endpoint)||
+        typeof row.room_key!=='string'||!/^[0-9a-f]{64}$/.test(row.room_key))throw Error();
+      endpoints.add(row.endpoint);
+      jsonObject(row.sent,512*1024);
+      if(row.push_keys!==null)jsonObject(row.push_keys,4096);
+    }
+  }catch{throw Error('Host subscription load unconfirmed');}
+  return rows;
 }
 function operations(name,runAtomic){
   if(!Object.hasOwn(dialects,name)||typeof runAtomic!=='function')throw Error('Invalid adapter');
@@ -83,7 +108,12 @@ function operations(name,runAtomic){
     // creation paths while staging an unpublished generation.
     readHostDevices:()=>last(stmt('SELECT id,'+text('data')+' AS data FROM ytmr_devices_v1 ORDER BY id LIMIT 10001')),
     readHostCalendarSnapshots:cut=>last(stmt('SELECT room_key,CAST(at_ms AS TEXT) AS at_ms,'+text('data')+' AS data FROM ytmr_calendar_v1 WHERE at_ms>'+p(1,'bigint')+' ORDER BY at_ms DESC,room_key LIMIT 101',timestamp(cut))),
-    readHostPushSubscriptions:key=>last(stmt('SELECT endpoint,room_key,'+text('sent')+' AS sent,'+text('push_keys')+' AS push_keys FROM ytmr_push_v1 WHERE key_id='+p(1)+' ORDER BY endpoint LIMIT 1001',key)),
+    async readHostPushSubscriptions(key){
+      confirmHostPushSubscriptionRows([],key);
+      const result=await runAtomic([stmt('SELECT endpoint,room_key,key_id,'+text('sent')+' AS sent,'+text('push_keys')+' AS push_keys FROM ytmr_push_v1 WHERE key_id='+p(1)+' ORDER BY endpoint LIMIT 1001',key)]);
+      if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Host subscription load unconfirmed');
+      return confirmHostPushSubscriptionRows(result[0],key);
+    },
     saveCalendar(value){
       const op=calendar.upsert(value);
       // A timestamp is the snapshot identity. Older or conflicting same-time
@@ -92,8 +122,14 @@ function operations(name,runAtomic){
       op.sql+=' WHERE ytmr_calendar_v1.at_ms<excluded.at_ms OR (ytmr_calendar_v1.at_ms=excluded.at_ms AND ytmr_calendar_v1.data=excluded.data) RETURNING room_key,CAST(at_ms AS TEXT) AS at_ms,'+text('data')+' AS data';
       return last(op);
     },
-    deleteCalendar:(room_key,cutoff=undefined)=>cutoff===undefined?last(calendar.remove({room_key})):
-      last(stmt('DELETE FROM ytmr_calendar_v1 WHERE room_key='+p(1)+' AND at_ms<='+p(2,'bigint'),encodeValue('text',room_key),timestamp(cutoff))),
+    async deleteCalendar(room_key,cutoff=undefined){
+      const op=cutoff===undefined?calendar.remove({room_key}):
+        stmt('DELETE FROM ytmr_calendar_v1 WHERE room_key='+p(1)+' AND at_ms<='+p(2,'bigint'),encodeValue('text',room_key),timestamp(cutoff));
+      op.sql+=' RETURNING room_key,CAST(at_ms AS TEXT) AS at_ms';
+      const result=await runAtomic([op]);
+      if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Calendar deletion outcome unconfirmed');
+      return result[0];
+    },
     loadNotificationKey:candidate=>last(stmt("INSERT INTO ytmr_private_config_v1(name,data) VALUES ('vapid-v1',"+p(1,'jsonb')+") ON CONFLICT DO NOTHING",json(candidate)),
       config.read({name:'vapid-v1'})),
     loadSubscriptions:key=>last(stmt('DELETE FROM ytmr_push_v1 WHERE key_id<>'+p(1),key),
@@ -146,4 +182,4 @@ function operations(name,runAtomic){
       WHERE scope IN (${p(1)},'*') AND at_ms>${p(2,'bigint')} ORDER BY at_ms DESC,id DESC LIMIT 200`,scope,timestamp(cut)))
   });
 }
-module.exports={operations,dialects,confirmCompanionBackupDeletion,pushMutationReturning,confirmPushMutation};
+module.exports={operations,dialects,confirmHostPushSubscriptionRows,confirmCompanionBackupDeletion,pushMutationReturning,confirmPushMutation};

@@ -470,3 +470,26 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
 }
 
 
+
+test('existing prospective terminal namespaces consume the same UUID without expanding typed admission',()=>{
+ const names=Object.keys(portable.schemas).sort();
+ const makeBase=(prefix,operationId=warningId)=>{
+  const rows=new Map(names.map(name=>[name,new Map()]));
+  const add=(name,value)=>{const r=canonicalRow(name,value),k=JSON.stringify(Object.fromEntries(portable.schemas[name].keys.map(key=>[key,r[key]])));rows.get(name).set(k,{value:r,digest:sha(JSON.stringify(r))});};
+  add(prefsTable,initialPrefs);
+  if(prefix)add(receiptTable,{name:prefix+operationId,data:'{}'});
+  const digests=Object.fromEntries(names.map(name=>[name,sha(JSON.stringify([...rows.get(name)].map(([id,r])=>[id,r.digest]).sort(([a],[b])=>a<b?-1:a>b?1:0)))]));
+  return {rows,digests,digest:sha(JSON.stringify([schemaVersion,digests])),count:prefix?2:1};
+ };
+ const op=intent('cloud-warning-enable',fixedTime),makeRegistry=base=>registry({sequence:'0',decisionDigest:sha('receipt namespace collision fixture genesis'),proof:{ready:true,epoch:'1',cursor:'10',digest:base.digest,schema:schemaVersion}},fixedTime);
+ const assertValid=base=>{const r=makeRegistry(base).derive('cloud-warning-enable',base,op);assert.equal(r.applicationAck,false);assert.equal(r.authorityGranted,false);assert.equal(r.productionEligible,false);assert.equal(r.nativeCursor.after,'13');};
+ assertValid(makeBase());
+ for(const prefix of ['ai-share-revoke-fixture:','listening-youtube-disable-fixture:','ai-schedule-snapshot-fixture:','companion-backup-refresh-fixture:']){
+  const base=makeBase(prefix),before=base.digest;
+  assert.throws(()=>makeRegistry(base).derive('cloud-warning-enable',base,op),e=>e.code==='operation_id_seen');
+  assert.equal(base.digest,before);assert.equal(base.rows.get(receiptTable).size,1);
+  assertValid(makeBase(prefix,alertId)); // unrelated UUID remains usable
+ }
+ const base=makeBase(),r=makeRegistry(base);
+ for(const type of ['ai-share-revoke','listening-youtube-disable','ai-schedule-snapshot','companion-backup-refresh'])assert.throws(()=>r.derive(type,base,op),e=>e.code==='unsupported_type');
+});

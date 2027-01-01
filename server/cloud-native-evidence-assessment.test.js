@@ -89,3 +89,11 @@ test('sparse or inherited excluded-resource inventory never invokes any provider
    await check();const proto=Object.create(Array.prototype);proto[index]=f.c.excludedLiveResourceDigests[index];Object.setPrototypeOf(sparse,proto);await check();
  }
 });
+
+test('noncanonical or private verification pins never dispatch metadata',async()=>{
+ const f=await fixture(),pub=f.c.verificationKey,secret=generateKeyPairSync('ed25519').privateKey;let reads=0;
+ for(const verificationKey of [secret,secret.export({type:'pkcs8',format:'pem'}),pub+pub,pub+secret.export({type:'pkcs8',format:'pem'}),pub+'\n',pub.replace(/\n/g,'\r\n'),pub.replace(/[A-Za-z0-9+/]{59}=/,'A'.repeat(59)+'=')]){
+  const m=make({configuration:{Turso:{...f.c,verificationKey}},observers:{Turso:observer(async()=>{reads++;return f.observe();})},now:()=>NOW});
+  const r=(await m.refresh()).Turso;assert.equal(r.status,'blocked');assert.equal(r.reason,'configuration_unconfirmed');assert.equal(r.capabilityConfirmed,false);assert.equal(r.productionEligible,false);assert.equal(reads,0);
+ }
+});

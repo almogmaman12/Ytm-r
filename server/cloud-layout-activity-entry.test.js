@@ -113,10 +113,10 @@ test('owner layout command accepts only exact conditional save bases and forward
   const start=source.indexOf("      if(msg.cmd==='phone_layout'){");
   const end=source.indexOf("      if(msg.cmd==='pc_files'){",start);
   assert.ok(start>=0&&end>start);
-  const {validLayoutExpectedVersion}=require('./phone-layout');
-  const execute=new Function('deps',`return async()=>{const {msg,calendarOwner,ws,send,validLayoutExpectedVersion,cloudQuery,roomKey,token,phoneLayout,isUnconfirmedMutation}=deps;let phoneLayoutBusy=false,lastPhoneLayout=0;${source.slice(start,end)}}`) ;
+  const {validLayoutExpectedVersion,isLayoutMutationUnconfirmed,layoutMutationUnconfirmed}=require('./phone-layout');
+  const execute=new Function('deps',`return async()=>{const {msg,calendarOwner,ws,send,validLayoutExpectedVersion,cloudQuery,roomKey,token,phoneLayout,isUnconfirmedMutation,isLayoutMutationUnconfirmed}=deps;let phoneLayoutBusy=false,lastPhoneLayout=0;${source.slice(start,end)}}`) ;
   const calls=[],responses=[],token='fixture',scope='a'.repeat(64),request='r1';
-  const deps={calendarOwner:()=>true,ws:{joined:true,readyState:1,dev:false},send:(_ws,frame)=>responses.push(frame),validLayoutExpectedVersion,cloudQuery:true,roomKey:t=>{assert.equal(t,token);return scope;},token,phoneLayout:{save:async(...args)=>{calls.push(args);return {updated:44};},load:async()=>({layout:null})},isUnconfirmedMutation:()=>false};
+  const deps={calendarOwner:()=>true,ws:{joined:true,readyState:1,dev:false},send:(_ws,frame)=>responses.push(frame),validLayoutExpectedVersion,cloudQuery:true,roomKey:t=>{assert.equal(t,token);return scope;},token,phoneLayout:{save:async(...args)=>{calls.push(args);return {updated:44};},load:async()=>({layout:null})},isUnconfirmedMutation:()=>false,isLayoutMutationUnconfirmed};
   async function cmd(value,overrides={}){await execute({...deps,msg:{cmd:'phone_layout',value:{request,...value}},...overrides})();}
   await cmd({action:'save',layout,expectedVersion:'123'},{calendarOwner:()=>false});assert.equal(calls.length,0);
   for(const expectedVersion of [12,'01','9223372036854775808',true,{},undefined])await cmd({action:'save',layout,expectedVersion});
@@ -125,6 +125,7 @@ test('owner layout command accepts only exact conditional save bases and forward
   await cmd({action:'save',layout,expectedVersion:'123'},{cloudQuery:false});assert.equal(responses.at(-1).expectedVersionSupported,true);assert.match(responses.at(-1).error,/not configured/);
   await cmd({action:'save',layout,expectedVersion:'123'},{phoneLayout:{save:async()=>{throw Error('failed');}}});assert.equal(responses.at(-1).expectedVersionSupported,true);assert.match(responses.at(-1).error,/request failed/);
   await cmd({action:'save',layout,expectedVersion:'123'},{phoneLayout:{save:async()=>{throw Error('lost');}},isUnconfirmedMutation:()=>true});assert.equal(responses.at(-1).expectedVersionSupported,true);assert.equal(responses.at(-1).outcome,'pending_confirmation');
+  await cmd({action:'save',layout,expectedVersion:'123'},{phoneLayout:{save:async()=>{throw layoutMutationUnconfirmed();}}});assert.equal(responses.at(-1).outcome,'pending_confirmation');
   await cmd({action:'save',layout,expectedVersion:'123'});assert.deepEqual(calls[0],[scope,layout,'123']);assert.equal(responses.at(-1).expectedVersionSupported,true);
   await cmd({action:'save',layout,expectedVersion:null});assert.deepEqual(calls[1],[scope,layout,null]);
   await cmd({action:'save',layout});assert.deepEqual(calls[2],[scope,layout,undefined]);assert.equal(responses.at(-1).expectedVersionSupported,true);

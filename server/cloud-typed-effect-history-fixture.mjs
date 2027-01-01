@@ -128,8 +128,26 @@ export function isolatedTypedHistorySeed(config,base){
 export function createIsolatedTypedHistoryInspector(config,seedRaw){
  const d=definition(config),seed=d.decode(seedRaw);
  if(seed.history.length)throw err('invalid_base');
+ // Pure cryptographic validation of exact immutable raw bytes only. Cache
+ // detached HEAD metadata, not decoded rows, operation data, authorization,
+ // receipt MACs, store readback, or retained-floor decisions. Both limits
+ // are per-inspector, independent of current provider state.
+ const memo=new Map(),cap=d.binding.maxBytes;let memoBytes=0;
+ function remember(raw,head){
+  const bytes=Buffer.byteLength(raw),encoded=JSON.stringify(head);
+  while(memo.size&&(memo.size>=9||memoBytes+bytes>cap)){
+   const first=memo.keys().next().value;memoBytes-=memo.get(first).bytes;memo.delete(first);
+  }
+  if(bytes<=cap){memo.set(raw,{bytes,encoded});memoBytes+=bytes;}
+  return JSON.parse(encoded);
+ }
+ remember(seedRaw,seed.head);
  return Object.freeze({bindingDigest:d.bindingDigest,seedDigest:sha(seedRaw),
-  inspect(raw){const s=d.decode(raw,seed.row.seedCipher);return JSON.parse(JSON.stringify(s.head));},
+  inspect(raw){
+   if(typeof raw!=='string'||Buffer.byteLength(raw)>cap)throw err('invalid_record');
+   const prior=memo.get(raw);if(prior)return JSON.parse(prior.encoded);
+   const s=d.decode(raw,seed.row.seedCipher);return remember(raw,s.head);
+  },
   productionEligible:false});
 }
 // Reuse the private decoder; no regeneration of randomized ciphertext.

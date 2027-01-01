@@ -100,7 +100,9 @@ export function createIsolatedTypedEffectRegistry(config={}){
   }
   // Now the prior canonical inventory has been validated by typed effect.
   const prior=unpack(packed).rows.get('ytmr_private_config_v1');
-  for(const prefix of ['layout-receipt:','alert-read-fixture:','layout-create-fixture:','calendar-refresh-fixture:','ops-metric-refresh-fixture:','cloud-warning-enable-fixture:','device-connected-fixture:'])if(prior.has(JSON.stringify({name:prefix+opId})))throw err('operation_id_seen');
+  // Prospective standalone receipts also consume their operation identity.
+  // Reject reuse without admitting their types to history/decree/archive.
+  for(const prefix of ['layout-receipt:','alert-read-fixture:','layout-create-fixture:','calendar-refresh-fixture:','ops-metric-refresh-fixture:','cloud-warning-enable-fixture:','device-connected-fixture:','ai-share-revoke-fixture:','listening-youtube-disable-fixture:','ai-schedule-snapshot-fixture:','companion-backup-refresh-fixture:'])if(prior.has(JSON.stringify({name:prefix+opId})))throw err('operation_id_seen');
   const expected=BigInt(proof.cursor)+models[type].delta;
   if(expected>9223372036854775807n||!exact(d.proof,['ready','epoch','cursor','digest','schema'])||d.proof.ready!==true||d.proof.epoch!==epoch||
  d.proof.cursor!==expected.toString()||!hex(d.proof.digest)||d.proof.schema!==schemaVersion||d.data.digest!==d.proof.digest||

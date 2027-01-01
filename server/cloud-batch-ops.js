@@ -14,6 +14,42 @@ const relay='ytmr_relay_sessions_v1';
 function count(value) {
   return encodeValue('int64',Number.isSafeInteger(value)?String(value):value);
 }
+function listeningClearSQL(provider){
+  if(provider==='postgres')return 'WITH removed AS (DELETE FROM '+sessions+' WHERE room=$1 RETURNING room) SELECT $1::text AS room,'+
+    'CAST((SELECT count(*) FROM '+sessions+' WHERE room=$1) AS TEXT) AS expected,CAST(count(*) AS TEXT) AS deleted,'+
+    'CAST(CASE WHEN count(*)=count(*) FILTER (WHERE room=$1) THEN 1 ELSE 0 END AS TEXT) AS scoped FROM removed';
+  if(!['d1','turso'].includes(provider))throw Error('Invalid listening provider');
+  return ['DELETE FROM '+sessions+' WHERE room=?1','SELECT ?1 AS room,CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM '+sessions+' WHERE room=?1) THEN 1 ELSE 0 END AS TEXT) AS cleared'];
+}
+function confirmListeningClear(provider,rows,room){
+  if(!['postgres','d1','turso'].includes(provider))throw Error('Invalid listening provider');
+  const pg=provider==='postgres',keys=pg?['room','expected','deleted','scoped']:['room','cleared'];
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  try{
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==keys.length||
+      !keys.every(k=>Object.hasOwn(row,k))||row.room!==room)throw Error();
+    if(pg){
+      if(typeof row.expected!=='string'||typeof row.deleted!=='string'||!/^\d+$/.test(row.expected)||
+        count(row.expected)!==row.expected||count(row.deleted)!==row.deleted||row.expected!==row.deleted||row.scoped!=='1')throw Error();
+    }else if(row.cleared!=='1')throw Error();
+    return true;
+  }catch{throw Error('Listening history deletion outcome unconfirmed');}
+}
+function listeningPruneSQL(provider){
+  if(!['postgres','d1','turso'].includes(provider))throw Error('Invalid listening provider');
+  const pg=provider==='postgres';
+  const flags=['enabled','includeYoutube','allowPaired'];
+  // Never coerce a malformed or unrecognized setting into deletion consent.
+  // Other future fields do not invalidate a complete existing preference.
+  const retention=pg?
+    "CASE WHEN jsonb_typeof(p.data)='object' AND "+flags.map(k=>"jsonb_typeof(p.data->'"+k+"')='boolean'").join(' AND ')+
+      " THEN CASE p.data->'retentionDays' WHEN '30'::jsonb THEN 30 WHEN '90'::jsonb THEN 90 WHEN '365'::jsonb THEN 365 END END":
+    "CASE WHEN json_valid(p.data) THEN CASE WHEN json_type(p.data)='object' AND "+flags.map(k=>"json_type(p.data,'$."+k+"') IN ('true','false')").join(' AND ')+
+      " AND json_type(p.data,'$.retentionDays') IN ('integer','real') THEN CASE json_extract(p.data,'$.retentionDays') WHEN 30 THEN 30 WHEN 90 THEN 90 WHEN 365 THEN 365 END END END";
+  // Listening session days are UTC, independent of database session timezone.
+  const threshold=pg?"(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-("+retention+"-1)":"date('now','-'||("+retention+"-1)||' days')";
+  return 'DELETE FROM '+sessions+' AS s WHERE EXISTS (SELECT 1 FROM '+settings+' p WHERE p.room=s.room AND s.day<'+threshold+')';
+}
 function relayStartTime(value){
   const raw=count(value);
   if(!/^(0|[1-9][0-9]{0,18})$/.test(raw))throw Error('Invalid relay start timestamp');
@@ -165,6 +201,95 @@ function activityLookup(provider,rows){
   return {sql:'SELECT a.id,a.room_key,CAST(a.at_ms AS TEXT) AS at_ms,CAST(a.data AS TEXT) AS data FROM '+activityTable+
     ' AS a JOIN '+source+' ON a.id='+field('id')+' AND a.room_key='+field('room_key'),params:[JSON.stringify(identities)]};
 }
+const opsProofTables={events:operations,points:latency,totals:metrics,connections,usage};
+const cumulativeGroup=group=>group==='totals'||group==='usage';
+function opsProofKey(group,row){return group==='totals'?JSON.stringify([row.boot,row.day,row.name]):group==='usage'?JSON.stringify([row.boot,row.day]):row.id;}
+function opsProofExpected({boot,events=[],points=[],totals=[]}){
+  const input={
+    events:events.map(({id,scope,kind,at})=>({id,scope,kind,at_ms:count(at)})),
+    points:points.map(({id,scope,role,ms,at})=>({id,scope,role,ms,at_ms:count(at)})),
+    totals:totals.map(({day:at,name,calls,errors,ms})=>({boot,day:date(at),name,calls:count(calls),errors:count(errors),ms:count(ms)}))
+  },out={};
+  for(const [group,values] of Object.entries(input)){
+    const table=opsProofTables[group];
+    if(values.length>10000)throw Error('Invalid ops batch size');
+    const rows=values.map(r=>canonicalRow(table,r)),keys=new Set();
+    for(const row of rows){if(cumulativeGroup(group)&&!validOpsTotals(row))throw Error('Invalid ops totals');const key=opsProofKey(group,row);if(keys.has(key))throw Error('Duplicate ops identity');keys.add(key);}
+    out[group]=rows;
+  }
+  return out;
+}
+function opsProofReturning(group,prefix=''){
+  const table=opsProofTables[group];
+  return Object.entries(schemas[table].columns).map(([key,type])=>{
+    const col=prefix+key;
+    return type==='int64'?'CAST('+col+' AS TEXT) AS '+key:col;
+  }).join(',');
+}
+const opsCounters=['calls','errors','ms'];
+function validOpsTotals(row){
+  try{return opsCounters.every(k=>typeof row[k]==='string'&&count(row[k])===row[k]&&BigInt(row[k])>=0n)&&BigInt(row.errors)<=BigInt(row.calls);}
+  catch{return false;}
+}
+function opsProofMissing(group,actual,expected){
+  if(!Array.isArray(actual)||actual.length>expected.length)throw Error('Ops telemetry outcome unconfirmed');
+  const fields=Object.keys(schemas[opsProofTables[group]].columns),missing=new Map(expected.map(r=>[opsProofKey(group,r),r]));
+  for(const row of actual){
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==fields.length)throw Error('Ops telemetry outcome unconfirmed');
+    const key=opsProofKey(group,row),wanted=missing.get(key);
+    if(!wanted||!fields.every(field=>Object.hasOwn(row,field)&&(cumulativeGroup(group)&&opsCounters.includes(field)?
+      typeof row[field]==='string'&&validOpsTotals(row)&&BigInt(row[field])>=BigInt(wanted[field]):row[field]===wanted[field])))
+      throw Error('Ops telemetry outcome unconfirmed');
+    missing.delete(key);
+  }
+  return [...missing.values()];
+}
+function confirmOpsProof(actual,expected){
+  if(!actual||typeof actual!=='object'||Array.isArray(actual)||Object.keys(actual).length!==3)throw Error('Ops telemetry outcome unconfirmed');
+  for(const group of ['events','points','totals'])if(opsProofMissing(group,actual[group],expected[group]).length)throw Error('Ops telemetry outcome unconfirmed');
+  return actual;
+}
+function opsProofLookup(provider,group,rows){
+  if(!['events','points','connections'].includes(group))throw Error('Invalid immutable ops group');
+  const pg=provider==='postgres',source=pg?'jsonb_to_recordset($1::jsonb) AS wanted(id text,scope text)':'json_each(?1) AS wanted';
+  const col=key=>pg?'wanted.'+key:"json_extract(wanted.value,'$."+key+"')";
+  return {sql:'SELECT '+opsProofReturning(group,'a.')+' FROM '+opsProofTables[group]+' AS a JOIN '+source+
+    ' ON a.id='+col('id')+' AND a.scope='+col('scope'),params:[JSON.stringify(rows.map(({id,scope})=>({id,scope})))]};
+}
+function decodeRawOpsProof(rows){
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  if(!row||Object.keys(row).length!==3)throw Error('Ops telemetry outcome unconfirmed');
+  try{const result={};for(const group of ['events','points','totals']){if(typeof row[group]!=='string')throw Error();result[group]=JSON.parse(row[group]);}return result;}
+  catch{throw Error('Ops telemetry outcome unconfirmed');}
+}
+function systemProofExpected({boot,events=[],totals=[]}){
+  const common=opsProofExpected({boot,events,totals:[]});
+  if(!Array.isArray(totals)||totals.length>10000)throw Error('Invalid system batch size');
+  const values=totals.map(({day:at,calls,errors,ms})=>canonicalRow(usage,{boot,day:date(at),calls:count(calls),errors:count(errors),ms:count(ms)}));
+  const keys=new Set();
+  for(const row of values){const key=opsProofKey('usage',row);if(keys.has(key)||!validOpsTotals(row))throw Error('Invalid system usage totals');keys.add(key);}
+  return {connections:common.events,usage:values};
+}
+function confirmSystemProof(actual,expected,boot,checkpoint){
+  if(!actual||typeof actual!=='object'||Array.isArray(actual)||Object.keys(actual).length!==3)throw Error('System telemetry outcome unconfirmed');
+  for(const group of ['connections','usage'])if(opsProofMissing(group,actual[group],expected[group]).length)throw Error('System telemetry outcome unconfirmed');
+  if(checkpoint)confirmRelayCheckpoint([actual.checkpoint],boot,checkpoint.observed,checkpoint.ended);
+  else if(actual.checkpoint!==null)throw Error('System telemetry outcome unconfirmed');
+  return actual;
+}
+function decodeRawSystemProof(rows,boot,checkpoint){
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  if(!row||Object.keys(row).length!==3)throw Error('System telemetry outcome unconfirmed');
+  try{
+    const result={};
+    for(const group of ['connections','usage','checkpoint']){
+      if(typeof row[group]!=='string')throw Error();result[group]=JSON.parse(row[group]);
+    }
+    if(checkpoint)result.checkpoint=confirmRelayCheckpoint(result.checkpoint,boot,checkpoint.observed,checkpoint.ended);
+    else {if(!Array.isArray(result.checkpoint)||result.checkpoint.length)throw Error();result.checkpoint=null;}
+    return result;
+  }catch{throw Error('System telemetry outcome unconfirmed');}
+}
 function chunks(rows) {
   const groups=[];
   let current=[],bytes=2;
@@ -237,20 +362,51 @@ function createBatchOps(provider,runAtomic) {
     }
     return confirmRelayStart(rows,key,at,true);
   }
-  async function flushSystem({boot,events=[],totals=[],checkpoint}){
-    const eventRows=events.map(({id,scope,kind,at})=>({id,scope,kind,at_ms:count(at)}));
-    const totalRows=totals.map(({day:at,calls,errors,ms})=>({boot,day:date(at),calls:count(calls),errors:count(errors),ms:count(ms)}));
-    const batch=[
-      ...insert(connections,eventRows,'(id) DO NOTHING'),
-      ...insert(usage,totalRows,'(boot,day) DO UPDATE SET calls=excluded.calls, errors=excluded.errors, ms=excluded.ms')
-    ];
+  async function flushSystem(input){
+    const {boot,checkpoint,proof=false}=input,expected=systemProofExpected(input),result={connections:[],usage:[],checkpoint:null};
+    const batch=[],groups=[];
+    for(const group of ['connections','usage']){
+      const conflict=group==='usage'?'(boot,day) DO UPDATE SET '+opsCounters.map(k=>k+'='+maxValue+'('+usage+'.'+k+',excluded.'+k+')').join(', '):'(id) DO NOTHING';
+      for(const op of insert(opsProofTables[group],expected[group],conflict)){
+        op.sql+=' RETURNING '+opsProofReturning(group);batch.push(op);groups.push(group);
+      }
+    }
     if(checkpoint) batch.push(statement(
-      'UPDATE '+relay+' SET observed_ms='+maxValue+'(observed_ms,'+number(2)+'),ended_ms='+number(3)+' WHERE id='+mark(1)+
+      'UPDATE '+relay+' SET observed_ms='+maxValue+'(observed_ms,'+number(2)+'),ended_ms='+number(3)+' WHERE id='+mark(1)+' AND ended_ms IS NULL'+
       ' RETURNING id,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms',
       [encodeValue('text',boot),count(checkpoint.observed),checkpoint.ended===null?null:count(checkpoint.ended)]
     ));
-    const result=await execute(batch);
-    if(checkpoint)return confirmRelayCheckpoint(result.at(-1),boot,checkpoint.observed,checkpoint.ended);
+    const rows=await execute(batch),lookups=[],missing=[];
+    let stoppedReadback=false;
+    if(checkpoint){
+      const observed=rows.at(-1);
+      if(observed.length===0&&checkpoint.ended!==null)stoppedReadback=true;
+      else result.checkpoint=confirmRelayCheckpoint(observed,boot,checkpoint.observed,checkpoint.ended);
+    }
+    for(let i=0;i<groups.length;i++){
+      const group=groups[i],absent=opsProofMissing(group,rows[i],JSON.parse(batch[i].params[0]));
+      result[group].push(...rows[i]);
+      if(absent.length){
+        if(group==='usage')throw Error('System telemetry outcome unconfirmed');
+        lookups.push(opsProofLookup(provider,group,absent));missing.push(absent);
+      }
+    }
+    // A definite zero-row stop can refer to its own already committed
+    // terminal receipt. Read only that exact boot/end, without updating it.
+    // Stale active requests and malformed acknowledgements never read/retry.
+    if(stoppedReadback)lookups.push(statement(
+      'SELECT id,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms FROM '+relay+
+      ' WHERE id='+mark(1)+' AND ended_ms='+number(2),[encodeValue('text',boot),count(checkpoint.ended)]));
+    const recovered=await execute(lookups);
+    for(let i=0;i<missing.length;i++){
+      if(opsProofMissing('connections',recovered[i],missing[i]).length)throw Error('System telemetry outcome unconfirmed');
+      result.connections.push(...recovered[i]);
+    }
+    if(stoppedReadback)result.checkpoint=confirmRelayCheckpoint(recovered.at(-1),boot,checkpoint.observed,checkpoint.ended);
+    confirmSystemProof(result,expected,boot,checkpoint);
+    // Legacy named callers keep the established checkpoint-only shape,
+    // while the actual service requires the complete proof explicitly.
+    return proof===true?result:checkpoint?result.checkpoint:undefined;
   }
   async function pruneSystem(cutoff,beforeDay,currentBoot=undefined){
     const until=count(cutoff),keep=currentBoot!==undefined;
@@ -260,15 +416,34 @@ function createBatchOps(provider,runAtomic) {
       statement('DELETE FROM '+usage+' WHERE day<'+mark(1),[date(beforeDay)])
     ]);
   }
-  async function flushOps({boot,events=[],points=[],totals=[]}){
-    const eventRows=events.map(({id,scope,kind,at})=>({id,scope,kind,at_ms:count(at)}));
-    const sampleRows=points.map(({id,scope,role,ms,at})=>({id,scope,role,ms,at_ms:count(at)}));
-    const totalRows=totals.map(({day:at,name,calls,errors,ms})=>({boot,day:date(at),name,calls:count(calls),errors:count(errors),ms:count(ms)}));
-    await execute([
-      ...insert(operations,eventRows,'(id) DO NOTHING'),
-      ...insert(latency,sampleRows,'(id) DO NOTHING'),
-      ...insert(metrics,totalRows,'(boot,day,name) DO UPDATE SET calls=excluded.calls, errors=excluded.errors, ms=excluded.ms')
-    ]);
+  async function flushOps(input){
+    const expected=opsProofExpected(input),result={events:[],points:[],totals:[]},batch=[],groups=[];
+    for(const group of ['events','points','totals']){
+      // Boot IDs are immutable per relay instance; counts are cumulative
+      // for that UTC day/feature until retention deletes the whole key.
+      // An old delayed commit must never decrease newer observed totals.
+      const conflict=group==='totals'?'(boot,day,name) DO UPDATE SET '+opsCounters.map(k=>k+'='+maxValue+'('+metrics+'.'+k+',excluded.'+k+')').join(', '):'(id) DO NOTHING';
+      for(const op of insert(opsProofTables[group],expected[group],conflict)){
+        op.sql+=' RETURNING '+opsProofReturning(group);batch.push(op);groups.push(group);
+      }
+    }
+    const rows=await execute(batch),lookups=[],missing=[];
+    for(let i=0;i<batch.length;i++){
+      const group=groups[i],absent=opsProofMissing(group,rows[i],JSON.parse(batch[i].params[0]));
+      result[group].push(...rows[i]);
+      if(absent.length){
+        if(group==='totals')throw Error('Ops telemetry outcome unconfirmed');
+        lookups.push(opsProofLookup(provider,group,absent));missing.push({group,absent});
+      }
+    }
+    // Only valid definitive missing immutable IDs can trigger readback.
+    const recovered=await execute(lookups);
+    for(let i=0;i<recovered.length;i++){
+      const {group,absent}=missing[i];
+      if(opsProofMissing(group,recovered[i],absent).length)throw Error('Ops telemetry outcome unconfirmed');
+      result[group].push(...recovered[i]);
+    }
+    return confirmOpsProof(result,expected);
   }
   async function pruneOps(cutoff,beforeDay){
     const until=count(cutoff);
@@ -347,13 +522,15 @@ function createBatchOps(provider,runAtomic) {
   async function clearListening(room){
     // The service serializes this operation with observed playback and checks
     // owner consent before invoking the adapter.
-    await execute([statement('DELETE FROM '+sessions+' WHERE room='+mark(1),[encodeValue('text',room)])]);
+    const key=encodeValue('text',room),sql=listeningClearSQL(provider);
+    const batch=(pg?[sql]:sql).map(command=>statement(command,[key]));
+    const result=await runAtomic(batch);
+    if(!Array.isArray(result)||result.length!==batch.length||!batch.every((_,i)=>Object.hasOwn(result,i)&&Array.isArray(result[i]))||
+      !pg&&result[0].length!==0)throw Error('Listening history deletion outcome unconfirmed');
+    return confirmListeningClear(provider,result[pg?0:1],key);
   }
   async function pruneListening(){
-    const retention=pg?"CAST(p.data->>'retentionDays' AS INTEGER)":"json_extract(p.data,'$.retentionDays')";
-    const threshold=pg?'CURRENT_DATE-('+retention+'-1)':"date('now','-'||("+retention+"-1)||' days')";
-    await execute([statement('DELETE FROM '+sessions+' AS s WHERE EXISTS (SELECT 1 FROM '+settings+
-      ' p WHERE p.room=s.room AND '+retention+' IN (30,90,365) AND s.day<'+threshold+')',[])]);
+    await execute([statement(listeningPruneSQL(provider),[])]);
   }
 
   function range(room,from,to){
@@ -452,4 +629,4 @@ function createBatchOps(provider,runAtomic) {
     upsertListening,getListeningSettings,setListeningSettings,clearListening,pruneListening,exportListening,listeningStats};
 }
 
-module.exports={activityExpectedRows,activityMissingRows,confirmActivityBatch,activityLookup,activityReturning,exactListeningSettingsRow,createBatchOps,relayStartIdentity,confirmRelayStart,confirmRelayCheckpoint,exactOpsPreference,listeningExpectedRows,listeningReturning,confirmListeningBatch};
+module.exports={listeningClearSQL,confirmListeningClear,listeningPruneSQL,systemProofExpected,confirmSystemProof,decodeRawSystemProof,opsProofExpected,opsProofReturning,opsProofMissing,confirmOpsProof,decodeRawOpsProof,activityExpectedRows,activityMissingRows,confirmActivityBatch,activityLookup,activityReturning,exactListeningSettingsRow,createBatchOps,relayStartIdentity,confirmRelayStart,confirmRelayCheckpoint,exactOpsPreference,listeningExpectedRows,listeningReturning,confirmListeningBatch};

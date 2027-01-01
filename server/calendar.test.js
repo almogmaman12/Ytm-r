@@ -41,6 +41,49 @@ assert.equal(push.endpoint('https://fcm.googleapis.com.evil.test/fcm/send/abc'),
 assert.equal(push.endpoint('http://fcm.googleapis.com/fcm/send/abc'),null);
 assert.equal(push.endpoint('https://127.0.0.1/fcm/send/abc'),null);
 assert.equal(push.endpoint('https://fcm.googleapis.com/fcm/send/abc?x=1'),null);
+async function calendarMutationFixture(source){
+  const start=source.indexOf('  let lastGrab=null,pendingGrabs=0,activeScans=0,latestScan=null;'),end=source.indexOf('  const observer = new MutationObserver',start);
+  assert(start>=0&&end>start);
+  let at=1000,hidden=true,allowed=true,answer=true,fail=false,checks=0,grabs=[],blocked=null,release=null,checkGate=null;
+  let data={status:'ok',items:[{title:'fictional event',date:'2027-01-01'}],days:['2027-01-01']};
+  const ctx=vm.createContext({stopped:false,performance:{now:()=>at},document:{get hidden(){return hidden}},grab:()=>data,
+    chrome:{runtime:{sendMessage:async m=>{if(m.type==='calendar-check'){checks++;const gate=checkGate;checkGate=null;if(gate)await gate;return {ok:allowed};}grabs.push(JSON.stringify(m));if(fail)throw Error('fixture');if(blocked)await blocked;return {ok:answer};}}}});
+  vm.runInContext(source.slice(start,end),ctx);
+  const scan=mutation=>ctx.scan(mutation);
+  await scan(false);assert.equal(grabs.length,1);at+=1000;
+  await scan(true);assert.equal(grabs.length,1);await scan(true);assert.equal(grabs.length,2);
+  assert.equal(grabs[0],grabs[1]);await scan(false);assert.equal(grabs.length,3,'periodic sends');
+  at+=10000;await scan(true);assert.equal(grabs.length,4,'duplicate maximum age');
+  data={...data,items:[{title:'changed',date:'2027-01-01'}]};await scan(true);assert.equal(grabs.length,5);
+  hidden=false;await scan(true);assert.equal(grabs.length,6);hidden=true;
+  data={status:'ok',items:[],days:['2027-01-01']};await scan(true);await scan(true);assert.equal(grabs.length,8,'empty deletion confirmation unchanged');
+  data={status:'unsupported',items:[]};await scan(true);await scan(true);assert.equal(grabs.length,10);
+  data={status:'ok',items:[{title:'fictional event',date:'2027-01-01'}],days:['2027-01-01']};
+  await scan(false);allowed=false;await scan(true);assert.equal(grabs.length,11);allowed=true;await scan(true);assert.equal(grabs.length,12,'permission denial clears proof');
+  answer=false;await scan(false);answer=true;await scan(true);assert.equal(grabs.length,14,'failed acknowledgement is not remembered');
+  fail=true;await scan(false);fail=false;await scan(true);assert.equal(grabs.length,16,'send failure clears proof');
+  at--;await scan(true);assert.equal(grabs.length,17,'clock rollback sends');
+  // An overlapping delivery cannot authorize deduplication of a later scan.
+  blocked=new Promise(resolve=>{release=resolve;});const one=scan(false);await new Promise(resolve=>setImmediate(resolve));
+  const two=scan(true);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(grabs.length,19);release();await Promise.all([one,two]);blocked=null;
+  await scan(true);assert.equal(grabs.length,20);await scan(true);assert.equal(grabs.length,20);
+  assert.equal(checks,23);
+  // An earlier permission check may resolve after a later scan. Neither
+  // can coalesce against the old marker while that overlap is unresolved.
+  await scan(false);assert.equal(grabs.length,21);
+  let allowEarlier;checkGate=new Promise(resolve=>{allowEarlier=resolve;});
+  const earlier=scan(true);await new Promise(resolve=>setImmediate(resolve));
+  await scan(true);assert.equal(grabs.length,22,'overlap before grab prevents suppression');
+  data={...data,items:[{title:'changed while permission pending',date:'2027-01-01'}]};
+  allowEarlier();await earlier;assert.equal(grabs.length,23);
+  assert.match(grabs.at(-1),/changed while permission pending/);
+  await scan(true);assert.equal(grabs.length,24,'stale scan completion cannot renew deduplication proof');
+  await scan(true);assert.equal(grabs.length,24);
+  assert.equal(checks,28);ctx.stopped=true;await scan(true);assert.equal(checks,28);
+  assert(source.includes('debounce = setTimeout(()=>scan(true), 1200)'));
+  assert(source.includes('interval = setInterval(scan, 30000)'));assert(source.includes('setTimeout(scan, 2000)'));
+}
 const code = fs.readFileSync(path.join(__dirname,'public/ota/calendar.js'),'utf8');
 const day = {getAttribute: k => k==='data-datekey' ? String(((2026-1970)<<9)|(11<<5)|24) : null};
 const event = (id, title, time) => ({
@@ -85,5 +128,7 @@ vm.runInNewContext(code,ctx);
   chips.push(event('8','Overnight','23:00 עד 01:00'));
   await first();assert.equal(observed.items.find(x=>x.title==='Overnight').end,new Date(2026,10,25,1,0).getTime());
   permitted=false;observed=null;await first();assert.equal(observed,null);
+  await calendarMutationFixture(code);
+  await calendarMutationFixture(fs.readFileSync(path.join(__dirname,'basic-extension/calendar.js'),'utf8'));
   console.log('Calendar fixture and push endpoint tests passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

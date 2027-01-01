@@ -17,8 +17,15 @@ const valid=n=>Number.isFinite(n)&&n>=0;
 // but never establishes safe remaining account-wide capacity.
 const metricScope=(name,key)=>name==='neon'?'project':name==='d1'?(key==='storage'?'database':'account'):
   name==='supabase'?(key==='storage'?'database':'account'):name==='kv'?'account':name==='turso'?'account':'database';
+const futureProvider=(item,at)=>item?.source==='provider'&&
+  (valid(item.at)&&item.at>at||valid(item.receivedAt)&&item.receivedAt>at);
 function currentSample(item,at,period){
-  return item&&valid(item.at)&&item.at<=at&&(period==='storage'||(item.resetAt?at<item.resetAt:item.at>=bounds(at,period)[0]));
+  // The provider's reporting interval and local receipt are separate.
+  // A rollback between them must not turn future receipt evidence into
+  // current capacity. Older imported observations may lack receivedAt.
+  return item&&valid(item.at)&&item.at<=at&&
+    (item.receivedAt===undefined||valid(item.receivedAt)&&item.receivedAt>=item.at&&item.receivedAt<=at)&&
+    (period==='storage'||(item.resetAt?at<item.resetAt:item.at>=bounds(at,period)[0]));
 }
 function bounds(at,period){
   if(period==='day'){const start=Math.floor(at/DAY)*DAY;return [start,start+DAY];}
@@ -80,8 +87,8 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   // an endpoint belonging to the supplied project and a fresh live sample.
   if(stores.neon)stores.neon.providerPressure=(after=0)=>{
     const item=samples['neon.compute'],at=now();
-    if(!matched||diagnostics.neon!=='available'||!success.neon||item?.source!=='provider'||item.scope!=='project'||item.at<=after||item.at>at||
-      at-item.at>=2*HOUR||!valid(item.resetAt)||item.resetAt<=at||at-stateAt>2*HOUR)return 'unknown';
+    if(!matched||diagnostics.neon!=='available'||!success.neon||success.neon>at||item?.source!=='provider'||item.scope!=='project'||item.at<=after||item.at>at||
+      at-item.at>=2*HOUR||!valid(item.resetAt)||item.resetAt<=at||stateAt>at||at-stateAt>2*HOUR||!currentSample(item,at,'month'))return 'unknown';
     const transfer=samples['neon.transfer'],storage=samples['neon.storage'];
     const fresh=(m,key)=>m?.source==='provider'&&m.scope==='project'&&m.at>after&&
       at-m.at<2*HOUR&&currentSample(m,at,references.neon[key][2])&&
@@ -122,7 +129,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     if(known.some(m=>m.ratio>=.95))return 'critical';
     if(known.some(m=>m.ratio>=.8))return 'watch';
     const required=Object.entries(references[name]).filter(([,value])=>value[0]>0).map(([key])=>key);
-    return diagnostics[name]==='available'&&success[name]>after&&required.every(key=>known.some(m=>m.key===key&&m.provider))?'normal':'unknown';
+    return diagnostics[name]==='available'&&success[name]>after&&success[name]<=at&&required.every(key=>known.some(m=>m.key===key&&m.provider))?'normal':'unknown';
   };
   // Optional owner-requested promotion is stricter than emergency failover.
   // An unknown or partial metric must not authorize discretionary switching.
@@ -134,7 +141,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     const limit=m.limit||published;
     return valid(m.used)&&valid(limit)&&limit>0&&m.used<limit*.8;
   }
-  const freshProvider=name=>diagnostics[name]==='available'&&success[name]>0&&now()-success[name]<2*HOUR;
+  const freshProvider=name=>{const at=now();return diagnostics[name]==='available'&&success[name]>0&&success[name]<=at&&at-success[name]<2*HOUR;};
   for(const name of ['neon','supabase'])if(stores[name])stores[name].manualPromotionReady=()=>freshProvider(name)&&
     Object.entries(references[name]).filter(([,entry])=>entry[0]>0).every(([key])=>strictHeadroom(name,key));
   if(stores.d1){
@@ -181,7 +188,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       else if(official&&m.used>=limit)forecasts.push(0);
       else forecastMissing.push(key);
     }
-    const complete=missing.length===0&&freshProvider(name)&&(name!=='neon'||matched&&at-stateAt<2*HOUR);
+    const complete=missing.length===0&&freshProvider(name)&&(name!=='neon'||matched&&stateAt<=at&&at-stateAt<2*HOUR);
     const observedAt=complete?Math.min(...observations,success[name],...(name==='neon'?[stateAt]:[])):null;
     const forecastComplete=complete&&!unverifiedLimits.length&&!forecastMissing.length&&forecasts.length>0;
     // Alpha billing meter lacks a documented completeness watermark. Its
@@ -204,17 +211,27 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   }
   function describe(name,info){
     const at=now(),history=local[name]??=[];
-    if(valid(stores[name]?.bytes)&&stores[name].sizeAt>(samples[name+'.storage']?.at??0)&&!freshSupabaseStorage(name,samples[name+'.storage'],at))record(name,'storage',stores[name].bytes/1e6,'measured',stores[name].sizeAt,{scope:'database'});
+    if(valid(stores[name]?.bytes)&&stores[name].sizeAt>(samples[name+'.storage']?.at??0)&&!freshSupabaseStorage(name,samples[name+'.storage'],at)&&!futureProvider(samples[name+'.storage'],at))record(name,'storage',stores[name].bytes/1e6,'measured',stores[name].sizeAt,{scope:'database'});
     addPoint(history,at,info.used);
     const metrics=Object.entries(references[name]||{}).map(([key,[limit,unit,period]])=>{
-      let item=samples[name+'.'+key];
-      if(!currentSample(item,at,period))item=null;
+      const stored=samples[name+'.'+key];
+      let item=currentSample(stored,at,period)?stored:null;
       const measured=stores[name]?.counts?.()?.[key];
       if(valid(measured)&&period==='day'&&(!item||item.source!=='provider')){
-        record(name,key,measured,'measured',at,{scope:'relay'});item=samples[name+'.'+key];
+        // Display an explicitly local lower-bound counter without replacing
+        // a provider observation made future by the clock rollback. Its
+        // conservative high reserve must survive repeated status draws.
+        if(futureProvider(stored,at))item={at,used:measured,source:'measured',scope:'relay',history:[]};
+        else{record(name,key,measured,'measured',at,{scope:'relay'});item=samples[name+'.'+key];}
+      }
+      if(key==='storage'&&!item&&futureProvider(stored,at)&&valid(stores[name]?.bytes)&&
+        valid(stores[name].sizeAt)&&stores[name].sizeAt<=at){
+        item={at:stores[name].sizeAt,used:stores[name].bytes/1e6,source:'measured',scope:'database',history:[]};
       }
       if(name==='neon'&&key==='compute'&&!item&&valid(stores.neon?.computeHours?.())){
-        record(name,key,stores.neon.computeHours(),'estimate');item=samples[name+'.'+key];
+        const estimate=stores.neon.computeHours();
+        if(futureProvider(stored,at))item={at,used:estimate,source:'estimate',history:[]};
+        else{record(name,key,estimate,'estimate');item=samples[name+'.'+key];}
       }else if(item?.source==='estimate'){
         record(name,key,stores.neon.computeHours(),'estimate');item=samples[name+'.'+key];
       }
@@ -240,23 +257,27 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     // no valid reset date was ever observed, crossing midnight on the first
     // cannot by itself clear a conservative optional-work reserve. A new
     // valid low reading or an observed reset can replace this evidence.
-    const unknownCycleHigh=Object.entries(references[name]||{}).some(([key,[reference,,period]])=>{
+    const conservativeHigh=Object.entries(references[name]||{}).some(([key,[reference,,period]])=>{
       const item=samples[name+'.'+key],limit=item?.limit||reference;
-      return period==='month'&&item?.source==='provider'&&valid(item.at)&&item.at<=at&&
-        (!valid(item.resetAt)||item.resetAt<=item.at)&&valid(item.used)&&valid(limit)&&limit>0&&item.used>=reserve*limit;
+      // A clock rollback cannot clear a known high optional-work hold
+      // merely because the receipt or sample now appears in the future.
+      const clockRollback=valid(item?.at)&&item.at>at||valid(item?.receivedAt)&&item.receivedAt>at;
+      const unknownCycle=period==='month'&&(!valid(item?.resetAt)||item.resetAt<=item.at);
+      return item?.source==='provider'&&valid(item.at)&&(clockRollback||unknownCycle)&&
+        valid(item.used)&&valid(limit)&&limit>0&&item.used>=reserve*limit;
     });
-    if(stores[name])stores[name].deferOptional=unknownCycleHigh||(name==='d1'&&info.limit>0&&info.used>=reserve*info.limit)||metrics.some(m=>m.limit>0&&m.used!==null&&
+    if(stores[name])stores[name].deferOptional=conservativeHigh||(name==='d1'&&info.limit>0&&info.used>=reserve*info.limit)||metrics.some(m=>m.limit>0&&m.used!==null&&
       (m.source==='provider'||m.source==='measured')&&
       // Partial/relay observations are lower bounds. A crossing is useful
       // for conservation, but cannot be presented as an actual quota total.
       (m.used>=reserve*m.limit||(!m.partialScope&&at-m.at<=6*HOUR&&m.forecast>=m.limit)))||
       (freshSupabaseStorage(name,samples[name+'.storage'],at)&&valid(stores[name].bytes)&&stores[name].sizeAt<=at&&
         at-stores[name].sizeAt<2*HOUR&&stores[name].bytes/1e6>=reserve*samples[name+'.storage'].limit);
-    const diagnostic=metrics.some(m=>m.at&&at-m.at>6*HOUR)?'stale':diagnostics[name]||'measured_only';
+    const diagnostic=success[name]>at||metrics.some(m=>m.at&&at-m.at>6*HOUR)?'stale':diagnostics[name]||'measured_only';
     const {exhaustAt}=project(info.used,info.limit,history,at,'day');
-    const lastSuccessAt=success[name]||Math.max(0,...metrics.filter(m=>m.source==='provider'||m.key==='storage'&&m.source==='measured').map(m=>m.at));
+    const lastSuccessAt=success[name]>at?null:success[name]||Math.max(0,...metrics.filter(m=>m.source==='provider'||m.key==='storage'&&m.source==='measured').map(m=>m.at));
     return {...info,metrics,diagnostic,history,exhaustAt,providerPressure,capacity:stores[name]?.providerCapacity?.(),lastSuccessAt,nextRefreshAt:due[name],
-      ...(name==='neon'?{computeState:at-stateAt<=2*HOUR?computeState:undefined,lastIdleAt}:{}),deferred:!!stores[name]?.deferOptional};
+      ...(name==='neon'?{computeState:stateAt<=at&&at-stateAt<=2*HOUR?computeState:undefined,lastIdleAt:lastIdleAt<=at?lastIdleAt:undefined}:{}),deferred:!!stores[name]?.deferOptional};
   }
   async function json(url,authorization,body){
     const r=await fetchImpl(url,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(7000),
@@ -377,8 +398,9 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     // Only fresh, matched, official project data and an explicit provider
     // limit count as evidence of an exhausted quota.
     const m=samples['neon.compute'];
-    if(!matched||diagnostics.neon!=='available'||!m||m.source!=='provider'||
-      !valid(m.used)||now()-m.at>=2*HOUR||!currentSample(m,now(),'month'))return null;
+    const at=now();
+    if(!matched||diagnostics.neon!=='available'||stateAt>at||success.neon>at||!m||m.source!=='provider'||
+      !valid(m.used)||at-m.at>=2*HOUR||!currentSample(m,at,'month'))return null;
     const officialLimit=m.limitSource==='provider'&&valid(m.limit)&&m.limit>0?m.limit:null;
     const resetAt=valid(m.resetAt)&&m.resetAt>now()?m.resetAt:null;
     return {provider:'Neon',metric:'compute',used:m.used,limit:officialLimit,

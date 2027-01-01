@@ -355,14 +355,14 @@ test('relay session checkpoints require exact committed return evidence and reta
   const query=async(sql,params)=>{
     const rows=await raw(sql,params);
     if(mode==='raw'&&sql.includes('session_checkpoint AS')&&params[5]==='true'){
-      attempts++;if(malform==='lost')throw Error('synthetic lost ACK');if(malform==='wrong')return rows.map(row=>({...row,id:'wrong-boot'}));
+      attempts++;if(malform==='lost')throw Error('synthetic lost ACK');if(malform==='wrong')return rows.map(row=>({...row,checkpoint:JSON.stringify(JSON.parse(row.checkpoint).map(v=>({...v,id:'wrong-boot'})))}));
     }
     return rows;
   };
   const direct=operations('Neon',atomic.postgres(fn=>db.transaction(tx=>fn(async(sql,params)=>(await tx.query(sql,params)).rows))));
   const named={...direct,async flushSystem(value){
     const result=await direct.flushSystem(value);
-    if(value.checkpoint){attempts++;if(malform==='lost')throw Error('synthetic lost ACK');if(malform==='wrong')return {...result,id:'wrong-boot'};}
+    if(value.checkpoint){attempts++;if(malform==='lost')throw Error('synthetic lost ACK');if(malform==='wrong')return {...result,checkpoint:{...result.checkpoint,id:'wrong-boot'}};}
     return result;
   }};
   const sys=createSystem(query,{operations:mode==='named'?named:null,now:()=>now,id:()=>id++===0?boot:'event-'+mode+'-'+id,warn:()=>{}});

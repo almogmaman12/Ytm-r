@@ -7,7 +7,7 @@ function later(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;
 function fixture(){
  let at=START,hidden=null,rows=[],failure=false,loseAck=false,gate=null;
  const calls=[],statuses=[];
- const cloud={loadSnapshots:async()=>rows,async writeSnapshot(k,v){calls.push({k,v});if(gate){const g=gate;gate=null;await g.promise;}if(failure)throw Error('unconfirmed');if(k===key)hidden=v;if(loseAck){loseAck=false;throw Error('lost ACK');}return v?{status:'persisted'}:[];}};
+ const cloud={loadSnapshots:async()=>rows,async writeSnapshot(k,v){calls.push({k,v});if(gate){const g=gate;gate=null;await g.promise;}if(failure)throw Error('unconfirmed');if(k===key)hidden=v;if(loseAck){loseAck=false;throw Error('lost ACK');}return {status:v?'persisted':'removed'};}};
  const store=createCalendarCache('never used',{cloud,now:()=>at,warn:()=>{},onStatus:(k,ok)=>statuses.push({k,ok})});
  return {store,calls,statuses,get hidden(){return hidden;},seed:v=>hidden=v,loadRows:v=>rows=v,fail:v=>failure=v,lose:()=>{loseAck=true;},hold:v=>gate=v,clock:v=>at=v,advance:v=>at+=v,now:()=>at};
 }
@@ -23,7 +23,7 @@ test('first disabled frame still deletes hidden/capped cache row; repeat minute 
 test('uncertain deletion is retained and retried; successful put clears prior confirmed absence',async()=>{
  const f=fixture();f.seed(snapshot(f.now()));f.fail(true);await f.store.init();
  f.store.remove(token);assert.equal(await f.store.flush(),false);assert.notEqual(f.hidden,null);assert.equal(f.store.diagnostics(token).pending,true);
- f.advance(60000);f.fail(false);f.store.remove(token);assert.equal(await f.store.flush(),true);assert.equal(f.hidden,null);
+ f.advance(60000);f.fail(false);f.store.sweep();assert.equal(await f.store.flush(),false);assert.equal(f.calls.length,1,'background sweep cannot replay uncertain deletion');f.store.remove(token);assert.equal(await f.store.flush(),true);assert.equal(f.hidden,null);
  assert.deepEqual(f.statuses,[{k:key,ok:false},{k:key,ok:true}]);
  f.store.remove(token);await f.store.flush();assert.equal(f.calls.length,2);
  f.store.put(token,snapshot(f.now()));assert.equal(await f.store.flush(),true);assert.notEqual(f.hidden,null);assert.equal(f.calls.length,3);
@@ -45,6 +45,8 @@ test('lost delete acknowledgement never establishes confirmed absence; retry rem
  const f=fixture();f.seed(snapshot(f.now()));await f.store.init();f.lose();
  f.store.remove(token);assert.equal(await f.store.flush(),false);assert.equal(f.hidden,null,'simulated commit occurred before lost ACK');
  assert.equal(f.store.diagnostics(token).pending,true);
+ for(let i=0;i<3;i++){f.store.sweep();assert.equal(await f.store.flush(),false);}
+ assert.equal(f.calls.length,1,'lost acknowledgement is not blindly replayed');
  f.store.remove(token);assert.equal(await f.store.flush(),true);assert.equal(f.calls.length,2);
  f.store.remove(token);await f.store.flush();assert.equal(f.calls.length,2);
 });

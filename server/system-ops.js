@@ -22,7 +22,7 @@ const EVENTS={
 const ALERTS=new Set(['pc_long_offline','pc_recovered','database_error','database_recovered','backup_failed','backup_recovered','blocked','paired','document_changed','calendar_reminder']);
 const {events:cloudEvents,preferences:cloudPreferences}=require('./cloud-monitor');
 const {canonicalJson}=require('./cloud-portable');
-const {exactOpsPreference}=require('./cloud-batch-ops');
+const {exactOpsPreference,opsProofExpected,opsProofReturning,confirmOpsProof,decodeRawOpsProof}=require('./cloud-batch-ops');
 const providerNames=['Neon','Supabase','Upstash Redis','Cloudflare D1','Cloudflare KV','Turso'];
 const cloudKinds=new Map();
 for(const [key,[,message]] of Object.entries(cloudEvents)){
@@ -203,24 +203,45 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
   if(!batch.length&&!points.length&&!counts.length&&now()-lastPrune<DAY)return true;
   flight=(async()=>{try{
    if(batch.length||points.length||counts.length){
-    if(operations)await operations.flushOps({boot,events:batch,points,totals:counts});
-    else await raw(`WITH events AS (
+    const input={boot,events:batch,points,totals:counts},expected=opsProofExpected(input);
+    let proof;
+    if(operations)proof=await operations.flushOps(input);
+    else proof=decodeRawOpsProof(await raw(`WITH events AS (
       INSERT INTO ytmr_ops_events_v1 (id,scope,at_ms,kind)
       SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind'
       FROM jsonb_array_elements($2::jsonb) t(x) ON CONFLICT DO NOTHING
+      RETURNING `+opsProofReturning('events')+`
     ), latency AS (
       INSERT INTO ytmr_ops_latency_v1 (id,scope,at_ms,role,ms)
       SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'role',(x->>'ms')::integer
       FROM jsonb_array_elements($3::jsonb) t(x) ON CONFLICT DO NOTHING
+      RETURNING `+opsProofReturning('points')+`
     ), metrics AS (
       INSERT INTO ytmr_ops_metrics_v1 (boot,day,name,calls,errors,ms)
       SELECT $1,x->>'day',x->>'name',(x->>'calls')::bigint,(x->>'errors')::bigint,(x->>'ms')::bigint
       FROM jsonb_array_elements($4::jsonb) t(x)
-      ON CONFLICT (boot,day,name) DO UPDATE SET calls=EXCLUDED.calls,errors=EXCLUDED.errors,ms=EXCLUDED.ms
-    ) SELECT 1`,[boot,JSON.stringify(batch),JSON.stringify(points),JSON.stringify(counts)]);
-    const eventIds=new Set(batch.map(r=>r.id)),sampleIds=new Set(points.map(r=>r.id));
-    pending=pending.filter(r=>!eventIds.has(r.id));
-    samples=samples.filter(r=>!sampleIds.has(r.id));
+      ON CONFLICT (boot,day,name) DO UPDATE SET
+      calls=GREATEST(ytmr_ops_metrics_v1.calls,EXCLUDED.calls),
+      errors=GREATEST(ytmr_ops_metrics_v1.errors,EXCLUDED.errors),
+      ms=GREATEST(ytmr_ops_metrics_v1.ms,EXCLUDED.ms)
+      RETURNING `+opsProofReturning('totals')+`
+    ), verified_events AS (
+      SELECT * FROM events
+      UNION ALL SELECT `+opsProofReturning('events','e.')+` FROM ytmr_ops_events_v1 e
+      JOIN jsonb_array_elements($2::jsonb) t(x) ON e.id=x->>'id' AND e.scope=x->>'scope'
+      WHERE NOT EXISTS(SELECT 1 FROM events i WHERE i.id=e.id)
+    ), verified_latency AS (
+      SELECT * FROM latency
+      UNION ALL SELECT `+opsProofReturning('points','l.')+` FROM ytmr_ops_latency_v1 l
+      JOIN jsonb_array_elements($3::jsonb) t(x) ON l.id=x->>'id' AND l.scope=x->>'scope'
+      WHERE NOT EXISTS(SELECT 1 FROM latency i WHERE i.id=l.id)
+    ) SELECT coalesce((SELECT jsonb_agg(v) FROM verified_events v),'[]'::jsonb)::text AS events,
+      coalesce((SELECT jsonb_agg(v) FROM verified_latency v),'[]'::jsonb)::text AS points,
+      coalesce((SELECT jsonb_agg(v) FROM metrics v),'[]'::jsonb)::text AS totals`,[boot,JSON.stringify(batch),JSON.stringify(points),JSON.stringify(counts)]));
+    confirmOpsProof(proof,expected);
+    const eventRows=new Set(batch),sampleRows=new Set(points);
+    pending=pending.filter(r=>!eventRows.has(r));
+    samples=samples.filter(r=>!sampleRows.has(r));
     for(const c of counts){const d=metrics.get(c.day+'|'+c.name);if(d){d.saved=c.calls;d.savedMs=c.ms;d.savedErrors=c.errors;}}
    }
    if(now()-lastPrune>=DAY){

@@ -81,20 +81,28 @@ function shadowAdvisory({shadow,now,stopped=false,authorityVerified=false,replic
 }
 
 function createShadowRuntime({enabled=false,target,router,budget=()=>false,reserveBudget=()=>true,sourceReady=()=>true,now=Date.now,log=()=>{},mirrorCaptured=opts=>mirror({...opts,sourceInventory:opts.from})}={}){
-  let phase=enabled?'pending':'disabled',reason='',lastAttempt=null,lastVerified=null,flight=null,progress={},checkpoint,sourceAdvanced=false,attemptMetrics={targetBatches:0,sourcePages:0};
-  function defer(cause){const changed=phase!=='deferred'||reason!==cause;phase='deferred';reason=cause;if(changed)log('Portable shadow deferred:',cause);}
+  let phase=enabled?'pending':'disabled',reason='',lastAttempt=null,preflightRetryAt=null,lastVerified=null,flight=null,progress={},checkpoint,sourceAdvanced=false,attemptMetrics={targetBatches:0,sourcePages:0};
+  function defer(cause,preflight=false){
+    const changed=phase!=='deferred'||reason!==cause;phase='deferred';reason=cause;
+    // A declined automatic preflight is distinct from an actual copy
+    // attempt. Respect the existing reason delay even before the first
+    // attempt, without incrementing provider/job metrics.
+    if(preflight)preflightRetryAt=now()+delay();
+    if(changed)log('Portable shadow deferred:',cause);
+  }
   const ready=enabled&&['d1','turso'].includes(target?.provider)&&router&&typeof router.portableSnapshot==='function'&&typeof router.confirmSeal==='function'&&typeof mirrorCaptured==='function';
   if(enabled&&!ready){phase='blocked';reason='adapter_unavailable';}
   function available(){return !!ready&&budget();}
   async function run(provisionRequested=false){
     if(flight)return flight;
-    if(!available()){if(ready)defer('quota_reserved');return;}
-    if(!sourceReady()){defer('source_not_sealed');return;}
+    if(!available()){if(ready)defer('quota_reserved',true);return;}
+    if(!sourceReady()){defer('source_not_sealed',true);return;}
     // A finite bounded job reserves its entire maximum local request budget
     // up front (retaining the provider's separate verified quota reserve).
     // Burst extrapolation must not interrupt the same reserved job mid-copy;
     // the per-request hard budget and fresh provider pressure still apply.
-    if(!reserveBudget(MAX_TARGET_BATCHES_PER_RUN)){defer('quota_reserved');return;}
+    if(!reserveBudget(MAX_TARGET_BATCHES_PER_RUN)){defer('quota_reserved',true);return;}
+    preflightRetryAt=null;
     const at=now();if(lastAttempt!==null&&at-lastAttempt<Math.min(THIRTY_MINUTES,delay())&&!(provisionRequested&&phase==='unprovisioned'))return;
     lastAttempt=at;
     attemptMetrics={targetBatches:0,sourcePages:0};
@@ -165,11 +173,13 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,reser
     // non-electable checkpoint. Only shorten the historical-copy retry to
     // the existing 30-minute manual floor; reserve checks still run.
     const dueAfter=quietSeal&&phase==='verified'&&reason==='source_advanced'?THIRTY_MINUTES:delay();
-    if(!enabled||flight||lastAttempt!==null&&now()-lastAttempt<dueAfter)return;
+    const at=now();
+    if(!enabled||flight||preflightRetryAt!==null&&at<preflightRetryAt||
+      lastAttempt!==null&&at-lastAttempt<dueAfter)return;
     return run();
   }
   return {tick,sync:()=>run(),initialize:()=>run(true),status:()=>({provider:target?.provider||'Turso',enabled:!!enabled,eligible:false,
-    phase,reason,busy:!!flight,sourceAdvanced,lastAttempt,lastVerified,nextCheck:lastAttempt===null?null:lastAttempt+delay(),
+    phase,reason,busy:!!flight,sourceAdvanced,lastAttempt,lastVerified,nextCheck:preflightRetryAt===null&&lastAttempt===null?null:Math.max(preflightRetryAt??0,lastAttempt===null?0:lastAttempt+delay()),
     ...(checkpoint?{checkpoint:{...checkpoint}}:{}),progress:{...progress},attemptMetrics:{...attemptMetrics}})};
 }
 module.exports={schemaState,provisionEmpty,createShadowRuntime,shadowAdvisory,MAX_TARGET_BATCHES_PER_RUN};

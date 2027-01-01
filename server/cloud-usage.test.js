@@ -574,3 +574,87 @@ test('Turso account rollup requires exact inventory ID set, not just target ID a
     await u.refresh(true);assert.equal(calls.length,kind==='permuted'?2:3,'no immediate recheck');
   }
 });
+
+
+test('a clock rewind between a daily provider sample and its receipt does not authorize optional witness work',async()=>{
+  const start=Date.parse('2026-03-02T12:00:00Z');let at=start,high=false,calls=0;
+  const d1={...store(),info:()=>({used:10,limit:100,blockedUntil:0}),counts:()=>({rows_read:17,rows_written:10})};
+  const u=usage({CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'synthetic'},{d1},()=>at,async()=>{
+    calls++;at+=10000;
+    return {ok:true,json:async()=>({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:10000,rowsWritten:high?90000:100}}]}]}}})};
+  });
+  await u.refresh(true);assert(d1.witnessRowsReserveReady());assert.equal(calls,1);
+  at=start+1000; // sampleAt precedes this clock; receipt does not.
+  const stale=u.describe('d1',info);assert.equal(stale.diagnostic,'stale');assert.equal(stale.lastSuccessAt,null);
+  assert.equal(get(stale,'rows_written').used,10);assert.equal(get(stale,'rows_written').source,'measured');
+  assert.equal(get(stale,'rows_written').scope,'relay');assert.equal(d1.witnessRowsReserveReady(),false);
+  assert.equal(u.exportHistory()['d1.rows_written'].source,'provider','local fallback does not erase future provider evidence');
+  assert.equal(u.recoveryMeasurements().d1.rows_written.used,null);
+  await u.refresh(true);assert.equal(calls,1);
+  at=start+2*HOUR;high=true;await u.refresh(true);assert.equal(u.describe('d1',info).deferred,true);
+  at-=5000;
+  for(let i=0;i<3;i++){
+    const view=u.describe('d1',info);
+    assert.equal(view.deferred,true,'future receipt cannot release a known-high optional reserve');
+    assert.equal(get(view,'rows_written').used,10);assert.equal(get(view,'rows_written').scope,'relay');
+    assert.equal(u.exportHistory()['d1.rows_written'].used,90000);
+    assert.equal(d1.witnessRowsReserveReady(),false);
+  }
+  assert.equal(calls,2);
+  at+=HOUR;high=false;await u.refresh(true);
+  assert.equal(u.describe('d1',info).deferred,false,'fresh provider low observation replaces old high evidence');
+  assert.equal(u.exportHistory()['d1.rows_written'].source,'provider');assert.equal(u.exportHistory()['d1.rows_written'].used,100);
+  assert(d1.witnessRowsReserveReady());assert.equal(calls,3);
+});
+
+test('a future Neon endpoint observation cannot certify current capacity, quota exhaustion, or idle state',async()=>{
+  const start=Date.parse('2026-03-02T12:00:00Z');let at=start,calls=0;
+  const neon=store(),env={DATABASE_URL:'postgresql://fixture@ep-safe-pooler.example.neon.tech/db',NEON_API_KEY:'fixture',NEON_PROJECT_ID:'project-one'};
+  const u=usage(env,{neon},()=>at,async url=>{
+    calls++;
+    if(url.endsWith('/endpoints')){
+      // Let the project metadata complete first, then observe endpoint later.
+      return {ok:true,json:async()=>{await Promise.resolve();await Promise.resolve();at=start+10000;return {endpoints:[{project_id:'project-one',host:'ep-safe.example.neon.tech',current_state:'idle'}]};}};
+    }
+    return {ok:true,json:async()=>({project:{id:'project-one',compute_time_seconds:500*3600,data_transfer_bytes:1000000,
+      consumption_period_start:'2026-03-01T00:00:00Z',consumption_period_end:'2026-04-01T00:00:00Z',
+      settings:{quota:{compute_time_seconds:500*3600,data_transfer_bytes:5000000000}}}})};
+  });
+  await u.refresh(true);
+  assert.equal(neon.providerPressure(),'critical');assert.equal(u.recoveryQuota().exhausted,true);
+  assert.equal(u.describe('neon',info).computeState,'idle');
+  at=start+1000;
+  assert.equal(neon.providerPressure(),'unknown');assert.equal(u.recoveryQuota(),null);
+  const stale=u.describe('neon',info);assert.equal(stale.computeState,undefined);assert.equal(stale.lastIdleAt,undefined);
+  assert.equal(neon.providerCapacity().complete,false);assert.equal(calls,2);
+});
+
+
+test('Neon estimate and measured storage cannot erase future provider high observations during rollback',async()=>{
+  const start=Date.parse('2026-03-02T12:00:00Z');let at=start+10000,high=true,calls=0;
+  const neon={...store(),computeHours:()=>1,bytes:1000000,sizeAt:start+5000};
+  const env={DATABASE_URL:'postgresql://fixture@ep-safe-pooler.example.neon.tech/db',NEON_API_KEY:'fixture',NEON_PROJECT_ID:'project-one'};
+  const u=usage(env,{neon},()=>at,async url=>{
+    calls++;return {ok:true,json:async()=>url.endsWith('/endpoints')?
+      {endpoints:[{project_id:'project-one',host:'ep-safe.example.neon.tech',current_state:'idle'}]}:
+      {project:{id:'project-one',compute_time_seconds:(high?500:1)*3600,data_transfer_bytes:1000000,
+        consumption_period_start:'2026-03-01T00:00:00Z',consumption_period_end:'2026-04-01T00:00:00Z',
+        settings:{quota:{compute_time_seconds:500*3600,data_transfer_bytes:5000000000}}}}};
+  });
+  await u.refresh(true);
+  u.record('neon','storage',990,'provider',start,{scope:'project',receivedAt:at});
+  at=start+6000; // storage sample precedes measured size, receipt does not
+  for(let n=0;n<3;n++){
+    const view=u.describe('neon',info);
+    assert.equal(get(view,'compute').source,'estimate');assert.equal(get(view,'compute').used,1);
+    assert.equal(get(view,'storage').source,'measured');assert.equal(get(view,'storage').scope,'database');
+    assert.equal(u.exportHistory()['neon.compute'].used,500);assert.equal(u.exportHistory()['neon.storage'].used,990);
+    assert.equal(view.deferred,true);assert.equal(neon.providerCapacity().complete,false);
+  }
+  assert.equal(calls,2);
+  at+=2*HOUR;high=false;await u.refresh(true);
+  assert.equal(u.exportHistory()['neon.compute'].used,1);
+  // A fresh provider reading replaces prior storage and compute evidence.
+  u.record('neon','storage',1,'provider',at,{scope:'project',receivedAt:at});
+  assert.equal(u.describe('neon',info).deferred,false);
+});
