@@ -52,13 +52,22 @@ internal sealed class NativeMonitor : IDisposable
 {
     private CancellationTokenSource? stop;
     private Task? worker;
+    private readonly object wakeGate=new();
+    private NativeCredentials? wakeConfig;
+    private CancellationTokenSource? wakeSession;
+    private CancellationTokenSource? signedWakeRetry;
+    private long signedWakeExpiresAt;
+    private long signedWakeObservedAt;
+    private long wakeAttempt;
+    private readonly INativeWakeEnrollmentStore? wakeEnrollment;
+
     private readonly Func<object> updateSnapshot;
     private readonly Func<object> companionSnapshot;
     private readonly Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> updateAction;
     private readonly Func<FileAccessPolicy> filePolicy;
     private readonly Func<JsonElement,string,CancellationToken,Task<object>>? passwordRequest;
-    public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action, Func<FileAccessPolicy>? files=null, Func<JsonElement,string,CancellationToken,Task<object>>? passwordRequest=null)
-    { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; filePolicy=files??(()=>new FileAccessPolicy(false,false,false)); this.passwordRequest=passwordRequest; }
+    public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action, Func<FileAccessPolicy>? files=null, Func<JsonElement,string,CancellationToken,Task<object>>? passwordRequest=null, INativeWakeEnrollmentStore? wakeEnrollment=null)
+    { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; filePolicy=files??(()=>new FileAccessPolicy(false,false,false)); this.passwordRequest=passwordRequest; this.wakeEnrollment=wakeEnrollment; }
     private volatile string connectionStatus="Off";
     private int resumeRequested;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,TaskCompletionSource<JsonElement>> preferencePending=new();
@@ -80,6 +89,59 @@ internal sealed class NativeMonitor : IDisposable
     internal string ConnectionStatus=>connectionStatus;
     internal void SignalResume()=>Interlocked.Exchange(ref resumeRequested,1);
     internal static bool CanAccelerateRetry(int code)=>code!=4003&&code!=4008;
+    // Explicit default-off integration seam for a future independently qualified
+    // wake broker. It may accelerate the ordinary authenticated reconnect only.
+    // No websocket is created, moved, closed or detached here; no command or
+    // relay URL is accepted from a notice.
+    internal async Task<bool> TrySignalSignedWakeAsync(WakeReconnectProof.Notice notice,CancellationToken ct)
+    {
+        var store=wakeEnrollment;
+        if(store is null||ct.IsCancellationRequested)return false;
+        CancellationTokenSource? generation;
+        NativeCredentials? config;long attempt;
+        lock(wakeGate)
+        {
+            generation=wakeSession;config=wakeConfig;attempt=wakeAttempt;
+            if(generation is null||config is null||generation.IsCancellationRequested||connectionStatus!="Reconnecting")return false;
+        }
+        try
+        {
+            // Binding remains local; neither room credentials nor their digest
+            // are ever sent to the independent broker. Re-pair/config edits
+            // invalidate the old enrollment even at the same trusted origin.
+            string binding=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+                new[]{"YTM_NATIVE_WAKE_LOCAL_CONFIG_V1",NativeCredentials.NormalizeRelay(config.RelayUrl),config.Token,config.PcCode}))).ToLowerInvariant();
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct,generation.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));var cancellation=timeout.Token;
+            var enrollment=await store.ReadCurrentAsync(binding,cancellation).WaitAsync(cancellation);
+            if(enrollment is null)return false;
+            long proofAt=-1;
+            var ok=await WakeReconnectProof.Accept(notice,enrollment,async request=>
+                !cancellation.IsCancellationRequested&&await store.ClaimAsync(binding,request,cancellation).WaitAsync(cancellation),
+                ()=>proofAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if(!ok||cancellation.IsCancellationRequested)return false;
+            var current=await store.ReadCurrentAsync(binding,cancellation).WaitAsync(cancellation);
+            if(current!=enrollment)return false;
+            lock(wakeGate)
+            {
+                long at=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if(cancellation.IsCancellationRequested||!ReferenceEquals(wakeSession,generation)||!ReferenceEquals(wakeConfig,config)||
+                   generation.IsCancellationRequested||wakeAttempt!=attempt||connectionStatus!="Reconnecting"||at<proofAt||at<notice.IssuedAt||at>=notice.ExpiresAt)return false;
+                signedWakeRetry=generation;signedWakeExpiresAt=notice.ExpiresAt;signedWakeObservedAt=at;return true;
+            }
+        }
+        catch{return false;}
+    }
+    private bool ConsumeSignedWakeRetry(CancellationToken ct)
+    {
+        lock(wakeGate)
+        {
+            if(wakeSession is null||!ReferenceEquals(signedWakeRetry,wakeSession)||wakeSession.Token!=ct||ct.IsCancellationRequested)return false;
+            long at=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            signedWakeRetry=null;return at>=signedWakeObservedAt&&at<signedWakeExpiresAt;
+        }
+    }
+
     public void Start(string protectedConfig, bool controlsEnabled)
     {
         Dispose();
@@ -89,11 +151,13 @@ internal sealed class NativeMonitor : IDisposable
         try { config = NativeCredentials.Unprotect(protectedConfig); }
         catch { connectionStatus="Invalid saved credentials";return; } // damaged or other-user credentials fail closed
         var cts = new CancellationTokenSource();
+        lock(wakeGate){wakeSession=cts;wakeConfig=config;signedWakeRetry=null;signedWakeExpiresAt=0;wakeAttempt=0;}
         stop = cts;connectionStatus="Connecting";
         worker = Task.Run(() => Run(config, controlsEnabled, cts.Token));
     }
     public void Dispose()
     {
+        lock(wakeGate){wakeSession=null;wakeConfig=null;signedWakeRetry=null;}
         preferenceSend=null;
         var old = stop;
         var task = worker;
@@ -117,6 +181,7 @@ internal sealed class NativeMonitor : IDisposable
         while (!ct.IsCancellationRequested)
         {
             int code=0;
+            lock(wakeGate){if(wakeSession?.Token==ct){wakeAttempt++;signedWakeRetry=null;signedWakeExpiresAt=0;}}
             try { connectionStatus="Connecting";await Session(config,controlsEnabled,watch,ct,()=>{failures=0;connectionStatus="Connected";Interlocked.Exchange(ref resumeRequested,0);}); if(!ct.IsCancellationRequested)DiagnosticLog.Add("Relay session ended"); }
             catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
             catch(RelayClosedException e){code=e.Code;DiagnosticLog.Add(code==4003?"Relay authentication rejected":code==4000?"Waiting for previous connection":"Relay disconnected");}
@@ -129,7 +194,7 @@ internal sealed class NativeMonitor : IDisposable
                 // Resume can accelerate a transient reconnect, never bypass a rejected-auth cooldown.
                 while(seconds-->0)
                 {
-                    if(CanAccelerateRetry(code)&&Interlocked.Exchange(ref resumeRequested,0)==1)break;
+                    if(CanAccelerateRetry(code)&&(Interlocked.Exchange(ref resumeRequested,0)==1||ConsumeSignedWakeRetry(ct)))break;
                     await Task.Delay(1000,ct);
                 }
                 await Task.Delay(Random.Shared.Next(0,750),ct);

@@ -94,3 +94,74 @@ test('failback clears a quota hold and preserves bounded witness history',async(
   assert.equal(failback.history.at(-1).at,978);
   assert.deepEqual(await witness.cas(supabase,failback),failback);
 });
+
+test('passive exact sealed witness digest exposes no raw body and spends no additional D1 request',async()=>{
+  const hash=x=>require('node:crypto').createHash('sha256').update(x,'utf8').digest('hex');
+  const {witness,calls}=database(proof);
+  assert.equal(witness.observedSealedDigest(proof),null);
+  assert.equal(calls.length,0);
+  const observed=await witness.load();
+  assert.equal(witness.observedSealedDigest(observed),hash(JSON.stringify(proof)));
+  assert.equal(witness.observedSealedDigest({...observed,cursor:'9007199254740994'}),null);
+  for(let i=0;i<20;i++)assert.equal(witness.observedSealedDigest(proof),hash(JSON.stringify(proof)));
+  assert.equal(calls.length,1,'observation never reads the provider');
+  const dirty=transition(proof,'Neon','write_pending');
+  await witness.cas(proof,dirty);
+  assert.equal(witness.observedSealedDigest(proof),null);
+  await witness.load();
+  assert.equal(witness.observedSealedDigest(dirty),null,'a dirty witness cannot supply a sealed predecessor');
+  const sealed={...dirty,ready:true,verifiedAt:3000};
+  await witness.cas(dirty,sealed);
+  assert.equal(witness.observedSealedDigest(sealed),null,'a successful CAS ACK is not independently observed raw bytes');
+  await witness.load();
+  assert.equal(witness.observedSealedDigest(sealed),hash(JSON.stringify(sealed)));
+  const invalid={...sealed,epoch:-1};
+  await assert.rejects(witness.cas(sealed,invalid));
+  assert.equal(witness.observedSealedDigest(sealed),null);
+  assert.equal(calls.length,5,'same original provider calls only');
+  const fallback=database(proof,{primary:false});
+  await fallback.witness.load();assert.equal(fallback.witness.observedSealedDigest(proof),hash(JSON.stringify(proof)));
+  assert.equal(fallback.calls.length,2,'existing primary fallback remains unchanged');
+});
+
+test('valid old runtime but noncanonical, extra-field or incomplete witness cannot qualify exact raw migration observation',async()=>{
+  for(const raw of [JSON.stringify(proof,null,2),JSON.stringify({...proof,extension:'unknown'}),JSON.stringify({...proof,tables:17})]){
+    let calls=0;
+    const witness=ledger(env,()=>{},undefined,async()=>{calls++;return {ok:true,json:async()=>({success:true,result:[{success:true,results:[{body:raw}],meta:{served_by_primary:true}}]})};});
+    const state=await witness.load();
+    assert.equal(state.source,'Neon');assert.equal(witness.observedSealedDigest(state),null);assert.equal(calls,1);
+  }
+});
+
+test('uncertain load/CAS and overlapping primary reads cannot retain a stale raw observation',async()=>{
+  let body=JSON.stringify(proof),pauseRead=false,pauseCas=false,readRelease,casRelease,failRead=false,loseCas=false;
+  const witness=ledger(env,()=>{},undefined,async(_url,request)=>{
+    const {sql,params}=JSON.parse(request.body);
+    let rows=[];
+    if(sql.startsWith('SELECT body')){
+      if(failRead)throw Error('synthetic read unavailable');
+      rows=[{body}];
+      if(pauseRead)await new Promise(r=>{readRelease=r;});
+    }else if(sql.startsWith('UPDATE ytmr_writer_v1 SET body=')){
+      if(pauseCas)await new Promise(r=>{casRelease=r;});
+      if(body===params[1]){body=params[0];rows=[{id:1}];}
+      if(loseCas)throw Error('synthetic ambiguous committed ACK');
+    }else assert.fail('Unexpected witness query');
+    return {ok:true,json:async()=>({success:true,result:[{success:true,results:rows,meta:{served_by_primary:true}}]})};
+  });
+  await witness.load();assert(witness.observedSealedDigest(proof));
+  failRead=true;await assert.rejects(witness.load());failRead=false;
+  assert.equal(witness.observedSealedDigest(proof),null);
+  await witness.load();
+  pauseRead=true;const oldRead=witness.load();assert(readRelease);pauseRead=false;
+  const dirty=transition(proof,'Neon','write_pending');
+  await witness.cas(proof,dirty);readRelease();assert.deepEqual(await oldRead,proof);
+  assert.equal(witness.observedSealedDigest(proof),null,'late pre-CAS read cannot resurrect a previously observed seal');
+  const sealed={...dirty,ready:true,verifiedAt:3000};await witness.cas(dirty,sealed);await witness.load();
+  pauseCas=true;loseCas=true;
+  const next=transition(sealed,'Neon','write_pending');
+  const pending=witness.cas(sealed,next);assert(casRelease);
+  assert.deepEqual(await witness.load(),sealed);assert.equal(witness.observedSealedDigest(sealed),null,'read during in-flight CAS is unqualified');
+  casRelease();await assert.rejects(pending);assert.equal(witness.observedSealedDigest(sealed),null);
+  pauseCas=false;loseCas=false;await witness.load();assert.equal(witness.observedSealedDigest(next),null);
+});

@@ -1,0 +1,154 @@
+// Closed provider operator for the separate first-fixed-v2 artifact. No
+// production scope, generic management API, routes, cron, database query API,
+// resource creation/deletion or automatic invocation. Explicit caller passes
+// a freshly verified native review in the CLI below.
+import {createHash} from 'node:crypto';
+import {prepareFirstHostedGroupArtifact} from './d1-fixed-hosted-first-bundle.mjs';
+import {firstHostedGroupPath} from '../cloud-d1-fixed-hosted-first-worker.mjs';
+import {isVerifiedFixedFirstReview} from './d1-isolated-review-binding.mjs';
+const hash=x=>createHash('sha256').update(x).digest('hex'),digest=x=>hash(JSON.stringify(x)),equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),id=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x),uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x),sub=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(x),tokenOK=x=>typeof x==='string'&&x.length>=20&&x.length<=512&&!/\s/.test(x);
+const fail=()=>Error('Fixed first hosted operator unconfirmed; quarantine scope; no retry'),must=x=>{if(x!==true)throw fail();};
+const freeze=x=>{if(x&&typeof x==='object'){Object.values(x).forEach(freeze);Object.freeze(x);}return x;};
+const names=['D1_V3_APP_DB','D1_V3_CONTROL_DB','D1_V3_AUTHORITY_DB'];
+const fields=['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'];
+const safeStatus=n=>[401,403,404,405,429,500,502,503,504].includes(n)?'http_'+n:'http_unknown';
+const failures=new WeakMap();
+export const fixedFirstDiagnostic=e=>failures.get(e)??'unconfirmed';
+function error(stage,reason){const e=fail();failures.set(e,stage+'.'+reason);return e;}
+async function bounded(res,max){
+ const reader=res.body?.getReader();must(!!reader);let bytes=0;const chunks=[];
+ try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;must(bytes<=max);chunks.push(Buffer.from(value));}}
+ catch{await reader.cancel().catch(()=>{});throw fail();}finally{reader.releaseLock();}
+ return Buffer.concat(chunks).toString('utf8');
+}
+function validatedApproval(a,p,now){
+ const d=p.descriptor,plan=p.plan,t=now();
+ must(a?.fixedFirstVersion===2&&a.authorized===true&&a.isolatedOnly===true&&a.freeOnly===true&&a.independentReviewVerified===true&&a.soleWriterVerified===true&&a.noRoutesOrTriggersVerified===true&&a.workerScopedTokenVerified===true&&a.readScope==='Individual Workers Content Read-Only'&&a.artifactDigest===p.artifactDigest&&a.planDigest===plan.planDigest&&a.reviewDigest===plan.reviewDigest&&a.namespace===plan.namespace&&a.generation===plan.generation&&a.startAt===plan.startAt&&a.endAt===plan.endAt&&id(a.account)&&a.accountDigest===hash(a.account)&&id(a.workerId)&&sub(a.accountSubdomain)&&a.workerName===d.worker&&a.url==='https://'+d.worker+'.'+a.accountSubdomain+'.workers.dev'+firstHostedGroupPath);
+ must(Array.isArray(a.databaseIds)&&a.databaseIds.length===3&&a.databaseIds.every(uuid)&&new Set(a.databaseIds).size===3&&Array.isArray(a.excludedDatabaseIds)&&a.excludedDatabaseIds.length>0&&a.excludedDatabaseIds.every(uuid)&&a.databaseIds.every(x=>!a.excludedDatabaseIds.includes(x))&&Number.isSafeInteger(a.expiresAt)&&a.expiresAt===a.githubReviewExpiresAt&&t<a.expiresAt&&a.expiresAt<=plan.endAt&&/^[1-9][0-9]{0,18}$/.test(a.githubRunId)&&a.githubRunAttempt==='1');
+ // dashboard ID inventory, exact free-plan account, sole operator, unrelated
+ // bindings/routes and seeded setup independently evidenced before execution.
+ must(hex(a.inventoryDigest)&&hex(a.routeEvidenceDigest)&&hex(a.freePlanEvidenceDigest)&&hex(a.setupEvidenceDigest)&&a.setupVerified===true&&a.setupDigest===d.setupDigest);
+ return freeze(structuredClone(a));
+}
+async function regenerateFixedFirstArtifactInternal(approval,{now=Date.now}={}){
+ const a=freeze(structuredClone(approval));
+ const p=await prepareFirstHostedGroupArtifact({namespace:a.namespace,generation:a.generation,startAt:a.startAt,endAt:a.endAt,reviewDigest:a.reviewDigest});
+ validatedApproval(a,p,now);
+ return freeze(structuredClone(p));
+}
+export async function regenerateFixedFirstArtifact(approval,{now=Date.now}={}){
+ must(isVerifiedFixedFirstReview(approval));
+ return regenerateFixedFirstArtifactInternal(approval,{now});
+}
+function plainVars(p){
+ const x=p.plan;return {D1_V3_ENABLED:'1',D1_V3_NAMESPACE:x.namespace,D1_V3_GENERATION:x.generation,D1_V3_AUDIENCE:p.descriptor.worker,D1_V3_START_MS:String(x.startAt),D1_V3_END_MS:String(x.endAt),D1_V3_FIXED_GROUP_PLAN:x.planDigest};
+}
+function newApi(p,a,token,fetchImpl,now){
+ must(tokenOK(token)&&typeof fetchImpl==='function');
+ const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/',worker=p.descriptor.worker;
+ async function get(stage,path){
+  if(now()>=a.expiresAt)throw error(stage,'expired');
+  let r;try{r=await fetchImpl(base+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/json'},signal:AbortSignal.timeout(10000)});}catch{throw error(stage,'transport');}
+  if(!r||r.redirected||!r.ok)throw error(stage,r?.redirected?'redirected':safeStatus(r?.status));
+  let j;try{j=JSON.parse(await bounded(r,2*1024*1024));}catch{throw error(stage,'body');}
+  if(j?.success!==true||!j.result)throw error(stage,'result');return j.result;
+ }
+ const workerRead=async()=>{
+  const w=await get('worker','workers/'+a.workerId);
+  must(w.id===a.workerId&&w.name===worker&&w.subdomain?.url===a.url.slice(0,-firstHostedGroupPath.length)&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&Array.isArray(w.tail_consumers)&&w.tail_consumers.length===0&&w.references&&fields.every(k=>Array.isArray(w.references[k])&&w.references[k].length===0));
+  // A fresh actual Cron check, separate from independently approved zone
+  // route/domain evidence whose scoped Worker token cannot enumerate zones.
+  const schedules=await get('schedules','scripts/'+worker+'/schedules');
+  must(Array.isArray(schedules.schedules)&&schedules.schedules.length===0);
+  return {workerId:w.id,name:w.name,url:w.subdomain.url};
+ };
+ const deployment=async()=>{
+  const r=await get('deployments','scripts/'+worker+'/deployments?page=1&per_page=1'),d=r.deployments?.[0];
+  must(Array.isArray(r.deployments)&&r.deployments.length===1&&uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0].percentage===100&&uuid(d.versions[0].version_id));
+  return {id:d.id,version:d.versions[0].version_id};
+ };
+ return {workerRead,deployment,version:(d,modules)=>get('version','workers/'+a.workerId+'/versions/'+d.version+(modules?'?include=modules':'')),base};
+}
+async function readExact(p,a,token,fetchImpl,now,blank=false){
+ const api=newApi(p,a,token,fetchImpl,now),w=await api.workerRead(),deployment=await api.deployment(),v=await api.version(deployment,!blank);
+ must(v.id===deployment.version&&Array.isArray(v.bindings));
+ if(blank){must(v.bindings.length===0);}
+ else{
+  must(v.main_module==='worker.mjs'&&v.compatibility_date==='2026-12-25'&&equal(v.compatibility_flags,['nodejs_compat'])&&Array.isArray(v.modules)&&v.modules.length===1&&v.modules[0].name==='worker.mjs'&&v.modules[0].content_type==='application/javascript+module'&&typeof v.modules[0].content_base64==='string');
+  const bytes=Buffer.from(v.modules[0].content_base64,'base64');must(bytes.toString('base64')===v.modules[0].content_base64&&hash(bytes)===p.descriptor.bundleDigest);
+  const vars=plainVars(p),bindings=v.bindings;
+  must(bindings.length===Object.keys(vars).length+4&&new Set(bindings.map(x=>x.name)).size===bindings.length);
+  for(const [name,text] of Object.entries(vars)){const b=bindings.find(x=>x.name===name);must(b?.type==='plain_text'&&b.text===text);}
+  for(let i=0;i<names.length;i++){const b=bindings.find(x=>x.name===names[i]);must(b?.type==='d1'&&(b.database_id??b.id)===a.databaseIds[i]&&(!b.id||b.id===a.databaseIds[i])&&(!b.database_id||b.database_id===a.databaseIds[i]));}
+  must(bindings.find(x=>x.name==='D1_V3_HMAC_KEY')?.type==='secret_text');
+ }
+ must(equal(await api.workerRead(),w)&&equal(await api.deployment(),deployment)&&now()<a.expiresAt);
+ const deploymentDigest=digest({kind:'fixed-first-v2',worker:w.workerId,deployment:deployment.id,version:deployment.version,bundle:blank?null:p.descriptor.bundleDigest,bindings:blank?[]:a.databaseIds,plan:p.plan.planDigest});
+ return freeze({productionEligible:false,verifiedBlankWorker:blank,verifiedWorkerArtifact:!blank,scopeAuthorized:true,freePlanVerified:true,quotaReserveVerified:a.actualProviderMetrics===true,noUnrelatedBindings:true,noProductionRoutes:true,noRoutesOrTriggersVerified:true,accountDigest:a.accountDigest,workerName:w.name,workerId:w.workerId,url:a.url,bundleDigest:blank?null:p.descriptor.bundleDigest,deploymentId:deployment.id,versionId:deployment.version,deploymentDigest,databaseIds:a.databaseIds,quotaDigest:a.quotaDigest??null,observedAt:now(),cleanupRequired:true});
+}
+export async function readFixedFirstOperator({artifact,approval,readToken,fetchImpl,now=Date.now,blank=false}={}){
+ must(isVerifiedFixedFirstReview(approval));
+ artifact=freeze(structuredClone(artifact));const a=validatedApproval(approval,artifact,now);
+ const rebuilt=await regenerateFixedFirstArtifactInternal(a,{now});must(equal(rebuilt,artifact));
+ must(['inspect-blank','upload','verify',...Array.from({length:8},(_,i)=>'phase-'+i)].includes(a.githubAction));
+ must(blank?a.githubAction==='inspect-blank'||a.githubAction==='upload':a.githubAction!=='inspect-blank');
+ return readExact(artifact,a,readToken,fetchImpl,now,blank);
+}
+// Exact one-shot upload into an already existing, independently verified blank
+// disposable Worker. No credentials from the old operator, no general D1 API,
+// no retry on unconfirmed upload. Readback uses a different scoped token.
+export async function uploadFixedFirstOperator({artifact,approval,readToken,editorToken,key,fetchImpl,claimUpload,now=Date.now}={}){
+ must(isVerifiedFixedFirstReview(approval));
+ artifact=freeze(structuredClone(artifact));const a=validatedApproval(approval,artifact,now);
+ const rebuilt=await regenerateFixedFirstArtifactInternal(a,{now});must(equal(rebuilt,artifact));
+ must(a.githubAction==='upload'&&a.editorScope==='Individual Workers Editor'&&a.editorScopedTokenVerified===true&&tokenOK(editorToken)&&tokenOK(readToken)&&editorToken!==readToken&&hex(key)&&key!==artifact.plan.namespace&&key!==artifact.plan.generation&&typeof claimUpload==='function'&&hex(a.expectedBlankDeploymentDigest)&&uuid(a.expectedBlankVersion)&&hex(a.uploadQuotaDigest)&&a.actualProviderMetrics===true);
+ const q=a.uploadQuota,quotaNow=now();must(Number.isSafeInteger(quotaNow)&&q?.actualProviderMetrics===true&&digest(q)===a.uploadQuotaDigest&&q.artifactDigest===artifact.artifactDigest&&q.accountDigest===a.accountDigest&&equal(q.databaseIds,a.databaseIds)&&Number.isSafeInteger(q.observedAt)&&q.observedAt<=quotaNow&&quotaNow-q.observedAt<=60000&&Number.isSafeInteger(q.expiresAt)&&q.expiresAt<=a.expiresAt&&q.expiresAt>quotaNow&&Number.isSafeInteger(q.remainingWorkerRequests)&&q.remainingWorkerRequests>=10&&Number.isSafeInteger(q.remainingStorageBytes)&&q.remainingStorageBytes>=10*Buffer.byteLength(artifact.script));
+ let latest=quotaNow;
+ const freshQuota=()=>{const at=now();must(Number.isSafeInteger(at)&&at>=latest&&at>=q.observedAt&&at-q.observedAt<=60000&&at<q.expiresAt&&at<a.expiresAt);latest=at;return at;};
+ freshQuota();
+ const read=()=>readExact(artifact,a,readToken,fetchImpl,now,true),prior=await read();freshQuota();
+ must(prior.deploymentDigest===a.expectedBlankDeploymentDigest&&prior.versionId===a.expectedBlankVersion);
+ must(await claimUpload(freeze({artifactDigest:artifact.artifactDigest,planDigest:artifact.plan.planDigest,blankDeploymentDigest:prior.deploymentDigest,workerId:a.workerId}))===true);
+ const again=await read();must(again.deploymentDigest===prior.deploymentDigest&&again.versionId===prior.versionId);freshQuota();
+ // Fixed multipart shape: exactly one JS module, specific three D1 IDs
+ // and scoped HMAC. No user-supplied arguments or extra bindings.
+ const metadata={main_module:'worker.mjs',compatibility_date:'2026-12-25',compatibility_flags:['nodejs_compat'],logpush:false,observability:{enabled:false},bindings:[
+  ...Object.entries(plainVars(artifact)).map(([name,text])=>({name,type:'plain_text',text})),
+  ...names.map((name,i)=>({name,type:'d1',id:a.databaseIds[i]})),
+  {name:'D1_V3_HMAC_KEY',type:'secret_text',text:key}
+ ]};
+ const fd=new FormData();fd.append('metadata',new Blob([JSON.stringify(metadata)],{type:'application/json'}));fd.append('worker.mjs',new Blob([artifact.script],{type:'application/javascript+module'}),'worker.mjs');
+ const target='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/scripts/'+artifact.descriptor.worker;
+ freshQuota();
+ let res;try{res=await fetchImpl(target,{method:'PUT',redirect:'error',headers:{Authorization:'Bearer '+editorToken},body:fd,signal:AbortSignal.timeout(10000)});}catch{throw error('upload','transport');}
+ if(!res||res.redirected||!res.ok)throw error('upload',res?.redirected?'redirected':safeStatus(res?.status));
+ let result;try{result=JSON.parse(await bounded(res,1024*1024));}catch{throw error('upload','body');}
+ must(result?.success===true&&now()<a.expiresAt);
+ // Do not poll/retry uncertain upload. A single definitive GET cycle has
+ // to establish the actual deployed artifact; otherwise quarantine.
+ const verified=await readExact(artifact,a,readToken,fetchImpl,now,false);
+ must(verified.deploymentDigest!==prior.deploymentDigest&&verified.versionId!==prior.versionId);
+ return verified;
+}
+
+// Local-only operator preparation for separately authorized dashboard D1 SQL
+// console use. No management token or network call, and no caller SQL input.
+// Setup and activation scripts are deliberately separated; activation must
+// not be applied until the independently verified phase-2 receipt exists.
+export async function makeFixedFirstDashboardFiles({draft}={}){
+ const a=freeze(structuredClone(draft));
+ must(a?.isolationPreparedOnly===true&&Array.isArray(a.databaseIds)&&a.databaseIds.length===3&&a.databaseIds.every(uuid)&&new Set(a.databaseIds).size===3&&Array.isArray(a.excludedDatabaseIds)&&a.excludedDatabaseIds.length>0&&a.excludedDatabaseIds.every(uuid)&&a.databaseIds.every(x=>!a.excludedDatabaseIds.includes(x)));
+ const artifact=await prepareFirstHostedGroupArtifact({namespace:a.namespace,generation:a.generation,startAt:a.startAt,endAt:a.endAt,reviewDigest:a.reviewDigest});
+ const render=({sql,params})=>{
+  must(typeof sql==='string'&&Array.isArray(params));
+  if(!params.length)return sql+';';
+  let n=0;const text=sql.replace(/\?/g,()=>{const x=params[n++];if(typeof x==='string')return "'"+x.replaceAll("'","''")+"'";if(Number.isSafeInteger(x))return String(x);if(x===null)return 'NULL';throw fail();});
+  must(n===params.length);return text+';';
+ };
+ const roles=['app','control','authority'],bindings=Object.fromEntries(roles.map((role,i)=>[role,{name:artifact.descriptor.names[role],id:a.databaseIds[i]}]));
+ const files=Object.fromEntries(roles.map(role=>[role+'.sql',artifact.setup[role].map(render).join('\n')+'\n']));
+ const activation=render(artifact.activation)+'\nSELECT changes() AS changed;\n';
+ return freeze({productionEligible:false,preparationOnly:true,authorizationGranted:false,artifactDigest:artifact.artifactDigest,planDigest:artifact.plan.planDigest,descriptor:artifact.descriptor,bindings,files,fileDigests:Object.fromEntries(Object.entries(files).map(([k,v])=>[k,hash(v)])),
+   activation:Object.freeze({file:activation,digest:hash(activation),nativeOperationDigest:artifact.descriptor.activationDigest,requiresIndependentlyConfirmedPhase2:true})});
+}

@@ -951,3 +951,86 @@ test('Turso partial native observer uses one reserved exact read-only metadata G
  assert.equal(await o.reserve(request),true);controller.abort();assert.equal(await o.observe(request),null);assert.equal(calls,before+2);
  const ids=[testId,groupId];delete ids[1];assert.throws(()=>make({...config,excludedDatabases:ids}),/Candidate metadata scope unavailable/);const proto=Object.create(Array.prototype);proto[1]=groupId;Object.setPrototypeOf(ids,proto);assert.throws(()=>make({...config,excludedDatabases:ids}),/Candidate metadata scope unavailable/);
 });
+
+test('separately scoped configuration retry always independently verifies PATCH and never mints a token or dispatches SQL',async()=>{
+  const {lifecycleConfigurationV3}=require('./turso-isolated-preflight');
+  const good={size_limit:String(MAX_SIZE),allow_attach:false,block_reads:false,block_writes:false,delete_protection:false};
+  for(const mode of ['already_safe','repaired','absent','null','denied','too_large']){
+    let reads=0,patches=0,claims=0;
+    const f=fixture({handle:({u,init})=>{
+      if(u.pathname.endsWith('/databases/'+name+'/configuration')){
+        if(init.method==='PATCH'){patches++;assert.deepEqual(JSON.parse(init.body),{size_limit:String(MAX_SIZE),allow_attach:false});return mode==='denied'?httpError(403):ok(good);}
+        reads++;return ok(reads===1&&mode!=='already_safe'?{...good,size_limit:'unlimited',allow_attach:undefined}:mode==='absent'?{...good,allow_attach:undefined}:mode==='null'?{...good,allow_attach:null}:mode==='too_large'?{...good,size_limit:'2mb'}:good);
+      }
+    }});
+    const options={...f.testConfig,permitMutation:()=>true,claimAttempt:async v=>{claims++;assert.equal(v.operation,'turso-isolated-v3-configuration');return f.testConfig.claimAttempt();}};
+    assert.equal((await lifecycleConfigurationV3(env,options).validate()).status,'deferred');assert.equal(f.calls.length,0);
+    const report=await lifecycleConfigurationV3(env,{...options,allowConfigurationV3:true}).validate();
+    assert.equal(report.status,['already_safe','repaired'].includes(mode)?'verified':'blocked',mode);
+    assert.equal(claims,1);assert.equal(patches,1);assert.equal(report.batches,0);assert.equal(report.cleanup,'verified');assert.equal(report.eligible,false);
+    assert.equal(f.calls.filter(([m,h,p])=>p.includes('/auth/tokens')||p.includes('/pipeline')).length,0);
+  }
+});
+
+test('actual config V3 admin, durable proof and real management lifecycle compose into one isolated create/PATCH/GET/delete',async t=>{
+  const {DatabaseSync}=require('node:sqlite'),{createHash}=require('node:crypto'),{codec}=require('./cloud-manager');
+  const {createAppProof,TABLE}=require('./cloud-turso-app-proof');
+  const {createAppProofV2,TABLE_V2}=require('./cloud-turso-app-proof-v2');
+  const {createTursoConfigV3Admin}=require('./cloud-turso-config-v3-admin');
+  const {lifecycleConfigurationV3}=require('./turso-isolated-preflight');
+  const proofDb=new DatabaseSync(':memory:');t.after(()=>proofDb.close());
+  const run=async batch=>{proofDb.exec('BEGIN IMMEDIATE');try{const rows=batch.map(x=>proofDb.prepare(x.sql).all(...x.params));proofDb.exec('COMMIT');return rows;}catch(e){proofDb.exec('ROLLBACK');throw e;}};
+  const crypt=codec(Buffer.alloc(32,10)),opts={run,scope:createHash('sha256').update(env.TURSO_DATABASE_URL).digest('hex'),codec:crypt,budget:()=>true,now:()=>at};
+  const blocker={status:'blocked',reason:'test_database_configuration_unconfirmed',cleanup:'verified',batches:0,eligible:false};
+  const bad={endpointStatus:'available',sizeSyntax:'invalid',sizeWithinTestLimit:'unconfirmed',allowAttach:'absent',blockReads:'false',blockWrites:'false',deleteProtection:'false'};
+  const good={size_limit:String(MAX_SIZE),allow_attach:false,block_reads:false,block_writes:false,delete_protection:false};
+  await createAppProof({...opts,makeLifecycle:claim=>({validate:async()=>{assert(await claim({operation:'turso-isolated-validation',attemptId:'1'.repeat(32)}));return blocker;}})}).check();
+  await createAppProofV2({...opts,allowV2:true,makeLifecycle:claim=>({validate:async()=>{assert(await claim({operation:'turso-isolated-validation',attemptId:'2'.repeat(32)}));return {...blocker,candidateConfiguration:bad};}})}).check();
+  const old=[TABLE,TABLE_V2].map(k=>proofDb.prepare('SELECT * FROM '+k).get());
+  let confGets=0,patches=0,mints=0,sqlCalls=0,used=0,logs=[];
+  const f=fixture({handle:({u,init})=>{
+    if(u.pathname.endsWith('/databases/'+name+'/configuration')){
+      if(init.method==='PATCH'){patches++;assert.deepEqual(JSON.parse(init.body),{size_limit:String(MAX_SIZE),allow_attach:false});return ok(good);}
+      return ok(++confGets===1?{...good,size_limit:'unlimited',allow_attach:undefined}:good);
+    }
+    if(u.pathname.includes('/auth/tokens')){mints++;throw Error('unexpected mint');}
+  },dataPlane:()=>{sqlCalls++;throw Error('unexpected candidate SQL');}});
+  const store={configured:true,info:()=>({limit:1000,used,blockedUntil:0}),run:async fn=>{used++;return fn();}};
+  const activeEnv={...env,CLOUD_TURSO_CONFIG_V3_TEST:'1',CLOUD_TURSO_CONFIG_V3_AUTHORIZED_UNTIL:String(at+60000)};
+  const adminOpts={env:activeEnv,now:()=>at,store,crypt,makeAtomic:()=>run,metadata:()=>preflightV2(env,f.testConfig),makeLifecycle:(e,o)=>lifecycleConfigurationV3(e,{...f.testConfig,...o}),log:(...args)=>logs.push(args)};
+  const r=await createTursoConfigV3Admin(adminOpts).run();
+  assert.equal(r.status,'verified');assert.equal(r.cleanup,'verified');assert.equal(r.applicationCertified,false);assert.equal(r.eligible,false);
+  assert.equal(patches,1);assert.equal(confGets,2);assert.equal(mints+sqlCalls,0);assert(!f.exists());
+  assert.deepEqual([TABLE,TABLE_V2].map(k=>proofDb.prepare('SELECT * FROM '+k).get()),old);
+  assert.equal((await createTursoConfigV3Admin(adminOpts).run()).status,'verified');assert.equal(patches,1);
+  assert.equal((await createTursoConfigV3Admin({...adminOpts,env:{...env,CLOUD_TURSO_CONFIG_V3_REPORT:'1'}}).run()).status,'verified');assert.equal(patches,1);
+  assert.doesNotMatch(JSON.stringify(logs),new RegExp(platform+'|'+name+'|'+liveHost));
+});
+
+test('configuration V3 expiry before actual create or patch denies new mutation, exact cleanup remains permitted',async()=>{
+ const {lifecycleConfigurationV3}=require('./turso-isolated-preflight');
+ const good={size_limit:String(MAX_SIZE),allow_attach:false,block_reads:false,block_writes:false,delete_protection:false};
+ for(const mode of ['expired_create','expired_patch','expired_after_patch','exception']){
+  let checks=0,perm=true,patches=0,reads=0;
+  const f=fixture({handle:({u,init})=>{
+    if(u.pathname.endsWith('/databases/'+name+'/configuration')){
+      if(init.method==='PATCH'){patches++;if(mode==='expired_after_patch')perm=false;return ok(good);}
+      reads++;return ok(reads===1?{...good,size_limit:'unlimited',allow_attach:undefined}:good);
+    }
+  }});
+  const report=await lifecycleConfigurationV3(env,{...f.testConfig,allowConfigurationV3:true,permitMutation:()=>{
+    checks++;if(mode==='exception')throw Error('private');
+    return perm&&mode!=='expired_create'&&!(mode==='expired_patch'&&checks===2);
+  }}).validate();
+  if(mode==='expired_after_patch'){assert.equal(report.status,'verified');assert.equal(patches,1);assert.equal(report.cleanup,'verified');}
+  else{
+    assert.equal(report.status,'blocked',mode);assert.equal(report.reason,'authorization_window_invalid',mode);assert.equal(patches,0);
+    assert.equal(report.cleanup,mode==='expired_patch'?'verified':'not_requested',mode);
+  }
+  const created=f.calls.filter(([m,,p])=>m==='POST'&&p.endsWith('/databases')).length;
+  const deleted=f.calls.filter(([m])=>m==='DELETE').length;
+  assert.equal(created,mode==='expired_patch'||mode==='expired_after_patch'?1:0,mode);
+  assert.equal(deleted,created,mode);assert(!f.exists());assert.equal(report.batches,0);
+  assert.equal(f.calls.filter(([m,,p])=>p.includes('/auth/tokens')||p.includes('/pipeline')).length,0);
+ }
+});

@@ -1,0 +1,23 @@
+# Isolated qualification only. Never use for the production scheduler.
+# This separate entry is disabled by default and is not used by automatic
+# production deployment. The operator must separately authorize resources,
+# inspect account free-plan limits, and supply finite synthetic pins.
+name = "ytmr-wake-qualification-isolated"
+main = "wake-broker-isolated-worker.mjs"
+compatibility_date = "2026-12-25"
+workers_dev = true
+preview_urls = false
+
+[vars]
+WAKE_QUALIFICATION_ENABLED = "off"
+
+[[durable_objects.bindings]]
+name = "WAKE_QUALIFICATION"
+class_name = "WakeQualification"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WakeQualification"]
+
+[observability]
+enabled = false

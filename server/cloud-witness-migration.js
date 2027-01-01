@@ -122,4 +122,6 @@ function createWitnessMigration({witness,withSealedPair,now=Date.now,nonce=()=>r
   // Deliberately no authority/writer/election/activation/rollback methods.
   return Object.freeze({preview:()=>serial(preview),migrate:i=>serial(()=>migrate(i)),boot:()=>serial(boot),eligible:false});
 }
-module.exports={createWitnessMigration,parseMigrationWitness:v2};
+// Strict read-only predecessor parser is shared with the production ledger's
+// passive observation seam. Exporting it does not expose a migration writer.
+module.exports={createWitnessMigration,parseMigrationWitness:v2,parseSealedLegacyWitness:legacy};

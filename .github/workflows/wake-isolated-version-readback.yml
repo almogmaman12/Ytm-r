@@ -1,0 +1,40 @@
+name: Isolated wake broker version readback (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: isolated-wake-version-readback
+  cancel-in-progress: false
+jobs:
+  readback:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    environment: isolated-wake-version-readback
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact native approval, then inspect only the disposable Worker
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_WAKE_VERSION_READ_PLAN: ${{ secrets.YTMR_WAKE_VERSION_READ_PLAN }}
+          YTMR_WAKE_VERSION_READ_TOKEN: ${{ secrets.YTMR_WAKE_VERSION_READ_TOKEN }}
+        run: |
+          set -eu
+          node --input-type=module <<'NODE'
+          import {verifyWakeIsolatedVersion} from './server/relay-scheduler-worker/wake-isolated-version-operator.mjs';
+          const r=await verifyWakeIsolatedVersion({
+            staticPlan:process.env.YTMR_WAKE_VERSION_READ_PLAN,env:process.env,
+            githubToken:process.env.GITHUB_TOKEN,cloudToken:process.env.YTMR_WAKE_VERSION_READ_TOKEN,fetchImpl:globalThis.fetch
+          });
+          console.log('Isolated wake version readback: '+r.status);
+          if(r.status!=='ok')process.exitCode=1;
+          NODE

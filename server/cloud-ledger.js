@@ -2,6 +2,8 @@
 // D1 is the single CAS witness. A ready epoch is immutable on both Postgres
 // servers. Exactly one contender may consume it and advance the writer epoch.
 const {createD1}=require('./cloudflare-d1');
+const {createHash}=require('node:crypto');
+const {parseSealedLegacyWitness}=require('./cloud-witness-migration');
 const NEXT=Object.freeze({Neon:'Supabase',Supabase:'Neon'});
 const initial=()=>({source:'Neon',epoch:1,ready:false,cursor:'0',digest:'',verifiedAt:0,tables:0,history:[]});
 const knownProvider=name=>typeof name==='string'&&Object.hasOwn(NEXT,name);
@@ -65,6 +67,21 @@ function transition(current,source,reason,now=Date.now()){
 function ledger(env,observe,onUsage,fetchImpl=globalThis.fetch){
   const d1=createD1(env,fetchImpl,onUsage);
   if(!d1)throw Error('Missing witness');
+  // Process-local read-only exact-body observation, not a new witness or
+  // durable authorization. Invalidate before EVERY load/CAS attempt; a
+  // late older read must not restore evidence after a newer observation
+  // or a possibly committed mutation. Only the existing primary readback
+  // establishes raw-byte evidence, never a CAS acknowledgement alone.
+  let observation=null,latestTicket=null,pendingCas=0;
+  function invalidate(){observation=null;return latestTicket={};}
+  const rawDigest=raw=>createHash('sha256').update(raw,'utf8').digest('hex');
+  function observedSealedDigest(expected){
+    if(!observation||pendingCas)return null;
+    try{
+      const raw=JSON.stringify(expected);
+      return typeof raw==='string'&&Buffer.byteLength(raw)<=32768&&rawDigest(raw)===observation.digest?observation.digest:null;
+    }catch{return null;}
+  }
   async function run(sql,params,requirePrimary=false){
     const start=Date.now();
     try{return await d1(sql,params,requirePrimary);}
@@ -73,22 +90,42 @@ function ledger(env,observe,onUsage,fetchImpl=globalThis.fetch){
   async function load(){
     // Accept only primary-confirmed reads. Older D1 responses may omit
     // that metadata, in which case RETURNING forces a primary round trip.
-    const rows=await run('SELECT body FROM ytmr_writer_v1 WHERE id=1',[],true);
-    const [r]=rows??await run('UPDATE ytmr_writer_v1 SET id=id WHERE id=1 RETURNING body');
+    const ticket=invalidate();
+    const rows=await run('SELECT body FROM ytmr_writer_v1 WHERE id=1',[],true)??await run('UPDATE ytmr_writer_v1 SET id=id WHERE id=1 RETURNING body');
+    const [r]=rows;
     if(!r)throw Object.assign(Error('Missing witness'),{code:'WITNESS_MISSING'});
     if(typeof r.body!=='string')throw invalid();
     let state;
     try{state=JSON.parse(r.body);}catch{throw invalid();}
-    return validate(state);
+    validate(state);
+    if(ticket===latestTicket&&!pendingCas&&state.ready===true&&Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)&&
+       r&&typeof r==='object'&&Object.keys(r).length===1&&Object.hasOwn(r,'body')){
+      // The migration parser checks the actual exact serialized v1 shape:
+      // all 18 tables, safe epoch, exact keys, canonical encoding and history.
+      // Unknown/historical encodings still follow the old runtime validator;
+      // they simply cannot become a migration observation.
+      try{
+        parseSealedLegacyWitness(r.body);
+        observation={digest:rawDigest(r.body)};
+      }catch{}
+    }
+    return state;
   }
   async function cas(old,next){
-    validateTransition(old,next);
-    const rows=await run('UPDATE ytmr_writer_v1 SET body=? WHERE id=1 AND body=? RETURNING id',[JSON.stringify(next),JSON.stringify(old)]);
-    if(rows.length!==1||rows[0].id!==1)throw Error('Lost ownership race');
-    return next;
+    invalidate();pendingCas++;
+    try{
+      validateTransition(old,next);
+      const rows=await run('UPDATE ytmr_writer_v1 SET body=? WHERE id=1 AND body=? RETURNING id',[JSON.stringify(next),JSON.stringify(old)]);
+      if(rows.length!==1||rows[0].id!==1)throw Error('Lost ownership race');
+      return next;
+    }finally{
+      // A reader could complete while a CAS is in flight. Neither that
+      // read nor the CAS ACK is independent post-commit raw evidence.
+      pendingCas--;invalidate();
+    }
   }
   // Boot only reconciles a provisioned witness. It never initializes an empty
   // database or interprets a missing row as a new deployment.
-  return {init:load,load,cas};
+  return {init:load,load,cas,observedSealedDigest};
 }
 module.exports={ledger,transition,initial,NEXT};

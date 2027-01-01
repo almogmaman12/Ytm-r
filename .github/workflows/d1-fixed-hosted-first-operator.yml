@@ -1,0 +1,92 @@
+name: D1 isolated fixed first operator v2 (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Exact new independently reviewed disposable scope phase (never legacy)
+        required: true
+        type: choice
+        options:
+          - inspect-blank
+          - upload
+          - verify
+          - phase-0
+          - phase-1
+          - phase-2
+          - phase-3
+          - phase-4
+          - phase-5
+          - phase-6
+          - phase-7
+permissions:
+  contents: read
+concurrency:
+  group: isolated-d1-fixed-first-v2
+  cancel-in-progress: false
+jobs:
+  operator:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    environment: isolated-d1-fixed-first-v2
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned fixture compiler
+        working-directory: server/relay-scheduler-worker
+        run: npm ci --ignore-scripts
+      - name: Exact Content Read-Only inspection
+        if: inputs.phase == 'inspect-blank' || inputs.phase == 'verify'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_FIXED_FIRST_APPROVAL: ${{ secrets.YTMR_FIXED_FIRST_APPROVAL }}
+          YTMR_FIXED_FIRST_READ_TOKEN: ${{ secrets.YTMR_FIXED_FIRST_READ_TOKEN }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-fixed-first-$GITHUB_RUN_ID"
+          mkdir -m 700 -- "$dir"
+          trap 'rm -rf -- "$dir"' EXIT
+          node server/relay-scheduler-worker/d1-fixed-hosted-first-operator-cli.mjs "$dir"
+      - name: One-shot independently reviewed blank Worker upload
+        if: inputs.phase == 'upload'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_FIXED_FIRST_APPROVAL: ${{ secrets.YTMR_FIXED_FIRST_APPROVAL }}
+          YTMR_FIXED_FIRST_READ_TOKEN: ${{ secrets.YTMR_FIXED_FIRST_READ_TOKEN }}
+          YTMR_FIXED_FIRST_EDITOR_TOKEN: ${{ secrets.YTMR_FIXED_FIRST_EDITOR_TOKEN }}
+          YTMR_FIXED_FIRST_HMAC: ${{ secrets.YTMR_FIXED_FIRST_HMAC }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-fixed-first-$GITHUB_RUN_ID"
+          mkdir -m 700 -- "$dir"
+          trap 'rm -rf -- "$dir"' EXIT
+          node server/relay-scheduler-worker/d1-fixed-hosted-first-operator-cli.mjs "$dir"
+      - name: One exact fixed phase (no Editor token)
+        if: startsWith(inputs.phase, 'phase-')
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_FIXED_FIRST_APPROVAL: ${{ secrets.YTMR_FIXED_FIRST_APPROVAL }}
+          YTMR_FIXED_FIRST_READ_TOKEN: ${{ secrets.YTMR_FIXED_FIRST_READ_TOKEN }}
+          YTMR_FIXED_FIRST_HMAC: ${{ secrets.YTMR_FIXED_FIRST_HMAC }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-fixed-first-$GITHUB_RUN_ID"
+          mkdir -m 700 -- "$dir"
+          trap 'rm -rf -- "$dir"' EXIT
+          node server/relay-scheduler-worker/d1-fixed-hosted-first-operator-cli.mjs "$dir"

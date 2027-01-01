@@ -204,7 +204,9 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     }catch{return {state:'evidence_unavailable'};}
   }
   const migration=migrationPreflight?require('./cloud-migration-preparation').createMigrationPreparation({
-    db,loadLegacy:()=>witness.load(),now,budget:()=>migrationPreparationGate().state==='ready'
+    db,loadLegacy:()=>witness.load(),
+    observedLegacyDigest:legacy=>authority.observedSealedDigest?.(legacy)??null,
+    now,budget:()=>migrationPreparationGate().state==='ready'
   }):null;
   let lastPreparationReported=null;
   async function prepareMigration(){

@@ -65,11 +65,13 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   const secret=env.CLOUD_BACKUP_KEY||env.DATABASE_URL;
   const crypt=secret?codec(secret):null;
   const v2Admin=require('./cloud-turso-v2-admin').createTursoV2Admin({env,store:stores.turso,crypt,now});
+  const configV3Admin=require('./cloud-turso-config-v3-admin').createTursoConfigV3Admin({env,store:stores.turso,crypt,now});
+  const isolatedTursoAdminActive=()=>v2Admin.active()||configV3Admin.active();
   const usage=require('./cloud-usage').usage(env,stores,now);
   const shadowEnabled=env.CLOUD_PORTABLE_SHADOW_TURSO==='1';
   const shadowBootstrap=shadowEnabled&&env.CLOUD_PORTABLE_SHADOW_BOOTSTRAP==='1';
   let shadowTarget,capability,validationFlight,lastValidationAttempt=null;
-  const appProbeEnabled=env.CLOUD_TURSO_SYNTHETIC_TEST==='1';
+  const appProbeEnabled=env.CLOUD_TURSO_SYNTHETIC_TEST==='1'&&env.CLOUD_TURSO_CONFIG_V3_TEST!=='1'&&env.CLOUD_TURSO_CONFIG_V3_REPORT!=='1';
   const archiveV2Enabled=env.CLOUD_TURSO_ARCHIVE_V2==='1';
   let archiveCopier,secondaryArchiveFlight,lastSecondaryArchive=null;
   let appProof,appFlight,lastAppAttempt=null,planFlight,lastPlanAttempt=null;
@@ -127,7 +129,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   }
   function validateTurso(manual=false){
     if(background.stopped())return;
-    if(v2Admin.active()||!capability||validationFlight||validationReport.cleanup==='unconfirmed'||validationReport.cleanup==='ownership_unconfirmed')return validationFlight;
+    if(isolatedTursoAdminActive()||!capability||validationFlight||validationReport.cleanup==='unconfirmed'||validationReport.cleanup==='ownership_unconfirmed')return validationFlight;
     if(lastValidationAttempt!==null&&now()-lastValidationAttempt<3600000)return;
     if(!manual&&validationReport.checkedAt)return; // at most one real automatic run per start
     lastValidationAttempt=now();
@@ -165,7 +167,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   }
   function validateTursoApplication(){
     if(background.stopped())return;
-    if(v2Admin.active())return;
+    if(isolatedTursoAdminActive())return;
     if(!appProbeEnabled){
       if(!appProof||appFlight||lastAppAttempt!==null||validationReport.status!=='verified'||!tursoBudget(2,true))return;
       lastAppAttempt=now();
@@ -261,7 +263,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   let removeCheckpointObserver=null;
   async function maintainShadow(checkpointHint=null){
     if(background.stopped()||deferReplicaWork())return;
-    if(v2Admin.active()||secondaryArchiveFlight||appFlight||backupFlight)return;
+    if(isolatedTursoAdminActive()||secondaryArchiveFlight||appFlight||backupFlight)return;
     if(checkpointHint){
       if(!background.active()||databaseRouter?.isVerifiedCheckpointCurrent?.(checkpointHint)!==true||
         validationFlight||validationReport.status!=='verified'||shadow.status().phase==='unprovisioned'||
@@ -452,7 +454,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   function secondaryArchiveReady(){
     if(background.stopped()||deferReplicaWork())return false;
     return secondaryArchiveDue({configured:!!archiveCopier,primary:backupCopies.Supabase,secondary:backupCopies.Turso,
-      busy:!!(v2Admin.active()||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy),now:now(),lastAttempt:lastSecondaryArchive,
+      busy:!!(isolatedTursoAdminActive()||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy),now:now(),lastAttempt:lastSecondaryArchive,
       budget:()=>tursoBudget(4,true)});
   }
   function ensureSecondaryArchive(){
@@ -478,7 +480,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   function primaryBackupDue(manual=false){
     if(portableArchive&&!portableArchiveConfigured)return false;
     if(background.stopped()||deferReplicaWork())return false;
-    if(v2Admin.active()||backupStatus==='not_configured'||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy||now()-lastAttempt<1800000)return false;
+    if(isolatedTursoAdminActive()||backupStatus==='not_configured'||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy||now()-lastAttempt<1800000)return false;
     if(!manual&&backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return false;
     return true;
   }
@@ -568,7 +570,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   }
   let lastCheck=-Infinity;
   async function verify(){
-    if(background.stopped()||deferReplicaWork()||v2Admin.active()||!crypt||now()-lastCheck<1800000)return;
+    if(background.stopped()||deferReplicaWork()||isolatedTursoAdminActive()||!crypt||now()-lastCheck<1800000)return;
     lastCheck=now();
     const id=digest('ytmr-replica-check-v1');
     const value=crypt.seal(crypto.randomBytes(32),id);
@@ -668,7 +670,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       shadowReport.advisory=shadowAdvisory({shadow:shadowReport,now:observedAt,stopped:background.stopped(),
         authorityVerified:!!routing&&databaseRouter?.uncertain?.()===false,
         replicaUnavailable:liveCheckpoint?.reason==='replica_unavailable',
-        priority:v2Admin.active()?'maintenance_priority':secondaryArchiveFlight?'archive_priority':appFlight?'application_validation_priority':backupFlight?'backup_priority':null,
+        priority:isolatedTursoAdminActive()?'maintenance_priority':secondaryArchiveFlight?'archive_priority':appFlight?'application_validation_priority':backupFlight?'backup_priority':null,
         qualification:validationReport.status,qualificationBusy:!!validationFlight,
         witnessReserve:shadowEnabled&&shadowWitnessBudget(),targetReserve:shadowEnabled&&tursoBudget(MAX_TARGET_BATCHES_PER_RUN,true),
         sourceSealed:liveCheckpoint?.ready===true,automaticBootstrap:shadowBootstrap,
@@ -684,6 +686,6 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     try{if(typeof removeCheckpointObserver==='function')removeCheckpointObserver();}catch{/* optional scheduling hint */}
     removeCheckpointObserver=null;background.stop();
   }
-  return {layout,report,start,stopBackground,backup,runIsolatedTursoV2:()=>v2Admin.run(),refreshRecovery:()=>background.stopped()?Promise.resolve():usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
+  return {layout,report,start,stopBackground,backup,runIsolatedTursoV2:()=>v2Admin.run(),runIsolatedTursoConfigV3:()=>configV3Admin.run(),refreshRecovery:()=>background.stopped()?Promise.resolve():usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
 }
 module.exports={createManager,codec,snapshot,secondaryArchiveDue};

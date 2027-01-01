@@ -314,8 +314,9 @@ function validToken(token,at){
 // restarts. The invoking service must authorize the action and control
 // deployment/signing separately. No management token reaches the test module.
 function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>randomBytes(16).toString('hex'),
-  claimAttempt=async()=>false,allowCreate=false,runSynthetic,scopeMode='legacy'}={},batchLimit=MAX_BATCHES){
+  claimAttempt=async()=>false,allowCreate=false,runSynthetic,scopeMode='legacy',permitMutation}={},batchLimit=MAX_BATCHES){
   const c=config(env);let flight=null,spent=false,report={status:'not_run',eligible:false};
+  const permitted=()=>{if(scopeMode!=='configuration')return true;try{return permitMutation?.()===true;}catch{return false;}};
   const status=()=>structuredClone(report);
   async function validate(){
     if(flight){await flight;return status();}
@@ -338,7 +339,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
       const path='/databases/'+name,absent=await request('GET',path);
       if(absent.status!=='not_found'){report={status:'blocked',reason:'candidate_absence_unconfirmed',eligible:false};return status();}
       let claimed=false;
-      try{claimed=await claimAttempt({operation:scopeMode==='v3'?"turso-isolated-v3-validation":"turso-isolated-validation",attemptId:suffix})===true;}catch{}
+      try{claimed=await claimAttempt({operation:scopeMode==='configuration'?"turso-isolated-v3-configuration":scopeMode==='v3'?"turso-isolated-v3-validation":"turso-isolated-validation",attemptId:suffix})===true;}catch{}
       if(!claimed){report={status:'deferred',reason:'durable_attempt_unavailable',eligible:false};return status();}
       spent=true;
       if(now()<snapshot.report.checkedAt||now()-snapshot.report.checkedAt>60000){
@@ -353,6 +354,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         }
         // Precisely one create request. No seed, branch, new group or paid
         // configuration. An ambiguous response is never retried/adopted.
+        if(!permitted()){reason='authorization_window_invalid';cleanup='not_requested';return;}
         const created=await request('POST','/databases',{name,group:snapshot.live.group,size_limit:String(MAX_SIZE)});
         if(created.status!=='available'){
           reason=created.status==='denied'?'creation_denied':created.status==='conflict'?'creation_conflict':'creation_unconfirmed';
@@ -402,7 +404,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         // step. The final report must distinguish a rejected repair from
         // a successful PATCH whose independent verification failed.
         configurationRepair={initial:candidateConfiguration,stage:'not_needed'};
-        if(!safeTestConfiguration(candidateConfiguration)){
+        if(scopeMode==='configuration'||!safeTestConfiguration(candidateConfiguration)){
           reason='test_database_configuration_unconfirmed';
           configurationRepair.stage='ineligible_initial';
           // Only an exact fresh disposable identity may receive the bounded
@@ -416,6 +418,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
           };
           configurationRepair.stage='pre_patch_identity_unconfirmed';
           if(!await exactCandidate())return;
+          if(!permitted()){reason='authorization_window_invalid';return;}
           configurationRepair.stage='patch_unconfirmed';
           const repaired=await request('PATCH',path+'/configuration',{size_limit:String(MAX_SIZE),allow_attach:false});
           configurationRepair.patchStatus=repaired.status;
@@ -427,6 +430,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
           if(!safeTestConfiguration(candidateConfiguration))return;
           configurationRepair.stage='verified';
         }
+        if(scopeMode==='configuration'){reason='';return;}
         const token=await request('POST',path+'/auth/tokens?expiration=5m&authorization=full-access');
         const jwt=token.body?.jwt;
         if(token.status!=='available'||!validToken(jwt,now())){reason='ephemeral_token_unconfirmed';return;}
@@ -526,6 +530,12 @@ function lifecycleV2(env,{fetchImpl,now,nonce,claimAttempt,allowV2=false,permitB
 }
 // Inactive v3 experiment entry; never imported by live manager. A separately
 // authorized durable attempt and caller-side quota reserve are mandatory.
+// Configuration-only one-shot. Never mints a token or dispatches a database batch.
+function lifecycleConfigurationV3(env,{fetchImpl,now,nonce,claimAttempt,permitMutation,allowConfigurationV3=false}={}){
+  return buildLifecycle(env,{fetchImpl,now,nonce,claimAttempt,permitMutation,scopeMode:'configuration',
+    allowCreate:allowConfigurationV3===true&&typeof claimAttempt==='function'&&typeof permitMutation==='function',
+    runSynthetic:async()=>{throw Error('Configuration-only qualification cannot run SQL');}},0);
+}
 function lifecycleV3(env,{fetchImpl,now=Date.now,nonce,claimAttempt,allowV3=false,permitBatch,runSynthetic}={}){
   return buildLifecycle(env,{fetchImpl,now,nonce,claimAttempt,scopeMode:'v3',
     allowCreate:allowV3===true&&typeof claimAttempt==='function'&&typeof permitBatch==='function'&&typeof runSynthetic==='function',
@@ -585,4 +595,4 @@ function createTursoNativeMetadataObserver({org,database,excludedDatabases,token
     }
   });
 }
-module.exports={preflight,preflightV2,lifecycle,lifecycleV2,lifecycleV3,references,MAX_BATCHES,MAX_SIZE,tursoNativeResourceDigests,createTursoNativeMetadataObserver};
+module.exports={preflight,preflightV2,lifecycle,lifecycleV2,lifecycleV3,lifecycleConfigurationV3,references,MAX_BATCHES,MAX_SIZE,tursoNativeResourceDigests,createTursoNativeMetadataObserver};
