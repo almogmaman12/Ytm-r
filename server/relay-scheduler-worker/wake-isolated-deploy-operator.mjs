@@ -10,7 +10,7 @@ const publicVars=['WAKE_QUALIFICATION_ENABLED','WAKE_QUALIFICATION_ID','WAKE_QUA
 const secrets=['WAKE_QUALIFICATION_TOKEN','WAKE_QUALIFICATION_ISSUER_PRIVATE','WAKE_QUALIFICATION_BROKER_PRIVATE'];
 const sha=x=>createHash('sha256').update(x).digest('hex'),hex=(x,n)=>typeof x==='string'&&x.length===n&&/^[a-f0-9]+$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x),empty=x=>Array.isArray(x)&&x.length===0;
-const pos=x=>Number.isSafeInteger(x)&&x>0,token=x=>typeof x==='string'&&x.length>=20&&x.length<=512&&/^[\x21-\x7e]+$/.test(x);
+const pos=x=>Number.isSafeInteger(x)&&x>0,token=(x,max=512)=>typeof x==='string'&&x.length>=20&&x.length<=max&&/^[\x21-\x7e]+$/.test(x);
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===[...keys].sort().join(',');
 const fail=()=>Error('Isolated wake deploy authorization unconfirmed'),must=x=>{if(x!==true)throw fail();};
 const flags=['isolatedOnly','freeOnly','syntheticOnly','scopedTokenVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified','blankWorkerVerified','soleWriterVerified'];
@@ -65,18 +65,20 @@ function verifyUpload(v,a,id,active){
  const migration=v.migrations;must(migration?.new_tag==='v1'&&Array.isArray(migration.new_sqlite_classes)&&migration.new_sqlite_classes.length===1&&migration.new_sqlite_classes[0]==='WakeQualification'&&(!migration.old_tag||migration.old_tag==='')&&['deleted_classes','new_classes','transferred_classes','renamed_classes','steps'].every(k=>!migration[k]||empty(migration[k])));
 }
 export async function runWakeHostedOperator({staticPlan,env,githubToken,cloudToken,receiptKey,secretValues,fetchImpl,now=Date.now}={}){
- let stage='review',mutationAttempted=false,calls=0;
+ let stage='review_configuration',mutationAttempted=false,calls=0;
  try{
-  must(token(githubToken)&&token(cloudToken)&&githubToken!==cloudToken&&hex(receiptKey,64)&&typeof fetchImpl==='function');
-  const initial=now(),{a,environment,comment}=plan(staticPlan,env,initial);must(sha(receiptKey)===a.receiptKeyDigest);let last=initial;
+  must(githubToken!==cloudToken&&hex(receiptKey,64)&&typeof fetchImpl==='function');
+  stage='review_github_token';must(token(githubToken,8192));
+  stage='review_provider_token';must(token(cloudToken));
+  stage='review_plan';const initial=now(),{a,environment,comment}=plan(staticPlan,env,initial);must(sha(receiptKey)===a.receiptKeyDigest);let last=initial;
   async function request(url,tok,method='GET',body,cap=256*1024){const at=now();must(pos(at)&&at>=last&&at<a.expiresAt&&calls<24);last=at;calls++;
    const ac=new AbortController();let timer;
    try{const task=async()=>{const r=await fetchImpl(url,{method,redirect:'error',headers:{Authorization:'Bearer '+tok,Accept:'application/json',...(tok===githubToken?{'X-GitHub-Api-Version':'2026-03-10'}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:ac.signal});must(r?.ok===true&&r.redirected!==true&&!ac.signal.aborted);return bounded(r,cap);};
    const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{ac.abort();reject(fail());},Math.min(10000,a.expiresAt-at));});const out=await Promise.race([task(),deadline]);must(!ac.signal.aborted&&now()>=last&&now()<a.expiresAt);last=now();return out;}
    finally{clearTimeout(timer);ac.abort();}
   }
-  const review=await request('https://api.github.com/repos/'+REPO+'/actions/runs/'+env.GITHUB_RUN_ID+'/approvals',githubToken,'GET',undefined,128*1024);
-  must(Array.isArray(review)&&review.length===1);const r=review[0];
+  stage='review_http';const review=await request('https://api.github.com/repos/'+REPO+'/actions/runs/'+env.GITHUB_RUN_ID+'/approvals',githubToken,'GET',undefined,128*1024);
+  stage='review_record';must(Array.isArray(review)&&review.length===1);const r=review[0];
   must(r?.state==='approved'&&r.bypassed!==true&&r.bypass!==true&&r.admin_bypass!==true&&r.user?.id===a.reviewerId&&Array.isArray(r.environments)&&r.environments.length===1&&r.environments[0]?.id===a.environmentId&&r.environments[0]?.name===environment&&typeof r.comment==='string'&&r.comment.length===comment.length&&timingSafeEqual(Buffer.from(r.comment),Buffer.from(comment)));
   // No provider request prior to this point.
   const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/';

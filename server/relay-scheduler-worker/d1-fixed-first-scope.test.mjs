@@ -20,7 +20,7 @@ before(async()=>{
 async function approval(action='upload',extra={}){
  const raw={...base,...extra,githubAction:action};if(raw.quotaPolicy?.version===2){delete raw.metadataScope;delete raw.metadataScopeVerified;}
  if(action==='discover-blank'||action==='diagnose-blank')for(const k of ['workerId','planDigest','artifactDigest','quotaPolicy','expectedBlankVersion','expectedBlankDeploymentDigest'])delete raw[k];
- const staticAuthorization=canonicalReviewAuthorization(raw),e={...env,PHASE:action},comment=makeFixedFirstScopeReviewComment({staticAuthorization,env:e,now});
+ const staticAuthorization=canonicalReviewAuthorization(raw),e={...env,PHASE:action,YTMR_SCOPE_APPROVAL_NONCE:raw.githubReviewNonce},comment=makeFixedFirstScopeReviewComment({staticAuthorization,env:e,now});
  return verifyFixedFirstScopeReview({staticAuthorization,env:e,token:gh,now,fetchImpl:async(url,init)=>{
   assert.equal(url,'https://api.github.com/repos/'+REPO+'/actions/runs/123/approvals');assert.equal(init.method,'GET');
   return Response.json([{state:'approved',user:{id:2},environments:[{id:1,name:environment}],comment}]);
@@ -58,7 +58,7 @@ test('separately reviewed exact-name blank discovery returns full UUIDs, no arti
  const r=await discoverBlankFixedFirstScope({approval:a,readToken,fetchImpl:m.fetchImpl,now});
  assert.equal(r.workerId,workerId);assert.equal(r.blankVersionId,u('7'));assert.equal(r.blankDeploymentId,u('5'));assert.equal(m.metrics().put,0);assert.equal(m.metrics().gets,7);
  assert.equal(m.metrics().events[0].path,'workers/'+artifact.descriptor.worker);
- const raw={...a};delete raw.githubRunId;const staticAuthorization=canonicalReviewAuthorization(raw),e={...env,PHASE:'discover-blank'};
+ const raw={...a};delete raw.githubRunId;const staticAuthorization=canonicalReviewAuthorization(raw),e={...env,PHASE:'discover-blank',YTMR_SCOPE_APPROVAL_NONCE:raw.githubReviewNonce};
  await assert.rejects(verifyFixedFirstReview({staticAuthorization,env:e,token:gh,fetchImpl:async()=>{throw Error('should not fetch')},now}));
  const forged=structuredClone(a);await assert.rejects(discoverBlankFixedFirstScope({approval:forged,readToken,fetchImpl:m.fetchImpl,now}));assert.equal(m.metrics().gets,7);
 });

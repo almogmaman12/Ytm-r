@@ -17,7 +17,7 @@ const issuer=pair(),broker=pair(),owner=pair(),values={WAKE_QUALIFICATION_TOKEN:
 const modules=await Promise.all(wakeReviewModuleInputs.map(async name=>({name,sha256:sha(await readFile(new URL('./'+name,import.meta.url)))})));
 const v={WAKE_QUALIFICATION_ENABLED:'isolated-p256-v1',WAKE_QUALIFICATION_ID:id(4),WAKE_QUALIFICATION_EXPIRES_AT:String(a.expiresAt),WAKE_QUALIFICATION_ORIGIN:worker.subdomain.url,SCOPE:id(5),INSTANCE:id(6),OWNER_SCOPE:id(7),ROLE:'native',OWNER:owner.raw,ISSUER:issuer.raw,BROKER:broker.raw,CREDENTIAL:'abc',PASSKEY:'abc',OWNER_ORIGIN:'https://fictional.invalid'};
 const deploy={...a,operation:'deploy',scope:'Individual Workers Editor',workerId:worker.id,blankVersionId:versionId,blankDeploymentId:deploymentId,vars:v,modules,secretDigests:Object.fromEntries(Object.entries(values).map(([k,v])=>[k,sha(v)]))};
-function harness({d=false,mutate=()=>{},lost=false,invalidReview=false}={}){
+function harness({d=false,mutate=()=>{},lost=false,invalidReview=false,githubToken='g'.repeat(24),cloudToken='c'.repeat(24)}={}){
  const p=d?deploy:a,e={...env,WAKE_OPERATION:p.operation},raw=canonicalWakeReviewPlan(p),comment=makeWakeHostedReviewComment({staticPlan:raw,env:e,now:()=>tick}),calls=[];let uploaded=null,active=false;
  const fetchImpl=async(url,opt)=>{calls.push({url,method:opt.method});
   if(url.startsWith('https://api.github.com/'))return Response.json([{state:'approved',user:{id:a.reviewerId},environments:[{id:a.environmentId,name:d?'isolated-wake-upload':'isolated-wake-discovery'}],comment:invalidReview?'forged':comment}]);
@@ -29,11 +29,18 @@ function harness({d=false,mutate=()=>{},lost=false,invalidReview=false}={}){
   else if(url.endsWith('/schedules'))result={schedules:[]};else result=worker;
   result=structuredClone(result);mutate(result,url,opt);return Response.json({success:true,result});
  };
- return {raw,calls,run:()=>runWakeHostedOperator({staticPlan:raw,env:e,githubToken:'g'.repeat(24),cloudToken:'c'.repeat(24),receiptKey:key,secretValues:values,fetchImpl,now:()=>tick})};
+ return {raw,calls,run:()=>runWakeHostedOperator({staticPlan:raw,env:e,githubToken,cloudToken,receiptKey:key,secretValues:values,fetchImpl,now:()=>tick})};
 }
 function decrypt(r,raw){const b=Buffer.from(r.sealedReceipt,'base64url'),d=createDecipheriv('aes-256-gcm',Buffer.from(key,'hex'),b.subarray(0,12));d.setAAD(Buffer.from('YTM-WAKE-HOSTED-RECEIPT-V1:'+sha(raw)));d.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([d.update(b.subarray(28)),d.final()]));}
-test('exact name discovery requires review, leaves all provider calls read-only, seals exact IDs',async()=>{const h=harness();const r=await h.run();assert.equal(r.status,'ok');assert.deepEqual(decrypt(r,h.raw),{workerId:worker.id,deploymentId,versionId,workerName:a.workerName});assert(h.calls.every(c=>c.method==='GET'));const bad=harness({invalidReview:true});assert.equal((await bad.run()).status,'review_unconfirmed');assert.equal(bad.calls.length,1);});
+test('exact name discovery requires review, leaves all provider calls read-only, seals exact IDs',async()=>{const h=harness();const r=await h.run();assert.equal(r.status,'ok');assert.deepEqual(decrypt(r,h.raw),{workerId:worker.id,deploymentId,versionId,workerName:a.workerName});assert(h.calls.every(c=>c.method==='GET'));const bad=harness({invalidReview:true});assert.equal((await bad.run()).status,'review_record_unconfirmed');assert.equal(bad.calls.length,1);});
 test('initial upload + one exact deployment only after verified blank, no forced creation or replay',async()=>{const h=harness({d:true});const r=await h.run();assert.equal(r.status,'ok');assert.deepEqual(decrypt(r,h.raw),{workerName:a.workerName,workerId:worker.id,namespaceId:id(3),deploymentId:newDeploymentId,versionId:newVersionId});assert.equal(h.calls.filter(x=>x.method==='POST').length,2);
  const lost=harness({d:true,lost:true});const failure=await lost.run();assert.equal(failure.status,'upload_unconfirmed');assert.equal(failure.cleanupRequired,true);assert.equal(lost.calls.filter(x=>x.method==='POST').length,1);
  const invalid=harness({d:true,mutate:(r,url)=>{if(url.endsWith('/schedules'))r.schedules.push({cron:'* * * * *'});}});assert.notEqual((await invalid.run()).status,'ok');assert.equal(invalid.calls.filter(x=>x.method==='POST').length,0);
+});
+
+test('name discovery accepts bounded opaque long native GitHub token but not unsafe headers or oversized provider token',async()=>{
+ const ok=harness({githubToken:'g'.repeat(8192)});assert.equal((await ok.run()).status,'ok');
+ for(const [opts,status] of [[{githubToken:'g'.repeat(8193)},'review_github_token_unconfirmed'],[{githubToken:'g'.repeat(600)+'\n'},'review_github_token_unconfirmed'],[{cloudToken:'c'.repeat(513)},'review_provider_token_unconfirmed']]){
+  const h=harness(opts);assert.equal((await h.run()).status,status);assert.equal(h.calls.length,0);
+ }
 });

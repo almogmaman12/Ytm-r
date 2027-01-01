@@ -29,7 +29,7 @@ test('missing, forged, wrong attempt, expired and changed review authorizes no p
  for(const extras of [{staticPlan:'{}'},{env:{...env,GITHUB_RUN_ATTEMPT:'2'}},{now:()=>a.expiresAt},{staticPlan:canonicalWakeReviewPlan({...a,versionId:a.deploymentId})}]){
   const h=harness(()=>{},extras);assert.notEqual((await h.run()).status,'ok');assert(h.calls.every(c=>c.url.startsWith('https://api.github.com/')));
  }
- for(const mutate of [r=>r[0].comment='bad',r=>r.push(r[0]),r=>r[0].bypassed=true,r=>r[0].user.id++]){const h=harness((r,n)=>{if(n===0)mutate(r);});assert.equal((await h.run()).status,'review_unconfirmed');assert.equal(h.calls.length,1);}
+ for(const mutate of [r=>r[0].comment='bad',r=>r.push(r[0]),r=>r[0].bypassed=true,r=>r[0].user.id++]){const h=harness((r,n)=>{if(n===0)mutate(r);});assert.equal((await h.run()).status,'review_record_unconfirmed');assert.equal(h.calls.length,1);}
 });
 test('wrong namespace, secret data, foreign binding, artifact, Cron, version drift and external references fail closed',async()=>{
  for(const mutate of [
@@ -50,6 +50,13 @@ test('functional profile requires independent native approval in dedicated envir
  const positive=harness((r,n)=>{if(n===0){r[0].comment=fcomment;r[0].environments[0].name='isolated-wake-functional';}},{staticPlan:functional,env:fenv});
  assert.equal((await positive.run()).status,'ok');
  for(const h of [harness(()=>{},{staticPlan:functional,env:fenv}),harness(()=>{},{staticPlan,env:fenv}),harness(()=>{},{staticPlan:functional})]){
-  assert.equal((await h.run()).status,'review_unconfirmed');assert(h.calls.every(c=>c.url.startsWith('https://api.github.com/')));
+  assert.match((await h.run()).status,/^review_(?:plan|record)_unconfirmed$/);assert(h.calls.every(c=>c.url.startsWith('https://api.github.com/')));
+ }
+});
+
+test('bounded opaque GitHub installation token accepted; provider length and header controls unchanged',async()=>{
+ const ok=harness(()=>{},{githubToken:'g'.repeat(8192)});assert.equal((await ok.run()).status,'ok');assert.equal(ok.calls[0].options.headers.Authorization.length,8199);
+ for(const [extras,status] of [[{githubToken:'g'.repeat(8193)},'review_github_token_unconfirmed'],[{githubToken:'g'.repeat(600)+'\r\n'},'review_github_token_unconfirmed'],[{cloudToken:'c'.repeat(513)},'review_provider_token_unconfirmed']]){
+  const h=harness(()=>{},extras);assert.equal((await h.run()).status,status);assert.equal(h.calls.length,0);
  }
 });

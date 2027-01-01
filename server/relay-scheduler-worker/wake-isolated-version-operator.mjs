@@ -8,7 +8,7 @@ const hex=(x,n)=>typeof x==='string'&&x.length===n&&/^[a-f0-9]+$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const name=x=>typeof x==='string'&&/^ytmr-wake-qualification-[a-z0-9][a-z0-9-]{0,39}$/.test(x);
 const positive=x=>Number.isSafeInteger(x)&&x>0;
-const token=x=>typeof x==='string'&&x.length>=20&&x.length<=512&&/^[\x21-\x7e]+$/.test(x);
+const token=(x,max=512)=>typeof x==='string'&&x.length>=20&&x.length<=max&&/^[\x21-\x7e]+$/.test(x);
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const deny=()=>Error('Isolated wake readback unconfirmed');
 const must=x=>{if(x!==true)throw deny();};
@@ -77,9 +77,11 @@ function versionOk(v,a){
  must(!v.assets&&(!v.containers||empty(v.containers))&&(!v.usage_model||v.usage_model==='standard'));
 }
 export async function verifyWakeIsolatedVersion({staticPlan,env,githubToken,cloudToken,fetchImpl,now=Date.now,timeoutMs=10000}={}){
- let stage='review';try{
-  must(typeof fetchImpl==='function'&&token(githubToken)&&token(cloudToken)&&githubToken!==cloudToken&&positive(timeoutMs)&&timeoutMs<=10000);
-  const initial=now(),{a,comment,environment}=plan(staticPlan,env,initial);let last=initial;
+ let stage='review_configuration';try{
+  must(typeof fetchImpl==='function'&&githubToken!==cloudToken&&positive(timeoutMs)&&timeoutMs<=10000);
+  stage='review_github_token';must(token(githubToken,8192));
+  stage='review_provider_token';must(token(cloudToken));
+  stage='review_plan';const initial=now(),{a,comment,environment}=plan(staticPlan,env,initial);let last=initial;
   async function get(url,tok,cap){
    const at=now();must(positive(at)&&at>=last&&at<a.expiresAt);last=at;
    const ac=new AbortController();let timer;
@@ -89,8 +91,8 @@ export async function verifyWakeIsolatedVersion({staticPlan,env,githubToken,clou
     const r=await Promise.race([task(),deadline]);const end=now();must(positive(end)&&end>=last&&end<a.expiresAt);last=end;return r;
    }finally{clearTimeout(timer);ac.abort();}
   }
-  const review=await get('https://api.github.com/repos/'+REPO+'/actions/runs/'+env.GITHUB_RUN_ID+'/approvals',githubToken,128*1024);
-  must(Array.isArray(review)&&review.length===1);
+  stage='review_http';const review=await get('https://api.github.com/repos/'+REPO+'/actions/runs/'+env.GITHUB_RUN_ID+'/approvals',githubToken,128*1024);
+  stage='review_record';must(Array.isArray(review)&&review.length===1);
   const record=review[0];must(record?.state==='approved'&&record.bypass!==true&&record.bypassed!==true&&record.admin_bypass!==true&&record.user?.id===a.reviewerId&&Array.isArray(record.environments)&&record.environments.length===1&&record.environments[0]?.id===a.environmentId&&record.environments[0]?.name===environment&&typeof record.comment==='string'&&record.comment.length===comment.length&&timingSafeEqual(Buffer.from(record.comment),Buffer.from(comment)));
   // This is the first point at which the provider token is used.
   const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/';

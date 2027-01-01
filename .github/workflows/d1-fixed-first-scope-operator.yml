@@ -11,6 +11,10 @@ on:
           - diagnose-blank
           - diagnose-native-review
           - upload
+      approval_nonce:
+        description: Exact 64 lowercase hex nonce matching one immutable YTMR_SCOPE_APPROVAL_<NONCE> secret
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -26,6 +30,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Validate immutable approval secret suffix before any secret lookup
+        env:
+          APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+        run: |
+          set -eu
+          [[ "$APPROVAL_NONCE" =~ ^[a-f0-9]{64}$ ]]
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -40,7 +50,8 @@ jobs:
         env:
           PHASE: diagnose-native-review
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          YTMR_SCOPE_APPROVAL: ${{ secrets.YTMR_SCOPE_APPROVAL }}
+          YTMR_SCOPE_APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          YTMR_SCOPE_APPROVAL: ${{ secrets[format('YTMR_SCOPE_APPROVAL_{0}', inputs.approval_nonce)] }}
         run: |
           set -eu
           umask 077
@@ -54,7 +65,8 @@ jobs:
         env:
           PHASE: ${{ inputs.phase }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          YTMR_SCOPE_APPROVAL: ${{ secrets.YTMR_SCOPE_APPROVAL }}
+          YTMR_SCOPE_APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          YTMR_SCOPE_APPROVAL: ${{ secrets[format('YTMR_SCOPE_APPROVAL_{0}', inputs.approval_nonce)] }}
           YTMR_SCOPE_WORKER_READ_TOKEN: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
         run: |
           set -eu
@@ -69,7 +81,8 @@ jobs:
         env:
           PHASE: upload
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          YTMR_SCOPE_APPROVAL: ${{ secrets.YTMR_SCOPE_APPROVAL }}
+          YTMR_SCOPE_APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          YTMR_SCOPE_APPROVAL: ${{ secrets[format('YTMR_SCOPE_APPROVAL_{0}', inputs.approval_nonce)] }}
           YTMR_SCOPE_WORKER_READ_TOKEN: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
           YTMR_SCOPE_EDITOR_TOKEN: ${{ secrets.YTMR_SCOPE_EDITOR_TOKEN }}
           YTMR_SCOPE_ANALYTICS_TOKEN: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}

@@ -110,6 +110,9 @@ function approvedContext(raw,env,now,profile=false){
   must(env.GITHUB_RUN_ATTEMPT==='1','env_attempt');
   must(env.GITHUB_SHA===a.githubSha,'env_sha');
   must(env.PHASE===a.githubAction,'env_phase');
+  // Exact per-run immutable secret lookup. No fallback to a previously
+  // edited or retained approval environment secret.
+  if(fixedScope)must(hex(env.YTMR_SCOPE_APPROVAL_NONCE)&&env.YTMR_SCOPE_APPROVAL_NONCE===a.githubReviewNonce,'env_approval_nonce');
   must(typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID),'env_run_id');
   const payload={domain:fixedScope?'YTM-ISOLATED-FIXED-FIRST-SCOPE-V1':fixedSegment?'YTM-ISOLATED-FIXED-FIRST-SEGMENT-V1':fixedFirst?'YTM-ISOLATED-FIXED-FIRST-REVIEW-V2':versionOnly?'YTM-ISOLATED-VERSION-REVIEW-V1':'YTM-ISOLATED-GITHUB-REVIEW-V1',documentDigest:sha(raw),repository:REPO,runId:env.GITHUB_RUN_ID,attempt:'1',event:'workflow_dispatch',ref:'refs/heads/main',workflowRef:workflow,sha:a.githubSha,phase:a.githubAction,environmentId:a.githubEnvironmentId,reviewerId:a.githubReviewerId,expiry:a.githubReviewExpiresAt};
   return {a,comment:(fixedScope?'ytmr-fixed-scope-v1:':fixedSegment?'ytmr-fixed-segment-v1:':fixedFirst?'ytmr-fixed-first-v2:':versionOnly?'ytmr-version-v1:':'ytmr-isolated-v1:')+sha(canonical(payload))};

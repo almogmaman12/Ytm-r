@@ -47,7 +47,7 @@ export async function runHostedWakeQualification({staticPlan,env,githubToken,clo
   must(env?.GITHUB_WORKFLOW_REF===workflow&&typeof Socket==='function'&&typeof fetchImpl==='function'&&typeof sleep==='function'&&typeof brokerToken==='string'&&/^[a-f0-9]{64}$/.test(brokerToken)&&brokerToken!==githubToken&&brokerToken!==cloudToken);
   // No test endpoint can be accessed before native review and exact readback.
   const proof=await verifyWakeIsolatedVersion({staticPlan,env,githubToken,cloudToken,fetchImpl,now});
-  must(proof.status==='ok');calls=8;
+  if(proof.status!=='ok'){status=proof.status.replace(/_unconfirmed$/,'');throw fail();}calls=8;
   const a=JSON.parse(staticPlan),v=a.vars;clockFloor=now();must(a.soleWriterVerified===true&&a.expiresAt-clockFloor>=150000);
   const owner=fromPrivate(ownerPrivate),passkey=fromPrivate(passkeyPrivate),device=fromPrivate(devicePrivate),attacker=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),brokerRaw=Buffer.from(v.BROKER,'hex'),brokerPublic=createPublicKey({key:{kty:'EC',crv:'P-256',x:brokerRaw.subarray(1,33).toString('base64url'),y:brokerRaw.subarray(33).toString('base64url')},format:'jwk'});
   must(owner.raw===v.OWNER&&passkey.spki===v.PASSKEY&&new Set([owner.raw,passkey.raw,device.raw,v.ISSUER,v.BROKER]).size===5);
