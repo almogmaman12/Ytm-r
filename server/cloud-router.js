@@ -713,7 +713,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   // Read a backup from a sealed standby while holding its database fence.
   // Recheck the witness after the export. If ownership changed, discard it.
-  async function standbySnapshot(exporter){
+  async function standbySnapshot(exporter,withLineage=false){
     return serial(async()=>{
       const prior=state;
       if(witnessStatus!=='verified'||databaseStatus!=='verified'||!prior?.ready||reason||prior.source!=='Neon'||pressure('Supabase')==='critical')return null;
@@ -724,8 +724,57 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         const bytes=await exporter(q);
         const current=await witness.load();
         if(!current.ready||current.epoch!==prior.epoch||current.digest!==prior.digest)return null;
-        return bytes;
+        return withLineage?{bytes,lineage:archiveLineage(prior,current,'Supabase')}:bytes;
       });
+    });
+  }
+  // This exact read-only metadata is only an observed historical seal. It
+  // never exposes user rows/raw witness bodies or authorizes a writer.
+  function archiveLineage(prior,observed,readProvider){
+    try{
+      if(!sameSeal(observed,sealToken(prior)))return null;
+      const rawWitnessDigest=authority.observedSealedDigest?.(observed);
+      if(typeof rawWitnessDigest!=='string'||!/^[a-f0-9]{64}$/.test(rawWitnessDigest))return null;
+      return Object.freeze({source:prior.source,readProvider,epoch:String(prior.epoch),cursor:prior.cursor,
+        nativeDigest:prior.digest,rawWitnessDigest,verifiedAt:prior.verifiedAt,tables:prior.tables});
+    }catch{return null;}
+  }
+  // Supabase's normal two-query archive previously used two separate
+  // guarded PG transactions and two primary witness reads. When its current
+  // owner is already sealed/connected, run those SAME two SELECTs inside
+  // one held native guard, with the same two existing primary witness reads.
+  // No extra scan, provider wake, election or forced checkpoint. Existing
+  // witness reads can use the legacy no-op UPDATE fallback if necessary.
+  // Missing exact raw evidence with an unchanged seal is ordinary backup;
+  // any observed semantic authority drift aborts this entire capture.
+  async function sealedOwnerArchiveSnapshot(exporter){
+    if(typeof exporter!=='function')throw Error('Archive exporter required');
+    return serial(async()=>{
+      const prior=state;
+      if(!coldVerified||witnessStatus!=='verified'||databaseStatus!=='verified'||!prior?.ready||reason||
+         prior.source!=='Supabase'||health.Supabase!=='connected'||pressure('Supabase')==='critical')return null;
+      const name=prior.source;
+      let revision;
+      const result=await db[name].transaction(async q=>{
+        const row=await guard(q);checkFloor(row);
+        if(row.phase!=='frozen'||!matches(row,prior))throw Error('Archive native guard unconfirmed');
+        const first=await witness.load();
+        if(!sameSeal(first,sealToken(prior)))throw Error('Archive authority changed');
+        const observed=archiveLineage(prior,first,name);
+        let reads=0;
+        const bytes=await exporter((sql,p=[])=>{
+          if(++reads>2||!readOnly(sql))throw Error('Unexpected archive read');
+          return observeRoute('rawQuery',null,()=>q(sql,p));
+        });
+        if(reads!==2)throw Error('Incomplete archive capture');
+        const final=await witness.load();
+        if(!sameSeal(final,sealToken(prior)))throw Error('Archive authority changed');
+        const last=archiveLineage(prior,final,name);
+        revision=row.revision;
+        return {bytes,lineage:observed&&last&&observed.rawWitnessDigest===last.rawWitnessDigest?last:null};
+      });
+      if(revision!==undefined)observeRevision(revision);
+      return result;
     });
   }
   const issuedShadowProofs=new WeakSet();
@@ -825,7 +874,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // Stop scheduling only; admitted transactions and final validated service
   // flushes still use the original serial/fenced database APIs.
   return {init,start,stopBackground:()=>{background.stop();checkpointObserver=null;pendingCheckpointNotice=null;lastCheckpointNotice=null;},
-    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,tick,named,requestPromotion,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
+    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,tick,named,requestPromotion,standbySnapshot,sealedOwnerArchiveSnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>observeRoute('rawBatch',null,()=>execute(batch[0].sql,batch[0].params,batch)));}};

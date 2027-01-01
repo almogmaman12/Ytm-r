@@ -20,13 +20,17 @@ async function readTurso(store,path){
   if(digest(value)!==match[3])throw Error('Archive digest mismatch');
   return value;
 }
-async function recover(crypt,path,value){
+async function recoverWithLineage(crypt,path,value){
   if(!/^snapshot-[0-6]\.gz\.enc$/.test(path))throw Error('Invalid slot');
-  const bytes=await gunzip(crypt.open(value,path),{maxOutputLength:10485760});
+  // Existing AEAD binds every header byte as well as the deflate payload.
+  // An absent/unrecognized lineage field never invalidates an old archive.
+  const compressed=crypt.open(value,path);
+  const bytes=await gunzip(compressed,{maxOutputLength:10485760});
   const tables=JSON.parse(bytes.toString());
   if(!Object.keys(tables).length||!Object.entries(tables).every(([k,v])=>/^ytmr_[a-z0-9_]+_v[0-9]+$/.test(k)&&Array.isArray(v)))throw Error('Invalid archive');
-  return bytes;
+  return {bytes,lineage:require('./cloud-archive-lineage').receiptOf(compressed,bytes)};
 }
+async function recover(crypt,path,value){return (await recoverWithLineage(crypt,path,value)).bytes;}
 // Read only the existing private encrypted archive row, not the application
 // tables. The UTC microsecond timestamp is the committed backup version.
 async function readSupabaseArchive(path,env=process.env,{withDatabase=require('./supabase-postgres').withSupabase}={}){
@@ -48,7 +52,7 @@ async function confirmSupabaseArchive({path,savedAt,digest:expected,bytes},env=p
       FROM ytmr_private.snapshots_v1 WHERE slot=$1 AND octet_length(payload) BETWEEN 1 AND 14155776`,[path])).rows[0]);
   return row?.saved_at===savedAt&&row.digest===expected&&Number(row.bytes)===bytes;
 }
-async function verifySlot(provider,slot,env=process.env){
+async function verifySlot(provider,slot,env=process.env,{withLineage=false}={}){
   if(!/^[0-6]$/.test(slot))throw Error('Invalid slot');
   const path='snapshot-'+slot+'.gz.enc';
   const crypt=require('./cloud-manager').codec(env.CLOUD_BACKUP_KEY||env.DATABASE_URL);
@@ -64,10 +68,10 @@ async function verifySlot(provider,slot,env=process.env){
     value=await require('./supabase-postgres').withSupabase(url,async c=>
       (await c.query('SELECT payload FROM ytmr_private.snapshots_v1 WHERE slot=$1',[path])).rows[0]?.payload);
   }else throw Error('Invalid provider');
-  return recover(crypt,path,value);
+  return withLineage?recoverWithLineage(crypt,path,value):recover(crypt,path,value);
 }
 if(require.main===module){
   verifySlot(process.argv[2],process.argv[3]).then(()=>console.log('Archive recovery verified. No database writes.'))
     .catch(()=>{console.error('Archive recovery failed. No database writes.');process.exitCode=1;});
 }
-module.exports={recover,readTurso,verifySlot,readSupabaseArchive,confirmSupabaseArchive};
+module.exports={recover,recoverWithLineage,readTurso,verifySlot,readSupabaseArchive,confirmSupabaseArchive};

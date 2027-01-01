@@ -1,7 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
 const {promisify}=require('node:util');
-const {recover,readTurso}=require('./cloud-recovery');
+const {recover,recoverWithLineage,readTurso}=require('./cloud-recovery');
 const gzip=promisify(require('node:zlib').gzip);
 const {storage}=require('./cloud-storage');
 const {createBackgroundTimers}=require('./cloud-background-timers');
@@ -472,7 +472,8 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
         'Archive fence unconfirmed':'fence_unconfirmed','Missing verified backup source':'missing_source','Provider unavailable':'provider_unavailable',
         'Archive part unconfirmed':'part_unconfirmed','Archive publication unconfirmed':'publication_unconfirmed'};
       const failure=reasons[error?.message]||'verification_required';
-      backupCopies.Turso={...backupCopies.Turso,status:'failed',at:now(),slot,reason:failure};
+      const {historicalSealReceipt,...previous}=backupCopies.Turso;
+      backupCopies.Turso={...previous,status:'failed',at:now(),slot,reason:failure};
       monitor.backupCopy('Turso','failed');console.log('Secondary Turso archive: not verified',failure);
     })
       .finally(()=>{secondaryArchiveFlight=null;});
@@ -500,32 +501,48 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     backupFlight=(async()=>{
       const attemptedAt=now(),slot=String(Math.floor(attemptedAt/86400000)%7);
       const path='snapshot-'+slot+'.gz.enc';
-      let bytes,portableProof;
+      let bytes,portableProof,lineage,verifiedLineage=false;
       if(portableArchive){
         // Failure is terminal for this attempt. Never call the legacy standby
         // or PostgreSQL snapshot implementation on a portable path.
         const result=await portableSnapshot();bytes=result.compressed;portableProof=result.proof;
       }else{
-        const standby=await databaseRouter?.standbySnapshot?.(snapshot).catch(()=>null);
+        const standby=await databaseRouter?.standbySnapshot?.(snapshot,true).catch(()=>null);
         if(deferReplicaWork()){deferred=true;backupStatus=previousBackupStatus;return;}
-        bytes=standby||await snapshot(query);
+        if(standby){
+          // Older/test routers may still return the original Buffer.
+          bytes=Buffer.isBuffer(standby)?standby:standby.bytes;lineage=standby.lineage;
+        }else{
+          // Already sealed current Supabase: the same two existing snapshot
+          // SELECTs in one transaction. No extra provider work or election.
+          // Dirty/otherwise ineligible state retains the ordinary backup path.
+          const captured=await databaseRouter?.sealedOwnerArchiveSnapshot?.(snapshot);
+          if(captured){bytes=captured.bytes;lineage=captured.lineage;}
+          else bytes=await snapshot(query);
+        }
+        if(lineage)bytes=(await require('./cloud-archive-lineage').attach(bytes,lineage)).compressed;
       }
       if(deferReplicaWork()){deferred=true;backupStatus=previousBackupStatus;return;}
       stage='encryption';
       const value=crypt.seal(bytes,path);
       // Check recoverability before a rotating slot can be overwritten.
       stage='restore';
-      await recover(crypt,path,value);
+      const verified=await recoverWithLineage(crypt,path,value);
+      // This verifies metadata on the same ciphertext being uploaded, not
+      // current authority, a journal entry, or a provider promotion point.
+      verifiedLineage=!!verified.lineage;
       if(deferReplicaWork()){deferred=true;backupStatus=previousBackupStatus;return;}
       stage='supabase_upload';
       const copy=async(name,write)=>{
         try{
           await write();
-          backupCopies[name]={status:'verified',at:attemptedAt,slot,lastVerifiedAt:attemptedAt,lastVerifiedSlot:slot};
+          backupCopies[name]={status:'verified',at:attemptedAt,slot,lastVerifiedAt:attemptedAt,lastVerifiedSlot:slot,...(verifiedLineage?{historicalSealReceipt:true}:{})};
           monitor.backupCopy(name,'verified');
           return true;
         }catch{
-          backupCopies[name]={...backupCopies[name],status:'failed',at:attemptedAt,slot};
+          // Receipt status is for this verified copy, never an earlier slot.
+          const {historicalSealReceipt,...previous}=backupCopies[name];
+          backupCopies[name]={...previous,status:'failed',at:attemptedAt,slot};
           monitor.backupCopy(name,'failed');
           return false;
         }
@@ -566,6 +583,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       // A secondary failure does not erase a successful verified primary copy.
       // Its separate status remains visible, including older verified copies.
       backupAt=now();backupStatus='verified';
+      if(verifiedLineage)console.log('Historical archive seal receipt: retained',backupTarget);
     })().catch(e=>{backupStatus='failed';console.warn('Encrypted cloud snapshot stage:',stage,['Snapshot size','Missing schema','Archive mismatch','Manifest mismatch','Archive limit','Neon database request failed'].includes(e.message)?e.message:'unavailable');}).finally(()=>{if(!deferred){monitor.backup(backupStatus,backupStatus==='verified'?backupTarget:'');console.log('Encrypted cloud snapshot:',backupStatus,backupTarget);}backupFlight=null;});
     return backupFlight;
   }
@@ -605,10 +623,10 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       // A restart may reuse a recent backup only after authenticating and
       // decompressing the stored bytes with the current key.
       const slot=String(Math.floor(latest.at/86400000)%7);
-      await stores.supabase.meter(()=>require('./cloud-recovery').verifySlot('supabase',slot,env));
+      const restored=await stores.supabase.meter(()=>require('./cloud-recovery').verifySlot('supabase',slot,env,{withLineage:true}));
       if(!background.active()||backupStatus!=='scheduled')return;
       backupAt=latest.at;backupTarget=latest.target;backupStatus='verified';
-      backupCopies.Supabase={status:'verified',at:latest.at,slot,lastVerifiedAt:latest.at,lastVerifiedSlot:slot};
+      backupCopies.Supabase={status:'verified',at:latest.at,slot,lastVerifiedAt:latest.at,lastVerifiedSlot:slot,...(restored?.lineage?{historicalSealReceipt:true}:{})};
       console.log('Encrypted cloud snapshot: verified Supabase readback');
     }).catch(()=>{/* A missing or invalid archive leaves the scheduled backup due. */}).finally(()=>{
       if(!background.active())return;
