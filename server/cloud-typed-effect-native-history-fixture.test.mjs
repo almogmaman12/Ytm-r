@@ -26,7 +26,7 @@ const {schemaVersion,canonicalRow,statements,migration}=portable;
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const scope='a'.repeat(64),owner='b'.repeat(64),namespace='c'.repeat(64),generation='d'.repeat(64);
 const fixedTime=1800000000000,version='9007199254740993';
-const layoutId='12345678-1234-4234-8234-123456789abc',alertId='22345678-1234-4234-8234-123456789abc';
+const layoutId='12345678-1234-4234-8234-123456789abc',alertId='22345678-1234-4234-8234-123456789abc',warningId='32345678-1234-4234-8234-123456789abc';
 const layoutTable='ytmr_phone_layout_v1',prefsTable='ytmr_ops_prefs_v1',receiptTable='ytmr_private_config_v1';
 const initialLayout=canonicalRow(layoutTable,{room:scope,layout:'{}',updated:version,lease_until:null});
 const other='e'.repeat(64);
@@ -44,13 +44,17 @@ function intent(type,time){
   const op={operationId:layoutId,scope,owner,expectedVersion:version,layout:layouts.cleanLayout(input)};
   return {...op,digest:sha('ytmr-cloud-outbox-intent-v1\0'+JSON.stringify(op)),expiresAt:time+60000};
  }
+ if(type==='cloud-warning-enable'){
+  const op={operationId:warningId,scope,owner,expectedDigest:sha(initialPrefs.data),category:'quota',enabled:true,at:time};
+  return {...op,digest:sha('isolated-cloud-warning-enable-v1\0'+JSON.stringify(op))};
+ }
  const op={operationId:alertId,scope,owner,expectedDigest:sha(initialPrefs.data),readAt:time};
  return {...op,digest:sha('isolated-alert-mark-read-v1\0'+JSON.stringify(op))};
 }
 const registry=(head,time)=>createIsolatedTypedEffectRegistry({namespace,generation,scope,owner,epoch:'1',head,fixtureTime:time,key});
 const semantic=h=>({sequence:h.sequence,decisionDigest:h.decisionDigest,proof:h.proof});
 const batch=q=>async list=>{const result=[];for(const {sql,params} of list)result.push(await q(sql,params));return result;};
-for(const order of [['layout-update','alert-mark-read'],['alert-mark-read','layout-update']]){
+for(const order of [['layout-update','alert-mark-read'],['alert-mark-read','layout-update'],['layout-update','cloud-warning-enable']]){
 test('mixed native legacy PG order '+order.join(' then ')+' and full non-electable shadow recovery',async t=>{
  const pgDir=mkdtempSync(join(tmpdir(),'ytmr-native-history-'));
  let pg=new PGlite(pgDir);t.after(async()=>{await pg.close();rmSync(pgDir,{recursive:true,force:true});});
@@ -161,6 +165,12 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
    if(proof.status!=='verified_fixture_copies'||proof.verifiedCopies<2||proof.applicationAck!==false||!pinStore.verifyHead(request.head)||!captureAllowed||!admissionAllowed)throw Error('archive unconfirmed');
    if(archiveFault==='revoke_capture')captureAllowed=false;
    return {...request,...(archiveFault==='wrong_scope'?{scope:other}:{}),raw:slot.copyInput.certificate.value};
+  },verifyWarningArchive:async q=>{
+   const slot=certified.get(q.head.sequence);
+   const allowed=!!slot&&q.bindingDigest===seed.bindingDigest&&q.scope===scope&&q.owner===owner&&q.purpose==='capture'&&q.rawDigest===sha(slot.copyInput.certificate.value)&&pinStore.verifyHead(q.head)&&captureAllowed&&admissionAllowed;
+   if(!allowed)return {...q,allowed:false};
+   const p=await archiveCopies.verify(slot.copyInput);
+   return {...q,allowed:p.status==='verified_fixture_copies'&&p.verifiedCopies>=2&&p.applicationAck===false&&p.authorityGranted===false&&p.productionEligible===false&&pinStore.verifyHead(q.head)&&captureAllowed&&admissionAllowed};
   }});
  let journalApi=make();
  async function history(expectedCount){
@@ -250,29 +260,34 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
   }
   return h.decisions.at(-1);
  }
- async function materialize(sequence,{failReceipt=false,wrongCursor=false,loseNativeAck=false}={}){
+ async function materialize(sequence,{failReceipt=false,wrongCursor=false,loseNativeAck=false,revokeBeforeFence=false}={}){
   // Only current staged tail is allowed; older operation is historical
   // evidence, not generic replay. Refuse before invoking source.
   if(pin.sequence!==String(sequence))throw Error('history length mismatch');
   const slot=certified.get(String(sequence));
   const evidence=async()=>{
    const result=await archiveCopies.verify(slot.copyInput);
-   return result.status==='verified_fixture_copies'&&result.applicationAck===false&&pinStore.verifyHead(pin)&&admissionAllowed;
+   return result.status==='verified_fixture_copies'&&result.verifiedCopies>=2&&result.applicationAck===false&&result.authorityGranted===false&&result.productionEligible===false&&pinStore.verifyHead(pin)&&pinStore.read().raw===slot.copyInput.certificate.value&&admissionAllowed&&captureAllowed;
   };
   if(!await evidence())throw Error('materialization proof unconfirmed');
   // Read only the exact accepted ciphertext from current native votes and
   // archives. No candidate generation or mutation of the journal is allowed.
-  const chosen=slot.copyInput.certificate.value;
+  const chosen=slot.copyInput.certificate.value,warningTail=order[sequence-1]==='cloud-warning-enable';
+  let materializeArchiveReads=0;
   const reader=createIsolatedTypedHistory({config,seedRaw:seed.raw,store:{transport:isolatedTypedHistoryContract,bindingDigest:seed.bindingDigest,seedDigest:seed.seedDigest,productionEligible:false,
-    read:async()=>chosen,cas:async()=>{throw Error('read-only certified capture');}},
+    read:async()=>{if(warningTail)throw Object.assign(Error('isolated original unavailable'),{code:'JOURNAL_TRANSPORT_UNAVAILABLE'});return chosen;},cas:async()=>{throw Error('read-only certified capture');}},
    verifyHead:async req=>({...req,accepted:eq(req.head,pin)&&await evidence()}),
-   verifyAdmission:async req=>({...req,allowed:false}),verifyCapture:async req=>({...req,allowed:captureAllowed&&eq(req.head,pin)&&admissionAllowed})});
+   verifyAdmission:async req=>({...req,allowed:false}),verifyCapture:async req=>({...req,allowed:captureAllowed&&eq(req.head,pin)&&admissionAllowed}),
+   readUnavailableArchive:async q=>{if(!warningTail||q.scope!==scope||q.owner!==owner||q.bindingDigest!==seed.bindingDigest||q.purpose!=='capture'||!eq(q.head,pin)||!await evidence())throw Error('materialization proof unconfirmed');materializeArchiveReads++;return {...q,raw:chosen};},
+   verifyWarningArchive:async q=>({...q,allowed:warningTail&&q.scope===scope&&q.owner===owner&&q.bindingDigest===seed.bindingDigest&&q.purpose==='capture'&&q.rawDigest===sha(chosen)&&eq(q.head,pin)&&await evidence()})});
   const h=await reader.capture(pin),d=h.decisions.at(-1),pre=sequence===1?head.proof:h.decisions.at(-2).proof;
+  assert.equal(materializeArchiveReads,warningTail?2:0,'only warning-tail uses two independent archive reads');
   assert.equal(d.operation.scope,scope);assert.equal(d.operation.owner,owner);assert.equal(d.operation.digest,intent(order[sequence-1],clockFor(sequence)).digest);
   assert.deepEqual(h.head,slot.copyInput.certificate.certificate.head);
   const nativeTime=clockFor(sequence),receipt=statements('postgres',receiptTable).read({name:d.effect.receipt.name});
   const fence=async fn=>{const committed=await src(async q=>{
    const before=await postgres.guard(q);
+   if(revokeBeforeFence)captureAllowed=false;
    if(!await evidence())throw Error('fixture authorization withdrawn');
    if(before.epoch!==1||before.phase!=='active')throw Error('fixture fenced');
    const initial=await snapshot(q),[previous]=await q(receipt.sql,receipt.params);
@@ -306,6 +321,7 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
    }});
    return api.applyLayoutOnce(d.operation);
   }
+  assert.ok(['alert-mark-read','cloud-warning-enable'].includes(d.type),'only exact typed preference effects');
   return fence(async(q,duplicate)=>{
    if(duplicate)return d.effect.result;
    await operations.operations('Neon',batch(q)).setOpsPreferences(scope,d.effect.after.data);
@@ -330,6 +346,9 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
   await assert.rejects(materialize(sequence),/materialization proof unconfirmed/);assert.equal(sourceCalls,beforeDenied);
   replicas.Cloudflare.offline(false);replicas.Supabase.offline(false);
   admissionAllowed=false;await assert.rejects(materialize(sequence),/materialization proof unconfirmed/);assert.equal(sourceCalls,beforeDenied);admissionAllowed=true;
+  captureAllowed=false;await assert.rejects(materialize(sequence),/materialization proof unconfirmed/);assert.equal(sourceCalls,beforeDenied);captureAllowed=true;
+  try{await assert.rejects(materialize(sequence,{revokeBeforeFence:true}),/fixture authorization withdrawn/);}finally{captureAllowed=true;}
+  assert.equal((await src(snapshot)).digest,before.digest);assert.deepEqual(await src(q=>postgres.guard(q)),guard);
   await assert.rejects(materialize(sequence,{failReceipt:true}),/receipt failure/);
   const failedReceipt=await src(snapshot);assert.equal(failedReceipt.rows.get(receiptTable).has(receiptKey),false);assert.equal(failedReceipt.digest,before.digest);assert.deepEqual(await src(q=>postgres.guard(q)),guard);
   await assert.rejects(materialize(sequence,{wrongCursor:true}),/full state mismatch/);
@@ -355,7 +374,9 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  for(const d of final.decisions)assert.deepEqual(final.state.rows.get(receiptTable).get(JSON.stringify({name:d.effect.receipt.name})).value,d.effect.receipt);
  assert.deepEqual(final.state.rows.get(layoutTable).get(JSON.stringify({room:other})).value,otherLayout);
  assert.deepEqual(final.state.rows.get(prefsTable).get(JSON.stringify({scope:other})).value,otherPrefs);
- assert.deepEqual(JSON.parse(final.state.rows.get(prefsTable).get(JSON.stringify({scope})).value.data),{...JSON.parse(initialPrefs.data),readAt:intent('alert-mark-read',clockFor(order.indexOf('alert-mark-read')+1)).readAt});
+ const initial=JSON.parse(initialPrefs.data);
+ const expectedPrefs=order.includes('cloud-warning-enable')?{...initial,cloud:{...initial.cloud,quota:true}}:{...initial,readAt:intent('alert-mark-read',clockFor(order.indexOf('alert-mark-read')+1)).readAt};
+ assert.deepEqual(JSON.parse(final.state.rows.get(prefsTable).get(JSON.stringify({scope})).value.data),expectedPrefs);
  const beforeOld=sourceCalls;await assert.rejects(materialize(1),/history length mismatch/);assert.equal(sourceCalls,beforeOld);
  // Explicit final trusted synthetic pin retained independently of source and
  // of the mutable test journal. No assertion of real hosted authority.
