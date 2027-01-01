@@ -237,7 +237,7 @@ test('real named backend staged journal verifies accepted history and native rec
  const orchestrator=orchestration.createJournalOrchestrator(orchestratorOptions);
  const options={serialize,select:()=>lease,dispatch:async(l,b,name)=>{legacyBatches++;if(failLegacyLoad&&name==='loadLayout')throw Error('synthetic primary unavailable');return src(q=>batch(q)(b));}};
  const legacy=named.createNamedDispatch(options),service=named.createNamedDispatch({...options,journal:orchestrator});
- assert.deepEqual(Object.keys(service.api),Object.keys(legacy.api));assert.equal(service.api.invokeJournaled,undefined);assert.equal(legacy.layoutJournal,undefined);assert.equal(legacy.alertJournal,undefined);assert.equal(legacy.calendarJournal,undefined);
+ assert.deepEqual(Object.keys(service.api),Object.keys(legacy.api));assert.equal(service.api.invokeJournaled,undefined);assert.equal(legacy.layoutJournal,undefined);assert.equal(legacy.alertJournal,undefined);assert.equal(legacy.calendarJournal,undefined);assert.equal(legacy.warningJournal,undefined);
  const noRaw=async()=>{throw Error('unexpected raw query');};
  const schemaInitializer=()=>src(async q=>{const guard=await postgres.guard(q);return guard.epoch===1&&guard.phase==='active'&&(await inventory(q)).rows.size===18;});
  const appConfig={query:noRaw,operations:service.api,schemaInitializer,pcCode:()=>null,calendarSecure:()=>true,leases:false};
@@ -249,8 +249,18 @@ test('real named backend staged journal verifies accepted history and native rec
  assert.throws(()=>serviceBinding.createTelemetryServices({...telemetryConfig,alertJournal:service.alertJournal,operations:legacy.api}),/Staged alert capability unavailable/);
  assert.equal(serviceBinding.createTelemetryServices(telemetryConfig).ops.markReadJournaled,undefined);
  assert.throws(()=>serviceBinding.createTelemetryServices({...telemetryConfig,alertJournal:service.layoutJournal}),/Staged alert capability unavailable/);
+ assert.throws(()=>serviceBinding.createTelemetryServices({...telemetryConfig,warningJournal:{submit:async()=>({})}}),/Staged warning capability unavailable/);
+ assert.throws(()=>serviceBinding.createTelemetryServices({...telemetryConfig,warningJournal:service.warningJournal,operations:legacy.api}),/Staged warning capability unavailable/);
+ assert.throws(()=>serviceBinding.createTelemetryServices({...telemetryConfig,warningJournal:service.alertJournal}),/Staged warning capability unavailable/);
+ assert.throws(()=>serviceBinding.createTelemetryServices({...telemetryConfig,warningJournal:service.warningJournal,alertJournal:service.alertJournal}),/must remain separate/);
+ const stagedWarningServices=serviceBinding.createTelemetryServices({...telemetryConfig,warningJournal:service.warningJournal});
+ assert.deepEqual(Object.keys(stagedWarningServices),['ops']);
+ const stagedWarnings=stagedWarningServices.ops;
+ assert.deepEqual(Object.keys(stagedWarnings).sort(),['enableCloudWarningJournaled','mode','productionEligible']);
+ const unverifiedWarnings=serviceBinding.createTelemetryServices({...telemetryConfig,warningJournal:service.warningJournal,schemaInitializer:()=>false}).ops;
  const defaultTelemetry=serviceBinding.createTelemetryServices(telemetryConfig);
  assert.equal(typeof defaultTelemetry.system.flush,'function');
+ assert.equal(defaultTelemetry.ops.enableCloudWarningJournaled,undefined);
  const stagedTelemetry=serviceBinding.createTelemetryServices({...telemetryConfig,alertJournal:service.alertJournal});
  assert.deepEqual(Object.keys(stagedTelemetry),['ops']);
  const stagedAlerts=stagedTelemetry.ops;
@@ -439,7 +449,7 @@ test('real named backend staged journal verifies accepted history and native rec
  if(delayedLayout||createLayout){const loaded=await manager.layout.load(scope);assert.equal(replicaCalls,0);if(delayedLayout){assert.equal(loaded.updated,version);assert.equal(loaded.layout.density,'normal');}else assert.equal(loaded.layout,null);}
  const legacyBeforeNext=legacyBatches;
  const nextTime=fixedTime+7000,next={type:warningEnable?'cloud-warning-enable':calendarRefresh?'calendar-refresh':createLayout?'layout-create':delayedLayout?'layout-update':'alert-mark-read',operation:warningEnable?warningIntent(second,nextTime,sha(after.rows.get(table).get(JSON.stringify({scope})).value.data)):calendarRefresh?calendarIntent(second,nextTime):createLayout?createLayoutIntent(second,nextTime):delayedLayout?layoutIntent(second,nextTime):intent(second,nextTime,sha(after.rows.get(table).get(JSON.stringify({scope})).value.data)),expectedHead:copy(pin),time:nextTime};
- const invokeNext=(request=next,auth=context)=>warningEnable?service.invokeJournaled(request,auth):calendarRefresh?stagedCalendar.writeSnapshotJournaled(scope,request.operation.snapshot,request,auth):delayedLayout||createLayout?manager.layout.saveJournaled(scope,layoutInput,request,auth):alertIntent(request,auth);
+ const invokeNext=(request=next,auth=context)=>warningEnable?stagedWarnings.enableCloudWarningJournaled(scope,request.operation.category,request.time,request,auth):calendarRefresh?stagedCalendar.writeSnapshotJournaled(scope,request.operation.snapshot,request,auth):delayedLayout||createLayout?manager.layout.saveJournaled(scope,layoutInput,request,auth):alertIntent(request,auth);
  if(delayedLayout||createLayout){
   const wrongScope=await manager.layout.saveJournaled('e'.repeat(64),layoutInput,next,context);assert.equal(wrongScope.status,'invalid_request');
   const wrongLayout=await manager.layout.saveJournaled(scope,{...layoutInput,density:'normal'},next,context);assert.equal(wrongLayout.status,'invalid_request');
@@ -453,7 +463,17 @@ test('real named backend staged journal verifies accepted history and native rec
   const previous=after.rows.get(table).get(JSON.stringify({scope})).value,expectedDigest=sha(previous.data);
   for(const patch of [{enabled:false},{category:'__proto__'},{at:nextTime+1}])assert.equal((await invokeNext({...next,operation:warningIntent(second,nextTime,expectedDigest,patch)})).status,'invalid_request');
   assert.equal((await invokeNext(next,{})).status,'admission_unconfirmed');
-  assert.equal((await invokeNext({...next,operation:warningIntent(second,nextTime,expectedDigest,{scope:'e'.repeat(64)})})).status,'admission_unconfirmed');
+  assert.equal((await invokeNext({...next,operation:warningIntent(second,nextTime,expectedDigest,{scope:'e'.repeat(64)})})).status,'invalid_request');
+  assert.equal((await stagedWarnings.enableCloudWarningJournaled('e'.repeat(64),'quota',nextTime,next,context)).status,'invalid_request');
+  const foreign={...next,operation:warningIntent(second,nextTime,expectedDigest,{scope:'e'.repeat(64)})};
+  assert.equal((await stagedWarnings.enableCloudWarningJournaled('e'.repeat(64),'quota',nextTime,foreign,context)).status,'admission_unconfirmed');
+  assert.equal((await invokeNext({...next,operation:warningIntent(second,nextTime,'not-a-digest')})).status,'invalid_request');
+  assert.equal((await stagedWarnings.enableCloudWarningJournaled(scope,'provider',nextTime,next,context)).status,'invalid_request');
+  assert.equal((await stagedWarnings.enableCloudWarningJournaled(scope,'quota',nextTime+1,next,context)).status,'invalid_request');
+  assert.equal((await stagedWarnings.enableCloudWarningJournaled(scope,'quota',nextTime,{...next,toJSON:()=>({...next,type:'alert-mark-read'})},context)).status,'invalid_request');
+  assert.equal((await stagedWarnings.enableCloudWarningJournaled(scope,'quota',nextTime,{...next,toJSON:()=>({...next,operation:{...next.operation,scope:'e'.repeat(64)}})},context)).status,'invalid_request');
+  assert.equal((await unverifiedWarnings.enableCloudWarningJournaled(scope,'quota',nextTime,next,context)).status,'unavailable_unqualified');
+  assert.equal((await service.warningJournal.submit({...next,toJSON:()=>({...next,type:'alert-mark-read'})},context)).status,'invalid_request');
   assert.equal((await invokeNext({...next,operation:warningIntent(second,nextTime,expectedDigest,{owner:'e'.repeat(64)})})).status,'admission_unconfirmed');
   const wrongBase=await invokeNext({...next,operation:warningIntent(second,nextTime,'0'.repeat(64))});assert.equal(wrongBase.status,'pending_confirmation');terminalAck(wrongBase);
   assert.equal(journalWrites,1);assert.equal(nativeWrites,1);assert.equal(reserveWrites,1);

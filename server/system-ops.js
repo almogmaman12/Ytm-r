@@ -35,10 +35,41 @@ for(const [key,[,message]] of Object.entries(cloudEvents)){
   }
 }
 function feature(sql){const q=String(sql);if(/ytmr_ai_shares_v1/.test(q))return 'AI document sync';if(/ytmr_listening_/.test(q))return 'Listening statistics';if(/ytmr_device_activity_v1/.test(q))return 'Device activity';if(/ytmr_calendar_v1/.test(q))return 'Calendar';if(/ytmr_push_v1|ytmr_private_config_v1/.test(q))return 'Notifications';if(/ytmr_devices_v1|ytmr_migrations_v1/.test(q))return 'Paired devices';return 'Diagnostics / setup';}
-function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{},alertJournal=null}={}){
+function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{},alertJournal=null,warningJournal=null}={}){
  // Deliberately separate staged capability: normal telemetry initialization
  // emits relay_started and flushes/prunes, and preference cache is not an
  // authoritative journal base. Expose none of those methods in staged mode.
+ if(warningJournal!==null){
+  if(alertJournal!==null)throw Error('Staged service capabilities must remain separate');
+  if(!raw||!operations||typeof schemaInitializer!=='function'||!require('./cloud-named-dispatch').isStagedWarningCapability(warningJournal,operations))throw Error('Staged warning capability unavailable');
+  const outcome=status=>Object.freeze({status,applicationAck:false,authorityGranted:false,productionEligible:false});
+  const categories=['quota','provider','sync','routing','backup'];
+  const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+  const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[0-9a-f]{12}$/.test(v);
+  const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(n=>Object.hasOwn(v,n));
+  async function enableCloudWarningJournaled(scope,category,at,request,context){
+   let intent;
+   try{
+    if(!hex(scope)||!categories.includes(category)||!Number.isSafeInteger(at)||at<=0||at>253402300739999||
+       !context||typeof context!=='object')return outcome('invalid_request');
+    const encoded=JSON.stringify(request);if(typeof encoded!=='string'||Buffer.byteLength(encoded)>1024*1024)return outcome('invalid_request');intent=JSON.parse(encoded);
+    if(!exact(intent,['type','operation','expectedHead','time'])||intent.type!=='cloud-warning-enable'||intent.time!==at)return outcome('invalid_request');
+    const op=intent.operation;
+    if(!exact(op,['operationId','scope','owner','expectedDigest','category','enabled','at','digest'])||!uuid(op.operationId)||
+       op.scope!==scope||op.category!==category||op.at!==at||op.enabled!==true||
+       !hex(op.owner)||!hex(op.expectedDigest)||!hex(op.digest))return outcome('invalid_request');
+   }catch{return outcome('invalid_request');}
+   try{if(await schemaInitializer()!==true)return outcome('unavailable_unqualified');}catch{return outcome('unavailable_unqualified');}
+   try{
+    const result=await warningJournal.submit(intent,context);
+    if(!result||result.applicationAck!==false||result.authorityGranted!==false||result.productionEligible!==false)return outcome('pending_confirmation');
+    const safe=['committed_fixture_verified','pending_confirmation','invalid_request','requires_conflict_resolution','unavailable_unqualified','admission_unconfirmed','authority_changed','qualification_changed','busy'];
+    return outcome(safe.includes(result.status)?result.status:'pending_confirmation');
+   }catch{return outcome('pending_confirmation');}
+  }
+  // No general preferences, cache, telemetry, or public request route.
+  return Object.freeze({enableCloudWarningJournaled,mode:'staged-warning-enable',productionEligible:false});
+ }
  if(alertJournal!==null){
   if(!raw||!operations||typeof schemaInitializer!=='function'||!require('./cloud-named-dispatch').isStagedAlertCapability(alertJournal,operations))throw Error('Staged alert capability unavailable');
   const outcome=status=>Object.freeze({status,applicationAck:false,authorityGranted:false,productionEligible:false});

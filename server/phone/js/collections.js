@@ -374,7 +374,7 @@ let libTimer = null;
 // Recovery can only display an already authorized, fresh owner snapshot in this page.
 // Never trust legacy persistent cache entries as proof of a room's authorization.
 const LIB_RECOVERY_TTL=10*60000,libraryAuthorization=new WeakMap();
-let collectionProtecting=false,libraryRecoveryTimer=null;
+let collectionProtecting=false,libraryRecoveryTimer=null,recoverySearchQuery='';
 function collectionProtected(){return collectionProtecting||ws?.relayDegraded===true;}
 function collectionCacheIdentity(){return !phonePaused&&(getToken()||getDevice())&&ws?.phoneAuthed===true&&ws.readyState===1&&ws.collectionIdentity===commandIdentity()&&phoneContextMatches(ws)?ws.collectionIdentity:'';}
 function collectionOwnerIdentity(){return getToken()&&getCode()&&!getDevice()?collectionCacheIdentity():'';}
@@ -382,11 +382,43 @@ function authorizedRecoveryLibrary(m){
   const identity=collectionOwnerIdentity(),now=Date.now();
   return !!identity&&ws?.relayDegraded===true&&!!m&&libraryAuthorization.get(m)===identity&&Number.isFinite(m.at)&&m.at<=now&&now-m.at<LIB_RECOVERY_TTL;
 }
+// Filter only in-page snapshots already authorized for protected display.
+// Never retain a separate index, send a query, or show track actions here.
+function recoveryLibraryMatches(query,snapshots,allowed){
+  const q=String(query||'').trim().slice(0,100).toLocaleLowerCase(),out=[],seen=new Set();let n=0;
+  if(!q)return out;
+  for(const m of snapshots.slice(0,8)){
+    if(!allowed(m)||m.error)continue;
+    const groups=[m.items,...(Array.isArray(m.shelves)?m.shelves.slice(0,12).map(s=>s?.items):[])];
+    for(const rows of groups){if(!Array.isArray(rows))continue;for(const r of rows.slice(0,160)){
+      if(++n>1200||out.length>=80)return out;
+      if(typeof r?.title!=='string')continue;
+      const title=r.title.slice(0,160),subtitle=typeof r.subtitle==='string'?r.subtitle.slice(0,160):'',key=JSON.stringify([title,subtitle]);
+      if((title+' '+subtitle).toLocaleLowerCase().includes(q)&&!seen.has(key)){seen.add(key);out.push({title,subtitle});}
+    }}
+  }
+  return out;
+}
+function clearRecoverySearch(){
+  if(!recoverySearchQuery)return;
+  recoverySearchQuery='';$('results').textContent='';$('searchResultCount').textContent='';
+  $('searchEmpty').hidden=true;$('searchMsg').textContent=collectionProtected()?collectionUnavailable('search'):'';
+}
+function drawRecoverySearch(){
+  if(!collectionProtected()||!recoverySearchQuery)return;
+  const saved=Object.values(libCache).filter(authorizedRecoveryLibrary);
+  if(!saved.length){clearRecoverySearch();return;}
+  const rows=recoveryLibraryMatches(recoverySearchQuery,saved,authorizedRecoveryLibrary),list=$('results');
+  list.textContent='';$('searchResultCount').textContent=String(rows.length);
+  $('searchEmpty').hidden=true;$('searchMsg').textContent=phoneLocale==='he'?'חיפוש בספרייה השמורה בלבד · לא חי · ייתכן שחלק מהתוצאות חסרות או פגו':'Saved library only · not live · results may be incomplete or expired';
+  for(const row of rows)list.append(trackRow(row,null,null));
+}
 function collectionPruneRecovery(){
   clearTimeout(libraryRecoveryTimer);
   for(const section of Object.keys(libCache))if(!authorizedRecoveryLibrary(libCache[section]))delete libCache[section];
   const expiry=Math.min(...Object.values(libCache).map(m=>m.at+LIB_RECOVERY_TTL));
   if(Number.isFinite(expiry))libraryRecoveryTimer=setTimeout(()=>{if(collectionProtected())loadLibrary(false);},Math.max(1,expiry-Date.now()));
+  if(recoverySearchQuery)drawRecoverySearch();
 }
 function collectionUnavailable(kind,cached=false){
   if(collectionProtected()){
@@ -396,18 +428,18 @@ function collectionUnavailable(kind,cached=false){
   return cached?'Showing saved library · PC offline':'Not connected to your PC yet.';
 }
 function collectionLeaveProtected(){
-  collectionProtecting=false;clearTimeout(libraryRecoveryTimer);$('libMix').disabled=false;
+  collectionProtecting=false;clearTimeout(libraryRecoveryTimer);clearRecoverySearch();$('libMix').disabled=false;
   const label=phoneLocale==='he'?'החיפוש אינו זמין במצב ניגון מוגן.':'Search is unavailable in protected playback.';
   if($('searchMsg').textContent===label)$('searchMsg').textContent='';
 }
-function collectionInvalidateLibrary(){for(const section of Object.keys(libCache))delete libCache[section];collectionHideLibrary();}
+function collectionInvalidateLibrary(){for(const section of Object.keys(libCache))delete libCache[section];clearRecoverySearch();collectionHideLibrary();}
 function collectionHideLibrary(){
   clearTimeout(libTimer);phoneLibSnapshot=null;
   for(const id of ['libList','libCount','libRecentItems'])$(id).textContent='';
   $('libRecent').hidden=true;$('libMsg').textContent=collectionUnavailable('library');
 }
 function collectionClearSearch(){
-  clearTimeout(searchTimer);clearTimeout(suggestTimer);
+  clearRecoverySearch();clearTimeout(searchTimer);clearTimeout(suggestTimer);
   browseReset();browseCache.clear();currentResults=[];lastQuery='';prevSearch=null;autoArtist='';suggested={query:'',items:[]};
     for(const id of ['results','searchResultCount','suggest'])$(id).textContent='';
     for(const id of ['suggest','backBtn','artistRadioBtn','searchEmpty'])$(id).hidden=true;
@@ -420,7 +452,7 @@ function collectionEnterProtected(){
   const entering=!collectionProtecting;collectionProtecting=true;
   clearTimeout(searchTimer);clearTimeout(libTimer);clearTimeout(suggestTimer);
   if(entering)collectionClearSearch();
-  $('searchMsg').textContent=collectionUnavailable('search');$('libMix').disabled=true;
+  if(!recoverySearchQuery)$('searchMsg').textContent=collectionUnavailable('search');$('libMix').disabled=true;
   loadLibrary(false);
 }
 const LIB_KEY = 'lib_';
@@ -505,12 +537,13 @@ document.querySelectorAll('#libTabs .chip').forEach((b) => {
 });
 $('libRefresh').onclick = () => { buzz(); if(collectionProtected()){loadLibrary(false);return;} delete libCache[libSection]; loadLibrary(true); };
 
+$('q').addEventListener('input',()=>{if(recoverySearchQuery&&$('q').value.trim().slice(0,100)!==recoverySearchQuery)clearRecoverySearch();});
 $('searchForm').onsubmit = (e) => {
   e.preventDefault();
   const q = $('q').value.trim();
   if (!q) return;
   clearTimeout(searchTimer);
-  if(collectionProtected()){$('searchMsg').textContent=collectionUnavailable('search');return;}
+  if(collectionProtected()){recoverySearchQuery=q.slice(0,100);collectionPruneRecovery();return;}
   if(phoneBrowse)browseReset();
   $('q').blur();$('musicSearchClear').hidden=false;
   remember(q);

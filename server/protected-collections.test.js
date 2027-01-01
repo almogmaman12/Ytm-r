@@ -2,13 +2,13 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const src=fs.readFileSync(__dirname+'/phone/js/collections.js','utf8');
 function fixture(lang='en'){
  const calls=[],nodes=new Map(),cleared=[],timers=[];
- const $=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',value:'',blur(){},close(){this.open=false;}});return nodes.get(id);};
+ const $=id=>{if(!nodes.has(id))nodes.set(id,{_text:'',rows:[],handlers:{},get textContent(){return this._text;},set textContent(v){this._text=v;this.rows=[];},value:'',append(row){this.rows.push(row);},addEventListener(type,fn){this.handlers[type]=fn;},blur(){},close(){this.open=false;}});return nodes.get(id);};
  $('q').value='Fictional track';
  const ctx=vm.createContext({$,view:'search',ws:{relayDegraded:true,phoneAuthed:true,readyState:1,collectionIdentity:'owner|code'},phoneLocale:lang,phonePaused:false,token:'owner',code:'code',device:'',
  getToken:()=>ctx.token,getCode:()=>ctx.code,getDevice:()=>ctx.device,commandIdentity:()=> (ctx.token||ctx.device)+'|'+ctx.code,
- phoneContextMatches:()=>true,phoneLibSnapshot:null,searchTimer:42,suggestTimer:44,clearTimeout:n=>cleared.push(n),cmd:(...args)=>{calls.push(args);return false;},phoneBrowse:false,browseReset(){ctx.phoneBrowse=false;},browseCache:new Map(),remember(){},searchKind:'song',lastQuery:'',prevSearch:null,autoArtist:'',currentResults:[],suggested:{},wantPlaylist:false,phonePlaylistTarget:null,mixCancel:false,mixCandidates:[],mixSelected:new Set(),phonePickType:'',phoneDrawRecent(){},drawLibrary(m){ctx.phoneLibSnapshot=m;},
+ phoneContextMatches:()=>true,trackRow:(r,button,onTap)=>({title:r.title,subtitle:r.subtitle,button,onTap}),phoneLibSnapshot:null,searchTimer:42,suggestTimer:44,clearTimeout:n=>cleared.push(n),cmd:(...args)=>{calls.push(args);return false;},phoneBrowse:false,browseReset(){ctx.phoneBrowse=false;},browseCache:new Map(),remember(){},searchKind:'song',lastQuery:'',prevSearch:null,autoArtist:'',currentResults:[],suggested:{},wantPlaylist:false,phonePlaylistTarget:null,mixCancel:false,mixCandidates:[],mixSelected:new Set(),phonePickType:'',phoneDrawRecent(){},drawLibrary(m){ctx.phoneLibSnapshot=m;},
  setTimeout(fn,ms){timers.push({fn,ms});return timers.length+100;},localStorage:{getItem:()=>JSON.stringify({items:[{title:'legacy unscoped'}]}),setItem(){}}});
- vm.runInContext(src.slice(src.indexOf("let libSection ="),src.indexOf('function drawLibrary('))+src.slice(src.indexOf("$('searchForm').onsubmit =")),ctx);
+ vm.runInContext(src.slice(src.indexOf("let libSection ="),src.indexOf('function drawLibrary('))+src.slice(src.indexOf("$('q').addEventListener('input',()=>{if(recoverySearchQuery")),ctx);
  const run=s=>vm.runInContext(s,ctx);
  return {ctx,$,calls,cleared,timers,run,submit:()=>$('searchForm').onsubmit({preventDefault(){}}),
  record:()=>run("ws.relayDegraded=false;renderLibrary({section:'home',items:[{title:'Fictional cached track'}]});ws.relayDegraded=true")};
@@ -88,4 +88,26 @@ test('identity invalidation removes previous search, browse, picker and mix data
  assert.equal(f.ctx.currentResults.length,0);assert.equal(f.ctx.browseCache.size,0);assert.equal(f.ctx.phoneBrowse,false);
  assert.equal(f.ctx.mixCandidates.length,0);assert.equal(f.ctx.mixSelected.size,0);assert.equal(f.ctx.wantPlaylist,false);assert.equal(f.ctx.phonePlaylistTarget,null);
  for(const id of ['mixDlg','picker','trackActions'])assert.equal(f.$(id).open,false);
+});
+
+test('protected saved-only search filters current authorized snapshots and never sends, remembers, loads thumbnails or attaches actions',()=>{
+ const f=fixture();f.record();f.run('collectionEnterProtected()');f.$('q').value='cached';f.submit();
+ assert.match(f.$('searchMsg').textContent,/Saved library only · not live/);
+ assert.deepEqual(f.$('results').rows,[{title:'Fictional cached track',subtitle:'',button:null,onTap:null}]);
+ assert.equal(f.calls.length,0);
+ f.run('libCache.home.at=Date.now()-600001');f.timers.at(-1).fn();
+ assert.equal(f.$('results').rows.length,0);assert.match(f.$('searchMsg').textContent,/unavailable/);
+});
+test('protected search purges results on identity, guest, pause, disconnect, query change, or recovery',()=>{
+ for(const change of ["token='other';loadLibrary(false)","code='other';loadLibrary(false)","token='';device='guest';loadLibrary(false)","phonePaused=true;loadLibrary(false)","ws=null;loadLibrary(false)","collectionInvalidateLibrary()","ws.relayDegraded=false;collectionLeaveProtected()"]){
+  const f=fixture();f.record();f.run('collectionEnterProtected()');f.$('q').value='cached';f.submit();assert.equal(f.$('results').rows.length,1);
+  f.run(change);assert.equal(f.$('results').rows.length,0,change);assert.equal(f.calls.length,0);
+ }
+ const f=fixture();f.record();f.run('collectionEnterProtected()');f.$('q').value='cached';f.submit();f.$('q').value='different';f.$('q').handlers.input();assert.equal(f.$('results').rows.length,0);
+});
+test('bounded result list ignores unverified snapshots, deduplicates and strips identifiers, links and thumbnails',()=>{
+ const f=fixture();f.run("this.matches=recoveryLibraryMatches('track',[{items:[{title:'Track',subtitle:'artist',id:'private',thumb:'https://example.invalid'}],shelves:[{items:[{title:'Track',subtitle:'artist'}]}]}, {items:[{title:'Unverified track'}],error:true}],m=>!m.error)");
+ assert.deepEqual(JSON.parse(JSON.stringify(f.ctx.matches)),[{title:'Track',subtitle:'artist'}]);
+ f.run("this.matches=recoveryLibraryMatches('x',[{items:Array.from({length:200},(_,i)=>({title:'x'+i}))}],()=>true)");
+ assert.equal(f.ctx.matches.length,80);
 });

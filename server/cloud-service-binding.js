@@ -17,9 +17,13 @@ const {createOps}=require('./system-ops');
 // Shared construction used by the existing PostgreSQL/local relay and, only
 // after independent authority qualification, by the portable mode. Neither
 // factory makes a provider eligible or performs database initialization.
-function createTelemetryServices({query,operations=null,schemaInitializer=null,now=Date.now,onAlert=()=>{},alertJournal=null}){
+function createTelemetryServices({query,operations=null,schemaInitializer=null,now=Date.now,onAlert=()=>{},alertJournal=null,warningJournal=null}){
   // The explicitly staged factory is an alert-only capability; building
   // the ordinary system telemetry service here would reopen mixed writes.
+  if(warningJournal!==null){
+    if(alertJournal!==null)throw Error('Staged service capabilities must remain separate');
+    return Object.freeze({ops:createOps(query,{operations,schemaInitializer,now,onAlert,warningJournal})});
+  }
   if(alertJournal!==null)return Object.freeze({ops:createOps(query,{operations,schemaInitializer,now,onAlert,alertJournal})});
   return Object.freeze({
     system:createSystem(query,{operations,schemaInitializer,now}),
