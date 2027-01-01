@@ -2,6 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {PGlite}=require('@electric-sql/pglite');
+const {createHash}=require('node:crypto');
 const {endpoint,copy}=require('./cloud-postgres');
 const {postgresRecoveryMigration}=require('./cloud-portable-recovery');
 const {createPgBridgeCapture,legacyNamed}=require('./cloud-pg-bridge-capture');
@@ -29,8 +30,14 @@ async function pair(t){
     await source("UPDATE ytmr_writer_guard SET phase='frozen',epoch=7,revision=$1,digest=$2 WHERE id=1",[proof.cursor,proof.digest]);
     return {source:'Neon',ready:true,epoch:7,cursor:proof.cursor,digest:proof.digest,tables:18,verifiedAt:123,history:[]};
   });
-  let live=legacy;
-  return {db,legacy,opens,engines,loadLegacy:async()=>structuredClone(live),setLive:v=>{live=v;}};
+  // Model the ledger's existing primary-read exact byte observation. The
+  // test never infers a digest from the requested state alone or spends a
+  // second witness read; changing the underlying row invalidates evidence.
+  let live=legacy,observedRaw=null;
+  const loadLegacy=async()=>{observedRaw=JSON.stringify(live);return structuredClone(live);};
+  const observedSealedDigest=expected=>observedRaw!==null&&expected?.ready===true&&JSON.stringify(expected)===observedRaw?
+    createHash('sha256').update(observedRaw,'utf8').digest('hex'):null;
+  return {db,legacy,opens,engines,loadLegacy,observedSealedDigest,setLive:v=>{live=v;observedRaw=null;}};
 }
 test('real legacy PG digest verified on both guarded PG fixtures, independent canonical proof under both open transactions',async t=>{
   const f=await pair(t),adapter=createPgBridgeCapture(f);
@@ -80,7 +87,7 @@ test('named operations stay behind existing legacy router, no second write autho
 test('automatic bounded preparation verifies real 18-table pair, never grants production eligibility',async t=>{
   const f=await pair(t),{createMigrationPreparation}=require('./cloud-migration-preparation');
   let at=100000,allowed=false,reads=0;
-  const service=createMigrationPreparation({db:f.db,loadLegacy:async()=>{reads++;return f.loadLegacy();},budget:()=>allowed,now:()=>at,interval:60000});
+  const service=createMigrationPreparation({db:f.db,loadLegacy:async()=>{reads++;return f.loadLegacy();},observedLegacyDigest:f.observedSealedDigest,budget:()=>allowed,now:()=>at,interval:60000});
   assert.equal((await service.prepare(f.legacy)).status,'waiting_for_verified_pair');
   allowed=true;
   assert.equal((await service.prepare({...f.legacy,ready:false})).status,'waiting_for_verified_pair');
@@ -99,7 +106,7 @@ test('automatic bounded preparation verifies real 18-table pair, never grants pr
 test('relay schedules proof only following actual healthy legacy audit; no CAS and no client wake when inactive',async t=>{
   const f=await pair(t),{router}=require('./cloud-router');
   let at=100000,active=false,cas=0,pressure='unknown',reserve=true,witnessReserve=true,loads=0;
-  const w={init:f.loadLegacy,load:async()=>{loads++;return f.loadLegacy();},cas:async()=>{cas++;throw Error('migration proof must not write authority');}};
+  const w={init:f.loadLegacy,load:async()=>{loads++;return f.loadLegacy();},observedSealedDigest:f.observedSealedDigest,cas:async()=>{cas++;throw Error('migration proof must not write authority');}};
   const capacity={providerPressure:()=>pressure,manualPromotionReady:()=>pressure==='normal'&&reserve,info:()=>({pressure:'normal'})};
   const r=router({db:f.db,witness:w,stores:{neon:capacity,supabase:capacity,d1:{witnessRowsReserveReady:()=>witnessReserve}},now:()=>at,log:()=>{},isActive:()=>active,migrationPreflight:true});
   assert.deepEqual(r.status().migrationPreparation.gate,{state:'authority_unverified'});
