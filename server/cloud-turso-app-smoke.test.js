@@ -41,6 +41,20 @@ test('all eighteen tables and six named application domains pass through bounded
   assert.equal(tables.length,18);
   for(const {name} of tables)assert.equal(f.db.prepare('SELECT count(*) AS n FROM "'+name+'"').get().n,0);
 });
+test('canonical credential comparison still rejects an altered valid token',async t=>{
+  let tampered=false;
+  const f=fixture(t,{fault:(n,result,payload)=>{
+    const index=payload.steps.findIndex(({stmt})=>stmt.sql.startsWith('SELECT id,CAST(data AS TEXT) AS data FROM ytmr_devices_v1 WHERE id='));
+    if(index>=0){
+      const cell=result.step_results[index].rows[0][1];
+      const device=JSON.parse(cell.value);device.token='synthetic_other_token_12345678';
+      cell.value=JSON.stringify(device);tampered=true;
+    }
+    return result;
+  }});
+  await assert.rejects(runTursoAppSmoke({sendBatch:f.sendBatch}),e=>e.code==='TURSO_APP_SMOKE_UNCONFIRMED'&&e.stage==='paired'&&e.batches===10);
+  assert.equal(tampered,true);assert.equal(f.calls.length,10);
+});
 test('nonempty database aborts before migrations, preserving existing tables',async t=>{
   const f=fixture(t);
   f.db.exec("CREATE TABLE real_user_data(id INTEGER PRIMARY KEY,value TEXT); INSERT INTO real_user_data VALUES (1,'untouched')");

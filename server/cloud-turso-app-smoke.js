@@ -83,7 +83,10 @@ async function runTursoAppSmoke({sendBatch}={}){
     const ops=operations('Turso',run);
     stage='paired';
     await ops.insertDevice(device);
-    check(same(await ops.lookupDevice(device.id),device));
+    // Device reads normalize JSON object key order while strictly validating
+    // the native identity and complete credential. Compare canonical content,
+    // not the incidental insertion order of synthetic object properties.
+    check(canonicalJson(JSON.stringify(await ops.lookupDevice(device.id)))===canonicalJson(JSON.stringify(device)));
     await ops.revokeDevice(device.id);
     checks.paired=true;
     stage='calendar';
