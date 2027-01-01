@@ -37,6 +37,14 @@ export function createTerminalReceiptObserverFixture({mode,namespace,legacyRecei
    const retired=JSON.stringify({...state,mode:'retired_read_only'}),cp={revision:proof.revision,digest:proof.digest,schema:proof.schema,tables:proof.tables};
    if(state.legacyBody!==legacy||sha(retired)!==marker.beforeDigest||genesis.legacy.witnessDigest!==sha(legacy)||genesis.legacy.migrationWitnessDigest!==sha(candidate)||
     genesis.legacy.retiredWitnessDigest!==sha(retired)||genesis.legacy.migrationId!==state.migrationId||genesis.legacy.source!==prior.source||genesis.legacy.epoch!==String(prior.epoch)||!eq(genesis.legacy.checkpoint,cp))throw fail();
+   // Reconstruct each exact native terminal-floor digest from immutable
+   // lineage. This is consistency of retained proof, NOT a fresh PG read.
+   for(const provider of ['Neon','Supabase']){
+    const native={epoch:state.epoch,revision:prior.cursor,phase:'retired_v2:'+state.migrationId,digest:prior.digest};
+    const expected=sha(JSON.stringify({namespace,provider,retiredWitnessDigest:sha(retired),native,canonical:cp}));
+    const f=genesis.retirement.floors[provider];
+    if(f.epoch!==native.epoch||f.phase!==native.phase||f.checkpointDigest!==cp.digest||f.proofDigest!==expected)throw fail();
+   }
    return raw;
   }catch{throw fail();}
  }

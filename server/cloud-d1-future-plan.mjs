@@ -16,7 +16,7 @@ const gate=(ok,code)=>{if(ok!==true)throw Object.assign(Error('Offline D1 future
 const CURRENT=Object.freeze({requestBodyBytes:32768,workerNativeBatchesPerRequest:32,driverWorkerRequests:32,driverNativeBatchUnits:1024,
   workerNonceRequests:64,minRequestSpacingMs:9000,workflowTimeoutMs:300000,windowMs:1800000});
 const required=Object.freeze([...named.methods].sort());
-const baseline=new Set(['nativeTransport','exactSchema','all18Tables','all9Services','wideIntegerRoundTrip','atomicCommit','freezeSealVerified','ticketCleared']);
+const baseline=new Set(['nativeTransport','exactSchema','all18Tables','all9Services','all68Operations','wideIntegerRoundTrip','atomicCommit','freezeSealVerified','ticketCleared']);
 const independent=new Set(['isolatedAuthorizedScope','quotaReserveVerified','cleanupVerified']);
 const faults=new Set(nativeQualificationChecks.filter(x=>!baseline.has(x)&&!independent.has(x)));
 export const d1FuturePlanRequirements=Object.freeze({namedOperations:required,baselineChecks:Object.freeze([...baseline]),
@@ -62,7 +62,7 @@ export function assessD1FuturePlan({plan,reviewedPlanDigest,reviewedScopePin}={}
     new Set(Object.values(scope)).size===6&&scope.scopePin===reviewedScopePin&&validClaim(plan.claim,scope),'scope_unconfirmed');
   gate(exact(plan.controlReserve,['workerRequests','nativeBatchUnits'])&&plan.controlReserve.workerRequests===CONTROLS&&
     plan.controlReserve.nativeBatchUnits===CONTROLS*CURRENT.workerNativeBatchesPerRequest,'control_reserve');
-  gate(required.length===68&&new Set(required).size===68&&nativeQualificationChecks.length===19&&baseline.size+faults.size+independent.size===19,'inventory_mismatch');
+  gate(required.length===68&&new Set(required).size===68&&nativeQualificationChecks.length===20&&baseline.size+faults.size+independent.size===20,'inventory_mismatch');
   gate(dense(plan.groups,68)&&plan.groups.length>0,'group_shape');
   let ordinal=0,namedRequests=0,namedNative=0;const seen=new Set(),ids=new Set(),groupReports=[],oversized=[];
   for(const [i,g] of plan.groups.entries()){
@@ -93,7 +93,7 @@ export function assessD1FuturePlan({plan,reviewedPlanDigest,reviewedScopePin}={}
   }
   gate(oversized.length===0,'operation_body_limit');
   gate(seen.size===required.length&&required.every(k=>seen.has(k)),'incomplete_named_coverage');
-  gate(dense(plan.checks,19)&&plan.checks.length===nativeQualificationChecks.length,'check_inventory');
+  gate(dense(plan.checks,20)&&plan.checks.length===nativeQualificationChecks.length,'check_inventory');
   let faultRequests=0,faultNative=0;const checkSeen=new Set();
   for(const check of plan.checks){
     gate(exact(check,['name','scopePin','phase','procedureDigest','assertionDigest','retryPolicy','reservedWorkerRequests','reservedNativeBatchUnits'])&&
@@ -111,7 +111,7 @@ export function assessD1FuturePlan({plan,reviewedPlanDigest,reviewedScopePin}={}
     }else gate(check.reservedWorkerRequests===0&&check.reservedNativeBatchUnits===0,'check_reserve');
     checkSeen.add(check.name);
   }
-  gate(checkSeen.size===19&&nativeQualificationChecks.every(x=>checkSeen.has(x)),'incomplete_checks');
+  gate(checkSeen.size===20&&nativeQualificationChecks.every(x=>checkSeen.has(x)),'incomplete_checks');
   gate(d1FuturePlanDigest(plan)===reviewedPlanDigest,'review_pin');
   const reservedWorkerRequests=namedRequests+CONTROLS+faultRequests,reservedNativeBatchUnits=namedNative+plan.controlReserve.nativeBatchUnits+faultNative;
   gate(nonnegative(reservedWorkerRequests)&&nonnegative(reservedNativeBatchUnits),'budget_overflow');

@@ -1,6 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
 const {roomKey}=require('./calendar-neon');
+const {activityExpectedRows,activityMissingRows,confirmActivityBatch,activityLookup,activityReturning}=require('./cloud-batch-ops');
 const TTL=30*86400000, LIMIT=200;
 const TYPES=new Set(['paired','connected','disconnected','renamed','paused','resumed','calendar_allowed','calendar_denied','profile_changed','removed','signed_out','playback','queue','volume','playlist']);
 function createActivity(query,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('Device activity could not be saved; will retry.')}={}){
@@ -27,11 +28,25 @@ function createActivity(query,{operations=null,schemaInitializer=null,now=Date.n
     flight=(async()=>{
       const batch=pending.slice();
       try{
-        if(batch.length&&operations)await operations.appendActivity(batch.map(({room_key,...row})=>({id:row.id,room_key,at_ms:String(row.at),data:JSON.stringify(row)})));
-        else if(batch.length)await query(`INSERT INTO ytmr_device_activity_v1 (id,room_key,at_ms,data)
-          SELECT x->>'id',x->>'room_key',(x->>'at')::bigint,x - 'room_key' FROM jsonb_array_elements($1::jsonb) AS t(x)
-          ON CONFLICT (id) DO NOTHING`,[JSON.stringify(batch)]);
-        const done=new Set(batch.map(r=>r.id));pending=pending.filter(r=>!done.has(r.id));
+        if(batch.length){
+          const expected=activityExpectedRows(batch.map(({room_key,...row})=>({id:row.id,room_key,at_ms:String(row.at),data:JSON.stringify(row)})));
+          let confirmed;
+          if(operations)confirmed=await operations.appendActivity(expected);
+          else{
+            const result=await query(`INSERT INTO ytmr_device_activity_v1 (id,room_key,at_ms,data)
+              SELECT x->>'id',x->>'room_key',(x->>'at')::bigint,x - 'room_key' FROM jsonb_array_elements($1::jsonb) AS t(x)
+              ON CONFLICT (id) DO NOTHING RETURNING `+activityReturning,[JSON.stringify(batch)]);
+            const missing=activityMissingRows(result,expected);
+            confirmed=result;
+            if(missing.length){
+              const lookup=activityLookup('postgres',missing);
+              const recovered=await query(lookup.sql,lookup.params);
+              confirmed=[...result,...confirmActivityBatch(recovered,missing)];
+            }
+          }
+          confirmActivityBatch(confirmed,expected);
+          const done=new Set(batch);pending=pending.filter(r=>!done.has(r));
+        }
         if(now()-lastPrune>=86400000){
           if(operations)await operations.pruneActivity(String(now()-TTL));else await query('DELETE FROM ytmr_device_activity_v1 WHERE at_ms <= $1::bigint',[String(now()-TTL)]);lastPrune=now();
         }

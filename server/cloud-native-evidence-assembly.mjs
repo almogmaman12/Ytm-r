@@ -1,7 +1,7 @@
 // Offline, isolated preparation of an UNSIGNED review draft. No signer,
 // provider access, resources, authority, writes, configuration or activation.
 import {createHash,createPublicKey,verify} from 'node:crypto';
-import {nativeQualificationContracts,nativeQualificationChecks,nativeQualificationSchemaDigest} from './cloud-native-qualification.mjs';
+import {nativeQualificationContracts,nativeQualificationChecks,nativeQualificationSchemaDigest,nativeQualificationOperationInventoryDigest} from './cloud-native-qualification.mjs';
 import named from './cloud-named-dispatch.js';
 import portable from './cloud-portable.js';
 
@@ -78,7 +78,7 @@ export function assembleNativeEvidenceDraft({candidate,excludedLiveResourceDiges
   // All typed, signed artifacts must be bound to the SAME attempted hosted
   // execution and the same exact candidate and isolated fixture.
   for(const evidence of [hosted,scope,observation,cleanup])demand(evidence.status==='verified'&&evidence.attemptId===attempt&&same(evidence.candidate,candidate)&&same(evidence.fixture,fixture));
-  demand(requirements.checks.length===19&&requirements.operations.length===68&&requirements.tables.length===18&&requirements.services.length===9);
+  demand(requirements.checks.length===20&&requirements.operations.length===68&&requirements.tables.length===18&&requirements.services.length===9);
   demand(fields(hosted,[...common,'startedAt','completedAt','checks','operations','tables','services','hostedLogDigest'])&&hosted.kind==='hosted_execution_report'&&
     hosted.source==='authenticated_hosted_isolated_execution'&&hash(hosted.hostedLogDigest)&&positive(hosted.startedAt)&&positive(hosted.completedAt)&&
     hosted.startedAt<=hosted.completedAt&&hosted.completedAt-hosted.startedAt<=3600000&&hosted.completedAt<=at&&at-hosted.completedAt<7*86400000&&
@@ -106,9 +106,9 @@ export function assembleNativeEvidenceDraft({candidate,excludedLiveResourceDiges
   // This is a draft, not a receipt envelope. It can be reviewed independently
   // but cannot pass nativeQualification without its separately pinned signer.
   const expiresAt=Math.min(hosted.completedAt+7*86400000,at+24*3600000);
-  const body=canonicalEvidence({version:1,kind:'native_transport_qualification',source:'authenticated_hosted_isolated_execution',status:'verified',
+  const body=canonicalEvidence({version:2,kind:'native_transport_qualification',source:'authenticated_hosted_isolated_execution',status:'verified',
     provider:candidate.provider,attemptId:attempt,candidate,fixture,startedAt:hosted.startedAt,completedAt:hosted.completedAt,cleanedAt:cleanup.cleanedAt,
-    issuedAt:at,expiresAt,authorizationDigest:s.digest,setupInventoryDigest:scope.setupInventoryDigest,candidateInventoryDigest:inventoryDigest,
+    issuedAt:at,expiresAt,authorizationDigest:s.digest,setupInventoryDigest:scope.setupInventoryDigest,candidateInventoryDigest:inventoryDigest,operationInventoryDigest:nativeQualificationOperationInventoryDigest(),
     candidateMetadataDigest:observation.metadataDigest,hostedReportDigest:h.digest,providerObservationDigest:o.digest,cleanupObservationDigest:c.digest,
     checks:Object.fromEntries(requirements.checks.map(k=>[k,true]))});
   return Object.freeze({status:'unsigned_review_draft',body,bodyDigest:sha(body),capabilityConfirmed:false,productionEligible:false,authorityGranted:false});

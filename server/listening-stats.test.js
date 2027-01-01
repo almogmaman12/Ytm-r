@@ -35,8 +35,16 @@ assert.equal(grouped.length,2);assert.equal(grouped[0].segments,2);assert.equal(
     if(q.startsWith('UPDATE ytmr_listening_settings')){if(prefs.get(p[0])!==p[2])return [];prefs.set(p[0],p[1]);return [{room:p[0],data:p[1]}];}
     if(q.startsWith('INSERT INTO ytmr_listening_sessions')){
       if(fail)throw Error('test offline');
-      for(const r of JSON.parse(p[0]))db.set(r.room+':'+r.id+':'+r.day,r);
-      return [];
+      assert.match(q,/RETURNING/);
+      const confirmed=[];
+      for(const raw of JSON.parse(p[0])){
+        // Keep the existing numeric test fixture shape for local statistics;
+        // the write acknowledgement uses exact text for wide DB columns.
+        const r={...raw,started:Number(raw.started),ended:Number(raw.ended),listened:Number(raw.listened)};
+        db.set(r.room+':'+r.id+':'+r.day,r);
+        confirmed.push({...r,started:String(r.started),ended:String(r.ended),listened:String(r.listened)});
+      }
+      return confirmed;
     }
     if(q.startsWith('DELETE FROM ytmr_listening_sessions_v1 WHERE')){for(const [k,r] of db)if(r.room===p[0])db.delete(k);return [];}
     if(q.startsWith('SELECT id::text'))return [...db.values()].filter(r=>r.room===p[0]&&r.day>=p[1]&&r.day<=p[2]);

@@ -661,6 +661,24 @@ assert.equal(override.value,'preserve');
 assert.equal(descendants(results).filter(n=>n.type==='time').length,14);
 assert.match(results.textContent,/window continues into the next day/);
 assert.match(results.textContent,/Observed Render workspace usage 45.00 \/ 750 h.*Reserved for other services \(estimate\) 24.00 h.*Estimated budget shortfall: 445.00 h/);
+const clockPaused={...scheduler,state:'budget_reserved',budget:{...scheduler.budget,clockRollback:true,observationFresh:false,reserved:true,limitHours:0}};
+const clockRoot=new Element('div');context.cloudDraw(clockRoot,new Element('div'),{...report,scheduler:clockPaused});
+assert.match(clockRoot.textContent,/Scheduler state Clock safety pause/);
+assert.match(clockRoot.textContent,/Scheduler clock precedes saved budget evidence.*paused for safety.*normal app use can still wake the relay/);
+assert.doesNotMatch(clockRoot.textContent,/Estimated budget shortfall|Estimated exhaustion of current allocation|Budget resets|older than 24 hours|Conservative keep-alive budget used|Reserved for other services/);
+hebrew.clockPaused=clockPaused;hebrew.clockRoot=new Element('div');
+vm.runInContext('cloudDraw(clockRoot,hebrewStatus,{...report,scheduler:clockPaused});',hebrew);
+assert.match(hebrew.clockRoot.textContent,/מצב המתזמן השהיית בטיחות עקב השעון/);
+assert.match(hebrew.clockRoot.textContent,/שעון המתזמן מוקדם מנתוני התקציב השמורים.*ליתר ביטחון.*שימוש רגיל עדיין יכול להעיר את השרת/);
+assert.doesNotMatch(hebrew.clockRoot.textContent,/מחסור משוער בתקציב|מיצוי משוער של ההקצאה הנוכחית|איפוס תקציב|שעות שמורות לשירותים אחרים/);
+const unknownClock={...clockPaused,budget:{...clockPaused.budget,source:'conservative_default',observedWorkspaceUsedHours:null}};
+const unknownClockRoot=new Element('div');context.cloudDraw(unknownClockRoot,new Element('div'),{...report,scheduler:unknownClock});
+assert.match(unknownClockRoot.textContent,/Current Render workspace usage is unknown/);
+assert.doesNotMatch(unknownClockRoot.textContent,/The cap is a conservative estimate|Reserved for other services/);
+for(const state of ['workspace_paused','disabled']){
+ const precedence=new Element('div');context.cloudDraw(precedence,new Element('div'),{...report,scheduler:{...clockPaused,state}});
+ assert.doesNotMatch(precedence.textContent,/Scheduler state Clock safety pause/);
+}
 saveSchedule.onclick();assert.equal(sent.at(-1).value.action,'scheduler_configure');assert.equal(sent.at(-1).value.scheduler.override,'preserve');assert.equal(saveSchedule.disabled,true);
 const oldSave=saveSchedule,request=sent.at(-1).value.request;
 context.opsReceive({type:'ops_cloud',request,error:'Scheduler change was not confirmed. Refresh before retrying.'});

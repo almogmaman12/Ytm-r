@@ -1,4 +1,4 @@
-import {nativeQualification,nativeQualificationSchemaDigest,nativeQualificationContracts as CONTRACT,nativeQualificationChecks as CHECKS} from './cloud-native-qualification.mjs';
+import {nativeQualification,nativeQualificationSchemaDigest,nativeQualificationOperationInventoryDigest,nativeQualificationContracts as CONTRACT,nativeQualificationChecks as CHECKS} from './cloud-native-qualification.mjs';
 import {createHash} from 'node:crypto';
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const canonical=x=>x===null?'null':typeof x==='object'?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}':JSON.stringify(x);
@@ -15,9 +15,9 @@ function fixture(provider='Turso'){
   const disposable={...candidate,...Object.fromEntries(resources.map(k=>[k,fake('disposable:'+k)]))};
   const excluded=[...resources.map(k=>candidate[k]),fake('other-live-resource')];
   const inventoryDigest=hash(JSON.stringify([...excluded].sort()));
-  const r={version:1,kind:'native_transport_qualification',source:'authenticated_hosted_isolated_execution',status:'verified',provider,attemptId:fake('attempt'),
+  const r={version:2,kind:'native_transport_qualification',source:'authenticated_hosted_isolated_execution',status:'verified',provider,attemptId:fake('attempt'),
     candidate,fixture:disposable,startedAt:NOW-60000,completedAt:NOW-50000,cleanedAt:NOW-40000,issuedAt:NOW-30000,expiresAt:NOW+60000,
-    authorizationDigest:fake('approval'),setupInventoryDigest:fake('setup'),candidateInventoryDigest:inventoryDigest,candidateMetadataDigest:fake('metadata'),hostedReportDigest:fake('report'),
+    authorizationDigest:fake('approval'),setupInventoryDigest:fake('setup'),candidateInventoryDigest:inventoryDigest,operationInventoryDigest:nativeQualificationOperationInventoryDigest(),candidateMetadataDigest:fake('metadata'),hostedReportDigest:fake('report'),
     providerObservationDigest:fake('provider-response'),cleanupObservationDigest:fake('cleanup'),checks:Object.fromEntries(CHECKS.map(k=>[k,true]))};
   // Entirely synthetic signed records exercise verifier semantics, never
   // represent provider attestations or yield production eligibility.
@@ -103,4 +103,12 @@ test('sparse or inherited excluded-resource inventory is rejected before any evi
    assert.throws(()=>f.make({excludedLiveResourceDigests:sparse}),/configuration/);
    assert.deepEqual(f.counts(),{reads:0,observes:0});
  }
+});
+
+test('V2 complete named inventory is mandatory even for independently signed report',async()=>{
+ const f=fixture();const v1={...f.r,version:1,checks:{...f.r.checks}};delete v1.operationInventoryDigest;delete v1.checks.all68Operations;
+ const missing={...f.r};delete missing.operationInventoryDigest;
+ for(const r of [v1,missing,{...f.r,version:1}])assert.equal((await f.make({readEvidence:async()=>f.envelope(r)}).assess()).reason,'hosted_proof_required');
+ assert.equal((await f.make({readEvidence:async()=>f.envelope({...f.r,operationInventoryDigest:fake('partial-or-old-registry')})}).assess()).reason,'scope_or_build_mismatch');
+ assert.equal(f.counts().observes,0);
 });

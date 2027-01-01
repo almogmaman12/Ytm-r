@@ -187,8 +187,11 @@ for(const provider of ['postgres','d1','turso']){
     assert.equal(await ops.failShareSync(other,id,version),null);
     const old=await ops.readShareSnapshot(room,id);
     assert.equal(await ops.saveShareSnapshotIfCurrent(room,id,{configVersion:version,expectedConfig:old.config,
-      expectedHistory:old.history,history:'[{"revision":1,"value":9007199254740993}]',synced:'10'}),true);
-    assert.match((await ops.heartbeatShare(room,id,version,'11')).history,/9007199254740993/);
+      expectedHistory:old.history,history:'[{"revision":1,"checksum":"'+'a'.repeat(64)+'","value":9007199254740993}]',synced:'10'}),true);
+    const heartbeat=await ops.heartbeatShare(room,id,version,'11');
+    assert.equal(heartbeat.latest_revision,'1');assert.equal(heartbeat.latest_checksum,'a'.repeat(64));assert.equal(heartbeat.synced,'11');
+    assert.equal(Object.hasOwn(heartbeat,'history'),false);
+    assert.match((await ops.readShareSnapshot(room,id)).history,/9007199254740993/);
     const loaded=await ops.readShare(room,id),nextVersion='f'.repeat(32);
     const change={config:makeCfg(id,nextVersion,{allowOffline:false}),history:loaded.history,synced:loaded.synced,
       expectedConfig:loaded.config,expectedHistory:loaded.history};
@@ -218,12 +221,12 @@ for(const provider of ['postgres','d1','turso']){
 }
 
 test('named heartbeat only treats an exact empty result as no-op',async()=>{
- const valid={history:'[{"revision":1}]'};
+ const valid={id:share,room,slot:'0',config_version:version,synced:'12',streak:'0',latest_revision:'1',latest_checksum:'a'.repeat(64)};
  for(const provider of ['postgres','d1','turso']){
    const make=result=>createAppOps(provider,async()=>[result]);
    assert.equal(await make([]).heartbeatShare(room,share,version,'12'),null);
    assert.deepEqual(await make([valid]).heartbeatShare(room,share,version,'12'),valid);
-   for(const malformed of [undefined,null,{},Array(1),[null],[{}],[{history:null}],[{history:[]}],[valid,valid],[{...valid,extra:'unexpected'}]])
+   for(const malformed of [undefined,null,{},Array(1),[null],[{}],[{history:null}],[{history:[]}],[valid,valid],[{...valid,id:'e'.repeat(32)}],[{...valid,room:'e'.repeat(64)}],[{...valid,slot:null}],[{...valid,config_version:'f'.repeat(32)}],[{...valid,synced:'13'}],[{...valid,streak:'1'}],[{...valid,latest_revision:'9007199254740992'}],[{...valid,latest_checksum:'bad'}],[{...valid,extra:'unexpected'}]])
      await assert.rejects(()=>make(malformed).heartbeatShare(room,share,version,'12'),/Share synchronization unconfirmed/);
  }
 });

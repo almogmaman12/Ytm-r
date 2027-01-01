@@ -8,14 +8,14 @@ const DIGESTS=['accountDigest','databaseDigest','deploymentDigest','bindingDiges
 const observer=observe=>({observe,reserve:async()=>true});
 const NOW=1700000000000,fake=x=>hash('synthetic-only:'+x);
 async function fixture(provider='Turso'){
- const {nativeQualificationSchemaDigest,nativeQualificationContracts,nativeQualificationChecks}=await import('./cloud-native-qualification.mjs');
+ const {nativeQualificationSchemaDigest,nativeQualificationOperationInventoryDigest,nativeQualificationContracts,nativeQualificationChecks}=await import('./cloud-native-qualification.mjs');
  const pair=generateKeyPairSync('ed25519'),verificationKey=pair.publicKey.export({type:'spki',format:'pem'}),verificationKeyDigest=hash(pair.publicKey.export({type:'spki',format:'der'}));
  const candidate={provider,contract:nativeQualificationContracts[provider],...Object.fromEntries(DIGESTS.map(k=>[k,fake('candidate:'+k)])),schemaDigest:nativeQualificationSchemaDigest(provider)};
  const disposable={...candidate,...Object.fromEntries(resources.map(k=>[k,fake('disposable:'+k)]))};
  const excludedLiveResourceDigests=[...resources.map(k=>candidate[k]),fake('other-live-resource')],inventoryDigest=hash(JSON.stringify([...excludedLiveResourceDigests].sort()));
- const report={version:1,kind:'native_transport_qualification',source:'authenticated_hosted_isolated_execution',status:'verified',provider,attemptId:fake('attempt'),
+ const report={version:2,kind:'native_transport_qualification',source:'authenticated_hosted_isolated_execution',status:'verified',provider,attemptId:fake('attempt'),
   candidate,fixture:disposable,startedAt:NOW-60000,completedAt:NOW-50000,cleanedAt:NOW-40000,issuedAt:NOW-30000,expiresAt:NOW+60000,
-  authorizationDigest:fake('approval'),setupInventoryDigest:fake('setup'),candidateInventoryDigest:inventoryDigest,candidateMetadataDigest:fake('metadata'),hostedReportDigest:fake('report'),
+  authorizationDigest:fake('approval'),setupInventoryDigest:fake('setup'),candidateInventoryDigest:inventoryDigest,operationInventoryDigest:nativeQualificationOperationInventoryDigest(),candidateMetadataDigest:fake('metadata'),hostedReportDigest:fake('report'),
   providerObservationDigest:fake('provider-response'),cleanupObservationDigest:fake('cleanup'),checks:Object.fromEntries(nativeQualificationChecks.map(k=>[k,true]))};
  // Synthetic signatures prove only the code's rejection/verification path,
  // never a real provider attestation.
@@ -52,6 +52,8 @@ test('invalid signature, expired report, scope mismatch and local fixture eviden
  for(const [evidence,reason] of [[{...f.c.evidence,body:f.c.evidence.body+' '},'evidence_signature_unconfirmed'],
  [f.envelope({...f.report,expiresAt:NOW}),'evidence_expired_or_unconfirmed'],
  [f.envelope({...f.report,candidate:{...f.report.candidate,bindingDigest:fake('wrong')}}),'scope_or_build_mismatch'],
+ [f.envelope({...f.report,version:1}),'hosted_proof_required'],
+ [f.envelope({...f.report,operationInventoryDigest:fake('different-method-inventory')}),'scope_or_build_mismatch'],
  [f.envelope({...f.report,source:'local_workerd'}),'hosted_proof_required']]){
   const m=make({configuration:{Turso:{...f.c,evidence}},observers:{Turso:observer(async()=>{reads++;return f.observe();})},now:()=>NOW});
   assert.equal((await m.refresh()).Turso.reason,reason);assert.equal(reads,0);

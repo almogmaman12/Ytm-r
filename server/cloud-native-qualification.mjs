@@ -2,8 +2,9 @@
 // election or activation API. Production eligibility is intentionally false.
 import {createPublicKey,createHash,verify} from 'node:crypto';
 import {sqliteV3FixtureSchema} from './cloud-sqlite-v3-fixture.mjs';
+import named from './cloud-named-dispatch.js';
 const CONTRACT=Object.freeze({'Cloudflare D1':'d1-worker:first-primary-atomic-batch-v3',Turso:'hrana-v2:pipeline-begin-immediate-v3'});
-const CHECKS=Object.freeze(['nativeTransport','exactSchema','all18Tables','all9Services','wideIntegerRoundTrip','atomicCommit',
+const CHECKS=Object.freeze(['nativeTransport','exactSchema','all18Tables','all9Services','all68Operations','wideIntegerRoundTrip','atomicCommit',
   'constraintRollback','directUnfencedRejected','staleEpochRejected','receiptInterleavingRejected','activationSingleWinner',
   'freezeSealVerified','ticketCleared','lostAckNoReplay','independentRestartReadback','retiredAuthorityNoLegacy',
   'isolatedAuthorizedScope','quotaReserveVerified','cleanupVerified']);
@@ -19,6 +20,13 @@ const canonical=x=>{
   return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}';
 };
 const hash=x=>createHash('sha256').update(x).digest('hex');
+// V2 binds the exact complete current named operation inventory. A future
+// registry change requires explicitly reviewed new evidence, never partial coverage.
+export function nativeQualificationOperationInventoryDigest(){
+  const names=[...named.methods].sort();
+  if(names.length!==68||new Set(names).size!==68||names.some(n=>typeof n!=='string'||!n))throw Error('Operation inventory unconfirmed');
+  return hash(JSON.stringify(names));
+}
 const equal=(a,b)=>canonical(a)===canonical(b);
 export function nativeQualificationSchemaDigest(provider){
   if(!Object.hasOwn(CONTRACT,provider))throw Error('Unknown provider');
@@ -59,7 +67,7 @@ export function nativeQualification({candidate,excludedLiveResourceDigests,verif
   // server configuration, never UI, request body, or evidence envelope.
   const key=createPublicKey(verificationKey);
   if(key.asymmetricKeyType!=='ed25519'||hash(key.export({type:'spki',format:'der'}))!==verificationKeyDigest)throw Error('Untrusted evidence verifier');
-  const expected=Object.freeze({...candidate}),excluded=new Set(excludedLiveResourceDigests),inventoryDigest=hash(JSON.stringify([...excluded].sort()));
+  const expected=Object.freeze({...candidate}),excluded=new Set(excludedLiveResourceDigests),inventoryDigest=hash(JSON.stringify([...excluded].sort())),operationInventoryDigest=nativeQualificationOperationInventoryDigest();
   const base=(status,reason,checkedAt)=>Object.freeze({provider:expected.provider,status,reason,checkedAt,capabilityConfirmed:false,productionEligible:false});
   let flight;
   async function assess(){
@@ -76,14 +84,14 @@ export function nativeQualification({candidate,excludedLiveResourceDigests,verif
         let r;try{r=report(envelope.body,envelope.signature,key);}
         catch{return base('blocked','evidence_signature_unconfirmed',started);}
         if(!exact(r,['version','kind','source','status','provider','attemptId','candidate','fixture','startedAt','completedAt','cleanedAt','issuedAt','expiresAt',
-          'authorizationDigest','setupInventoryDigest','candidateInventoryDigest','candidateMetadataDigest','hostedReportDigest','providerObservationDigest','cleanupObservationDigest','checks'])||r.version!==1||
+          'authorizationDigest','setupInventoryDigest','candidateInventoryDigest','operationInventoryDigest','candidateMetadataDigest','hostedReportDigest','providerObservationDigest','cleanupObservationDigest','checks'])||r.version!==2||
           r.kind!=='native_transport_qualification'||r.source!=='authenticated_hosted_isolated_execution'||r.status!=='verified'||
-          r.provider!==expected.provider||![r.attemptId,r.authorizationDigest,r.setupInventoryDigest,r.candidateInventoryDigest,r.candidateMetadataDigest,r.hostedReportDigest,r.providerObservationDigest,r.cleanupObservationDigest].every(isHash))
+          r.provider!==expected.provider||![r.attemptId,r.authorizationDigest,r.setupInventoryDigest,r.candidateInventoryDigest,r.operationInventoryDigest,r.candidateMetadataDigest,r.hostedReportDigest,r.providerObservationDigest,r.cleanupObservationDigest].every(isHash))
           return base('blocked','hosted_proof_required',started);
-        // Old synthetic/v1 logs have neither this exact receipt nor every
-        // required check. Signed "local" results are explicitly rejected.
+        // Version-1 and local/log-shaped receipts cannot establish V2 complete
+        // named coverage. Signed "local" results are explicitly rejected.
         if(!descriptor(r.candidate)||!descriptor(r.fixture)||!equal(r.candidate,expected)||
-          !sameImplementation(r.fixture,expected)||!isolation(r.fixture,expected,excluded)||r.candidateInventoryDigest!==inventoryDigest)
+          !sameImplementation(r.fixture,expected)||!isolation(r.fixture,expected,excluded)||r.candidateInventoryDigest!==inventoryDigest||r.operationInventoryDigest!==operationInventoryDigest)
           return base('blocked','scope_or_build_mismatch',started);
         if(![r.startedAt,r.completedAt,r.cleanedAt,r.issuedAt,r.expiresAt].every(safeInt)||
           r.startedAt>r.completedAt||r.completedAt>r.cleanedAt||r.cleanedAt>r.issuedAt||r.issuedAt>started||

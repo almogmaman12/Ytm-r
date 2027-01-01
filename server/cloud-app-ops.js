@@ -91,6 +91,83 @@ function confirmPublicShareAccess(rows,id,room=null){
     typeof r.room!=='string'||!/^[0-9a-f]{64}$/.test(r.room)||(room!==null&&r.room!==room))throw Error('Share access unconfirmed');
   return true;
 }
+const shareGrantProjection='id,room,CAST(slot AS TEXT) AS slot,CAST(config AS TEXT) AS config';
+function confirmShareGrantRows(rows,room,id=null){
+  if(!Array.isArray(rows)||rows.length>(id===null?10:1))throw Error('Share grant lookup unconfirmed');
+  const ids=new Set(),slots=new Set();
+  for(let i=0;i<rows.length;i++){
+    const r=Object.hasOwn(rows,i)?rows[i]:null;
+    if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).length!==4||
+      !['id','room','slot','config'].every(k=>Object.hasOwn(r,k))||r.room!==room||
+      typeof r.id!=='string'||!/^[a-f0-9]{32}$/.test(r.id)||(id!==null&&r.id!==id)||ids.has(r.id)||
+      typeof r.slot!=='string'||!/^\d$/.test(r.slot)||slots.has(r.slot)||typeof r.config!=='string')throw Error('Share grant lookup unconfirmed');
+    let cfg;
+    try{cfg=JSON.parse(canonicalJson(r.config));}catch{throw Error('Share grant lookup unconfirmed');}
+    if(!cfg||typeof cfg!=='object'||Array.isArray(cfg)||cfg.source!==r.id||!['document','schedule'].includes(cfg.mode)||
+      typeof cfg.configVersion!=='string'||!/^[0-9a-f]{32}$/.test(cfg.configVersion))throw Error('Share grant lookup unconfirmed');
+    ids.add(r.id);slots.add(r.slot);
+  }
+  return rows;
+}
+function confirmShareOwnerRows(rows,room){
+  if(!Array.isArray(rows)||rows.length>10)throw Error('Share list unconfirmed');
+  const grants=[];
+  for(let i=0;i<rows.length;i++){
+    const r=Object.hasOwn(rows,i)?rows[i]:null;
+    if(!r||typeof r.secret_hash!=='string'||!/^[0-9a-f]{64}$/.test(r.secret_hash)||typeof r.id!=='string')throw Error('Share list unconfirmed');
+    confirmShareRotationResult([r],room,r.id,r.secret_hash);
+    const fields=['requests','bytes','full_requests','change_requests','failures','streak','saved_bytes'];
+    if(!fields.every(k=>Object.hasOwn(r,k))||!Object.hasOwn(r,'last_access'))throw Error('Share list unconfirmed');
+    try{for(const key of fields)natural64(r[key]);for(const key of ['synced','last_access'])if(r[key]!==null)natural64(r[key]);}catch{throw Error('Share list unconfirmed');}
+    grants.push({id:r.id,room:r.room,slot:String(r.slot),config:r.config});
+  }
+  confirmShareGrantRows(grants,room);
+  return rows;
+}
+function shareHeartbeatReturning(provider){
+  if(!['postgres','d1','turso'].includes(provider))throw Error('Invalid share provider');
+  const pg=provider==='postgres',version=pg?"config->>'configVersion'":"json_extract(config,'$.configVersion')",
+    revision=pg?"CASE WHEN jsonb_typeof(history->0->'revision')='number' THEN history->0->>'revision' END":"CASE WHEN json_type(history,'$[0].revision')='integer' THEN CAST(json_extract(history,'$[0].revision') AS TEXT) END",
+    checksum=pg?"CASE WHEN jsonb_typeof(history->0->'checksum')='string' THEN history->0->>'checksum' END":"CASE WHEN json_type(history,'$[0].checksum')='text' THEN json_extract(history,'$[0].checksum') END";
+  return 'id,room,CAST(slot AS TEXT) AS slot,'+version+' AS config_version,CAST(synced AS TEXT) AS synced,CAST(streak AS TEXT) AS streak,'+revision+' AS latest_revision,'+checksum+' AS latest_checksum';
+}
+function shareHeartbeatSourceProjection(provider){
+  const pg=provider==='postgres',arrayCount=pg?'jsonb_array_length(history)':'json_array_length(history)';
+  return 'id,room,CAST(slot AS TEXT) AS slot,'+(pg?"config->>'configVersion'":"json_extract(config,'$.configVersion')")+' AS config_version,CAST('+arrayCount+' AS TEXT) AS history_count';
+}
+function confirmShareHeartbeatSource(rows,room,id,version){
+  if(Array.isArray(rows)&&rows.length===0)return null;
+  const r=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  const keys=['id','room','slot','config_version','history_count'];
+  if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).length!==keys.length||!keys.every(k=>Object.hasOwn(r,k))||
+    r.id!==id||r.room!==room||typeof r.slot!=='string'||!/^\d$/.test(r.slot)||r.config_version!==version||
+    typeof r.history_count!=='string'||!/^[0-8]$/.test(r.history_count))throw Error('Share synchronization unconfirmed');
+  return r;
+}
+function confirmShareHeartbeatResult(rows,room,id,version,synced){
+  if(Array.isArray(rows)&&rows.length===0)return null;
+  const r=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  const keys=['id','room','slot','config_version','synced','streak','latest_revision','latest_checksum'];
+  if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).length!==keys.length||!keys.every(k=>Object.hasOwn(r,k))||
+    r.id!==id||r.room!==room||typeof r.slot!=='string'||!/^\d$/.test(r.slot)||r.config_version!==version||
+    r.synced!==natural64(synced)||r.streak!=='0'||typeof r.latest_revision!=='string'||!/^[1-9][0-9]{0,15}$/.test(r.latest_revision)||
+    !Number.isSafeInteger(Number(r.latest_revision))||typeof r.latest_checksum!=='string'||!/^[a-f0-9]{64}$/.test(r.latest_checksum))throw Error('Share synchronization unconfirmed');
+  return r;
+}
+function shareFailureReturning(provider){
+  if(!['postgres','d1','turso'].includes(provider))throw Error('Invalid share provider');
+  const version=provider==='postgres'?"config->>'configVersion'":"json_extract(config,'$.configVersion')";
+  return 'id,room,CAST(slot AS TEXT) AS slot,'+version+' AS config_version,CAST(streak AS TEXT) AS streak';
+}
+function confirmShareFailureResult(rows,room,id,version){
+  if(Array.isArray(rows)&&rows.length===0)return null;
+  const r=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  const keys=['id','room','slot','config_version','streak'];
+  if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).length!==keys.length||!keys.every(k=>Object.hasOwn(r,k))||
+    r.id!==id||r.room!==room||typeof r.slot!=='string'||!/^\d$/.test(r.slot)||r.config_version!==version||
+    typeof r.streak!=='string'||!/^[1-4]$/.test(r.streak))throw Error('Share failure unconfirmed');
+  return Number(r.streak);
+}
 function canonicalShareObjectParts(raw){
   const text=canonicalJson(raw),out=new Map();
   if(text[0]!=='{')throw Error('Invalid share configuration');
@@ -340,22 +417,26 @@ function createAppOps(provider,runAtomic) {
     if(!Array.isArray(JSON.parse(raw)))throw Error('Invalid snapshot history');
     return raw;
   }
-  async function listShares(room){
-    return query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND slot IS NOT NULL ORDER BY id LIMIT 10',[scope(room)]);
+  async function listShares(room,grantOnly=false){
+    const result=await runAtomic([{sql:'SELECT '+(grantOnly?shareGrantProjection:shareProjection)+' FROM '+shareTable+' WHERE room='+param(1)+' AND slot IS NOT NULL ORDER BY id LIMIT 10',params:[scope(room)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share list unconfirmed');
+    return grantOnly?confirmShareGrantRows(result[0],room):confirmShareOwnerRows(result[0],room);
   }
-  async function readShare(room,id){
-    const result=await runAtomic([{sql:'SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL',params:[scope(room),shareId(id)]}]);
+  async function readShare(room,id,grantOnly=false){
+    const result=await runAtomic([{sql:'SELECT '+(grantOnly?shareGrantProjection:shareProjection)+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL',params:[scope(room),shareId(id)]}]);
     if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0)||!Array.isArray(result[0]))throw Error('Share lookup unconfirmed');
     const rows=result[0];
+    if(grantOnly)return confirmShareGrantRows(rows,room,id)[0]??null;
     if(rows.length===0)return null;
     const row=rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
     if(!row||typeof row.secret_hash!=='string'||!/^[0-9a-f]{64}$/.test(row.secret_hash))throw Error('Share lookup unconfirmed');
     return confirmShareRotationResult(rows,room,id,row.secret_hash);
   }
-  async function readShareForSync(room,id,version){
-    const result=await runAtomic([{sql:'SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3),params:[scope(room),shareId(id),configVersion(version)]}]);
+  async function readShareForSync(room,id,version,heartbeatOnly=false){
+    const result=await runAtomic([{sql:'SELECT '+(heartbeatOnly?shareHeartbeatSourceProjection(provider):shareProjection)+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3),params:[scope(room),shareId(id),configVersion(version)]}]);
     if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0)||!Array.isArray(result[0]))throw Error('Share synchronization unconfirmed');
     const rows=result[0];
+    if(heartbeatOnly)return confirmShareHeartbeatSource(rows,room,id,version);
     if(rows.length===0)return null;
     const r=rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
     if(!r||typeof r!=='object'||Array.isArray(r)||!['id','room','slot','config','history'].every(k=>Object.hasOwn(r,k))||
@@ -419,20 +500,19 @@ function createAppOps(provider,runAtomic) {
   }
   async function heartbeatShare(room,id,version,synced){
     const arrayCount=pg?'jsonb_array_length(history)':'json_array_length(history)';
-    const rows=await query('UPDATE '+shareTable+' SET synced='+param(4,'bigint')+',streak=0 WHERE room='+param(1)+' AND id='+param(2)+
-      ' AND slot IS NOT NULL AND '+versionSql+'='+param(3)+' AND '+arrayCount+'>0 RETURNING CAST(history AS TEXT) AS history',
-      [scope(room),shareId(id),configVersion(version),natural64(synced)]);
-    if(Array.isArray(rows)&&rows.length===0)return null;
-    const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
-    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==1||!Object.hasOwn(row,'history')||typeof row.history!=='string')throw Error('Share synchronization unconfirmed');
-    return row;
+    const result=await runAtomic([{sql:'UPDATE '+shareTable+' SET synced='+param(4,'bigint')+',streak=0 WHERE room='+param(1)+' AND id='+param(2)+
+      ' AND slot IS NOT NULL AND '+versionSql+'='+param(3)+' AND '+arrayCount+'>0 RETURNING '+shareHeartbeatReturning(provider),
+      params:[scope(room),shareId(id),configVersion(version),natural64(synced)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share synchronization unconfirmed');
+    return confirmShareHeartbeatResult(result[0],room,id,version,synced);
   }
   async function failShareSync(room,id,version){
     const capped=pg?'LEAST':'MIN';
-    const [row]=await query('UPDATE '+shareTable+' SET failures=failures+1,streak='+capped+'(streak+1,4) WHERE room='+param(1)+
-      ' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3)+' RETURNING streak',
-      [scope(room),shareId(id),configVersion(version)]);
-    return row?.streak??null;
+    const result=await runAtomic([{sql:'UPDATE '+shareTable+' SET failures=failures+1,streak='+capped+'(streak+1,4) WHERE room='+param(1)+
+      ' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3)+' RETURNING '+shareFailureReturning(provider),
+      params:[scope(room),shareId(id),configVersion(version)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share failure unconfirmed');
+    return confirmShareFailureResult(result[0],room,id,version);
   }
   async function readShareSnapshot(room,id) {
     const [row]=await query(`SELECT CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history,
@@ -491,4 +571,4 @@ function createAppOps(provider,runAtomic) {
   });
 }
 
-module.exports={createAppOps,canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult,canonicalShareObjectParts,preserveShareConfiguration,confirmShareReconfigureResult,confirmShareCreationResult,confirmShareGrantUsed,confirmShareRotationResult,shareRevocationReturning,confirmShareRevocationResult,confirmPublicShareRow,confirmPublicShareAccess};
+module.exports={createAppOps,canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult,shareGrantProjection,confirmShareGrantRows,confirmShareOwnerRows,shareHeartbeatReturning,confirmShareHeartbeatResult,shareHeartbeatSourceProjection,confirmShareHeartbeatSource,shareFailureReturning,confirmShareFailureResult,canonicalShareObjectParts,preserveShareConfiguration,confirmShareReconfigureResult,confirmShareCreationResult,confirmShareGrantUsed,confirmShareRotationResult,shareRevocationReturning,confirmShareRevocationResult,confirmPublicShareRow,confirmPublicShareAccess};

@@ -1,7 +1,7 @@
 'use strict';
 const {randomUUID,createHash}=require('node:crypto');
 const {canonicalJson}=require('./cloud-portable');
-const {exactListeningSettingsRow}=require('./cloud-batch-ops');
+const {exactListeningSettingsRow,listeningExpectedRows,listeningReturning,confirmListeningBatch}=require('./cloud-batch-ops');
 const DEFAULT={enabled:false,includeYoutube:false,allowPaired:false,retentionDays:0};
 const DAY=86400000,SESSION_GAP=5*60000,HISTORY_GAP=15*60000;
 function cleanArtwork(value){
@@ -206,8 +206,10 @@ function createListeningStore(query,now=Date.now,{operations,schemaInitializer}=
     const batch=[...pending.entries()].slice(0,1000);
     try{
       await init();
-      if(operations)await operations.upsertListening(batch.map(([,r])=>r));
-      else await query("INSERT INTO ytmr_listening_sessions_v1(room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short) SELECT room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short FROM jsonb_to_recordset($1::jsonb) AS r(room text,id uuid,day date,track text,title text,artist text,site text,video_id text,art text,duration integer,started bigint,ended bigint,listened bigint,plays integer,short integer) ON CONFLICT(room,id,day) DO UPDATE SET ended=GREATEST(ytmr_listening_sessions_v1.ended,EXCLUDED.ended),listened=GREATEST(ytmr_listening_sessions_v1.listened,EXCLUDED.listened),plays=GREATEST(ytmr_listening_sessions_v1.plays,EXCLUDED.plays),short=GREATEST(ytmr_listening_sessions_v1.short,EXCLUDED.short),art=coalesce(nullif(EXCLUDED.art,''),ytmr_listening_sessions_v1.art),video_id=coalesce(nullif(EXCLUDED.video_id,''),ytmr_listening_sessions_v1.video_id)",[JSON.stringify(batch.map(([,r])=>r))]);
+      const expected=listeningExpectedRows(batch.map(([,r])=>r));
+      const rows=operations?await operations.upsertListening(expected):
+        await query("INSERT INTO ytmr_listening_sessions_v1(room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short) SELECT room,id,day,track,title,artist,site,video_id,art,duration,started,ended,listened,plays,short FROM jsonb_to_recordset($1::jsonb) AS r(room text,id uuid,day date,track text,title text,artist text,site text,video_id text,art text,duration integer,started bigint,ended bigint,listened bigint,plays integer,short integer) ON CONFLICT(room,id,day) DO UPDATE SET ended=GREATEST(ytmr_listening_sessions_v1.ended,EXCLUDED.ended),listened=GREATEST(ytmr_listening_sessions_v1.listened,EXCLUDED.listened),plays=GREATEST(ytmr_listening_sessions_v1.plays,EXCLUDED.plays),short=GREATEST(ytmr_listening_sessions_v1.short,EXCLUDED.short),art=coalesce(nullif(EXCLUDED.art,''),ytmr_listening_sessions_v1.art),video_id=coalesce(nullif(EXCLUDED.video_id,''),ytmr_listening_sessions_v1.video_id) RETURNING "+listeningReturning('postgres'),[JSON.stringify(expected)]);
+      confirmListeningBatch(rows,expected);
       for(const [k,r] of batch)if(pending.get(k)===r)pending.delete(k);
       lastFlush=now();writeFailed=false;
     }catch{writeFailed=true;throw Error('Listening history could not be saved');}

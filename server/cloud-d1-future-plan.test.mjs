@@ -27,7 +27,7 @@ function fixture(){
 function repin(step){step.argsDigest=sha(JSON.stringify(step.args));step.operationId=d1FutureStepId(step.scopePin,step.ordinal,step.name,step.argsDigest,step.assertionDigest);}
 const fails=(code,mutate)=>{const f=fixture();mutate(f.plan);assert.throws(()=>assessD1FuturePlan(f.args()),e=>e.code===code);};
 test('exact fictional 68-operation groups account every operation/control and separate fault reserve; never fit current caps or authorize execution',()=>{
-  const f=fixture(),r=assessD1FuturePlan(f.args());assert.equal(r.namedOperations,68);assert.equal(r.plannedChecks,19);
+  const f=fixture(),r=assessD1FuturePlan(f.args());assert.equal(r.namedOperations,68);assert.equal(r.plannedChecks,20);
   assert.equal(r.namedWorkerRequests,68);assert.equal(r.controlWorkerRequests,6);assert.equal(r.additionalFaultWorkerRequests,16);
   assert.equal(r.reservedWorkerRequests,90);assert.equal(r.reservedNativeBatchUnits,2880);assert.equal(r.minimumInterRequestSpacingMs,801000);
   assert.equal(r.fitsCurrentDriverRequestBudget,false);assert.equal(r.fitsCurrentDriverNativeBudget,false);assert.equal(r.fitsCurrentWorkerNonceBudget,false);

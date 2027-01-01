@@ -202,3 +202,21 @@ test('elapsed cached wake is not stale prewake evidence, real activity reconcile
  },()=>at,()=>at);
  assert.equal((await c.status()).state,'sleep');assert.deepEqual(calls,['status']);at=wake+1;c.activity();await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['status','status','activity']);
 });
+
+
+test('clock rollback safety is preserved through report sanitization without a false exhaustion forecast',async()=>{
+  const t=Date.parse('2027-01-01T00:00:00Z');
+  for(const clockRollback of [true,false,undefined,'true']){
+    let requests=0;
+    const c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.example.workers.dev/',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async()=>{
+      requests++;
+      return new Response(JSON.stringify({settings:defaults,state:'budget_reserved',history:[],budget:{estimatedAttemptHours:10,limitHours:0,
+        clockRollback,observationFresh:false,reserved:true,resetAt:t+3600000,plannedRemainingAttemptHours:100,remainingAttemptBudgetHours:0,estimatedShortfallHours:100,estimatedExhaustAt:t+1000}}));
+    },()=>t);
+    const view=await c.status();
+    assert.equal(view.budget.clockRollback,clockRollback===true);
+    for(const [key,value] of Object.entries({plannedRemainingAttemptHours:100,remainingAttemptBudgetHours:0,estimatedShortfallHours:100,estimatedExhaustAt:t+1000}))
+      assert.equal(view.budget[key],clockRollback===true?null:value);
+    assert.equal(requests,1);
+  }
+});

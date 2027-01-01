@@ -32,7 +32,8 @@ envelope including the claim. It never trims, truncates, splits, or retries.
   plus the existing six control requests at 32 each. Exact matching of
   the group subtotal prevents a shared reservation or understated count.
   Multi-operation HTTP envelopes are intentionally unsupported.
-- All 19 required native-qualification checks are represented with exact
+- All 20 version-2 native-qualification checks (including an explicit
+  all-68-operations assertion) are represented with exact
   separately reviewed procedure/assertion digests. Baseline named/control
   checks do not automatically establish success. Eight separate isolated
   fault checks must reserve additional requests (at least two each for

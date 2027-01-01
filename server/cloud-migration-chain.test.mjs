@@ -156,6 +156,15 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   const lateEvidence=await createTerminalReceiptArchiveFixture(lateOptions).verify();assert.equal(lateEvidence.status,'protected');assert.equal(lateEvidence.verifiedCopies,1);assert.equal(lateEvidence.authorityGranted,false);assert.equal(lateDispatched,1);
 
   assert.throws(()=>createTerminalReceiptArchiveFixture({mode:'fixture',namespace,genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,stores:{...archiveStores,Turso:{...archiveStores.Turso,identity:archiveStores.Cloudflare.identity}},original:terminalOriginal,verifyLineage:()=>lineageReader.readPinnedGenesisFixture()}),/conflict/i);
+  // A coherent caller-pinned but internally inconsistent native floor must
+  // not be treated as terminal proof merely because its digest is hex.
+  const {createTerminalReceiptObserverFixture}=await import('./cloud-terminal-receipt-observer-fixture.mjs');
+  for(const provider of ['Neon','Supabase']){
+    const forged=JSON.parse(v3);forged.retirement.floors[provider].proofDigest='0'.repeat(64);
+    const forgedRaw=raw(forged),forgedMarker=raw({...JSON.parse(marker),afterDigest:sha(forgedRaw)});
+    const observer=createTerminalReceiptObserverFixture({mode:'fixture',namespace,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:forgedMarker,genesisRaw:forgedRaw,original:terminalOriginal,archives:makeArchive().archiveViews});
+    assert.deepEqual(await observer.observe(),{status:'protected',reason:'receipt_conflict',verifiedCopies:0,productionEligible:false,authorityGranted:false,applicationAck:false});
+  }
   const makeDiagnostic=expectedAuthorityDigest=>createCommittedLineageDiagnosticFixture({mode:'fixture',namespace,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,
     genesisRaw:v3,expectedAuthorityDigest,original:terminalOriginal,archives:makeArchive().archiveViews,authorityStore:A,journalStore:J});
   const storedCalls=()=>[A.calls,J.calls,L.calls,...Object.values(archiveFixtures).map(s=>s.calls)];

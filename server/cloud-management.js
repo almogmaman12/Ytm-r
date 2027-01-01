@@ -175,7 +175,7 @@ function management(env,now,json,emit){
         new Set(rows.map(d=>d.Hostname)).size!==rows.length)throw unmatched();
       const d=rows.find(d=>d.Hostname===hostname);
       if(!d)throw unmatched();
-      tursoIdentity={org,hostname,name:d.Name,id:d.DbId.toLowerCase(),count:rows.length};tursoIdentityUntil=now()+HOUR;
+      tursoIdentity={org,hostname,name:d.Name,id:d.DbId.toLowerCase(),count:rows.length,ids:new Set(rows.map(row=>row.DbId.toLowerCase()))};tursoIdentityUntil=now()+HOUR;
     }
     let stats,scope='account';
     // Organization totals represent the billing cycle and may include deleted
@@ -186,7 +186,8 @@ function management(env,now,json,emit){
         const result=(await json(url+'/usage',header))?.organization,rows=result?.databases;
         const ids=Array.isArray(rows)&&rows.length<=1000&&rows.every(d=>uuid(d?.uuid))?rows.map(d=>d.uuid.toLowerCase()):null;
         if(uuid(result?.uuid)&&ids&&new Set(ids).size===ids.length&&ids.includes(tursoIdentity.id)&&
-          Number.isSafeInteger(result.usage?.databases)&&result.usage.databases===tursoIdentity.count&&ids.length===tursoIdentity.count)
+          Number.isSafeInteger(result.usage?.databases)&&result.usage.databases===tursoIdentity.count&&
+          ids.length===tursoIdentity.count&&ids.every(id=>tursoIdentity.ids.has(id)))
           stats=result.usage;
       }
       catch(e){if(!e.denied&&e.status!==404)throw e;orgRetry=now()+24*HOUR;}

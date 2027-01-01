@@ -83,6 +83,88 @@ function stripRoom(row) {
 function listeningRow(row) {
   return canonicalRow(sessions,{...row,started:count(row.started),ended:count(row.ended),listened:count(row.listened)});
 }
+const listeningIdentity=row=>JSON.stringify([row.room,row.id,row.day]);
+function listeningExpectedRows(rows){
+  if(!Array.isArray(rows)||rows.length>10000)throw Error('Invalid listening batch');
+  const expected=rows.map(listeningRow),keys=new Set();
+  for(const row of expected){
+    const key=listeningIdentity(row);
+    if(keys.has(key))throw Error('Duplicate listening session identity');
+    keys.add(key);
+  }
+  return expected;
+}
+function listeningReturning(provider){
+  if(!['postgres','d1','turso'].includes(provider))throw Error('Invalid listening provider');
+  const pg=provider==='postgres';
+  return Object.keys(schemas[sessions].columns).map(field=>{
+    const col='"'+field+'"';
+    if(field==='day'&&pg)return "to_char("+col+",'YYYY-MM-DD') AS "+col;
+    if(['id','day','duration','started','ended','listened','plays','short'].includes(field))return 'CAST('+col+' AS TEXT) AS '+col;
+    return col;
+  }).join(',');
+}
+function confirmListeningBatch(rows,expected){
+  const requested=listeningExpectedRows(expected);
+  if(!Array.isArray(rows)||rows.length!==requested.length)throw Error('Listening history outcome unconfirmed');
+  const remaining=new Map(requested.map(row=>[listeningIdentity(row),row]));
+  try{
+    for(const source of rows){
+      // The provider must return wide timestamps/counts as text, not a
+      // potentially rounded driver number. Canonical field validation also
+      // rejects malformed or extra data.
+      if(!source||!['started','ended','listened'].every(k=>typeof source[k]==='string'))throw Error();
+      const row=canonicalRow(sessions,source),key=listeningIdentity(row),wanted=remaining.get(key);
+      if(!wanted||!['track','title','artist','site','duration','started'].every(k=>row[k]===wanted[k])||
+        BigInt(row.ended)<BigInt(wanted.ended)||BigInt(row.listened)<BigInt(wanted.listened)||
+        row.plays<wanted.plays||row.short<wanted.short||
+        (wanted.art&&row.art!==wanted.art)||(wanted.video_id&&row.video_id!==wanted.video_id))throw Error();
+      remaining.delete(key);
+    }
+    if(remaining.size)throw Error();
+  }catch{throw Error('Listening history outcome unconfirmed');}
+  return rows;
+}
+const activityTable='ytmr_device_activity_v1';
+const activityReturning='id,room_key,CAST(at_ms AS TEXT) AS at_ms,CAST(data AS TEXT) AS data';
+function activityExpectedRows(rows){
+  if(!Array.isArray(rows)||rows.length>10000)throw Error('Invalid activity batch');
+  const normalized=rows.map(row=>canonicalRow(activityTable,row)),ids=new Set();
+  for(const row of normalized){
+    if(ids.has(row.id))throw Error('Duplicate activity identity');
+    ids.add(row.id);
+  }
+  return normalized;
+}
+// Verify only exact immutable rows, never conflate a duplicate primary key
+// with an identical event. A definitively empty/subset insert result can be
+// checked against the existing same-room record, without a second mutation.
+function activityMissingRows(rows,expected){
+  const requested=activityExpectedRows(expected);
+  if(!Array.isArray(rows)||rows.length>requested.length)throw Error('Activity outcome unconfirmed');
+  const missing=new Map(requested.map(row=>[row.id,row]));
+  try{
+    for(const row of rows){
+      const wanted=row&&missing.get(row.id);
+      if(!wanted||Object.keys(row).length!==4||typeof row.at_ms!=='string'||typeof row.data!=='string'||
+        row.room_key!==wanted.room_key||row.at_ms!==wanted.at_ms||canonicalJson(row.data)!==wanted.data)throw Error();
+      missing.delete(row.id);
+    }
+  }catch{throw Error('Activity outcome unconfirmed');}
+  return [...missing.values()];
+}
+function confirmActivityBatch(rows,expected){
+  if(activityMissingRows(rows,expected).length)throw Error('Activity outcome unconfirmed');
+  return rows;
+}
+function activityLookup(provider,rows){
+  const identities=rows.map(({id,room_key})=>({id,room_key}));
+  const pg=provider==='postgres';
+  const source=pg?'jsonb_to_recordset($1::jsonb) AS wanted(id text,room_key text)':'json_each(?1) AS wanted';
+  const field=key=>pg?'wanted.'+key:"json_extract(wanted.value,'$."+key+"')";
+  return {sql:'SELECT a.id,a.room_key,CAST(a.at_ms AS TEXT) AS at_ms,CAST(a.data AS TEXT) AS data FROM '+activityTable+
+    ' AS a JOIN '+source+' ON a.id='+field('id')+' AND a.room_key='+field('room_key'),params:[JSON.stringify(identities)]};
+}
 function chunks(rows) {
   const groups=[];
   let current=[],bytes=2;
@@ -197,7 +279,19 @@ function createBatchOps(provider,runAtomic) {
     ]);
   }
   async function appendActivity(rows){
-    return execute(insert('ytmr_device_activity_v1',rows,'(id) DO NOTHING'));
+    const expected=activityExpectedRows(rows),batch=insert(activityTable,expected,'(id) DO NOTHING');
+    for(const op of batch)op.sql+=' RETURNING '+activityReturning;
+    const result=await execute(batch),confirmed=[],lookups=[],missing=[];
+    for(let i=0;i<batch.length;i++){
+      const absent=activityMissingRows(result[i],JSON.parse(batch[i].params[0]));
+      confirmed.push(...result[i]);
+      if(absent.length){lookups.push(activityLookup(provider,absent));missing.push(absent);}
+    }
+    // No lookup after malformed or thrown responses; only definite missing
+    // identities are eligible for bounded same-room readback.
+    const recovered=await execute(lookups);
+    for(let i=0;i<recovered.length;i++)confirmed.push(...confirmActivityBatch(recovered[i],missing[i]));
+    return confirmActivityBatch(confirmed,expected);
   }
   async function getOpsPreferences(scope,raw=false){
     const [rows]=await execute([statements(provider,'ytmr_ops_prefs_v1').read({scope})]);
@@ -224,12 +318,14 @@ function createBatchOps(provider,runAtomic) {
   }
 
   async function upsertListening(rows){
-    const latest=['ended','listened','plays','short'].map(field=>
+    const expected=listeningExpectedRows(rows),latest=['ended','listened','plays','short'].map(field=>
       field+'='+maxValue+'('+sessions+'.'+field+',excluded.'+field+')');
     const metadata=['art','video_id'].map(field=>field+"=coalesce(nullif(excluded."+field+",''),"+sessions+'.'+field+')');
-    await execute(insert(sessions,rows.map(listeningRow),
-      '(room,id,day) DO UPDATE SET '+[...latest,...metadata].join(',')
-    ));
+    const batch=insert(sessions,expected,'(room,id,day) DO UPDATE SET '+[...latest,...metadata].join(','));
+    for(const op of batch)op.sql+=' RETURNING '+listeningReturning(provider);
+    const result=await execute(batch),confirmed=[];
+    for(let i=0;i<batch.length;i++)confirmed.push(...confirmListeningBatch(result[i],JSON.parse(batch[i].params[0])));
+    return confirmed;
   }
   async function getListeningSettings(room){
     const [rows]=await execute([statements(provider,settings).read({room})]);
@@ -356,4 +452,4 @@ function createBatchOps(provider,runAtomic) {
     upsertListening,getListeningSettings,setListeningSettings,clearListening,pruneListening,exportListening,listeningStats};
 }
 
-module.exports={exactListeningSettingsRow,createBatchOps,relayStartIdentity,confirmRelayStart,confirmRelayCheckpoint,exactOpsPreference};
+module.exports={activityExpectedRows,activityMissingRows,confirmActivityBatch,activityLookup,activityReturning,exactListeningSettingsRow,createBatchOps,relayStartIdentity,confirmRelayStart,confirmRelayCheckpoint,exactOpsPreference,listeningExpectedRows,listeningReturning,confirmListeningBatch};

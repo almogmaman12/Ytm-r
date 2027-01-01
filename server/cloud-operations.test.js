@@ -188,7 +188,7 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
       {id:'old',room_key:room,at_ms:cutoff,data:'{"deviceId": "phone-b"}'},
       {id:'other',room_key:other,at_ms:latest,data:'{"deviceId": "phone-a"}'}
     ]);
-    await api.appendActivity([{id:'new',room_key:room,at_ms:latest,data:'{"deviceId": "replay"}'}]);
+    await assert.rejects(api.appendActivity([{id:'new',room_key:room,at_ms:latest,data:'{"deviceId": "replay"}'}]),/unconfirmed/);
     assert.equal((await api.readActivity(room,'0')).length,2);
     assert.equal(canonicalJson((await api.readActivity(room,cutoff,'phone-a'))[0].data),canonicalJson('{"deviceId": "phone-a"}'));
     assert.deepEqual(await api.readActivity(room,cutoff,'phone-b'),[]);

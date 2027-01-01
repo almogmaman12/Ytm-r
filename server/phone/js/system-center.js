@@ -1746,7 +1746,9 @@ function cloudDraw(root,status,data){
   const scheduler=data.scheduler;
   const schedText=(en,he)=>phoneLocale==='he'?he:en;
   const stateNames={disabled:['Disabled','כבוי'],sleep:['Scheduled sleep','שינה מתוזמנת'],active:['Active period','זמן פעילות'],backoff:['Waiting to retry','ממתין לניסיון נוסף'],budget_reserved:['Quota reserve','שמירה על מכסה'],workspace_paused:['Workspace safety pause','השהיית בטיחות של סביבת העבודה'],unknown:['Unknown','לא ידוע']};
-  const stateLabel=scheduler?.configured===true&&!scheduler.unavailable&&scheduler.settings?stateNames[scheduler.state]||stateNames.unknown:stateNames.unknown;
+  const stateLabel=scheduler?.configured===true&&!scheduler.unavailable&&scheduler.settings?
+    scheduler.state==='budget_reserved'&&scheduler.budget?.clockRollback===true?['Clock safety pause','השהיית בטיחות עקב השעון']:
+    stateNames[scheduler.state]||stateNames.unknown:stateNames.unknown;
   const schedulerSection=section(schedText('Smart Relay Scheduler','לוח זמני שרת חכם'),'scheduler',schedText(...stateLabel));
   const schedDate=value=>Number.isFinite(value)&&value>0?new Intl.DateTimeFormat(phoneLocale==='he'?'he-IL':'en-GB',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'short'}).format(new Date(value)):schedText('Unknown','לא ידוע');
   // The Worker reports suppression notices and actual keep-alive responses.
@@ -1800,14 +1802,20 @@ function cloudDraw(root,status,data){
     row(schedulerSection,schedText('Last successful keep-alive','שמירת חיבור אחרונה'),schedDate(scheduler.lastKeepAliveAt));
     row(schedulerSection,schedText('Last authenticated activity notice','עדכון אחרון על תעבורה מאומתת'),schedDate(scheduler.lastActivityAt));
     row(schedulerSection,schedText('Estimated scheduled hours this month','שעות מתוזמנות משוערות בחודש'),Number.isFinite(scheduler.estimatedHoursMonthly)?scheduler.estimatedHoursMonthly.toFixed(1)+' h':schedText('Unknown','לא ידוע'));
-    if(scheduler.budget){const b=scheduler.budget;row(schedulerSection,schedText('Conservative keep-alive budget used','תקציב שמירת חיבור שמרני שנוצל'),b.estimatedAttemptHours.toFixed(2)+' / '+b.limitHours+' h');row(schedulerSection,schedText('Budget resets','איפוס תקציב'),schedDate(b.resetAt));
-      if(b.reserved||scheduler.workspacePaused)note(schedulerSection,schedText('Automatic keep-alive is paused to protect the shared quota. Normal app use can still wake the relay.','שמירת הזמינות האוטומטית מושהית להגנה על המכסה המשותפת. שימוש רגיל עדיין יכול להעיר את השרת.'));
+    if(scheduler.budget){const b=scheduler.budget,clockRollback=b.clockRollback===true;
+      if(clockRollback)note(schedulerSection,schedText('Scheduler clock precedes saved budget evidence. Automatic keep-alive is paused for safety; normal app use can still wake the relay.','שעון המתזמן מוקדם מנתוני התקציב השמורים. שמירת הזמינות האוטומטית מושהית ליתר ביטחון; שימוש רגיל עדיין יכול להעיר את השרת.'));
+      else{
+        row(schedulerSection,schedText('Conservative keep-alive budget used','תקציב שמירת חיבור שמרני שנוצל'),b.estimatedAttemptHours.toFixed(2)+' / '+b.limitHours+' h');
+        row(schedulerSection,schedText('Budget resets','איפוס תקציב'),schedDate(b.resetAt));
+        if(b.reserved||scheduler.workspacePaused)note(schedulerSection,schedText('Automatic keep-alive is paused to protect the shared quota. Normal app use can still wake the relay.','שמירת הזמינות האוטומטית מושהית להגנה על המכסה המשותפת. שימוש רגיל עדיין יכול להעיר את השרת.'));
+      }
       if(['operator_observed','operator_adaptive'].includes(b.source)&&Number.isFinite(b.observedWorkspaceUsedHours)&&b.observedWorkspaceLimitHours===750){row(schedulerSection,schedText('Observed Render workspace usage','שימוש שנצפה בסביבת העבודה של Render'),b.observedWorkspaceUsedHours.toFixed(2)+' / '+b.observedWorkspaceLimitHours+' h');row(schedulerSection,schedText('Observed at (not live billing)','מועד תצפית (לא חיוב בזמן אמת)'),schedDate(b.observedAt));}
-      else note(schedulerSection,schedText('The cap is a conservative estimate; current Render workspace usage is unknown.','המכסה היא הערכה שמרנית; השימוש הנוכחי בסביבת העבודה של Render אינו ידוע.'));
-      if(b.observationFresh===false)note(schedulerSection,schedText('The Render usage observation is older than 24 hours; this is not current billing.','תצפית השימוש של Render ישנה מ־24 שעות; אלה אינם נתוני חיוב עדכניים.'));
-      if(b.freshnessLimited)note(schedulerSection,schedText('A conservative limit applies until current workspace usage is verified.','מגבלה שמרנית חלה עד לאימות שימוש עדכני בסביבת העבודה.'));
-      if(b.source==='operator_adaptive'&&Number.isFinite(b.otherReserveHours)){row(schedulerSection,schedText('Reserved for other services (estimate)','שעות שמורות לשירותים אחרים (הערכה)'),b.otherReserveHours.toFixed(2)+' h');note(schedulerSection,b.otherReserveBasis==='operator_verified_per_service_allocation'?schedText('Based on an operator allocation; future other-service usage is not guaranteed.','מבוסס על הקצאה של המפעיל; השימוש העתידי בשירותים האחרים אינו מובטח.'):schedText('Other-service reservation is a conservative upper bound.','השעות השמורות לשירותים האחרים הן חסם עליון שמרני.'));}
-      if(Number.isFinite(b.plannedRemainingAttemptHours)&&Number.isFinite(b.remainingAttemptBudgetHours)){
+      else note(schedulerSection,clockRollback?schedText('Current Render workspace usage is unknown.','השימוש הנוכחי בסביבת העבודה של Render אינו ידוע.'):
+        schedText('The cap is a conservative estimate; current Render workspace usage is unknown.','המכסה היא הערכה שמרנית; השימוש הנוכחי בסביבת העבודה של Render אינו ידוע.'));
+      if(!clockRollback&&b.observationFresh===false)note(schedulerSection,schedText('The Render usage observation is older than 24 hours; this is not current billing.','תצפית השימוש של Render ישנה מ־24 שעות; אלה אינם נתוני חיוב עדכניים.'));
+      if(!clockRollback&&b.freshnessLimited)note(schedulerSection,schedText('A conservative limit applies until current workspace usage is verified.','מגבלה שמרנית חלה עד לאימות שימוש עדכני בסביבת העבודה.'));
+      if(!clockRollback&&b.source==='operator_adaptive'&&Number.isFinite(b.otherReserveHours)){row(schedulerSection,schedText('Reserved for other services (estimate)','שעות שמורות לשירותים אחרים (הערכה)'),b.otherReserveHours.toFixed(2)+' h');note(schedulerSection,b.otherReserveBasis==='operator_verified_per_service_allocation'?schedText('Based on an operator allocation; future other-service usage is not guaranteed.','מבוסס על הקצאה של המפעיל; השימוש העתידי בשירותים האחרים אינו מובטח.'):schedText('Other-service reservation is a conservative upper bound.','השעות השמורות לשירותים האחרים הן חסם עליון שמרני.'));}
+      if(!clockRollback&&Number.isFinite(b.plannedRemainingAttemptHours)&&Number.isFinite(b.remainingAttemptBudgetHours)){
         row(schedulerSection,schedText('Estimated remaining scheduled attempts','שעות ניסיונות זמינות מתוכננות שנותרו'),b.plannedRemainingAttemptHours.toFixed(2)+' h');
         row(schedulerSection,schedText('Remaining attempt budget','תקציב ניסיונות שנותר'),b.remainingAttemptBudgetHours.toFixed(2)+' h');
         if(b.allocationMode==='rolling_24h'){

@@ -315,6 +315,10 @@ export function estimatedHoursMonthly(settings,now){
   return Math.round(total/HOUR*100)/100;
 }
 export function budgetProjection(settings,now,b){
+  // The clock precedes durable accounting evidence. Do not calculate a
+  // misleading remainder/shortfall from an earlier or future billing cycle.
+  if(b.clockRollback===true)return {remainingAttemptBudgetHours:null,plannedRemainingAttemptHours:null,
+    estimatedShortfallHours:null,estimatedExhaustAt:null};
   const remainingAttemptBudgetHours=Math.max(0,b.limitHours-b.estimatedAttemptHours);
   let ranges=[];
   if(settings.enabled){

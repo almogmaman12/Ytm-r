@@ -172,7 +172,7 @@ for(const mode of ['legacy','postgres','d1','turso'])test('unchanged AI heartbea
   async function manage(fn){const hook=beforeManage;if(hook){beforeManage=null;await hook();}return fn();}
   const query=async(sql,params)=>{
     if(sql.startsWith('UPDATE ytmr_ai_shares_v1 SET synced='))return beat(()=>baseQuery(sql,params));
-    if(sql.startsWith('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2')&&sql.includes("config->>'configVersion'"))return read(()=>baseQuery(sql,params));
+    if(sql.startsWith('SELECT id,room,CAST(slot AS TEXT) AS slot,')&&sql.includes('AS history_count')&&sql.includes("config->>'configVersion'"))return read(()=>baseQuery(sql,params));
     if(sql.startsWith('UPDATE ytmr_ai_shares_v1 SET slot=NULL')||sql.startsWith('UPDATE ytmr_ai_shares_v1 SET secret_hash='))return manage(()=>baseQuery(sql,params));
     return baseQuery(sql,params);
   };
@@ -202,7 +202,7 @@ for(const mode of ['legacy','postgres','d1','turso'])test('unchanged AI heartbea
   }
   {
     const {share}=await make();
-    afterHeartbeat=async row=>{assert.ok(missing(row));await publish(peer,share,'first publication');afterRead=async selected=>{assert.equal(JSON.parse(actualRow(selected).history)[0].revision,1);await publish(peer,share,'second publication');};};
+    afterHeartbeat=async row=>{assert.ok(missing(row));await publish(peer,share,'first publication');afterRead=async selected=>{assert.equal(actualRow(selected).history_count,'1');await publish(peer,share,'second publication');};};
     const before=hbCalls;const result=await api.sync(room,cmd(share));assert.equal(result.revision,2,'return actual guarded UPDATE history, not selected revision');assert.equal(hbCalls-before,2);
   }
   // Explicit post-commit ACK loss must propagate without a second mutation.

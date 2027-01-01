@@ -35,12 +35,12 @@ function fixture(provider='Cloudflare D1'){
 }
 
 test('synthetic complete signed artifact fixture creates only unsigned draft; existing verifier requires its separate final signature',async()=>{
-  assert.deepEqual(Object.values(required).map(a=>a.length),[19,68,18,9]);
+  assert.deepEqual(Object.values(required).map(a=>a.length),[20,68,18,9]);
   for(const provider of ['Cloudflare D1','Turso']){
     const f=fixture(provider),draft=assembleNativeEvidenceDraft(f.args());
     assert.equal(draft.status,'unsigned_review_draft');assert.equal(draft.productionEligible,false);assert.equal(draft.authorityGranted,false);assert.equal(draft.capabilityConfirmed,false);
     assert.equal(draft.bodyDigest,sha(draft.body));assert.equal('signature' in draft,false);
-    const body=JSON.parse(draft.body);assert.deepEqual(Object.keys(body.checks).sort(),[...required.checks].sort());
+    const body=JSON.parse(draft.body);assert.equal(body.version,2);assert.equal(body.checks.all68Operations,true);assert.equal(body.operationInventoryDigest,sha(JSON.stringify(Object.keys(f.val.hosted.operations).sort())));assert.deepEqual(Object.keys(body.checks).sort(),[...required.checks].sort());
     assert.equal(body.candidateMetadataDigest,f.val.observation.metadataDigest);assert.equal(body.hostedReportDigest,sha(canonicalEvidence(f.val.hosted)));
     const external=key();let evidence=draft,reads=0;
     const k=nativeQualification({candidate:f.candidate,excludedLiveResourceDigests:f.excludedLiveResourceDigests,verificationKey:external.pin.publicKey,

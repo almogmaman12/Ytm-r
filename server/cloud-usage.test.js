@@ -543,3 +543,34 @@ test('a malformed D1 row dimension never partially replaces prior valid telemetr
   assert.notEqual(v.diagnostic,'available');
   assert.equal(d1.providerPressure(),'unknown');
 });
+
+
+test('Turso account rollup requires exact inventory ID set, not just target ID and count',async()=>{
+  const at=Date.parse('2026-03-02T12:00:00Z');
+  const target='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222',
+    unrelated='33333333-3333-4333-8333-333333333333',org='44444444-4444-4444-8444-444444444444';
+  for(const [kind,ids] of [['permuted',[other.toUpperCase(),target]],['substituted',[unrelated,target]],['duplicate',[target,target]]]){
+    const calls=[],turso=store();
+    const u=usage({TURSO_DATABASE_URL:'libsql://actual.turso.io',TURSO_ORG_SLUG:'org',TURSO_API_TOKEN:'fixture'},{turso},()=>at,async url=>{
+      const path=new URL(url).pathname;calls.push(path);
+      if(path.endsWith('/databases'))return {ok:true,json:async()=>({databases:[
+        {Name:'actual',DbId:target,Hostname:'actual.turso.io'},
+        {Name:'other',DbId:other,Hostname:'other.turso.io'}
+      ]})};
+      if(path.endsWith('/org/usage'))return {ok:true,json:async()=>({organization:{uuid:org,
+        databases:ids.map(uuid=>({uuid})),usage:{databases:2,rows_read:20,rows_written:30,storage_bytes:300000}}})};
+      assert.match(path,/\/databases\/actual\/usage$/);
+      return {ok:true,json:async()=>({database:{uuid:target,total:{rows_read:5,rows_written:6,storage_bytes:100000}}})};
+    });
+    await u.refresh(true);
+    const v=u.describe('turso',info),m=get(v,'rows_read');
+    if(kind==='permuted'){
+      assert.equal(v.diagnostic,'available');assert.equal(m.scope,'account');assert.equal(m.used,20);
+      assert.equal(turso.providerCapacity().complete,true);assert.equal(turso.providerCapacity().electionReady,false);assert.equal(calls.length,2);
+    }else{
+      assert.equal(v.diagnostic,'partial');assert.equal(m.scope,'database');assert.equal(m.used,5);
+      assert.equal(turso.providerCapacity().complete,false);assert.equal(turso.providerPressure(),'unknown');assert.equal(calls.length,3);
+    }
+    await u.refresh(true);assert.equal(calls.length,kind==='permuted'?2:3,'no immediate recheck');
+  }
+});
