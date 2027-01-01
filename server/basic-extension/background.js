@@ -1,7 +1,7 @@
 // Generated Basic extension: all executable scripts are packaged locally.
 // No network code downloads and no Chrome User Scripts permission.
 const SHELL_API = 2;            // payloads that need a newer shell are not installed
-const SHELL_BUILD = '2.4.15';    // Must match manifest.version in every new shell release.
+const SHELL_BUILD = '2.4.16';    // Must match manifest.version in every new shell release.
 const SCRIPT_PREFIX = 'ytmr-';
 const YTM = 'https://music.youtube.com/*';
 const YT = 'https://www.youtube.com/*';          // optional: regular YouTube, off unless enabled in the settings
@@ -198,9 +198,42 @@ let agentPing = null;
 let agentRetry = null;
 let agentDelay = 3000;
 let agentGeneration = 0;
+// Session-only, credential-free deadline survives MV3 worker suspension.
+// Serialize storage with explicit preference changes; never prolong a
+// cooldown on startup or on unrelated minute alarms.
+const AGENT_AUTH_COOLDOWN = 10 * 60 * 1000;
+const AGENT_AUTH_DEADLINE = 'agentAuthRetryUntilV1';
+let agentAuthWork = Promise.resolve(), agentAuthIgnoreStored = false;
+function agentAuthSession(action, deadline) {
+  // A local setting change or authenticated connection invalidates the
+  // old deadline in this worker even if session storage removal fails.
+  if (action === 'clear') agentAuthIgnoreStored = true;
+  if (action === 'set') agentAuthIgnoreStored = false;
+  const next = agentAuthWork.then(async () => {
+    const session = chrome.storage.session;
+    if (!session) return 0;
+    if (action === 'clear') { await session.remove(AGENT_AUTH_DEADLINE); return 0; }
+    if (action === 'set') { await session.set({[AGENT_AUTH_DEADLINE]:deadline}); return 0; }
+    if (agentAuthIgnoreStored) return 0;
+    const result = await session.get(AGENT_AUTH_DEADLINE);
+    const until = result?.[AGENT_AUTH_DEADLINE], at = Date.now();
+    return Number.isSafeInteger(until) && until > at && until <= at + AGENT_AUTH_COOLDOWN ? until : 0;
+  }).catch(() => 0);
+  agentAuthWork = next;
+  return next;
+}
+function scheduleAgentRetry(wait) {
+  const retry = setTimeout(() => {
+    if (agentRetry !== retry) return;
+    agentRetry = null;
+    return ensureAgent().catch(() => {});
+  }, wait);
+  agentRetry = retry;
+}
 
 function stopAgent() {
   ++agentGeneration;
+  void agentAuthSession('clear');
   lastCalendarPublish=null;
   agentAuthed = false;
   clearInterval(agentPing); agentPing = null;
@@ -659,6 +692,10 @@ async function ensureAgent() {
   // The minute alarm and calendar events use this same entrypoint. Honor
   // the existing reconnect timer instead of bypassing its auth cooldown.
   if (generation !== agentGeneration || agentRetry !== null || agentWs) return;
+  const until = await agentAuthSession('get');
+  if (generation !== agentGeneration || agentRetry !== null || agentWs) return;
+  const remaining = until - Date.now();
+  if (remaining > 0 && remaining <= AGENT_AUTH_COOLDOWN) { scheduleAgentRetry(remaining); return; }
   agentScope=origin+'|'+cfg.token;
   const ws = new WebSocket(`${origin.replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(cfg.token)}&role=agent`);
   agentWs = ws;
@@ -676,6 +713,7 @@ async function ensureAgent() {
       agentAuthed = true;
       guarded=m.guarded===true;
       agentDelay = 3000;
+      void agentAuthSession('clear');
       clearTimeout(agentRetry); agentRetry = null;
       clearInterval(agentPing);
       // A message every 20 s also keeps Chrome from stopping this worker.
@@ -697,15 +735,10 @@ async function ensureAgent() {
     if (agentWs !== ws) return;
     agentWs = null; agentAuthed = false; lastCalendarPublish=null; vaultPairCancel();
     clearInterval(agentPing); agentPing = null;
-    const wait = ev.code === 4003 ? 10 * 60 * 1000 : agentDelay;   // wrong or missing code: do not hammer the relay
+    const wait = ev.code === 4003 ? AGENT_AUTH_COOLDOWN : agentDelay;
+    if (ev.code === 4003) void agentAuthSession('set', Date.now() + wait);
     agentDelay = Math.min(agentDelay * 2, 60000);
-    const retry = setTimeout(() => {
-      // A stale callback must not clear a newer retry or a deliberate stop.
-      if (agentRetry !== retry) return;
-      agentRetry = null;
-      return ensureAgent().catch(() => {});
-    }, wait);
-    agentRetry = retry;
+    scheduleAgentRetry(wait);
   };
   ws.onerror = () => {};
 }

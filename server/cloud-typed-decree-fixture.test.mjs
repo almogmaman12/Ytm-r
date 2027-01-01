@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createHash} from 'node:crypto';
+import {createHash,createHmac} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -114,19 +114,47 @@ test('warning typed certificate accepts one exact effect and only exact archives
  f.holders.Supabase.offline(true);f.holders.Turso.offline(true);assert.equal(await f.make().verifyTypedCertificate(adopted),false);assert.equal((await f.make().propose(f.b,'3')).status,'blocked');
 });
 
+test('accepted-head receipts reject an undecodable successor before HMAC pinning and on reopen',async t=>{
+ const f=await fixture(t),db=new DatabaseSync(':memory:'),key=Buffer.alloc(32,17);t.after(()=>db.close());
+ const options={mode:'fixture',db,key,seedRaw:f.seed.raw,typedConfig:f.config};
+ const store=createAcceptedHeadReceiptFixture({...options,initialize:true}),prior=store.read();
+ const bad=JSON.parse(f.a),entry=bad.entries[0];
+ // The record is structurally self-consistent, but its encrypted payload
+ // cannot authenticate. Recompute both public record-digest references.
+ entry.cipher=entry.cipher.slice(0,-8)+(entry.cipher.slice(-8)==='AAAAAAAA'?'BBBBBBBB':'AAAAAAAA');
+ const {recordDigest:discarded,...header}=entry;
+ entry.recordDigest=sha(JSON.stringify(header));bad.head.recordDigest=entry.recordDigest;
+ const forged=JSON.stringify(bad);
+ assert.throws(()=>store.accept(prior.raw,forged),/accepted history unconfirmed/);
+ assert.deepEqual(store.read(),prior);
+ // Simulate an older fixture version having signed the bogus bytes.
+ // Even a valid local receipt MAC never substitutes for typed decoding.
+ const mac=createHmac('sha256',key).update(JSON.stringify(['isolated-accepted-head-v1',f.seed.bindingDigest,sha(f.seed.raw),1,sha(forged),prior.receipt])).digest('hex');
+ db.prepare('INSERT INTO fixture_accepted_head VALUES (?,?,?,?)').run(1,forged,prior.receipt,mac);
+ assert.throws(()=>store.read(),/accepted history unconfirmed/);
+ assert.throws(()=>createAcceptedHeadReceiptFixture({...options,expected:{sequence:0,receipt:prior.receipt}}),/accepted history unconfirmed/);
+ db.prepare('DELETE FROM fixture_accepted_head WHERE seq=1').run();
+ const expected={sequence:0,receipt:prior.receipt};
+ assert.throws(()=>createAcceptedHeadReceiptFixture({...options,typedConfig:{...f.config,key:Buffer.alloc(32,19)},expected}),/accepted history unconfirmed/);
+ const alternate=isolatedTypedHistorySeed(f.config,f.base);
+ assert.throws(()=>createAcceptedHeadReceiptFixture({...options,seedRaw:alternate.raw,expected}),/accepted history unconfirmed/);
+ const reopened=createAcceptedHeadReceiptFixture({...options,expected});
+ assert.equal(reopened.accept(prior.raw,f.a),true);
+ assert.equal(reopened.verifyHead(f.codec.inspect(f.a).head),true);
+});
 function receiptCopies(t,f){
  const directory=mkdtempSync(join(tmpdir(),'ytmr-copy-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
  const stores={};
  for(const [i,domain] of domains.entries()){
   const path=join(directory,domain+'.sqlite'),key=Buffer.alloc(32,40+i);
-  let db=new DatabaseSync(path),store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:f.seed.raw,initialize:true}),offline=false,lost=false,calls=0;
+  let db=new DatabaseSync(path),store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:f.seed.raw,typedConfig:f.config,initialize:true}),offline=false,lost=false,calls=0;
   t.after(()=>db.close());
   const floor=()=>{const {sequence,receipt}=store.read();return{sequence,receipt};};
   stores[domain]={domain,identity:sha('typed-copy:'+domain),productionEligible:false,
     async read(){if(offline)throw Error('copy offline');return store.read();},
     async accept(before,after){if(offline)throw Error('copy offline');calls++;const r=store.accept(before,after);if(lost){lost=false;throw Error('lost copy ACK');}return r;},
     offline(v){offline=v;},lose(){lost=true;},calls:()=>calls,
-    reopen(expected){db.close();db=new DatabaseSync(path);store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:f.seed.raw,expected});},floor,
+    reopen(expected){db.close();db=new DatabaseSync(path);store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:f.seed.raw,typedConfig:f.config,expected});},floor,
     corrupt(){db.prepare('UPDATE fixture_accepted_head SET receipt=? WHERE seq=1').run('0'.repeat(64));}
   };
  }
@@ -209,9 +237,9 @@ test('warning capture uses exact retained owner pin and current two independent 
  const floors=Object.fromEntries(domains.map(d=>[d,stores[d].floor()]));
  const directory=mkdtempSync(join(tmpdir(),'ytmr-warning-pin-')),path=join(directory,'retained.sqlite'),key=Buffer.alloc(32,99);
  let pinDb=new DatabaseSync(path);t.after(()=>{pinDb.close();rmSync(directory,{recursive:true,force:true});});
- let pin=createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key,seedRaw:f.seed.raw,initialize:true});
+ let pin=createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key,seedRaw:f.seed.raw,typedConfig:f.config,initialize:true});
  assert.equal(pin.accept(f.seed.raw,f.a),true);const retained=pin.read(),floor={sequence:retained.sequence,receipt:retained.receipt};
- pinDb.close();pinDb=new DatabaseSync(path);pin=createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key,seedRaw:f.seed.raw,expected:floor});
+ pinDb.close();pinDb=new DatabaseSync(path);pin=createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key,seedRaw:f.seed.raw,typedConfig:f.config,expected:floor});
  f.reopen();for(const d of domains)stores[d].reopen(floors[d]);
  let archiveCalls=0,warningChecks=0,revocationAfter=0,casCalls=0,kind='JOURNAL_TRANSPORT_UNAVAILABLE',captureAllowed=true,ownerAllowed=true,fault=null;
  const exactHead=h=>pin.verifyHead(h,floor.receipt)&&pin.read().raw===f.a;

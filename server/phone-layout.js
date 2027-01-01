@@ -10,6 +10,9 @@ function exactVersion(value){
   if(typeof raw!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(raw)||BigInt(raw)>BigInt(INT64_MAX))throw Error('Layout version unavailable');
   return raw;
 }
+function validLayoutExpectedVersion(value){
+  return value===null||(typeof value==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(value)&&BigInt(value)<=BigInt(INT64_MAX));
+}
 function legacyVersion(value,forWrite=false){
   const raw=exactVersion(value);
   if(BigInt(raw)>BigInt(LEGACY_LAYOUT_VERSION_MAX)){
@@ -42,32 +45,41 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
   let initialized=null;
   function init(){if(!query)throw Error('Neon unavailable');if(!initialized)initialized=(schemaInitializer?Promise.resolve().then(()=>{if(!operations)throw Error('Provider operations required');return layoutJournal?Promise.resolve(schemaInitializer()).then(verified=>{if(verified!==true)throw Error('Staged layout schema unverified');return verified;}):schemaInitializer();}):query('CREATE TABLE IF NOT EXISTS ytmr_phone_layout_v1 (room text PRIMARY KEY, layout jsonb NOT NULL, updated bigint NOT NULL)').then(()=>leases?query('ALTER TABLE ytmr_phone_layout_v1 ADD COLUMN IF NOT EXISTS lease_until timestamptz'):undefined)).catch(e=>{initialized=null;throw e;});return initialized;}
   function key(room){if(typeof room!=='string'||!/^[0-9a-f]{64}$/.test(room))throw Error('Invalid scope');return room;}
-  async function save(room,input){if(layoutJournal)throw Error('Legacy layout save disabled for staged journal service');const scope=key(room),layout=cleanLayout(input);await init();
+  async function rawSave(scope,layout,updated,expected){
+    const values=[scope,JSON.stringify(layout),String(updated)];
+    const leaseValue=leases?",clock_timestamp()+interval '6 seconds'":'';
+    const leaseUpdate=leases?",lease_until=clock_timestamp()+interval '6 seconds'":'';
+    const leaseGuard=leases?' AND (ytmr_phone_layout_v1.lease_until IS NULL OR ytmr_phone_layout_v1.lease_until<=clock_timestamp())':'';
+    const upperGuard=`ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${LEGACY_LAYOUT_VERSION_MAX}`;
+    const returning=' RETURNING CAST(updated AS TEXT) AS updated';
+    if(typeof expected==='string')return query(`UPDATE ytmr_phone_layout_v1 SET layout=$2::jsonb,updated=GREATEST($3::bigint,ytmr_phone_layout_v1.updated+1)${leaseUpdate}
+      WHERE room=$1 AND updated=$4::bigint AND ${upperGuard}${leaseGuard}${returning}`,[...values,expected]);
+    const conflict=expected===null?'DO NOTHING':`DO UPDATE SET layout=EXCLUDED.layout,updated=GREATEST(EXCLUDED.updated,ytmr_phone_layout_v1.updated+1)${leaseUpdate}
+      WHERE ${upperGuard}${leaseGuard}`;
+    return query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated${leases?',lease_until':''})
+      VALUES ($1,$2::jsonb,$3${leaseValue}) ON CONFLICT(room) ${conflict}${returning}`,values);
+  }
+  const conflict=()=>({outcome:'conflict',error:'Cloud layout changed, is busy, or its version is unavailable. Your local layout is unchanged.'});
+  async function save(room,input,expectedVersion){if(layoutJournal)throw Error('Legacy layout save disabled for staged journal service');const scope=key(room),layout=cleanLayout(input);
+    if(expectedVersion!==undefined&&!validLayoutExpectedVersion(expectedVersion))throw Error('Invalid expected layout version');
+    await init();
     if(leases){
       // The row lock serializes this predicate with lease acquisition. An empty
       // RETURNING result proves no write occurred. Transport failures propagate.
       for(let attempt=0;attempt<2;attempt++){
         const updated=legacyVersion(Date.now(),true).updated;
-        const found=operations?await operations.saveLayout(scope,layout,updated,true,true):null;
-        const rows=operations?(found?[found]:[]):await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated,lease_until)
-          VALUES ($1,$2::jsonb,$3,clock_timestamp()+interval '6 seconds')
-          ON CONFLICT(room) DO UPDATE SET layout=EXCLUDED.layout,updated=GREATEST(EXCLUDED.updated,ytmr_phone_layout_v1.updated+1),
-            lease_until=clock_timestamp()+interval '6 seconds'
-          WHERE ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${LEGACY_LAYOUT_VERSION_MAX}
-            AND (ytmr_phone_layout_v1.lease_until IS NULL OR ytmr_phone_layout_v1.lease_until<=clock_timestamp())
-          RETURNING CAST(updated AS TEXT) AS updated`,[scope,JSON.stringify(layout),String(updated)]);
+        const found=operations?await operations.saveLayout(scope,layout,updated,true,true,expectedVersion):null;
+        const rows=operations?(found?[found]:[]):await rawSave(scope,layout,updated,expectedVersion);
         if(rows.length)return legacyVersion(rows[0].updated,true);
         if(!attempt)await new Promise(resolve=>setTimeout(resolve,6050));
       }
+      if(expectedVersion!==undefined)return conflict();
       throw Error('Layout busy or version unavailable');
     }
     const updated=legacyVersion(Date.now(),true).updated;
-    const row=operations?await operations.saveLayout(scope,layout,updated,false,true):
-      (await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated) VALUES ($1,$2::jsonb,$3)
-        ON CONFLICT(room) DO UPDATE SET layout=EXCLUDED.layout,updated=GREATEST(EXCLUDED.updated,ytmr_phone_layout_v1.updated+1)
-        WHERE ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${LEGACY_LAYOUT_VERSION_MAX}
-        RETURNING CAST(updated AS TEXT) AS updated`,[scope,JSON.stringify(layout),String(updated)]))[0];
-    if(!row)throw Error('Layout version unavailable');
+    const row=operations?await operations.saveLayout(scope,layout,updated,false,true,expectedVersion):
+      (await rawSave(scope,layout,updated,expectedVersion))[0];
+    if(!row){if(expectedVersion!==undefined)return conflict();throw Error('Layout version unavailable');}
     return legacyVersion(row.updated,true);}
   async function load(room){const scope=key(room);await init();if(operations){const row=await (leases?operations.readLayoutLease(scope):operations.loadLayout(scope));if(layoutJournal&&row){if(typeof row.updated!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(row.updated)||BigInt(row.updated)>9223372036854775807n)throw Error('Staged layout version unconfirmed');return {layout:row.layout,updated:row.updated};}return row?{layout:row.layout,...legacyVersion(row.updated)}:{layout:null};}const rows=await query(leases?
     "UPDATE ytmr_phone_layout_v1 SET lease_until=clock_timestamp()+interval '6 seconds' WHERE room=$1 RETURNING layout::text AS layout,CAST(updated AS TEXT) AS updated":
@@ -103,5 +115,5 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
   }
   return {init,save,load,...(layoutJournal?{saveJournaled}:{})};
 }
-module.exports={cleanLayout,createPhoneLayoutStore,LEGACY_LAYOUT_VERSION_MAX};
+module.exports={cleanLayout,createPhoneLayoutStore,LEGACY_LAYOUT_VERSION_MAX,validLayoutExpectedVersion};
 

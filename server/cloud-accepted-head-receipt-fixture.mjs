@@ -1,5 +1,6 @@
 // Isolated accepted-head receipt store. Full encrypted typed-history snapshots
 // plus append-only receipts; separate SQLite fixture, never live authority.
+import {createIsolatedTypedHistoryInspector} from './cloud-typed-effect-history-fixture.mjs';
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -7,11 +8,13 @@ const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).le
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const MAX=4*1024*1024,MAX_ENTRIES=8;
 const fail=()=>{throw Object.assign(Error('accepted history unconfirmed'),{code:'ACCEPTED_HISTORY_CONFLICT'});};
-export function createAcceptedHeadReceiptFixture({mode,db,key,seedRaw,initialize=false,expected}={}){
+export function createAcceptedHeadReceiptFixture({mode,db,key,seedRaw,typedConfig,initialize=false,expected}={}){
  if(mode!=='fixture'||typeof db?.prepare!=='function'||typeof db.exec!=='function'||!Buffer.isBuffer(key)||key.length!==32||
    typeof seedRaw!=='string'||Buffer.byteLength(seedRaw)>MAX||typeof initialize!=='boolean'||
    (initialize?expected!==undefined:!exact(expected,['sequence','receipt'])||!Number.isSafeInteger(expected.sequence)||expected.sequence<0||expected.sequence>MAX_ENTRIES||!hex(expected.receipt)))fail();
- const secret=Buffer.from(key),seed=JSON.parse(seedRaw);
+ let inspector,seed;
+ try{inspector=createIsolatedTypedHistoryInspector(typedConfig,seedRaw);seed=JSON.parse(seedRaw);}catch{fail();}
+ const secret=Buffer.from(key);
  if(JSON.stringify(seed)!==seedRaw||!hex(seed.bindingDigest)||!Array.isArray(seed.entries)||seed.entries.length!==0||seed.head?.sequence!=='0')fail();
  const binding=seed.bindingDigest,seedDigest=sha(seedRaw);
  function parse(raw){
@@ -23,6 +26,7 @@ export function createAcceptedHeadReceiptFixture({mode,db,key,seedRaw,initialize
      !hex(v.head.decisionDigest)||!hex(v.head.recordDigest)||v.head.proof?.ready!==true||v.head.proof.epoch!==seed.head.proof.epoch)fail();
   if(v.entries.length===0&&!eq(v,seed))fail();
   if(v.entries.length&&(v.entries.at(-1)?.recordDigest!==v.head.recordDigest||v.entries.at(-1)?.sequence!==v.head.sequence))fail();
+  try{if(!eq(inspector.inspect(raw),v.head))fail();}catch{fail();}
   return v;
  }
  function extendsExactly(prior,next){

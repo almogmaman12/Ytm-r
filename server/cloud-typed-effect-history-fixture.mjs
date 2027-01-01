@@ -122,6 +122,16 @@ export function isolatedTypedHistorySeed(config,base){
  const d=definition(config),s=d.seed(base);
  return Object.freeze({binding:d.binding,bindingDigest:d.bindingDigest,raw:s.raw,seedDigest:sha(s.raw),head:s.head,productionEligible:false});
 }
+// Verify the exact encrypted seed and every successor with the same typed
+// decoder used for replay. This does not grant admission or ownership.
+// Capture keys/config once so a caller cannot alter validation after opening.
+export function createIsolatedTypedHistoryInspector(config,seedRaw){
+ const d=definition(config),seed=d.decode(seedRaw);
+ if(seed.history.length)throw err('invalid_base');
+ return Object.freeze({bindingDigest:d.bindingDigest,seedDigest:sha(seedRaw),
+  inspect(raw){const s=d.decode(raw,seed.row.seedCipher);return JSON.parse(JSON.stringify(s.head));},
+  productionEligible:false});
+}
 // Reuse the private decoder; no regeneration of randomized ciphertext.
 // A valid independent candidate must extend the exact authenticated prefix
 // by precisely one record, including its physical predecessor digest.

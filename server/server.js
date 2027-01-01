@@ -233,6 +233,7 @@ const stores=require('./cloud-storage').storage(process.env,globalThis.fetch,Dat
 const cloudProbes=createCloudProbes(process.env,globalThis.fetch,stores);
 const hasAuthenticatedClient=()=>[...wss.clients].some(c=>c.joined&&c.readyState===1);
 const {isUnconfirmedMutation}=require('./cloud-router');
+const {validLayoutExpectedVersion}=require('./phone-layout');
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores,hasAuthenticatedClient);
 let databaseReady=!databaseRouter;
 const startup=require('./relay-recovery').recoveryState();
@@ -1070,11 +1071,13 @@ wss.on('connection', async (ws, info) => {
         if(!calendarOwner())return;
         const request=msg.value?.request,action=msg.value?.action;
         if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request)||!['load','save'].includes(action))return;
-        const reply=data=>{if(ws.joined&&ws.readyState===1&&!ws.dev)send(ws,{type:'phone_layout',request,...data});};
+        const reply=data=>{if(ws.joined&&ws.readyState===1&&!ws.dev)send(ws,{type:'phone_layout',request,...data,expectedVersionSupported:true});};
+        const expectedVersion=Object.hasOwn(msg.value,'expectedVersion')?msg.value.expectedVersion:undefined;
+        if(Object.hasOwn(msg.value,'expectedVersion')&&(action!=='save'||!validLayoutExpectedVersion(expectedVersion)))return reply({error:'Invalid expected cloud layout version.'});
         if(!cloudQuery)return reply({error:'Neon is not configured. Your layout remains local.'});
         if(phoneLayoutBusy||Date.now()-lastPhoneLayout<3000)return reply({error:'Please wait before another cloud layout request.'});
         lastPhoneLayout=Date.now();phoneLayoutBusy=true;
-        try{const result=action==='save'?await phoneLayout.save(roomKey(token),msg.value.layout):await phoneLayout.load(roomKey(token));reply(result);}
+        try{const result=action==='save'?await phoneLayout.save(roomKey(token),msg.value.layout,expectedVersion):await phoneLayout.load(roomKey(token));reply(result);}
         catch(e){reply(action==='save'&&isUnconfirmedMutation(e)?{outcome:'pending_confirmation',error:'Cloud layout save is unconfirmed. Do not retry until verified.'}:{error:'Cloud layout request failed. Local layout is unchanged.'});}
         finally{phoneLayoutBusy=false;}
         return;

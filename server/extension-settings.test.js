@@ -64,6 +64,58 @@ async function agentRetryFixture(source){
   const stale=sandbox.ensureAgent();await Promise.resolve();sandbox.stopAgent();release();await stale;configGate=null;
   assert.equal(sockets.length,3);await sandbox.ensureAgent();assert.equal(sockets.length,4);
 }
+async function agentSessionRestartFixture(source){
+  const stopStart=source.indexOf('let agentPing = null;'),stopEnd=source.indexOf('// Chrome can put',stopStart);
+  const agentStart=source.indexOf('async function ensureAgent('),agentEnd=source.indexOf('// ---- events ----',agentStart);
+  const vm=require('node:vm'),persisted={};let at=1_800_000_000_000,fail=false,failRemove=false,reads=0,sets=0,clears=0;
+  const storage={get:async key=>{reads++;if(fail)throw Error('session unavailable');return {[key]:persisted[key]};},set:async patch=>{sets++;if(fail)throw Error('session unavailable');Object.assign(persisted,patch);},remove:async key=>{clears++;if(fail||failRemove)throw Error('session unavailable');delete persisted[key];}};
+  function boot(clock=()=>at){
+    const sockets=[],timers=[];
+    class FakeSocket{constructor(){sockets.push(this);this.readyState=0;}close(){this.readyState=3;}reject(){this.readyState=3;this.onclose({code:4003});}async authed(){this.readyState=1;await this.onmessage({data:'{"type":"authed"}'});}}
+    const box=vm.createContext({Date:{now:clock},chrome:{storage:{local:{get:async()=>({agent:true})},session:storage}},agentWs:null,agentAuthed:false,agentScope:'',lastCalendarPublish:null,
+      getConfig:async()=>({relayUrl:origin,token,allowHttp:false}),relayOrigin:x=>x,loadCalendarCache:async()=>{},WebSocket:FakeSocket,vaultPairCancel:()=>{},sendCaps:()=>{},publishCalendar:()=>{},
+      setTimeout:(fn,ms)=>{const t={fn,ms,cancelled:false};timers.push(t);return t;},clearTimeout:t=>{if(t)t.cancelled=true;},setInterval:()=>({}),clearInterval:()=>{}});
+    vm.runInContext(source.slice(stopStart,stopEnd)+'\n'+source.slice(agentStart,agentEnd),box);
+    return {box,sockets,timers};
+  }
+  const key='agentAuthRetryUntilV1',first=boot();
+  await first.box.ensureAgent();first.sockets[0].reject();await first.box.agentAuthSession('get');
+  assert.deepEqual(persisted,{[key]:at+600000},'only a bounded numeric deadline is stored');
+  assert.equal(sets,1);
+  at+=60000;const restarted=boot();
+  await Promise.all([restarted.box.ensureAgent(),restarted.box.ensureAgent()]);
+  assert.equal(restarted.sockets.length,0);assert.equal(restarted.timers.length,1);assert.equal(restarted.timers[0].ms,540000);
+  // Repeated alarm does not lengthen the deadline or write storage.
+  await restarted.box.ensureAgent();assert.equal(sets,1);assert.equal(persisted[key],at+540000);
+  at+=539999;const early=boot();await early.box.ensureAgent();assert.equal(early.sockets.length,0);assert.equal(early.timers[0].ms,1);
+  at++;await restarted.timers[0].fn();assert.equal(restarted.sockets.length,1);await restarted.sockets[0].authed();
+  await restarted.box.agentAuthSession('get');assert.equal(persisted[key],undefined);
+  restarted.sockets[0].reject();await restarted.box.agentAuthSession('get');
+  const changed=boot();await changed.box.ensureAgent();assert.equal(changed.sockets.length,0);
+  changed.box.stopAgent();await changed.box.ensureAgent();assert.equal(changed.sockets.length,1);assert.equal(persisted[key],undefined);
+  // Explicit config invalidation cannot let an old socket overwrite the deadline.
+  const stale=changed.sockets[0];changed.box.stopAgent();await changed.box.ensureAgent();
+  stale.reject();await changed.box.agentAuthSession('get');assert.equal(persisted[key],undefined);
+  assert.equal(changed.sockets.length,2);
+  // Clock rollback or malformed/implausibly future values cannot block forever.
+  persisted[key]=at+600001;const invalid=boot();await invalid.box.ensureAgent();assert.equal(invalid.sockets.length,1);
+  persisted[key]='123';const bad=boot();await bad.box.ensureAgent();assert.equal(bad.sockets.length,1);
+  // If the clock rolls back between the storage check and scheduling,
+  // do not create a deadline longer than the original ten-minute budget.
+  persisted[key]=at+600000;let clockReads=0;
+  const rollback=boot(()=>++clockReads===1?at:at-3600000);
+  await rollback.box.ensureAgent();assert.equal(rollback.sockets.length,1);assert.equal(rollback.timers.length,0);
+  // A temporary remove failure must not keep corrected credentials
+  // blocked in the current worker; bounded storage may survive a crash.
+  persisted[key]=at+600000;failRemove=true;const corrected=boot();
+  await corrected.box.ensureAgent();assert.equal(corrected.sockets.length,0);
+  corrected.box.stopAgent();await corrected.box.ensureAgent();assert.equal(corrected.sockets.length,1);
+  failRemove=false;
+  // Unavailable session API retains existing same-worker retry timer.
+  fail=true;const fallback=boot();await fallback.box.ensureAgent();fallback.sockets[0].reject();
+  await fallback.box.ensureAgent();assert.equal(fallback.sockets.length,1);assert.equal(fallback.timers[0].ms,600000);
+  assert(reads>0&&clears>0);
+}
 function calendarRoutineFixture(source){
   const start=source.indexOf('const CAL_TTL='),end=source.indexOf('async function saveCalendarTab(',start);
   assert(start>=0&&end>start);
@@ -96,7 +148,7 @@ function calendarRoutineFixture(source){
   sandbox.calendarCache=null;send();send();assert.equal(frames.length,15);assert.equal(frames.at(-1).status,'offline');
 }
 (async()=>{
-  for(const source of [src,fs.readFileSync(path.join(__dirname,'basic-extension/background.js'),'utf8')]){await agentRetryFixture(source);calendarRoutineFixture(source);}
+  for(const source of [src,fs.readFileSync(path.join(__dirname,'basic-extension/background.js'),'utf8')]){await agentRetryFixture(source);await agentSessionRestartFixture(source);calendarRoutineFixture(source);}
 
   const initial=await request('get');assert(initial.ok&&initial.settings.values.reloadShellAtStartup);assert(!JSON.stringify(initial).includes(token));
   assert((await request('set',{key:'calendar',value:true})).settings.values.calendar);

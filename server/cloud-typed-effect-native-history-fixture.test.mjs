@@ -83,7 +83,7 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  let pinDb=new DatabaseSync(pinPath);t.after(()=>{pinDb.close();rmSync(pinDir,{recursive:true,force:true});});
  const pinKey=Buffer.alloc(32,9);
  const pinFloor=({sequence,receipt})=>({sequence,receipt});
- const makePin=(initialize=false,expected)=>createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key:pinKey,seedRaw:seed.raw,initialize,expected});
+ const makePin=(initialize=false,expected)=>createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key:pinKey,seedRaw:seed.raw,typedConfig:config,initialize,expected});
  let pinStore=makePin(true);
  assert.throws(()=>makePin(),/accepted history unconfirmed/);
  // Three distinct local copy files; exact votes are independently read
@@ -91,7 +91,7 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
  const copyDomains=['Cloudflare','Supabase','Turso'],replicas={};
  for(const [i,domain] of copyDomains.entries()){
    const path=join(pinDir,'copy-'+i+'.sqlite'),key=Buffer.alloc(32,20+i);
-   let db=new DatabaseSync(path),store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:seed.raw,initialize:true});
+   let db=new DatabaseSync(path),store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:seed.raw,typedConfig:config,initialize:true});
    let online=true,lose=false,malformed=false,appendCalls=0;
    t.after(()=>db.close());
    replicas[domain]={domain,identity:sha('copy-fixture-'+domain),productionEligible:false,
@@ -99,7 +99,7 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
      async accept(a,b){if(!online)throw Error('copy offline');appendCalls++;const done=store.accept(a,b);if(lose){lose=false;throw Error('copy ack lost');}return done;},
      calls:()=>appendCalls,offline:value=>online=!value,malform:value=>malformed=value,loseAck:()=>lose=true,
      reopen(){const expected=pinFloor(store.read());db.close();db=new DatabaseSync(path);
-       store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:seed.raw,expected});}
+       store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key,seedRaw:seed.raw,typedConfig:config,expected});}
    };
  }
  let certificateEnabled=true;
@@ -212,6 +212,11 @@ test('mixed native legacy PG order '+order.join(' then ')+' and full non-electab
   assert.equal(proof.status,'decided_fixture');assert.equal(proof.value,raw());assert.equal(proof.applicationAck,false);
   slot.reopen();assert.equal(await slot.make().verifyTypedCertificate(proof),true);
   copyInput.certificate=proof;slot.copyInput=copyInput;
+  // A well-shaped counterfeit with the right predecessor and digest
+  // linkage previously received a durable HMAC; it is not decryptable.
+  const bad=JSON.parse(proof.value);bad.entries.at(-1).cipher='not authenticated ciphertext';
+  assert.throws(()=>pinStore.accept(predecessor.raw,JSON.stringify(bad)),/accepted history unconfirmed/);
+  assert.deepEqual(pinStore.read(),predecessor,'malformed candidate must not advance receipt floor');
   assert.equal(pinStore.accept(predecessor.raw,proof.value),true);
   const acceptedPin=pinStore.read();
   assert.equal(pinStore.accept(predecessor.raw,raw()),false,'same predecessor cannot accept twice');

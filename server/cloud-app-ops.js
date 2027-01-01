@@ -2,7 +2,7 @@
 
 const { encodeValue, canonicalJson } = require('./cloud-portable');
 const { cleanDevices, validDevice } = require('./neon-store');
-const { cleanLayout, LEGACY_LAYOUT_VERSION_MAX } = require('./phone-layout');
+const { cleanLayout, LEGACY_LAYOUT_VERSION_MAX, validLayoutExpectedVersion } = require('./phone-layout');
 
 function identifier(value, pattern, description) {
   if (typeof value !== 'string' || !pattern.test(value)) throw Error('Invalid '+description);
@@ -107,13 +107,24 @@ function createAppOps(provider,runAtomic) {
     return rows.length===1;
   }
 
-  async function saveLayout(room,input,updated,leases=false,legacyNumeric=false) {
+  async function saveLayout(room,input,updated,leases=false,legacyNumeric=false,expectedVersion) {
     if(typeof legacyNumeric!=='boolean')throw Error('Invalid layout version scope');
     const upper=legacyNumeric?LEGACY_LAYOUT_VERSION_MAX:'9223372036854775807';
     const version=natural64(updated);
     if(BigInt(version)>BigInt(upper))throw Error('Layout version unavailable');
     const values=[scope(room),JSON.stringify(cleanLayout(input)),version];
-    const [row]=await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated${leases?',lease_until':''})
+    if(expectedVersion!==undefined&&!validLayoutExpectedVersion(expectedVersion))throw Error('Invalid expected layout version');
+    let row;
+    if(typeof expectedVersion==='string'){
+      [row]=await query(`UPDATE ytmr_phone_layout_v1 SET layout=${param(2,'jsonb')},updated=${later}(${param(3,'bigint')},ytmr_phone_layout_v1.updated+1)${leases?',lease_until='+lease:''}
+        WHERE room=${param(1)} AND updated=${param(4,'bigint')} AND ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${upper}
+        ${leases?'AND (ytmr_phone_layout_v1.lease_until IS NULL OR ytmr_phone_layout_v1.lease_until<='+clock+')':''}
+        RETURNING CAST(updated AS TEXT) AS updated`,[...values,expectedVersion]);
+    }else if(expectedVersion===null){
+      [row]=await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated${leases?',lease_until':''})
+        VALUES (${param(1)},${param(2,'jsonb')},${param(3,'bigint')}${leases?','+lease:''})
+        ON CONFLICT(room) DO NOTHING RETURNING CAST(updated AS TEXT) AS updated`,values);
+    }else [row]=await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated${leases?',lease_until':''})
       VALUES (${param(1)},${param(2,'jsonb')},${param(3,'bigint')}${leases?','+lease:''})
       ON CONFLICT(room) DO UPDATE SET layout=excluded.layout,updated=${later}(excluded.updated,ytmr_phone_layout_v1.updated+1)${leases?',lease_until='+lease:''}
       WHERE ytmr_phone_layout_v1.updated>=0 AND ytmr_phone_layout_v1.updated<${upper}

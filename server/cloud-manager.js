@@ -357,11 +357,12 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     }
   }
   const layout={
-    save:(room,input)=>serial(room,async()=>{
+    save:(room,input,expectedVersion)=>serial(room,async()=>{
       const layout=cleanLayout(input);
       records.delete(room);
       const at=now();
-      const result=await primary.save(room,layout);
+      const result=await primary.save(room,layout,expectedVersion);
+      if(result?.outcome==='conflict')return result;
       remember(room,{layout,updated:result.updated},at);
       return result;
     }),
