@@ -6,6 +6,7 @@ const assert=require('node:assert/strict');
 const net=require('node:net');
 const {randomUUID}=require('node:crypto');
 const {INIT_EXPLICIT_ONLY,SCRIPT}=require('./cloud-outbox-redis');
+const {ARCHIVE_PROBE_CLEAN}=require('./cloud-outbox-redis-probe');
 const port=Number(process.env.YTM_TEST_REDIS_PORT);
 if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Set YTM_TEST_REDIS_PORT to an isolated local Redis service');
 function command(...args){
@@ -122,4 +123,21 @@ test('Lua invariant validation and terminal acknowledgment free only resolved ca
   await assert.rejects(f.put(operation()),/queue corrupt/);
   await command('HSET',f.key,'active','1','completed','1');
   await assert.rejects(f.put(operation()),/queue corrupt/);
+});
+
+test('actual Lua archive probe cleanup compares exact value and bounded positive TTL',async t=>{
+  // Only the disposable loopback Redis fixture. No provider persistence claim.
+  const key='ytmr:test:archive-probe:'+randomUUID(),value='synthetic-only:'+randomUUID();
+  t.after(()=>command('DEL',key));
+  const clean=()=>command('EVAL',ARCHIVE_PROBE_CLEAN,1,key,value);
+  assert.equal(await clean(),0);
+  assert.equal(await command('SET',key,'different','PX',300000), 'OK');
+  assert.equal(await clean(),0);assert.equal(await command('GET',key),'different');
+  assert.equal(await command('SET',key,value),'OK');
+  assert.equal(await clean(),0);assert.equal(await command('PTTL',key),-1);
+  assert.equal(await command('SET',key,value,'PX',600000),'OK');
+  assert.equal(await clean(),0);assert.equal(await command('GET',key),value);
+  assert.equal(await command('SET',key,value,'PX',300000),'OK');
+  assert.equal(await clean(),1);assert.equal(await command('EXISTS',key),0);
+  assert.equal(await clean(),0);
 });

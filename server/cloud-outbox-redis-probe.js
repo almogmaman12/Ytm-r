@@ -123,4 +123,78 @@ async function probeRedisQueue({explicit=false,env=process.env,databaseId,fetchI
   return {status:verified&&cleaned?'capability_verified':verified?'cleanup_pending':'unverified',
     commands,estimatedMaxBillableCommands:MAX_BILLABLE_COMMANDS,cleanup:cleaned?'verified':'ttl_or_not_created',durable:false,metadata:info};
 }
-module.exports={inspectRedisQueue,probeRedisQueue,MAX_COMMANDS,MAX_BILLABLE_COMMANDS};
+// Operator-only persistence observation, deliberately separate from the queue.
+// https://upstash.com/docs/redis/commands/generic/waitaof
+// https://upstash.com/docs/redis/features/consistency
+// WAITAOF support over this account's REST endpoint has not been qualified.
+// A tuple/readback is not a linearizable witness, failover-safe ACK, or
+// independent certificate for a real archive. Never admit it at runtime.
+const ARCHIVE_PROBE_COMMANDS=4,ARCHIVE_PROBE_BILLABLE=7,ARCHIVE_PROBE_TTL=300000;
+const ARCHIVE_PROBE_CLEAN=`
+if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
+local ttl=redis.call('PTTL',KEYS[1])
+if ttl<=0 or ttl>300000 then return 0 end
+return redis.call('DEL',KEYS[1])`;
+async function archiveProbeReply(response){
+  if(!response.ok||response.redirected)throw Object.assign(Error('Archive probe unavailable'),{code:response.status===400?'command_rejected':'request_unconfirmed'});
+  const reader=response.body?.getReader();if(!reader)throw Error('Archive probe reply unavailable');
+  const chunks=[];let size=0;
+  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>4096){await reader.cancel();throw Error('Archive probe reply too large');}chunks.push(Buffer.from(value));}}
+  finally{reader.releaseLock();}
+  const parsed=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||Object.hasOwn(parsed,'error')||!Object.hasOwn(parsed,'result'))throw Error('Archive probe reply unavailable');
+  return parsed.result;
+}
+async function probeRedisArchivePersistence({explicit=false,env=process.env,databaseId,fetchImpl=globalThis.fetch,budget}={}){
+  const invariant={durable:false,productionEligible:false,authorityGranted:false,applicationAck:false};
+  if(explicit!==true)return {status:'not_requested',...invariant};
+  // Pin just the exact required connection tuple before awaiting management
+  // evidence; do not let a later env mutation retarget the test.
+  const scope=Object.freeze(Object.fromEntries(['UPSTASH_EMAIL','UPSTASH_API_KEY','UPSTASH_DATABASE_ID','UPSTASH_REDIS_REST_URL','UPSTASH_REDIS_REST_TOKEN'].map(k=>[k,env?.[k]])));
+  let info;try{info=await inspectRedisQueue({env:scope,databaseId,fetchImpl});}catch{return {status:'blocked',reason:'metadata_unavailable',...invariant};}
+  const blocked=reason=>({status:'blocked',reason,...invariant,metadata:info});
+  if(!info.eligibleForProbe)return blocked(info.reason);
+  if(!scope.UPSTASH_REDIS_REST_TOKEN)return blocked('data_token_missing');
+  if(!budget?.configured||typeof budget.run!=='function'||typeof budget.info!=='function')return blocked('local_budget_missing');
+  let current;try{current=budget.info();}catch{return blocked('local_budget_unverified');}
+  if(!current||current.pressure!=='normal')return blocked('local_budget_pressure');
+  if(!nonnegative(current.used)||!positive(current.limit))return blocked('local_budget_unverified');
+  if(current.limit-current.used<ARCHIVE_PROBE_BILLABLE)return blocked('local_command_reserve');
+  const key='ytmr:archive-persistence-probe:'+randomUUID(),value='synthetic-archive-probe:'+randomUUID();
+  let commands=0,setAttempted=false,collision=false,persistenceObserved=false,readback=false,cleaned=false,reason='persistence_unconfirmed';
+  const url=endpoint(scope.UPSTASH_REDIS_REST_URL,'.upstash.io');
+  async function execute(args){
+    if(commands>=ARCHIVE_PROBE_COMMANDS)throw Error('Archive probe budget exhausted');
+    let started=false;
+    return budget.run(async()=>{
+      if(started||commands>=ARCHIVE_PROBE_COMMANDS)throw Error('Archive probe budget exhausted');
+      started=true;commands++;
+      if(args[0]==='SET')setAttempted=true;
+      const response=await fetchImpl(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
+        headers:{Authorization:'Bearer '+scope.UPSTASH_REDIS_REST_TOKEN,'Content-Type':'application/json','User-Agent':'ytmr-cloud-archive-probe'},
+        body:JSON.stringify(args)});
+      return archiveProbeReply(response);
+    });
+  }
+  try{
+    const inserted=await execute(['SET',key,value,'NX','PX',String(ARCHIVE_PROBE_TTL)]);
+    if(inserted===null){collision=true;reason='synthetic_key_collision';throw Error();}
+    if(inserted!=='OK'){reason='set_reply_invalid';throw Error();}
+    // Never use WAIT/WAITAOF in Lua or MULTI. A separate successful REST
+    // response is only a provider-reported local/replica observation.
+    const counts=await execute(['WAITAOF',1,1,1000]);
+    if(!Array.isArray(counts)||counts.length!==2||!counts.every(nonnegative)||counts[0]>1||counts[1]>64){reason='persistence_reply_invalid';throw Error();}
+    if(counts[0]!==1||counts[1]<1){reason='persistence_ack_short';throw Error();}
+    persistenceObserved=true;
+    if(await execute(['GET',key])!==value){reason='readback_unconfirmed';throw Error();}
+    readback=true;reason='persistence_observed';
+  }catch(e){if(e?.code==='command_rejected')reason='command_rejected';}
+  // The exact random value and positive TTL must match, including after a
+  // lost SET acknowledgement. A collision is never touched. No blind retry.
+  finally{if(setAttempted&&!collision){try{cleaned=await execute(['EVAL',ARCHIVE_PROBE_CLEAN,'1',key,value])===1;}catch{/* bounded TTL remains */}}}
+  return {status:readback&&cleaned?'persistence_observed':readback?'cleanup_pending':'unverified',
+    reason,persistenceObserved,readback,commands,estimatedMaxBillableCommands:ARCHIVE_PROBE_BILLABLE,
+    cleanup:cleaned?'verified':'unconfirmed',...invariant,metadata:info};
+}
+module.exports={inspectRedisQueue,probeRedisQueue,MAX_COMMANDS,MAX_BILLABLE_COMMANDS,probeRedisArchivePersistence,ARCHIVE_PROBE_CLEAN};
+
