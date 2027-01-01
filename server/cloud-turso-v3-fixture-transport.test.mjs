@@ -139,3 +139,90 @@ test('trusted reservation and authority callbacks have bounded waits and do not 
     const before=f.h.count();await assert.rejects(attempt());await assert.rejects(a.inspect());await assert.rejects(f.make().inspect());assert.equal(f.h.count(),before);
   }
 });
+
+// The exact assertion is captured from the actual serialized native batch:
+// no separate approximation or normalization of returned schema is tested.
+test('Turso native scope assertion scans schema once and rejects alterations before writes',async t=>{
+  const f=await fixture(t);
+  let sql;
+  const a=f.make({sendBatch:async(payload,options)=>{
+    sql=payload.steps.find(x=>x.stmt.sql.includes('isolated Turso scope mismatch'))?.stmt.sql;
+    return f.h.sendBatch(payload,options);
+  }});
+  assert.equal((await a.inspect()).phase,'standby');
+  assert.equal(typeof sql,'string');
+  assert.equal(f.db.prepare('EXPLAIN QUERY PLAN '+sql).all(NS,GEN,scope.databaseDigest).filter(x=>x.detail==='SCAN sqlite_schema').length,1);
+  const run=()=>f.db.prepare(sql).get(NS,GEN,scope.databaseDigest);
+  assert.equal(run().valid,1);
+  const trigger=f.db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger' LIMIT 1").get();
+  f.db.exec('DROP TRIGGER "'+trigger.name+'"');assert.throws(run);
+  f.db.exec(trigger.sql.replace('portable writer fenced','altered trigger'));assert.throws(run);
+  f.db.exec('DROP TRIGGER "'+trigger.name+'"');f.db.exec(trigger.sql);assert.equal(run().valid,1);
+  f.db.exec('CREATE TABLE _cf_KV (synthetic TEXT)');assert.throws(run); // no D1 metadata exceptions
+  f.db.exec('DROP TABLE _cf_KV');assert.equal(run().valid,1);
+  f.db.exec('CREATE VIEW unrelated AS SELECT 1');assert.throws(run);
+  f.db.exec('DROP VIEW unrelated');assert.equal(run().valid,1);
+  const rows=f.db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all();
+  const literal=x=>x===null?'NULL':"'"+x.replaceAll("'","''")+"'";
+  const fake=rs=>{
+    const values=rs.map(r=>'('+[r.type,r.name,r.tbl_name,r.sql].map(literal).join(',')+')').join(',');
+    return f.db.prepare('WITH actual_rows(type,name,tbl_name,sql) AS (VALUES '+values+') '+sql.replaceAll('FROM sqlite_schema','FROM actual_rows')).get(NS,GEN,scope.databaseDigest);
+  };
+  assert.equal(fake(rows).valid,1);assert.throws(()=>fake(rows.map((r,i)=>i===0?rows[1]:r)));
+  assert.throws(()=>fake(rows.map((r,i)=>i===0?{...r,tbl_name:'unrelated'}:r)));
+  assert.throws(()=>fake([...rows,rows[0]]));
+});
+
+// Local-only geometry: every segment uses a separately constructed bounded
+// fixture facade over the SAME private in-memory SQLite database. This is
+// not a token renewal mechanism, durable segment receipt, provider quota
+// measurement, or permission to bypass today's one-shot hosted limit.
+test('all 68 fixed named operations through fenced Turso Hrana with local bounded segment geometry',async t=>{
+  const {createFixedSyntheticOperations}=await import('./cloud-d1-fixed-synthetic-operations.mjs');
+  const {steps}=createFixedSyntheticOperations({namespace:NS,generation:GEN});
+  const {default:named}=await import('./cloud-named-dispatch.js');
+  assert.deepEqual(steps.map(s=>s.name).sort(),[...named.methods].sort());
+  const f=await fixture(t);
+  const segmentCounts=[],opsCounts=[];
+  let current,geometry;
+  const make=()=>{
+    geometry={batches:0,steps:0,bytes:0,maxBatchBytes:0,maxBatchSteps:0};
+    current=f.make({sendBatch:async(payload,options)=>{
+      const bytes=Buffer.byteLength(JSON.stringify(payload));
+      geometry.batches++;geometry.steps+=payload.steps.length;geometry.bytes+=bytes;
+      geometry.maxBatchBytes=Math.max(geometry.maxBatchBytes,bytes);geometry.maxBatchSteps=Math.max(geometry.maxBatchSteps,payload.steps.length);
+      return f.h.sendBatch(payload,options);
+    }});
+  };
+  const finish=async label=>{
+    assert.equal(current.status().batches,geometry.batches);
+    assert.ok(geometry.batches<=128&&geometry.maxBatchSteps<=32&&geometry.maxBatchBytes<=262144);
+    segmentCounts.push({label,...geometry});await current.close();
+  };
+  make();
+  assert.equal((await current.inspect()).phase,'standby');
+  assert.equal(await current.verifySeal(PRIOR,f.claim.checkpoint),true);
+  assert.equal(await current.activate(f.claim),true);
+  f.phase('active');
+  assert.equal(await current.verifyActiveSchema(f.claim),true);
+  await finish('initial-controls');
+  for(let i=0;i<steps.length;i+=17){
+    make();
+    for(const step of steps.slice(i,i+17)){
+      const before=geometry.batches;
+      step.check(await current.invoke(f.claim,step.name,step.args));
+      opsCounts.push({name:step.name,batches:geometry.batches-before});
+    }
+    await finish(`named-${i+1}-${i+17}`);
+  }
+  make();
+  assert.equal(await current.freeze(f.claim),true);
+  const final=await current.inspect();
+  assert.equal(final.phase,'frozen');
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM '+TICKET).get().n,0);
+  await finish('final-controls');
+  assert.equal(opsCounts.length,68);
+  const total=segmentCounts.reduce((sum,s)=>sum+s.batches,0);
+  assert.ok(total>128, 'a single current admission cannot execute the full workload');
+  t.diagnostic(JSON.stringify({kind:'offline_local_geometry_no_hosted_authority',segmentCounts,total,maxNamedBatches:Math.max(...opsCounts.map(x=>x.batches)),finalRevision:final.revision}));
+});

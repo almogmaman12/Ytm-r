@@ -18,14 +18,19 @@ function scopeValid(v,at){
 }
 // Exact Turso-specific schema, no D1-internal-object exceptions.
 const literal=x=>"'"+String(x).replace(/'/g,"''")+"'";
-const and=a=>a.length===1?a[0]:'('+and(a.slice(0,Math.ceil(a.length/2)))+' AND '+and(a.slice(Math.ceil(a.length/2)))+')';
 const objects=sqliteV3FixtureSchema('turso',{generationBound:true}).filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
   const m=/^CREATE (TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? (?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);
   if(!m)throw failure();const type=m[1].toLowerCase(),name=m[2]||m[3],on=type==='table'?name:/\sON\s(?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);
   if(!on)throw failure();return {type,name,table:type==='table'?on:on[1]||on[2],sql:sql.replace(' IF NOT EXISTS','')};
 });
-const shape=and([`(SELECT count(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')=${objects.length}`,
-  ...objects.map(r=>`EXISTS(SELECT 1 FROM sqlite_schema WHERE type=${literal(r.type)} AND name=${literal(r.name)} AND tbl_name=${literal(r.table)} AND sql=${literal(r.sql)})`)]);
+// Preserve exact type/name/table/SQL identity in the same native batch,
+// with a single scan of sqlite_schema rather than N+1 scans. The count
+// and distinct matched ordinal together reject duplicate, missing, altered
+// and unexpected rows. Unlike D1, Turso has no provider table exceptions.
+if(objects.length<1||new Set(objects.map(r=>JSON.stringify([r.type,r.name,r.table,r.sql]))).size!==objects.length||
+  objects.some(r=>r.name.startsWith('sqlite_')))throw failure();
+const cases=objects.map((r,i)=>`WHEN type=${literal(r.type)} AND name=${literal(r.name)} AND tbl_name=${literal(r.table)} AND sql=${literal(r.sql)} THEN ${i+1}`).join(' ');
+const shape=`(SELECT COUNT(*)=${objects.length} AND COUNT(DISTINCT CASE ${cases} ELSE NULL END)=${objects.length} FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')`;
 const identity="EXISTS(SELECT 1 FROM ytmr_v3_fixture_identity WHERE id=1 AND namespace=?1 AND provider='Turso') AND EXISTS(SELECT 1 FROM ytmr_v3_fixture_generation WHERE id=1 AND namespace=?1 AND generation=?2 AND database_digest=?3)";
 const assertion=s=>op(`SELECT CASE WHEN (${shape}) AND ${identity} THEN 1 ELSE json_extract('isolated Turso scope mismatch','$') END AS valid`,[s.namespace,s.generation,s.databaseDigest]);
 
