@@ -40,8 +40,12 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: server/package-lock.json
+          cache-dependency-path: |
+            server/package-lock.json
+            server/relay-scheduler-worker/package-lock.json
       - run: npm ci --prefix server --ignore-scripts
+      - name: Install pinned offline Worker bundle test dependencies
+        run: npm ci --prefix server/relay-scheduler-worker --ignore-scripts
       - run: npm test --prefix server
       - run: node server/phone-visual.test.js
       - name: Build site and published release inventory

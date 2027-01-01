@@ -108,6 +108,7 @@ jobs:
             git show "$SOURCE:extension/background.js" | node --check
             git show "$SOURCE:extension/options.js" | node --check
             npm install --prefix server --ignore-scripts
+            npm ci --prefix server/relay-scheduler-worker --ignore-scripts
             npm test --prefix server
           else
             # Future releases build from main after the last reviewed 2.4.10 shell.
@@ -120,6 +121,7 @@ jobs:
             git show "$SOURCE:extension/background.js" | node --check
             git show "$SOURCE:extension/options.js" | node --check
             npm ci --prefix server --ignore-scripts
+            npm ci --prefix server/relay-scheduler-worker --ignore-scripts
             node scripts/build-basic.js --check
             npm test --prefix server
           fi

@@ -23,15 +23,19 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: server/package-lock.json
+          cache-dependency-path: |
+            server/package-lock.json
+            server/relay-scheduler-worker/package-lock.json
       - run: npm ci
+      - name: Install pinned scheduler Worker test dependencies
+        working-directory: server/relay-scheduler-worker
+        run: npm ci
       - name: Verify generated Basic extension
         run: node ../scripts/build-basic.js --check
       - run: npm test
       - name: Bundle isolated scheduler Worker without deploying
         working-directory: server/relay-scheduler-worker
         run: |
-          npm ci
           npm test
           npx wrangler deploy --dry-run --outdir "${{ runner.temp }}/scheduler-worker"
       - name: Check mobile layouts in Chromium
