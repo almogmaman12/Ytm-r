@@ -149,3 +149,18 @@ test('known blocked configuration reports coarse degraded status before demand a
  const other=recoveryState(()=>now);other.idle();assert.deepEqual(make({...deps,databaseRouter:normal,startup:other}).relayAvailability(),{state:'idle',retryAfterSeconds:10});
  assert.deepEqual(make({...deps,databaseRouter:null,startup:other}).relayAvailability(),{state:'idle',retryAfterSeconds:10});noIO();normal.stopBackground();
 });
+
+test('actual server phone_layout branch cannot fall back to legacy read or write with independent mode selected',async()=>{
+ const src=fs.readFileSync(require('node:path').join(__dirname,'server.js'),'utf8'),a=src.indexOf("      if(msg.cmd==='phone_layout'){"),b=src.indexOf("      if(msg.cmd==='pc_files'){",a);assert.ok(a>=0&&b>a);
+ const make=new Function('d',`return async()=>{const {msg,ws,room,token,send,calendarOwner,databaseRouter,phoneLayout,cloudQuery,roomKey,validLayoutExpectedVersion,isUnconfirmedMutation,isLayoutMutationUnconfirmed,authed,databaseReady}=d;let phoneLayoutBusy=false,lastPhoneLayout=0;${src.slice(a,b)};}`);
+ const r=build({...full,CLOUD_AUTHORITY_MODE:'independent_required'}),ws={joined:true,readyState:1,dev:false},messages=[];let legacy=0;
+ const base={ws,room:{phones:new Set([ws])},token:'synthetic',send:(_,m)=>messages.push(m),calendarOwner:()=>true,roomKey:()=> 'a'.repeat(64),
+   databaseRouter:r,phoneLayout:{load:async()=>{legacy++;return {layout:null};},save:async()=>{legacy++;throw Error('Legacy write touched');}},cloudQuery:null,
+   validLayoutExpectedVersion:()=>true,isUnconfirmedMutation:()=>false,isLayoutMutationUnconfirmed:()=>false,authed:true,databaseReady:true};
+ assert.equal(r.independentCold.status().authorityVerified,false);
+ await make({...base,msg:{cmd:'phone_layout',value:{request:'safe-read',action:'load'}}})();assert.equal(legacy,0);assert.match(messages.at(-1).error,/Independent layout read unavailable/);
+ await make({...base,msg:{cmd:'phone_layout',value:{request:'safe-write',action:'save',layout:{}}}})();assert.equal(legacy,0);assert.match(messages.at(-1).error,/writes are not admitted/);
+ const count=messages.length;await make({...base,calendarOwner:()=>false,msg:{cmd:'phone_layout',value:{request:'guest',action:'load'}}})();assert.equal(messages.length,count);
+ await make({...base,databaseRouter:null,cloudQuery:()=>{},msg:{cmd:'phone_layout',value:{request:'legacy-read',action:'load'}}})();assert.equal(legacy,1);assert.deepEqual(messages.at(-1),{type:'phone_layout',request:'legacy-read',layout:null,expectedVersionSupported:true});
+ noIO();
+});

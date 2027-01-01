@@ -1281,10 +1281,22 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
         const reply=data=>{if(ws.joined&&ws.readyState===1&&!ws.dev)send(ws,{type:'phone_layout',request,...data,expectedVersionSupported:true});};
         const expectedVersion=Object.hasOwn(msg.value,'expectedVersion')?msg.value.expectedVersion:undefined;
         if(Object.hasOwn(msg.value,'expectedVersion')&&(action!=='save'||!validLayoutExpectedVersion(expectedVersion)))return reply({error:'Invalid expected cloud layout version.'});
-        if(!cloudQuery)return reply({error:'Neon is not configured. Your layout remains local.'});
+        if(!cloudQuery&&!databaseRouter?.independentCold)return reply({error:'Neon is not configured. Your layout remains local.'});
         if(phoneLayoutBusy||Date.now()-lastPhoneLayout<3000)return reply({error:'Please wait before another cloud layout request.'});
         lastPhoneLayout=Date.now();phoneLayoutBusy=true;
-        try{const result=action==='save'?await phoneLayout.save(roomKey(token),msg.value.layout,expectedVersion):await phoneLayout.load(roomKey(token));reply(result);}
+        try{
+          if(databaseRouter?.independentCold){
+            // Never fall back to the legacy PG/cloudManager path in explicit
+            // independent mode, even for an omitted/failed read capability.
+            // Normal sockets are still closed by the private startup gate.
+            if(action!=='load')return reply({error:'Independent layout writes are not admitted.'});
+            const stillOwner=()=>authed&&calendarOwner()&&ws.joined===true&&ws.readyState===1&&!ws.dev&&room.phones.has(ws)&&databaseReady;
+            const delivered=await databaseRouter.independentCold.loadOwnerLayout({ws,roomScope:roomKey(token),request,stillOwner});
+            if(!delivered&&stillOwner())reply({error:'Independent layout read unavailable. Local layout is unchanged.'});
+            return;
+          }
+          const result=action==='save'?await phoneLayout.save(roomKey(token),msg.value.layout,expectedVersion):await phoneLayout.load(roomKey(token));reply(result);
+        }
         catch(e){reply(action==='save'&&(isUnconfirmedMutation(e)||isLayoutMutationUnconfirmed(e))?{outcome:'pending_confirmation',error:'Cloud layout save is unconfirmed. Do not retry until verified.'}:{error:'Cloud layout request failed. Local layout is unchanged.'});}
         finally{phoneLayoutBusy=false;}
         return;

@@ -3,7 +3,7 @@ const {ledger,transition,NEXT}=require('./cloud-ledger');
 const {createBackgroundTimers}=require('./cloud-background-timers');
 const {evaluateSelection,PROVIDERS}=require('./cloud-selection-policy');
 const {createSelectionObservations}=require('./cloud-selection-observations');
-const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback}=require('./cloud-postgres');
+const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback,endpointResourceDigest}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
 // Internal outcome classification; never authorize retry or expose provider errors.
@@ -602,6 +602,11 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       // receipt readback; an unverified state never admits a NEW operation.
       const admitNew=nativeAlertReceiptAvailable();
       const name=prior.source;
+      // Optional closed staged grant binds the exact native resource and
+      // owner epoch before even reading it. Ordinary receipt attempts have
+      // no such field and retain the original current-owner path.
+      if(attempt.verifyNativeResource&&attempt.verifyNativeResource(name,endpointResourceDigest(db[name]),String(prior.epoch),prior.ready)!==true)
+        throw Error('Native receipt resource unconfirmed');
       let sent=false,transitionAttempted=false;
       async function checkedOwner(q,current){
         const row=await guard(q);checkFloor(row);
@@ -1080,7 +1085,14 @@ function createRouter(env,stores,isActive){
   // behavior by returning a blocked router rather than null or constructing
   // the two old Postgres pools/D1 witness.
   if(Object.hasOwn(env,'CLOUD_AUTHORITY_MODE')){
-    if(env.CLOUD_AUTHORITY_MODE==='independent_required')return blockedRouter('independent_authority_unqualified');
+    if(env.CLOUD_AUTHORITY_MODE==='independent_required'){
+      const blocked=blockedRouter('independent_authority_unqualified');
+      const independentCold=require('./cloud-independent-cold-entry').createProductionIndependentColdEntry();
+      // The independent startup gate always fails closed in this release.
+      // Preserve the blocked router's query/named rejection and safe retry;
+      // neither legacy credentials nor a test capability can select a writer.
+      return Object.freeze({...blocked,init:independentCold.startup,independentCold});
+    }
     if(env.CLOUD_AUTHORITY_MODE!=='legacy')return blockedRouter('configuration_invalid');
   }
   if(!routerRequired(env))return null;
