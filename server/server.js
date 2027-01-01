@@ -288,6 +288,7 @@ const phoneLayout=cloudManager.layout;
 const relayStarted=Date.now();
 const pendingPairs=new Map();
 const deviceAccessPending=new Set();
+const devicePermissionUnconfirmed=new Map();
 try {
   const saved = JSON.parse(fs.readFileSync(DEVICES_FILE, 'utf8'));
   for (const d of Array.isArray(saved) ? saved : []) {
@@ -318,7 +319,21 @@ function deviceFromKey(key) { return pairedDeviceFromKey(devices,key); }
 const deviceList = (token) => [...devices.values()].filter((d) => d.token === token)
   .map((d) => ({ id:d.id,name:d.name||'Phone',created:d.created,ago:Date.now()-(d.lastSeen||d.created),paused:d.paused===true,calendar:d.calendar===true,profile:profileOf(d),online:[...(rooms.get(token)?.phones||[])].some(p=>p.dev===d&&p.readyState===1) }));
 // Sharing calendar data is explicitly granted by an owner, and never works while paused.
-function deviceActive(d){return !d||(devices.get(d.id)===d&&d.paused!==true);}
+function deviceActive(d){return !d||(devices.get(d.id)===d&&!deviceAccessPending.has(d.id)&&!devicePermissionUnconfirmed.has(d.id)&&d.paused!==true);}
+// Zero-row or uncertain permission changes cannot leave cached grants
+// authoritative for inbound commands or outbound calendar/state broadcasts.
+function quarantineDevicePermission(room,d){
+  if(devices.get(d.id)!==d)return;
+  devicePermissionUnconfirmed.set(d.id,Symbol());
+  for(const phone of room.phones){if(phone.dev!==d)continue;room.phones.delete(phone);try{phone.close(1013,'authorization unavailable');}catch{}}
+}
+function refreshQuarantinedDevice(d,current,mark){
+  if(!mark||devicePermissionUnconfirmed.get(d.id)!==mark||!current||current.id!==d.id||current.hash!==d.hash||current.token!==d.token||devices.get(d.id)!==d||deviceAccessPending.has(d.id))return false;
+  if(['paused','calendar'].some(k=>!Object.hasOwn(current,k)||typeof current[k]!=='boolean')||!Object.hasOwn(current,'profile')||!profiles.includes(current.profile))return false;
+  for(const k of ['paused','calendar','profile'])d[k]=current[k];
+  devicePermissionUnconfirmed.delete(d.id);
+  return true;
+}
 // Explicit pause notification, independent of delivery of a WebSocket close code.
 // Remove the socket from room broadcasts before sending anything.
 function pauseSocket(ws,room){
@@ -472,6 +487,7 @@ function filePublicKey(value){
   }catch{return false;}
 }
 function send(ws, obj) {
+  if(ws?.dev&&(deviceAccessPending.has(ws.dev.id)||devicePermissionUnconfirmed.has(ws.dev.id)))return false;
   if(ws?.dev&&databaseRouter?.uncertain()){
     ws.close(1013,'authorization unavailable');
     return false;
@@ -663,11 +679,16 @@ wss.on('connection', async (ws, info) => {
   if (info.devKey) {
     viaDevice = deviceFromKey(info.devKey);
     if (!viaDevice) { const f = noteBadCode(ip);ops.emit(null,'device_key_failed'); log('------', `unknown or removed device key from ${device}, ${ip}  (${f.n} of ${MAX_BAD_CODES})`); return ws.close(4005, 'removed'); }
-    if(databaseRouter){
+    if(deviceAccessPending.has(viaDevice.id))return ws.close(1013,'authorization unavailable');
+    const quarantineMark=devicePermissionUnconfirmed.get(viaDevice.id);
+    if(databaseRouter||quarantineMark){
       try{
         const current=await cloudDevices.lookup(viaDevice.id);
         if(ws.readyState!==1)return;
-        const result=pairedPermissionState(viaDevice,current,d=>devices.get(d.id)===d,profileOf);
+        if(deviceAccessPending.has(viaDevice.id)||devicePermissionUnconfirmed.get(viaDevice.id)!==quarantineMark)return ws.close(1013,'authorization unavailable');
+        if(!current||current.id!==viaDevice.id||current.hash!==viaDevice.hash||current.token!==viaDevice.token)return ws.close(4005,'removed');
+        if(quarantineMark&&!refreshQuarantinedDevice(viaDevice,current,quarantineMark))return ws.close(1013,'authorization unavailable');
+        const result=pairedPermissionState(viaDevice,current,d=>devices.get(d.id)===d&&!devicePermissionUnconfirmed.has(d.id),profileOf);
         if(result==='removed')return ws.close(4005,'removed');
         if(result==='changed')return ws.close(1013,'permissions changed');
       }catch{return ws.close(1013,'authorization unavailable');}
@@ -782,6 +803,7 @@ wss.on('connection', async (ws, info) => {
       return;
     }
 
+    if(viaDevice&&(deviceAccessPending.has(viaDevice.id)||devicePermissionUnconfirmed.has(viaDevice.id))){room.phones.delete(ws);return ws.close(1013,'authorization unavailable');}
     if(viaDevice&&!deviceActive(viaDevice)){if(devices.has(viaDevice.id))return pauseSocket(ws,room);return ws.close(4005,'removed');}
     if(ws.pauseNotified)return;
     relayScheduler.activity();
@@ -893,9 +915,9 @@ wss.on('connection', async (ws, info) => {
       setName(msg.name);
       if (viaDevice && name && viaDevice.name !== name) {
         const d=devices.get(viaDevice.id);
-        if(d){
+        if(d&&d.token===token){
           const wanted=name;
-          if(cloudDevices){try{await cloudDevices.rename(d.id,wanted,Date.now());}catch{console.warn('Paired phone name could not be saved to Neon.');return;}}
+          if(cloudDevices){try{if(await cloudDevices.rename(d.id,wanted,Date.now(),token)!==true)return send(ws,{type:'status',message:'Device name update not confirmed. Refresh before retrying.'});}catch{console.warn('Paired phone name update unconfirmed.');return send(ws,{type:'status',message:'Device name update not confirmed. Refresh before retrying.'});}}
           if(devices.get(d.id)===d){d.name=wanted;saveDevices();activity.record(token,d,'renamed');notifyDeviceOwners(room,token);}
         }
       }
@@ -1053,6 +1075,7 @@ wss.on('connection', async (ws, info) => {
           const auth=await require('./cloud-resilience').verifyGuestAuthority(viaDevice,{
             lookup:id=>cloudDevices.lookup(id),active:deviceActive,profile:profileOf,uncertain:()=>databaseRouter.uncertain()
           });
+          if(deviceAccessPending.has(viaDevice.id)||devicePermissionUnconfirmed.has(viaDevice.id)){room.phones.delete(ws);return ws.close(1013,'authorization unavailable');}
           if(ws.readyState!==1||auth==='unavailable')return ws.close(1013,'authorization unavailable');
           if(auth==='removed')return ws.close(4005,'removed');
           if(auth!=='verified')return ws.close(1013,'permissions changed');
@@ -1326,7 +1349,7 @@ wss.on('connection', async (ws, info) => {
         if (msg.cmd === 'device_leave') {
           if(viaDevice){
             if(cloudDevices){try{await cloudDevices.remove(viaDevice.id);}catch{console.warn('Paired phone sign-out could not be saved to Neon.');return send(ws,{type:'status',message:'Could not sign out. Database unavailable; try again.'});}}
-            devices.delete(viaDevice.id);saveDevices();activity.record(token,viaDevice,'signed_out');log(rid,`paired phone signed itself out: ${who}`);room.phones.forEach(p=>{if(p.dev&&p.dev.id===viaDevice.id)p.close(4005,'removed');});
+            devices.delete(viaDevice.id);devicePermissionUnconfirmed.delete(viaDevice.id);saveDevices();activity.record(token,viaDevice,'signed_out');log(rid,`paired phone signed itself out: ${who}`);room.phones.forEach(p=>{if(p.dev&&p.dev.id===viaDevice.id)p.close(4005,'removed');});
           }
           return;
         }
@@ -1339,13 +1362,14 @@ wss.on('connection', async (ws, info) => {
           if(!d||d.token!==token||!profiles.includes(profile))return;
           if(deviceAccessPending.has(id))return send(ws,{type:'status',message:'A device update is already in progress.'});
           deviceAccessPending.add(id);
+          if(devicePermissionUnconfirmed.has(id))devicePermissionUnconfirmed.set(id,Symbol());
           try{
-            if(cloudDevices)await cloudDevices.setProfile(id,profile);
+            if(cloudDevices&&await cloudDevices.setProfile(id,profile,token)!==true){quarantineDevicePermission(room,d);return send(ws,{type:'status',message:'Device profile update not confirmed. Paired phone must reconnect to verify permissions.'});}
             if(devices.get(id)!==d)return;
-            d.profile=profile;saveDevices();activity.record(token,d,'profile_changed');
+            d.profile=profile;deviceAccessPending.delete(id);saveDevices();activity.record(token,d,'profile_changed');
             for(const p of room.phones)if(p.dev===d)send(p,{type:'device_profile',profile});
             notifyDeviceOwners(room,token);
-          }catch{send(ws,{type:'status',message:'Could not save permission profile. Try again.'});}
+          }catch{quarantineDevicePermission(room,d);send(ws,{type:'status',message:'Device profile update not confirmed. Paired phone must reconnect to verify permissions.'});}
           finally{deviceAccessPending.delete(id);}
           return;
         }
@@ -1355,19 +1379,20 @@ wss.on('connection', async (ws, info) => {
           if(!d||d.token!==token)return;
           if(field==='calendar'&&enabled&&!calendarSecure())return send(ws,{type:'status',message:'Set strong access and PC codes before sharing the calendar.'});
           if(deviceAccessPending.has(id))return send(ws,{type:'status',message:'A device update is already in progress.'});
-          if((d[field]===true)===enabled)return send(ws,{type:'devices',list:deviceList(token)});
+          if(!devicePermissionUnconfirmed.has(id)&&(d[field]===true)===enabled)return send(ws,{type:'devices',list:deviceList(token)});
           deviceAccessPending.add(id);
+          if(devicePermissionUnconfirmed.has(id))devicePermissionUnconfirmed.set(id,Symbol());
           try{
-            if(cloudDevices)await cloudDevices.setAccess(id,field,enabled);
+            if(cloudDevices&&await cloudDevices.setAccess(id,field,enabled,token)!==true){quarantineDevicePermission(room,d);return send(ws,{type:'status',message:'Device access update not confirmed. Paired phone must reconnect to verify permissions.'});}
             if(devices.get(id)!==d)return;
-            d[field]=enabled;saveDevices();activity.record(token,d,field==='paused'?(enabled?'paused':'resumed'):(enabled?'calendar_allowed':'calendar_denied'));ops.emit(token,field==='paused'?(enabled?'paused':'resumed'):(enabled?'calendar_allowed':'calendar_denied'));
+            d[field]=enabled;deviceAccessPending.delete(id);saveDevices();activity.record(token,d,field==='paused'?(enabled?'paused':'resumed'):(enabled?'calendar_allowed':'calendar_denied'));ops.emit(token,field==='paused'?(enabled?'paused':'resumed'):(enabled?'calendar_allowed':'calendar_denied'));
             for(const p of room.phones){if(!p.dev||p.dev.id!==id)continue;
               if(d.paused===true){pauseSocket(p,room);continue;}
               if(field==='calendar'){const allowed=mayReadCalendar(d);send(p,{type:'calendar_access',calendar:allowed});if(allowed)send(p,calendarFor(room,token));}
             }
             log(rid,'paired device '+(field==='paused'?(enabled?'paused':'resumed'):(enabled?'calendar allowed':'calendar denied'))+': '+(d.name||d.id));
             notifyDeviceOwners(room,token);
-          }catch{send(ws,{type:'status',message:'Could not save device access. Try again.'});}
+          }catch{quarantineDevicePermission(room,d);send(ws,{type:'status',message:'Device access update not confirmed. Paired phone must reconnect to verify permissions.'});}
           finally{deviceAccessPending.delete(id);}
           return;
         }
@@ -1376,7 +1401,7 @@ wss.on('connection', async (ws, info) => {
           const d = devices.get(id);
           if (d && d.token === token) {
             if(cloudDevices){try{await cloudDevices.remove(id);}catch{console.warn('Paired phone removal could not be saved to Neon.');return send(ws,{type:'status',message:'Could not remove phone. Database unavailable; try again.'});}}
-            devices.delete(id); saveDevices();activity.record(token,d,'removed');ops.emit(token,'removed');
+            devices.delete(id);devicePermissionUnconfirmed.delete(id); saveDevices();activity.record(token,d,'removed');ops.emit(token,'removed');
             room.phones.forEach((p) => { if (p.dev && p.dev.id === id) p.close(4005, 'removed'); });
             log(rid, `paired phone removed by ${who}: ${d.name || id}`);
           }

@@ -1,11 +1,19 @@
 'use strict';
 // Private transport boundary. Only server-side named operations construct
 // statements. No transport credentials or SQL are accepted from clients.
+function denseArray(value,predicate=()=>true){
+  if(!Array.isArray(value))return false;
+  for(let i=0;i<value.length;i++)if(!Object.hasOwn(value,i)||!predicate(value[i]))return false;
+  return true;
+}
+const rowRecord=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null);
+const resultRows=rows=>denseArray(rows,rowRecord);
+const batchResults=(rows,count)=>Array.isArray(rows)&&rows.length===count&&denseArray(rows,resultRows);
 function checked(batch){
-  if(!Array.isArray(batch)||batch.length<1||batch.length>100)throw Error('Invalid batch size');
+  if(!Array.isArray(batch)||batch.length<1||batch.length>100||!denseArray(batch))throw Error('Invalid batch size');
   for(const op of batch){
     if(!op||typeof op.sql!=='string'||!Array.isArray(op.params)||op.params.length>100||
-      !op.params.every(v=>v===null||typeof v==='string'||Number.isSafeInteger(v)))throw Error('Invalid batch');
+      !denseArray(op.params,v=>v===null||typeof v==='string'||Number.isSafeInteger(v)))throw Error('Invalid batch');
   }
   if(Buffer.byteLength(JSON.stringify(batch))>1800000)throw Error('Batch too large');
   return batch;
@@ -35,7 +43,7 @@ function d1(binding){
       return params.length?stmt.bind(...params):stmt;
     }));
     if(!Array.isArray(response)||response.length!==batch.length||
-      response.some(item=>item?.success!==true||!Array.isArray(item.results)||!item.results.every(validRow)))throw Error('D1 outcome unknown; project wide integers as text');
+      !denseArray(response,item=>item?.success===true&&denseArray(item.results,validRow)))throw Error('D1 outcome unknown; project wide integers as text');
     return response.map(r=>r.results);
   };
 }
@@ -61,13 +69,13 @@ function turso(sendBatch){
     steps.push({condition:{type:'not',cond:ok(steps.length-1)},stmt:{sql:'ROLLBACK'}});
     const {step_results:results,step_errors:errors}=await sendBatch({steps});
     if(!Array.isArray(results)||!Array.isArray(errors)||results.length!==steps.length||
-      errors.length!==steps.length||errors.some(Boolean)||results.at(-1)!==null||
-      !results.slice(0,-1).every(Boolean))throw Error('Turso batch not confirmed');
+      errors.length!==steps.length||!denseArray(errors,e=>!e)||results.at(-1)!==null||
+      !denseArray(results)||!denseArray(results.slice(0,-1),Boolean))throw Error('Turso batch not confirmed');
     return results.slice(1,-2).map(r=>{
-      if(!Array.isArray(r.rows)||!Array.isArray(r.cols)||r.cols.some(c=>typeof c?.name!=='string')||
+      if(!denseArray(r.rows)||!denseArray(r.cols,c=>typeof c?.name==='string')||
         new Set(r.cols.map(c=>c.name)).size!==r.cols.length)throw Error('Invalid Turso result');
       return r.rows.map(row=>{
-        if(!Array.isArray(row)||row.length!==r.cols.length)throw Error('Invalid Turso result');
+        if(!denseArray(row)||row.length!==r.cols.length)throw Error('Invalid Turso result');
         return Object.fromEntries(row.map((v,i)=>[r.cols[i].name,decode(v)]));
       });
     });
@@ -97,4 +105,4 @@ function tursoHTTP(env,fetchImpl=globalThis.fetch,{maxResponseBytes=0}={}){
     }catch{throw Error('Turso outcome unknown');}
   });
 }
-module.exports={checked,postgres,d1,turso,tursoHTTP};
+module.exports={checked,postgres,d1,turso,tursoHTTP,denseArray,resultRows,batchResults};

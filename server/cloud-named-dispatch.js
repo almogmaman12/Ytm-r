@@ -3,7 +3,7 @@
 // the selected provider only after entering that gate. No client input may
 // select a SQL string or transport, and uncertain outcomes are never retried.
 const {operations}=require('./cloud-operations');
-const {checked}=require('./cloud-atomic');
+const {checked,batchResults}=require('./cloud-atomic');
 const providers=new Set(['Neon','Supabase','Cloudflare D1','Turso']);
 const methods=Object.freeze(Object.keys(operations('Neon',()=>{throw Error('Discovery only');})).sort());
 const allowed=new Set(methods);
@@ -42,7 +42,7 @@ function createNamedDispatch({serialize,select,dispatch,journal=null}={}){
         previous=lease;
         const exact=checked(batch).map(({sql,params})=>({sql,params:[...params]}));
         const result=await dispatch(lease,exact,name);
-        if(!Array.isArray(result)||result.length!==exact.length||!result.every(Array.isArray))throw Error('Named operation outcome unconfirmed');
+        if(!batchResults(result,exact.length))throw Error('Named operation outcome unconfirmed');
         return result;
       });
       return adapter[name](...args);

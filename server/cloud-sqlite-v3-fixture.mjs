@@ -45,7 +45,7 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
     if(generationBound&&batch.length>98)throw Error('Generation-bound batch limit');
     const bound=generationBound?[op("SELECT CASE WHEN EXISTS(SELECT 1 FROM "+GENERATION+" WHERE id=1 AND namespace=?1 AND generation=?2"+(dialect==='turso'?" AND database_digest=?3":"")+") THEN 1 ELSE json_extract('generation mismatch','$') END AS valid",[namespace,fixtureGeneration,...(dialect==='turso'?[fixtureDatabaseDigest]:[])]),...batch]:batch;
     const out=await runAtomic(atomic.checked(bound));
-    if(!Array.isArray(out)||out.length!==bound.length||!out.every(Array.isArray)||generationBound&&(out[0].length!==1||Number(out[0][0].valid)!==1))throw Error('Atomic outcome unconfirmed');
+    if(!atomic.batchResults(out,bound.length)||generationBound&&(out[0].length!==1||Number(out[0][0].valid)!==1))throw Error('Atomic outcome unconfirmed');
     return generationBound?out.slice(1):out;
   };
   const guardQueries=[op('SELECT CAST(epoch AS TEXT) AS epoch,CAST(revision AS TEXT) AS revision,phase,digest FROM '+GUARD+' WHERE id=1'),op('SELECT CAST(count(*) AS TEXT) AS n FROM '+TICKET),op('SELECT raw FROM '+RECEIPT+' WHERE id=1'),op('SELECT namespace,provider FROM '+ID+' WHERE id=1')];

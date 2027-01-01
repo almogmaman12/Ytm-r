@@ -43,6 +43,20 @@ const validDevice = d => !!d && /^[0-9a-f]{16}$/.test(d.id) &&
   /^[0-9a-f]{64}$/.test(d.hash) && typeof d.token === 'string' &&
   /^[A-Za-z0-9_-]{20,200}$/.test(d.token) && Number.isFinite(d.created) && Number.isFinite(d.lastSeen);
 const cleanDevices = rows => (Array.isArray(rows) ? rows : []).filter(validDevice);
+function deviceMutationScope(token){
+  if(token===undefined)return token;
+  if(typeof token!=='string'||!/^[A-Za-z0-9_-]{20,200}$/.test(token))throw Error('Invalid device scope');
+  return token;
+}
+function confirmedDeviceMutation(rows,id,expected){
+  if(Array.isArray(rows)&&rows.length===0)return false;
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  const keys=['id',...Object.keys(expected)];
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==keys.length||
+    !keys.every(k=>Object.hasOwn(row,k))||row.id!==id||Object.keys(expected).some(k=>row[k]!==expected[k]))
+    throw Error('Device update outcome unconfirmed');
+  return true;
+}
 function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
   async function init(existing = []) {
     if(schemaInitializer){if(!operations)throw Error('Provider operations required');await schemaInitializer();}
@@ -82,23 +96,33 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
     if(operations)return operations.revokeDevice(id);
     await query('DELETE FROM ytmr_devices_v1 WHERE id=$1', [id]);
   }
-  async function rename(id, name, lastSeen) {
-    if(operations)return operations.renameDevice(id,name,lastSeen);
+  async function rename(id, name, lastSeen, token=undefined) {
+    token=deviceMutationScope(token);
+    if(operations)return operations.renameDevice(id,name,lastSeen,token);
     // Update only existing rows. A delayed rename never resurrects a revoked key.
-    await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('name',$2::text,'lastSeen',$3::bigint) WHERE id=$1",
-      [id, name, String(lastSeen)]);
+    const rows=await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('name',$2::text,'lastSeen',$3::bigint) WHERE id=$1"+
+      (token===undefined?'':" AND data->>'token'=$4::text")+" RETURNING id,data->>'name' AS applied,data->>'lastSeen' AS observed",
+      [id,name,String(lastSeen),...(token===undefined?[]:[token])]);
+    return confirmedDeviceMutation(rows,id,{applied:name,observed:String(lastSeen)});
   }
-  async function setAccess(id, field, enabled) {
+  async function setAccess(id, field, enabled, token=undefined) {
     if (!['paused','calendar'].includes(field) || typeof enabled !== 'boolean') throw new Error('Invalid device permission');
-    if(operations)return operations.setDeviceAccess(id,field,enabled);
-    await query('UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object($2::text,$3::boolean) WHERE id=$1',
-      [id, field, String(enabled)]);
+    token=deviceMutationScope(token);
+    if(operations)return operations.setDeviceAccess(id,field,enabled,token);
+    const rows=await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object($2::text,$3::boolean) WHERE id=$1"+
+      (token===undefined?'':" AND data->>'token'=$4::text")+" RETURNING id,data->>($2::text) AS applied",
+      [id,field,String(enabled),...(token===undefined?[]:[token])]);
+    return confirmedDeviceMutation(rows,id,{applied:String(enabled)});
   }
-  async function setProfile(id,profile){
-    if(!['full','dj','viewer'].includes(profile))throw new Error('Invalid device profile');
-    if(operations)return operations.setDeviceProfile(id,profile);
-    await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('profile',$2::text) WHERE id=$1",[id,profile]);
+  async function setProfile(id,profile,token=undefined){
+    if(!['full','dj','viewer'].includes(profile))throw Error('Invalid device profile');
+    token=deviceMutationScope(token);
+    if(operations)return operations.setDeviceProfile(id,profile,token);
+    const rows=await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('profile',$2::text) WHERE id=$1"+
+      (token===undefined?'':" AND data->>'token'=$3::text")+" RETURNING id,data->>'profile' AS applied",
+      [id,profile,...(token===undefined?[]:[token])]);
+    return confirmedDeviceMutation(rows,id,{applied:profile});
   }
   return { init, initExisting, lookup, insert, remove, rename, setAccess,setProfile };
 }
-module.exports = { neonQuery, createDeviceStore, validDevice, cleanDevices };
+module.exports = { neonQuery, createDeviceStore, validDevice, cleanDevices, deviceMutationScope, confirmedDeviceMutation };

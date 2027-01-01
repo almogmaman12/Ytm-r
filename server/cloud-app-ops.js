@@ -1,7 +1,7 @@
 'use strict';
 
 const { encodeValue, canonicalJson } = require('./cloud-portable');
-const { cleanDevices, validDevice } = require('./neon-store');
+const { cleanDevices, validDevice, deviceMutationScope, confirmedDeviceMutation } = require('./neon-store');
 const { cleanLayout, LEGACY_LAYOUT_VERSION_MAX, validLayoutExpectedVersion } = require('./phone-layout');
 
 function identifier(value, pattern, description) {
@@ -84,27 +84,40 @@ function createAppOps(provider,runAtomic) {
   async function revokeDevice(id) {
     await query(`DELETE FROM ytmr_devices_v1 WHERE id=${param(1)}`,[deviceId(id)]);
   }
-  async function setDeviceAccess(id,field,enabled) {
+  async function deviceMutationQuery(sql,params){
+    const result=await runAtomic([{sql,params}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Device update outcome unconfirmed');
+    return result[0];
+  }
+  const deviceScopePredicate=(token,index)=>token===undefined?'':(pg?" AND data->>'token'=":" AND json_extract(data,'$.token')=")+param(index);
+  async function setDeviceAccess(id,field,enabled,token=undefined) {
     if (!['paused','calendar'].includes(field)||typeof enabled!=='boolean') throw Error('Invalid device permission');
+    token=deviceMutationScope(token);
     const data=pg?"data||jsonb_build_object($2::text,$3::boolean)":"json_set(data,'$.'||?2,json(?3))";
-    // An update after revocation may affect zero rows. It cannot reinsert.
-    const rows=await query(`UPDATE ytmr_devices_v1 SET data=${data} WHERE id=${param(1)} RETURNING id`,
-      [deviceId(id),field,String(enabled)]);
-    return rows.length===1;
+    const applied=pg?'data->>($2::text)':"json_type(data,'$.'||?2)";
+    const rows=await deviceMutationQuery(`UPDATE ytmr_devices_v1 SET data=${data} WHERE id=${param(1)}${deviceScopePredicate(token,4)} RETURNING id,${applied} AS applied`,
+      [deviceId(id),field,String(enabled),...(token===undefined?[]:[token])]);
+    return confirmedDeviceMutation(rows,id,{applied:String(enabled)});
   }
-  async function setDeviceProfile(id,profile) {
+  async function setDeviceProfile(id,profile,token=undefined) {
     if (!['full','dj','viewer'].includes(profile)) throw Error('Invalid device profile');
+    token=deviceMutationScope(token);
     const data=pg?"data||jsonb_build_object('profile',$2::text)":"json_set(data,'$.profile',?2)";
-    const rows=await query(`UPDATE ytmr_devices_v1 SET data=${data} WHERE id=${param(1)} RETURNING id`,
-      [deviceId(id),profile]);
-    return rows.length===1;
+    const applied=pg?"data->>'profile'":"json_extract(data,'$.profile')";
+    const rows=await deviceMutationQuery(`UPDATE ytmr_devices_v1 SET data=${data} WHERE id=${param(1)}${deviceScopePredicate(token,3)} RETURNING id,${applied} AS applied`,
+      [deviceId(id),profile,...(token===undefined?[]:[token])]);
+    return confirmedDeviceMutation(rows,id,{applied:profile});
   }
-  async function renameDevice(id,name,lastSeen) {
+  async function renameDevice(id,name,lastSeen,token=undefined) {
+    token=deviceMutationScope(token);
     const data=pg?"data||jsonb_build_object('name',$2::text,'lastSeen',$3::bigint)":
       "json_set(data,'$.name',?2,'$.lastSeen',CAST(?3 AS INTEGER))";
-    const rows=await query(`UPDATE ytmr_devices_v1 SET data=${data} WHERE id=${param(1)} RETURNING id`,
-      [deviceId(id),encodeValue('text',name),natural64(lastSeen)]);
-    return rows.length===1;
+    const projection=pg?"data->>'name' AS applied,data->>'lastSeen' AS observed":
+      "json_extract(data,'$.name') AS applied,CAST(json_extract(data,'$.lastSeen') AS TEXT) AS observed";
+    const observed=natural64(lastSeen);
+    const rows=await deviceMutationQuery(`UPDATE ytmr_devices_v1 SET data=${data} WHERE id=${param(1)}${deviceScopePredicate(token,4)} RETURNING id,${projection}`,
+      [deviceId(id),encodeValue('text',name),observed,...(token===undefined?[]:[token])]);
+    return confirmedDeviceMutation(rows,id,{applied:name,observed});
   }
 
   async function saveLayout(room,input,updated,leases=false,legacyNumeric=false,expectedVersion) {

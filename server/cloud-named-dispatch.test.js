@@ -61,3 +61,30 @@ test('generic dispatcher refuses authority rollback or an ownership change in th
     await assert.rejects(api.lookupDevice('a'.repeat(16)),/authority regressed/);assert.equal(calls,0);
   }
 });
+
+test('named result arrays must be dense own-index records, but confirmed empty rows remain valid',async()=>{
+ const device={id:'a'.repeat(16),name:'Fixture',hash:'b'.repeat(64),token:'fictional-token-abcdefghijkl',created:1,lastSeen:1,paused:false,calendar:false,profile:'viewer'};
+ const inherited=()=>{const x=Array(1),p=Object.create(Array.prototype);p[0]=[];Object.setPrototypeOf(x,p);return x;};
+ const inner=Array(1),proto=Object.create(Array.prototype);proto[0]={};Object.setPrototypeOf(inner,proto);
+ for(const result of [Array(1),inherited(),[Array(1)],[inner],[[null]],[[[]]],[{}]]){
+  let calls=0;const {api}=createNamedDispatch({serialize:fixtureSerial(),select:()=>({provider:'Neon',epoch:'1'}),dispatch:async()=>{calls++;return result;}});
+  await assert.rejects(api.insertDevice(device),/outcome unconfirmed/);assert.equal(calls,1);
+ }
+ let calls=0;const {api}=createNamedDispatch({serialize:fixtureSerial(),select:()=>({provider:'Neon',epoch:'1'}),dispatch:async()=>{calls++;return [[]];}});
+ await api.insertDevice(device);assert.equal(calls,1);
+});
+test('atomic transports reject sparse params/results and inherited indexes before treating them as confirmed',async()=>{
+ const atomic=require('./cloud-atomic'),command={sql:'SELECT 1',params:[]};
+ const hole=value=>{const r=Array(1),proto=Object.create(Array.prototype);proto[0]=value;Object.setPrototypeOf(r,proto);return r;};
+ for(const bad of [Array(1),hole(command)])assert.throws(()=>atomic.checked(bad),/Invalid batch/);
+ for(const params of [Array(1),hole('x')])assert.throws(()=>atomic.checked([{...command,params}]),/Invalid batch/);
+ for(const response of [Array(1),hole({success:true,results:[]}),[{success:true,results:Array(1)}],[{success:true,results:hole({})}],[{success:true,results:[null]}]]){
+  const d1=atomic.d1({withSession:()=>({prepare:()=>({}),batch:async()=>response})});await assert.rejects(d1([command]),/D1 outcome unknown/);
+ }
+ assert.deepEqual(await atomic.d1({withSession:()=>({prepare:()=>({}),batch:async()=>[{success:true,results:[]} ]})})([command]),[[]]);
+ const make=()=>({step_results:[{},{cols:[],rows:[]},{},null],step_errors:[null,null,null,null]});
+ for(const mutate of [v=>{delete v.step_results[1]},v=>{delete v.step_errors[1]},v=>{delete v.step_results[2]},v=>{v.step_results[1].rows=Array(1)},v=>{v.step_results[1].rows=hole([])},v=>{v.step_results[1].cols=Array(1)},v=>{v.step_results[1]={cols:[{name:'value'}],rows:[Array(1)]}},v=>{v.step_results[1]={cols:[{name:'value'}],rows:[hole({type:'text',value:'x'})]}}]){
+  const x=make();mutate(x);await assert.rejects(atomic.turso(async()=>x)([command]),/Turso batch not confirmed|Invalid Turso result/);
+ }
+ assert.deepEqual(await atomic.turso(async()=>make())([command]),[[]]);
+});

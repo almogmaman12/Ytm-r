@@ -582,7 +582,7 @@ const FIXTURE={
       ]
     },
     {
-      "sql": "UPDATE ytmr_devices_v1 SET data=json_set(data,'$.'||?2,json(?3)) WHERE id=?1 RETURNING id",
+      "sql": "UPDATE ytmr_devices_v1 SET data=json_set(data,'$.'||?2,json(?3)) WHERE id=?1 RETURNING id,json_type(data,'$.'||?2) AS applied",
       "params": [
         "0123456789abcdef",
         "calendar",
@@ -590,7 +590,7 @@ const FIXTURE={
       ]
     },
     {
-      "sql": "UPDATE ytmr_devices_v1 SET data=json_set(data,'$.name',?2,'$.lastSeen',CAST(?3 AS INTEGER)) WHERE id=?1 RETURNING id",
+      "sql": "UPDATE ytmr_devices_v1 SET data=json_set(data,'$.name',?2,'$.lastSeen',CAST(?3 AS INTEGER)) WHERE id=?1 RETURNING id,json_extract(data,'$.name') AS applied,CAST(json_extract(data,'$.lastSeen') AS TEXT) AS observed",
       "params": [
         "0123456789abcdef",
         "Synthetic two",
@@ -640,7 +640,7 @@ const FIXTURE={
       ]
     },
     {
-      "sql": "UPDATE ytmr_devices_v1 SET data=json_set(data,'$.'||?2,json(?3)) WHERE id=?1 RETURNING id",
+      "sql": "UPDATE ytmr_devices_v1 SET data=json_set(data,'$.'||?2,json(?3)) WHERE id=?1 RETURNING id,json_type(data,'$.'||?2) AS applied",
       "params": [
         "0123456789abcdef",
         "calendar",
