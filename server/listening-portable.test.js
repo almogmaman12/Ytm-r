@@ -55,7 +55,7 @@ for(const provider of ['Neon','Supabase','Cloudflare D1','Turso']){
     let clock=at,loseAck=true;
     const f=provider==='Neon'||provider==='Supabase'?await pg(t):sqlite(t,provider);
     const ops=operations(provider,f.run);
-    const wrapped={...ops,async upsertListening(rows){await ops.upsertListening(rows);if(loseAck){loseAck=false;throw Error('lost commit ACK');}}};
+    const wrapped={...ops,async upsertListening(rows){const proof=await ops.upsertListening(rows);if(loseAck){loseAck=false;throw Error('lost commit ACK');}return proof;}};
     const store=createListeningStore(null,()=>clock,{operations:wrapped,schemaInitializer:f.initialize});
     assert.equal(await store.init(),true);await store.init();assert.equal(f.getInitializations(),1);
     store.observe(scope,song(0),clock);store.observe(scope,song(10),clock+10000);await store.flush();
