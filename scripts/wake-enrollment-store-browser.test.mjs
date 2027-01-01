@@ -24,6 +24,19 @@ const fixture=`
  check(calls===0,'unexpected notice authority');
  const enrollment={scope:'a'.repeat(32),instance:'b'.repeat(32),role:'agent',grantId:'c'.repeat(32),generation:1,issuedAt:999000,expiresAt:1200000,publicKey:'04'+'d'.repeat(128)};
  const pin={binding:'e'.repeat(64),enrollment,qualificationDigest:'f'.repeat(64),qualificationExpiresAt:1200000,consentGeneration:1};
+ // The existing public-enrollment store needs its own durable pre-init
+ // tombstone, not just the separate possession-key store.
+ let enteredEnrollment,resumeEnrollment;
+ const enrolledWait=new Promise(resolve=>{enteredEnrollment=resolve;}),enrollmentResume=new Promise(resolve=>{resumeEnrollment=resolve;});
+ const enrollmentRaceFactory={open(name,version){return indexedDB.open(name+'-enrollment-race-test',version);}};
+ const enrollmentRacing=createAgentWakeEnrollmentStore({...opts,dbFactory:enrollmentRaceFactory,verifyCurrentAuthority:async p=>{
+   if(p.phase==='install'){enteredEnrollment();await enrollmentResume;}return true;
+ }});
+ const enrollmentOther=createAgentWakeEnrollmentStore({...opts,dbFactory:enrollmentRaceFactory});
+ const pendingEnrollment=enrollmentRacing.installVerified(pin);await enrolledWait;
+ check(await enrollmentOther.revoke(),'public enrollment pre-init revoke');
+ resumeEnrollment();check(!await pendingEnrollment&&!await enrollmentOther.installVerified(pin),'public enrollment install raced committed revoke');
+ check(await enrollmentOther.revoke(),'public enrollment pre-init tombstone idempotent');
  const a=createAgentWakeEnrollmentStore(opts),b=createAgentWakeEnrollmentStore(opts);
  check(await a.readCurrentEnrollment(pin.binding)===null,'absent enrollment');
  active=false;check(!await a.installVerified(pin),'unverified install');active=true;
@@ -48,11 +61,78 @@ const fixture=`
  // browser process restart, not only a second JavaScript object.
  const persisted={...c,enrollment:upgraded.enrollment,nonce:'5'.repeat(32),observedAt:at};
  check(await a.claimDurably(persisted),'persisted claim before process restart');
- return {pin:upgraded,claim:persisted};
+ // Real non-exportable P-256 possession key, independent of the public
+ // grant/nonce store. Prove exact protocol signature compatibility.
+ let deviceAt=1000000,deviceAllowed=true,devicePhaseDeny=null,deviceCalls=0;
+ const deviceOpts={enabled:true,verifyCurrentAuthority:async p=>{deviceCalls++;return deviceAllowed&&p.phase!==devicePhaseDeny;},clock:()=>deviceAt};
+ const disabled=createAgentWakeDeviceKeyStore({enabled:false,dbFactory:{open(){throw Error('disabled key touched storage');}},verifyCurrentAuthority:()=>{throw Error('disabled key touched auth');}});
+ check(!await disabled.prepare({})&&!await disabled.signEnrollment({},{} ,'',0)&&!await disabled.signAttachment({},{} ,'',0)&&!await disabled.revoke(),'key default off');
+ const hx=v=>Array.from(new Uint8Array(v),x=>x.toString(16).padStart(2,'0')).join('');
+ const unhex=v=>Uint8Array.from(v.match(/../g),x=>parseInt(x,16));
+ const encode=v=>new TextEncoder().encode(JSON.stringify(v));
+ const kp=async()=>{const p=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);return {...p,raw:hx(await crypto.subtle.exportKey('raw',p.publicKey))};};
+ const issuer=await kp(),broker=await kp(),deviceContext={binding:'a'.repeat(64),scope:'1'.repeat(32),instance:'2'.repeat(32),ownerScope:'3'.repeat(32),brokerOrigin:'https://synthetic-broker.example',issuerPublicKey:issuer.raw,brokerPublicKey:broker.raw};
+ const deviceA=createAgentWakeDeviceKeyStore(deviceOpts),deviceB=createAgentWakeDeviceKeyStore(deviceOpts);
+ deviceAllowed=false;check(!await deviceA.prepare(deviceContext),'denied key creation');deviceAllowed=true;
+ devicePhaseDeny='prepare_new';check(!await deviceA.prepare(deviceContext),'unverified fresh identity floor denied');devicePhaseDeny=null;
+ // A successful revoke racing an in-flight first key preparation must
+ // leave an independent tombstone before the pending preparation resumes.
+ let resumePrepare,enteredPrepare;
+ const entered=new Promise(resolve=>{enteredPrepare=resolve;}),resume=new Promise(resolve=>{resumePrepare=resolve;});
+ const raceFactory={open(name,version){return indexedDB.open(name+'-race-test',version);}};
+ const raceOther=createAgentWakeDeviceKeyStore({...deviceOpts,dbFactory:raceFactory});
+ const racing=createAgentWakeDeviceKeyStore({...deviceOpts,dbFactory:raceFactory,verifyCurrentAuthority:async p=>{
+   if(p.phase==='prepare_new'&&p.proof!==null){enteredPrepare();await resume;}return true;
+ }});
+ const pendingPrepare=racing.prepare(deviceContext);await entered;
+ check(await raceOther.revoke(),'pre-initialization revoke');
+ resumePrepare();check(!await pendingPrepare&&!await raceOther.prepare(deviceContext),'preparation raced committed revocation');
+ check(await raceOther.revoke(),'unused tombstone idempotent');
+ const concurrentKeys=await Promise.all([deviceA.prepare(deviceContext),deviceB.prepare(deviceContext)]);
+ check(concurrentKeys.every(v=>v&&Object.keys(v).length===1&&/^04[a-f0-9]{128}$/.test(v.publicKey))&&concurrentKeys[0].publicKey===concurrentKeys[1].publicKey,'concurrent durable single key/public only');
+ const devicePublicKey=concurrentKeys[0].publicKey;
+ check(!await deviceA.prepare({...deviceContext,binding:'b'.repeat(64)}),'no context rotation');
+ devicePhaseDeny='prepare_existing';check(!await deviceA.prepare(deviceContext),'unverified existing identity floor denied');devicePhaseDeny=null;
+ const sign=async(payload)=>hx(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},issuer.privateKey,payload));
+ const approval={scope:deviceContext.scope,instance:deviceContext.instance,role:'agent',devicePublicKey,brokerPublicKey:broker.raw,generation:1,grantId:'4'.repeat(32),approvalId:'5'.repeat(32),issuedAt:999000,expiresAt:1040000,grantExpiresAt:1200000};
+ const vals=Object.values(approval),approvalPayload=encode(['YTM_WAKE_ENROLL_P256_V2','owner-approval',...vals]),approvalSignature=await sign(approvalPayload);
+ const envelope={ownerScope:deviceContext.ownerScope,brokerOrigin:deviceContext.brokerOrigin,issuerPublicKey:issuer.raw,ticketNonce:'6'.repeat(32),ticketChallenge:'A'.repeat(43),ticketExpiresAt:1020000,approval,approvalSignature};
+ envelope.signature=await sign(encode(['YTM_WAKE_ISSUER_ENVELOPE_P256_V1',envelope.ownerScope,envelope.brokerOrigin,envelope.issuerPublicKey,envelope.ticketNonce,envelope.ticketChallenge,envelope.ticketExpiresAt,new TextDecoder().decode(approvalPayload),approvalSignature]));
+ const challenge='7'.repeat(32),challengeExpiry=1010000;
+ check(!await deviceA.signEnrollment(deviceContext,{...envelope,signature:'0'.repeat(128)},challenge,challengeExpiry),'invalid issuer signature');
+ check(!await deviceA.signEnrollment(deviceContext,envelope,challenge,1030000),'challenge outside ticket');
+ const enrollSig=await deviceA.signEnrollment(deviceContext,envelope,challenge,challengeExpiry);
+ const publicCrypto=await crypto.subtle.importKey('raw',unhex(devicePublicKey),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+ const verifies=async(signature,payload)=>typeof signature==='string'&&await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},publicCrypto,unhex(signature),payload);
+ check(await verifies(enrollSig,encode(['YTM_WAKE_ENROLL_P256_V2','device-possession',...vals,challenge,challengeExpiry])),'exact enrollment proof wire compatibility');
+ check(!await deviceB.signEnrollment(deviceContext,envelope,challenge,challengeExpiry),'repeat enrollment challenge denied');
+ const grant={scope:approval.scope,instance:approval.instance,role:'agent',grantId:approval.grantId,generation:1,issuedAt:approval.issuedAt,expiresAt:approval.grantExpiresAt,publicKey:broker.raw,devicePublicKey,brokerOrigin:deviceContext.brokerOrigin,issuerPublicKey:issuer.raw};
+ const attach='8'.repeat(32),attachExpiry=1010000;
+ check(!await deviceA.signAttachment(deviceContext,{...grant,role:'native'},attach,attachExpiry),'cross-role attach denied');
+ check(!await deviceA.signAttachment(deviceContext,{...grant,devicePublicKey:broker.raw},attach,attachExpiry),'wrong key attach denied');
+ const attachResults=await Promise.all([deviceA.signAttachment(deviceContext,grant,attach,attachExpiry),deviceB.signAttachment(deviceContext,grant,attach,attachExpiry)]);
+ const attachSig=attachResults.find(Boolean);
+ check(attachResults.filter(Boolean).length===1&&await verifies(attachSig,encode(['YTM_WAKE_SOCKET_P256_LOCAL_V1',grant.scope,grant.instance,grant.role,grant.grantId,grant.generation,attach,attachExpiry])),'concurrent exactly one compatible attach proof');
+ devicePhaseDeny='signed_attach';
+ const lost='9'.repeat(32);check(!await deviceA.signAttachment(deviceContext,grant,lost,attachExpiry),'postclaim authority denial');devicePhaseDeny=null;
+ check(!await deviceB.signAttachment(deviceContext,grant,lost,attachExpiry),'uncertain signing retains consumed challenge');
+ // Actual IndexedDB persisted key is nonextractable, not just omitted from public reply.
+ const persistedKey=await new Promise((resolve,reject)=>{const op=indexedDB.open('ytmr-independent-wake-device-key-v1',1);op.onerror=reject;op.onsuccess=()=>{
+   const db=op.result,tx=db.transaction('identity','readonly'),get=tx.objectStore('identity').get('current');get.onsuccess=()=>resolve(get.result);
+   tx.oncomplete=()=>db.close();tx.onerror=reject;
+ };});
+ let exportDenied=false;try{await crypto.subtle.exportKey('pkcs8',persistedKey.privateKey);}catch{exportDenied=true;}
+ check(persistedKey.privateKey.extractable===false&&exportDenied,'persisted private key non-extractable');
+ check(deviceCalls>0,'required authority checks');
+ return {pin:upgraded,claim:persisted,device:{context:deviceContext,publicKey:devicePublicKey,grant,challenge:attach,expiresAt:attachExpiry}};
+
 })()`;
 const reopen=`(async()=>{
  const {pin,claim}=saved;let at=1000002;const a=createAgentWakeEnrollmentStore({enabled:true,verifyCurrentAuthority:async()=>true,clock:()=>at});
  const check=(condition,why)=>{if(!condition)throw Error(why);};
+ const enrollmentRaceAfter=createAgentWakeEnrollmentStore({enabled:true,verifyCurrentAuthority:async()=>true,clock:()=>at,
+   dbFactory:{open(name,version){return indexedDB.open(name+'-enrollment-race-test',version);}}});
+ check(!await enrollmentRaceAfter.installVerified(pin)&&await enrollmentRaceAfter.revoke(),'public enrollment pre-init tombstone survived browser restart');
  check(await a.readCurrentEnrollment(pin.binding),'browser process restart enrollment failed');
  check(!await a.claimDurably(claim),'browser process restart replay failed');
  check(await a.claimDurably({...claim,nonce:'6'.repeat(32)}),'browser process restart new claim failed');
@@ -87,6 +167,28 @@ const reopen=`(async()=>{
      tx.oncomplete=()=>{db.close();resolve();};tx.onerror=reject;
    };r.onerror=r.onblocked=reject;
  });
+ const {context,publicKey,grant,challenge,expiresAt}=saved.device;
+ let deviceAt=1000002,allowed=true;
+ const keyStore=createAgentWakeDeviceKeyStore({enabled:true,verifyCurrentAuthority:async()=>allowed,clock:()=>deviceAt});
+ const raceAfterRestart=createAgentWakeDeviceKeyStore({enabled:true,verifyCurrentAuthority:async()=>allowed,clock:()=>deviceAt,
+   dbFactory:{open(name,version){return indexedDB.open(name+'-race-test',version);}}});
+ check(!await raceAfterRestart.prepare(context)&&await raceAfterRestart.revoke(),'pre-initialization tombstone survived process restart');
+ check((await keyStore.prepare(context))?.publicKey===publicKey,'device key persisted across process restart');
+ check(!await keyStore.signAttachment(context,grant,challenge,expiresAt),'device challenge replay after process restart');
+ const fresh='a'.repeat(32),freshSig=await keyStore.signAttachment(context,grant,fresh,expiresAt);
+ const unhex=v=>Uint8Array.from(v.match(/../g),x=>parseInt(x,16));
+ const key=await crypto.subtle.importKey('raw',unhex(publicKey),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+ check(!!freshSig&&await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,unhex(freshSig),new TextEncoder().encode(JSON.stringify(['YTM_WAKE_SOCKET_P256_LOCAL_V1',grant.scope,grant.instance,grant.role,grant.grantId,grant.generation,fresh,expiresAt]))),'persisted device private key signs exact fresh payload');
+ deviceAt=999999;check(!await keyStore.signAttachment(context,grant,'b'.repeat(32),expiresAt),'device key clock rollback denied');
+ deviceAt=1000003;allowed=false;check(!await keyStore.signAttachment(context,grant,'b'.repeat(32),expiresAt),'device current authority denied');allowed=true;
+ check(await keyStore.revoke(),'device local revoke');
+ check(!await keyStore.prepare(context)&&!await keyStore.signAttachment(context,grant,'b'.repeat(32),expiresAt),'device revoke persists without regeneration');
+ // Partial state loss must not turn into a new private identity.
+ await new Promise((resolve,reject)=>{const op=indexedDB.open('ytmr-independent-wake-device-key-v1',1);op.onsuccess=()=>{
+   const db=op.result,tx=db.transaction('identity','readwrite',{durability:'strict'});tx.objectStore('identity').delete('current');
+   tx.oncomplete=()=>{db.close();resolve();};tx.onerror=tx.onabort=reject;
+ };op.onerror=reject;});
+ check(!await keyStore.prepare(context)&&!await keyStore.signAttachment(context,grant,'c'.repeat(32),expiresAt),'device key loss must not regenerate');
  return true;
 })()`;
 const profile=await mkdtemp(join(tmpdir(),'ytmr-wake-idb-'));
@@ -130,8 +232,8 @@ async function evaluate(socketUrl,expr){
 }
 try{
  let endpoint=await launch();
- const saved=await evaluate(endpoint,canonical+'\n'+fixture);assert(saved?.pin&&saved?.claim);
+ const saved=await evaluate(endpoint,canonical+'\n'+fixture);assert(saved?.pin&&saved?.claim&&saved?.device);
  await stop();endpoint=await launch();
  assert.equal(await evaluate(endpoint,canonical+'\nconst saved='+JSON.stringify(saved)+';\n'+reopen),true);
- console.log('Real Chromium IndexedDB wake enrollment: default-off, durable nonce concurrency, independent restart, revocation, generation, partial loss and unqualified v1 migration rejection tests passed');
+ console.log('Real Chromium IndexedDB wake enrollment: default-off, durable nonce concurrency, independent restart, revocation, generation, partial loss and unqualified v1 migration rejection; durable non-extractable device key, exact signed enrollment/attach, replay, restart and revocation tests passed');
 }finally{await stop();await new Promise(resolve=>web.close(resolve));await rm(profile,{recursive:true,force:true});}

@@ -51,6 +51,39 @@ internal static class WakeReconnectProofTests
         Require(!await Reconfirm(e,at,n.ExpiresAt,()=>Task.FromResult<Enrollment?>(e with{Generation=e.Generation+1}),()=>at),"Superseded consumed wake accepted");
         Require(!await Reconfirm(e,at,n.ExpiresAt,()=>{at=n.ExpiresAt;return Task.FromResult<Enrollment?>(e);},()=>at),"Expired consumed wake accepted");
         await DurableStore(e,n);
+        await PreInitRevocation(e,n);
+    }
+    static async Task PreInitRevocation(Enrollment e,Notice n)
+    {
+        string folder=Path.Combine(Path.GetTempPath(),"ytmr-wake-revoke-race-test-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            long at=n.IssuedAt;
+            var pin=new NativeWakeEnrollmentStore.Pin(new string('a',64),e,new string('b',64),e.ExpiresAt,1);
+            var entered=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task<bool> RacingAuthority(NativeWakeEnrollmentStore.AuthorityCheck q,CancellationToken ct)
+            {
+                if(q.Phase=="install"){entered.TrySetResult(true);await resume.Task.WaitAsync(ct);}
+                return true;
+            }
+            Task<bool> Allow(NativeWakeEnrollmentStore.AuthorityCheck q,CancellationToken ct)=>Task.FromResult(true);
+            var racing=new NativeWakeEnrollmentStore(true,RacingAuthority,()=>at,folder);
+            var other=new NativeWakeEnrollmentStore(true,Allow,()=>at,folder);
+            var pending=racing.InstallVerifiedAsync(pin,CancellationToken.None);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Require(await other.RevokeAsync(CancellationToken.None),"Native pre-init revoke failed");
+            resume.TrySetResult(true);
+            Require(!await pending.WaitAsync(TimeSpan.FromSeconds(5))&&!File.Exists(Path.Combine(folder,"wake-enrollment.v1.dpapi")),"Native install raced committed revoke");
+            var reopened=new NativeWakeEnrollmentStore(true,Allow,()=>at,folder);
+            Require(!await reopened.InstallVerifiedAsync(pin,CancellationToken.None)&&await reopened.RevokeAsync(CancellationToken.None),"Native pre-init tombstone not retained/idempotent");
+            // A malformed initialized sentinel cannot be acknowledged as a
+            // fresh revoke or be overwritten by a new install.
+            var lockPath=Path.Combine(folder,"wake-enrollment.v1.lock");
+            File.WriteAllText(lockPath,"unexpected");
+            Require(!await reopened.RevokeAsync(CancellationToken.None)&&!await reopened.InstallVerifiedAsync(pin,CancellationToken.None)&&File.ReadAllText(lockPath)=="unexpected","Native malformed tombstone replaced");
+        }
+        finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
     }
     static async Task DurableStore(Enrollment e,Notice n)
     {

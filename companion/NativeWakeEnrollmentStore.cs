@@ -18,6 +18,7 @@ internal sealed class NativeWakeEnrollmentStore : INativeWakeEnrollmentStore
     private const int MaxNonces=256,MaxBytes=128*1024;
     private const long MaxSafe=9007199254740991L;
     private static readonly byte[] Entropy=Encoding.UTF8.GetBytes("YTM_NATIVE_WAKE_ENROLLMENT_V1");
+    private static readonly byte[] PreInitRevoked=Encoding.UTF8.GetBytes("YTM_NATIVE_WAKE_PREINIT_REVOKED_V1");
     private readonly bool enabled;
     private readonly Func<AuthorityCheck,CancellationToken,Task<bool>>? verifyCurrentAuthority;
     private readonly Func<long> clock;
@@ -107,7 +108,7 @@ internal sealed class NativeWakeEnrollmentStore : INativeWakeEnrollmentStore
         }
         finally{CryptographicOperations.ZeroMemory(plain);}
     }
-    private T Locked<T>(bool create,Func<State?,T> apply,CancellationToken ct)
+    private T Locked<T>(bool create,Func<State?,T> apply,CancellationToken ct,bool revokePreInit=false)
     {
         ct.ThrowIfCancellationRequested();
         if(!Directory.Exists(folder)){if(!create)return apply(null);Directory.CreateDirectory(folder);}
@@ -123,8 +124,25 @@ internal sealed class NativeWakeEnrollmentStore : INativeWakeEnrollmentStore
         // A persistent exclusive lock file avoids same-user process races.
         // Contention is an ordinary fail-closed outcome, never a bypass.
         using(l){RejectLink(lockPath);ct.ThrowIfCancellationRequested();var old=ReadLocked();
-            if(old is null&&!fresh)throw new InvalidDataException("Wake state missing after initialization.");
-            if(old is not null&&fresh)throw new InvalidDataException("Wake lock missing for existing state.");
+            if(old is null)
+            {
+                if(!fresh&&!revokePreInit)throw new InvalidDataException("Wake state missing after initialization.");
+                if(revokePreInit)
+                {
+                    // A successful revocation must beat a first installer
+                    // that is still awaiting current authority. Persist the
+                    // tombstone inside the same exclusive lock sentinel;
+                    // never turn an unrelated corrupt/missing state into an ACK.
+                    if(fresh)
+                    {
+                        l.Write(PreInitRevoked);l.Flush(flushToDisk:true);
+                    }
+                    if(l.Length!=PreInitRevoked.Length)throw new InvalidDataException("Wake pre-init revocation unconfirmed.");
+                    l.Position=0;var actual=new byte[PreInitRevoked.Length];l.ReadExactly(actual);
+                    if(!actual.AsSpan().SequenceEqual(PreInitRevoked))throw new InvalidDataException("Wake pre-init revocation unconfirmed.");
+                }
+            }
+            else if(fresh||l.Length!=0)throw new InvalidDataException("Wake lock inconsistent with existing state.");
             return apply(old);}
 
     }
@@ -189,14 +207,14 @@ internal sealed class NativeWakeEnrollmentStore : INativeWakeEnrollmentStore
     internal Task<bool> RevokeAsync(CancellationToken ct)
     {
         if(!enabled)return Task.FromResult(false);
-        try{return Task.FromResult(Locked(false,s=>
+        try{return Task.FromResult(Locked(true,s=>
         {
             if(s is null)return true;long at=clock();
             // Revoking is safe even on an inconsistent clock. Never reduce
             // the durable floor, and never leave consent active merely due
             // to clock rollback.
             WriteLocked(s with{Active=false,ClockHigh=Time(at)?Math.Max(at,s.ClockHigh):s.ClockHigh},ct);return true;
-        },ct));}
+        },ct,revokePreInit:true));}
         catch{return Task.FromResult(false);}
     }
 }

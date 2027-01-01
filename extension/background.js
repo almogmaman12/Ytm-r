@@ -16,7 +16,7 @@
 //   - a bad or unreachable download never replaces the copy that already works.
 
 const SHELL_API = 2;            // payloads that need a newer shell are not installed
-const SHELL_BUILD = '2.4.17';    // Must match manifest.version in every new shell release.
+const SHELL_BUILD = '2.4.18';    // Must match manifest.version in every new shell release.
 const SCRIPT_PREFIX = 'ytmr-';
 const YTM = 'https://music.youtube.com/*';
 const YT = 'https://www.youtube.com/*';          // optional: regular YouTube, off unless enabled in the settings
@@ -899,14 +899,19 @@ function createAgentWakeEnrollmentStore({enabled=false,verifyCurrentAuthority,cl
           if(count.result<1||count.result>2){tx.abort();return;}
           const markerGet=store.get(INITIALIZED);markerGet.onsuccess=()=>{
             const marker=markerGet.result;
-            if(!exact(marker,['version','initialized'])||marker.version!==1||typeof marker.initialized!=='boolean'){tx.abort();return;}
+            const revokedBeforeInit=exact(marker,['version','initialized','revoked'])&&marker.version===1&&marker.initialized===false&&marker.revoked===true;
+            if(!revokedBeforeInit&&(!exact(marker,['version','initialized'])||marker.version!==1||typeof marker.initialized!=='boolean')){tx.abort();return;}
             const get=store.get(CURRENT);get.onsuccess=()=>{
               try{
                 const row=get.result;
                 if(marker.initialized?(count.result!==2||!validState(row)):(count.result!==1||row!==undefined)){tx.abort();return;}
-                const next=apply(row);result=next.result;
+                const next=apply(row,revokedBeforeInit);result=next.result;
+                if(next.revokeUnused===true){
+                  if(mode!=='readwrite'||marker.initialized||revokedBeforeInit||next.write!==undefined){tx.abort();return;}
+                  store.put({version:1,initialized:false,revoked:true},INITIALIZED);
+                }
                 if(next.write!==undefined){
-                  if(mode!=='readwrite'||!validState(next.write)){tx.abort();return;}
+                  if(mode!=='readwrite'||revokedBeforeInit||!validState(next.write)){tx.abort();return;}
                   // First installation consumes the unused sentinel atomically.
                   // Subsequent operations may never create a missing enrollment.
                   if(!marker.initialized)store.put({version:1,initialized:true},INITIALIZED);
@@ -924,8 +929,8 @@ function createAgentWakeEnrollmentStore({enabled=false,verifyCurrentAuthority,cl
     if(!validPin(input))return false;
     const pin=structuredClone(input),sample=operationClock(),at=sample();
     if(!live(pin,at)||!await authority(pin,'install')||!live(pin,sample()))return false;
-    const stored=await transact('readwrite',s=>{
-      const t=sample();if(!live(pin,t)||t<at||s&&t<s.clockHigh)return {result:false};
+    const stored=await transact('readwrite',(s,revokedBeforeInit)=>{
+      const t=sample();if(revokedBeforeInit||!live(pin,t)||t<at||s&&t<s.clockHigh)return {result:false};
       if(s){const old=pinOf(s);if(samePin(old,pin))return {result:false}; // no nonce reset/reinstallation
         if(pin.consentGeneration<old.consentGeneration||pin.binding===old.binding&&pin.enrollment.generation<=old.enrollment.generation||
           pin.binding!==old.binding&&(s.active||pin.consentGeneration<=old.consentGeneration))return {result:false};}
@@ -955,11 +960,196 @@ function createAgentWakeEnrollmentStore({enabled=false,verifyCurrentAuthority,cl
     // commit succeeded but consent subsequently changed, nonce stays consumed.
     return marked===true&&await authority(pin,'claimed')&&await current(pin,sample)&&sample()>=c.observedAt&&sample()<c.expiresAt;
   }catch{return false;}}
-  async function revoke(){try{return await transact('readwrite',s=>{
-    if(!s)return {result:true};const at=clock();
+  async function revoke(){try{return await transact('readwrite',(s,revokedBeforeInit)=>{
+    // A concurrent initial install may still be awaiting independent
+    // authority. Ack revocation only after a durable unused-state tombstone.
+    if(!s)return revokedBeforeInit?{result:true}:{result:true,revokeUnused:true};const at=clock();
     return {result:true,write:{...s,active:false,clockHigh:time(at)?Math.max(at,s.clockHigh):s.clockHigh}};
   })===true;}catch{return false;}}
   return Object.freeze({installVerified,readCurrentEnrollment,claimDurably,revoke});
+}
+
+// Staged installation-local device possession key. This is not a broker
+// connection, grant issuer, permission prompt or production activation.
+// The private key is non-extractable WebCrypto material in extension-origin
+// IndexedDB; only the exact enrollment/socket challenge proofs leave here.
+function createAgentWakeDeviceKeyStore({enabled=false,verifyCurrentAuthority,clock=Date.now,dbFactory}={}){
+  const none=async()=>null;
+  if(enabled!==true)return Object.freeze({prepare:none,signEnrollment:none,signAttachment:none,revoke:async()=>false});
+  if(typeof verifyCurrentAuthority!=='function'||typeof clock!=='function')throw Error('Qualified device authority required');
+  const idb=dbFactory??globalThis.indexedDB;
+  if(!idb||typeof idb.open!=='function')throw Error('Durable wake key storage unavailable');
+  const DB='ytmr-independent-wake-device-key-v1',STORE='identity',CURRENT='current',MARKER='initialized',MAX_NONCES=128;
+  const short=/^[a-f0-9]{32}$/,hash=/^[a-f0-9]{64}$/,pub=/^04[a-f0-9]{128}$/,sig=/^[a-f0-9]{128}$/;
+  const exact=(v,fields)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===fields.length&&fields.every(k=>Object.hasOwn(v,k));
+  const match=(v,re)=>typeof v==='string'&&re.test(v),time=v=>Number.isSafeInteger(v)&&v>=0,pos=v=>time(v)&&v>0;
+  const enc=v=>new TextEncoder().encode(JSON.stringify(v)),bytes=v=>Uint8Array.from(v.match(/../g),x=>parseInt(x,16));
+  const asHex=v=>Array.from(new Uint8Array(v),x=>x.toString(16).padStart(2,'0')).join('');
+  const contextFields=['binding','scope','instance','ownerScope','brokerOrigin','issuerPublicKey','brokerPublicKey'];
+  const approvalFields=['scope','instance','role','devicePublicKey','brokerPublicKey','generation','grantId','approvalId','issuedAt','expiresAt','grantExpiresAt'];
+  const envelopeFields=['ownerScope','brokerOrigin','issuerPublicKey','ticketNonce','ticketChallenge','ticketExpiresAt','approval','approvalSignature','signature'];
+  const grantFields=['scope','instance','role','grantId','generation','issuedAt','expiresAt','publicKey','devicePublicKey','brokerOrigin','issuerPublicKey'];
+  function origin(v){try{const u=new URL(v);return u.protocol==='https:'&&u.origin===v;}catch{return false;}}
+  function validContext(c){return exact(c,contextFields)&&match(c.binding,hash)&&['scope','instance','ownerScope'].every(k=>match(c[k],short))&&origin(c.brokerOrigin)&&
+    match(c.issuerPublicKey,pub)&&match(c.brokerPublicKey,pub)&&c.issuerPublicKey!==c.brokerPublicKey;}
+  const same=(a,b)=>validContext(a)&&validContext(b)&&contextFields.every(k=>a[k]===b[k]);
+  const keyOk=k=>k instanceof CryptoKey&&k.type==='private'&&k.extractable===false&&k.algorithm?.name==='ECDSA'&&k.algorithm?.namedCurve==='P-256'&&k.usages.length===1&&k.usages[0]==='sign';
+  function validState(s){
+    if(!exact(s,['version','context','publicKey','privateKey','active','clockHigh','nonces'])||s.version!==1||!validContext(s.context)||!match(s.publicKey,pub)||
+      s.publicKey===s.context.issuerPublicKey||s.publicKey===s.context.brokerPublicKey||!keyOk(s.privateKey)||typeof s.active!=='boolean'||!time(s.clockHigh)||!Array.isArray(s.nonces)||s.nonces.length>MAX_NONCES)return false;
+    const seen=new Set();for(const n of s.nonces){if(!exact(n,['domain','nonce','expiresAt'])||!['enroll','attach'].includes(n.domain)||!match(n.nonce,short)||!time(n.expiresAt)||seen.has(n.domain+':'+n.nonce))return false;seen.add(n.domain+':'+n.nonce);}
+    return true;
+  }
+  const sampler=()=>{let high=-1;return ()=>{const at=clock();if(!time(at)||at<high)throw Error('Wake device clock unconfirmed');high=at;return at;};};
+  const auth=async (context,phase,proof=null)=>await verifyCurrentAuthority(Object.freeze({context:Object.freeze({...context}),phase,proof:proof?Object.freeze(proof):null}))===true;
+  function open(){return new Promise((resolve,reject)=>{
+    let done=false;const finish=(value,error)=>{if(done){value?.close();return;}done=true;clearTimeout(timer);error?reject(error):resolve(value);};
+    const timer=setTimeout(()=>finish(null,Error('Wake device key open unconfirmed')),5000);
+    let req;try{req=idb.open(DB,1);}catch{finish(null,Error('Wake device key storage unavailable'));return;}
+    req.onupgradeneeded=e=>{
+      if(done||e.oldVersion!==0||req.result.objectStoreNames.length!==0){req.transaction.abort();return;}
+      req.result.createObjectStore(STORE).add({version:1,state:'unused'},MARKER);
+    };
+    req.onerror=req.onblocked=()=>finish(null,Error('Wake device key open unconfirmed'));
+    req.onsuccess=()=>{const db=req.result;if(db.objectStoreNames.length!==1||!db.objectStoreNames.contains(STORE)){db.close();finish(null,Error('Wake device key schema invalid'));return;}finish(db);};
+  });}
+  async function transact(mode,apply){
+    const db=await open();
+    try{return await new Promise((resolve,reject)=>{
+      let result,tx,done=false;const finish=(value,error)=>{if(done)return;done=true;clearTimeout(timer);error?reject(error):resolve(value);};
+      const timer=setTimeout(()=>{try{tx?.abort();}catch{}finish(null,Error('Wake device transaction unconfirmed'));},5000);
+      try{
+        tx=db.transaction(STORE,mode,{durability:'strict'});const store=tx.objectStore(STORE);
+        tx.onabort=tx.onerror=()=>finish(null,Error('Wake device transaction unconfirmed'));tx.oncomplete=()=>finish(result);
+        if(mode==='readwrite'&&tx.durability!=='strict'||store.keyPath!==null||store.autoIncrement!==false||store.indexNames.length!==0){tx.abort();return;}
+        const count=store.count();count.onsuccess=()=>{
+          if(count.result<1||count.result>2){tx.abort();return;}
+          const m=store.get(MARKER);m.onsuccess=()=>{
+            const marker=m.result;
+            if(!exact(marker,['version','state'])||marker.version!==1||!['unused','initialized','revoked_before_init'].includes(marker.state)){tx.abort();return;}
+            const get=store.get(CURRENT);get.onsuccess=()=>{
+              try{
+                const row=get.result;if(marker.state==='initialized'?(count.result!==2||!validState(row)):(count.result!==1||row!==undefined)){tx.abort();return;}
+                const next=apply(row,marker.state);result=next.result;
+                if(next.revokeUnused===true){
+                  if(mode!=='readwrite'||marker.state!=='unused'||next.write!==undefined){tx.abort();return;}
+                  store.put({version:1,state:'revoked_before_init'},MARKER);
+                }
+                if(next.write!==undefined){
+                  if(mode!=='readwrite'||marker.state==='revoked_before_init'||!validState(next.write)){tx.abort();return;}
+                  if(marker.state==='unused')store.put({version:1,state:'initialized'},MARKER);
+                  store.put(next.write,CURRENT);
+                }
+              }catch{tx.abort();}
+            };
+          };
+        };
+      }catch{try{tx?.abort();}catch{}finish(null,Error('Wake device transaction unavailable'));}
+    });}finally{db.close();}
+  }
+  async function verifyRaw(key,signature,payload){
+    try{
+      const imported=await crypto.subtle.importKey('raw',bytes(key),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+      return match(signature,sig)&&await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},imported,bytes(signature),payload);
+    }catch{return false;}
+  }
+  async function privateMatches(s){
+    if(!validState(s))return false;
+    // Prove the persisted non-extractable private key matches the stored
+    // uncompressed public point without exporting it or releasing a proof.
+    const payload=enc(['YTM_WAKE_LOCAL_DEVICE_KEY_READBACK_V1',asHex(crypto.getRandomValues(new Uint8Array(32)))]);
+    return verifyRaw(s.publicKey,asHex(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},s.privateKey,payload)),payload);
+  }
+  function eligible(s,c,sample){const at=sample();return s&&s.active&&same(s.context,c)&&at>=s.clockHigh;}
+  const read=(c,sample)=>transact('readonly',s=>({result:eligible(s,c,sample)?s:null}));
+  async function prepare(input){try{
+    if(!validContext(input))return null;const c=Object.freeze({...input}),sample=sampler();if(!validContext(c))return null;sample();
+    // Preparation is separately authorized before key creation, not an
+    // enrollment grant. The future caller must prove authenticated current
+    // relay session and a non-stale explicit owner preparation authorization.
+    if(!await auth(c,'prepare'))return null;sample();
+    const first=await transact('readonly',(row,state)=>({result:{row:row??null,state}}));
+    if(first.state==='revoked_before_init')return null;
+    let s=first.row;
+    if(s){
+      if(!eligible(s,c,sample)||!await auth(c,'prepare_existing',{publicKey:s.publicKey}))return null;
+    }else{
+      // An unused marker is not independent proof that a complete local
+      // database was never lost. The trusted authority must separately prove
+      // a fresh installation identity and non-conflicting issuance floor.
+      if(!await auth(c,'prepare_new'))return null;
+      const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+      const publicKey=asHex(await crypto.subtle.exportKey('raw',pair.publicKey));
+      if(!keyOk(pair.privateKey)||!match(publicKey,pub)||!await auth(c,'prepare_new',{publicKey}))return null;
+      s=await transact('readwrite',(old,state)=>{
+        const at=sample();
+        if(state==='revoked_before_init')return {result:null};
+        if(old)return {result:eligible(old,c,sample)?old:null}; // never rotate/reseed on another context or revocation
+        const row={version:1,context:c,publicKey,privateKey:pair.privateKey,active:true,clockHigh:at,nonces:[]};
+        return {result:row,write:row};
+      });
+    }
+    if(!s||!await privateMatches(s)||!await auth(c,'prepared',{publicKey:s.publicKey}))return null;
+    const confirmed=await read(c,sample);
+    return confirmed&&confirmed.publicKey===s.publicKey&&await privateMatches(confirmed)?Object.freeze({publicKey:s.publicKey}):null;
+  }catch{return null;}}
+  function enrollmentEnvelope(e,c,p,at){
+    const a=e?.approval;
+    return exact(e,envelopeFields)&&exact(a,approvalFields)&&e.ownerScope===c.ownerScope&&e.brokerOrigin===c.brokerOrigin&&e.issuerPublicKey===c.issuerPublicKey&&
+      match(e.ticketNonce,short)&&match(e.ticketChallenge,/^[A-Za-z0-9_-]{43}$/)&&time(e.ticketExpiresAt)&&match(e.approvalSignature,sig)&&match(e.signature,sig)&&
+      a.scope===c.scope&&a.instance===c.instance&&a.role==='agent'&&a.devicePublicKey===p&&a.brokerPublicKey===c.brokerPublicKey&&
+      match(a.grantId,short)&&match(a.approvalId,short)&&pos(a.generation)&&[a.issuedAt,a.expiresAt,a.grantExpiresAt].every(time)&&
+      a.issuedAt<=at&&at<e.ticketExpiresAt&&e.ticketExpiresAt-at<=60000&&e.ticketExpiresAt<=a.expiresAt&&
+      a.expiresAt>a.issuedAt&&a.expiresAt-a.issuedAt<=120000&&a.grantExpiresAt>=a.expiresAt&&a.grantExpiresAt-a.issuedAt<=86400000;
+  }
+  async function finishProof(c,domain,nonce,expiresAt,payload,proof,s,sample,live){
+    if(!live()||!await auth(c,'sign_'+domain,proof)||!live())return null;
+    // Consume the challenge before signing. Unknown durable outcomes do not
+    // produce another signature for that nonce, even after restart.
+    const marked=await transact('readwrite',row=>{
+      if(!eligible(row,c,sample)||row.publicKey!==s.publicKey||!live()||row.nonces.some(n=>n.domain===domain&&n.nonce===nonce))return {result:false};
+      const at=sample(),nonces=row.nonces.filter(n=>n.expiresAt>at);if(nonces.length>=MAX_NONCES)return {result:false};
+      nonces.push({domain,nonce,expiresAt});return {result:true,write:{...row,clockHigh:at,nonces}};
+    });
+    if(marked!==true||!live())return null;
+    const fresh=await read(c,sample);
+    if(!fresh||fresh.publicKey!==s.publicKey||!fresh.nonces.some(n=>n.domain===domain&&n.nonce===nonce&&n.expiresAt===expiresAt)||!live())return null;
+    const signature=asHex(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},fresh.privateKey,payload));
+    if(!live()||!await verifyRaw(s.publicKey,signature,payload)||!await auth(c,'signed_'+domain,proof)||!live())return null;
+    const last=await read(c,sample);
+    return last&&last.publicKey===s.publicKey&&last.nonces.some(n=>n.domain===domain&&n.nonce===nonce&&n.expiresAt===expiresAt)&&live()?signature:null;
+  }
+  async function signEnrollment(context,input,challenge,expiresAt){try{
+    if(!validContext(context)||!match(challenge,short)||!time(expiresAt))return null;
+    const c=Object.freeze({...context}),e=structuredClone(input);if(!validContext(c)||!e||!e.approval)return null;Object.freeze(e.approval);Object.freeze(e);
+    const sample=sampler(),s=await read(c,sample);if(!s)return null;const a=e.approval;
+    const live=()=>{const at=sample();return enrollmentEnvelope(e,c,s.publicKey,at)&&at<expiresAt&&expiresAt-at<=30000&&expiresAt<=e.ticketExpiresAt;};
+    if(!live())return null;
+    const approval=enc(['YTM_WAKE_ENROLL_P256_V2','owner-approval',...approvalFields.map(k=>a[k])]);
+    const envelope=enc(['YTM_WAKE_ISSUER_ENVELOPE_P256_V1',e.ownerScope,e.brokerOrigin,e.issuerPublicKey,e.ticketNonce,e.ticketChallenge,e.ticketExpiresAt,new TextDecoder().decode(approval),e.approvalSignature]);
+    if(!await verifyRaw(c.issuerPublicKey,e.approvalSignature,approval)||!live()||!await verifyRaw(c.issuerPublicKey,e.signature,envelope)||!live())return null;
+    const payload=enc(['YTM_WAKE_ENROLL_P256_V2','device-possession',...approvalFields.map(k=>a[k]),challenge,expiresAt]);
+    return await finishProof(c,'enroll',challenge,expiresAt,payload,{envelope:e,challenge,expiresAt},s,sample,live);
+  }catch{return null;}}
+  async function signAttachment(context,grant,challenge,expiresAt){try{
+    if(!validContext(context)||!match(challenge,short)||!time(expiresAt)||!exact(grant,grantFields))return null;
+    const c=Object.freeze({...context}),g=Object.freeze({...grant}),sample=sampler();if(!validContext(c)||!exact(g,grantFields))return null;const s=await read(c,sample);if(!s)return null;
+    const live=()=>{const at=sample();return g.scope===c.scope&&g.instance===c.instance&&g.role==='agent'&&g.publicKey===c.brokerPublicKey&&g.devicePublicKey===s.publicKey&&
+      g.brokerOrigin===c.brokerOrigin&&g.issuerPublicKey===c.issuerPublicKey&&match(g.grantId,short)&&pos(g.generation)&&time(g.issuedAt)&&time(g.expiresAt)&&
+      g.issuedAt<=at&&at<expiresAt&&expiresAt-at<=30000&&expiresAt<=g.expiresAt&&g.expiresAt-g.issuedAt<=86400000;};
+    if(!live())return null;
+    const payload=enc(['YTM_WAKE_SOCKET_P256_LOCAL_V1',g.scope,g.instance,g.role,g.grantId,g.generation,challenge,expiresAt]);
+    // The trusted callback must prove this exact currently issued and
+    // nonrevoked grant and that the challenge came from the pinned broker.
+    return await finishProof(c,'attach',challenge,expiresAt,payload,{grant:g,challenge,expiresAt},s,sample,live);
+  }catch{return null;}}
+  async function revoke(){try{return await transact('readwrite',(s,state)=>{
+    // Even revocation racing first preparation must commit a durable
+    // tombstone. An uninitialized read alone cannot acknowledge a revoke.
+    if(!s)return state==='unused'?{result:true,revokeUnused:true}:{result:true};
+    const at=clock();return {result:true,write:{...s,active:false,clockHigh:time(at)?Math.max(at,s.clockHigh):s.clockHigh}};
+  })===true;}catch{return false;}}
+  return Object.freeze({prepare,signEnrollment,signAttachment,revoke});
 }
 
 // Default-off integration seam for a future independent wake transport.
