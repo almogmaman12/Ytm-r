@@ -14,6 +14,19 @@ const relay='ytmr_relay_sessions_v1';
 function count(value) {
   return encodeValue('int64',Number.isSafeInteger(value)?String(value):value);
 }
+// A committed batch with a zero-row checkpoint UPDATE is not an
+// observed session checkpoint. Exact int64 strings avoid driver rounding.
+function confirmRelayCheckpoint(rows,boot,observed,ended){
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  try{
+    if(row&&typeof row==='object'&&!Array.isArray(row)&&Object.keys(row).length===3&&
+      ['id','observed_ms','ended_ms'].every(key=>Object.hasOwn(row,key))&&row.id===boot&&
+      typeof row.observed_ms==='string'&&count(row.observed_ms)===row.observed_ms&&
+      BigInt(row.observed_ms)>=BigInt(count(observed))&&row.ended_ms===(ended===null?null:count(ended)))
+      return {id:row.id,observed_ms:row.observed_ms,ended_ms:row.ended_ms};
+  }catch{}
+  throw Error('Relay checkpoint outcome unconfirmed');
+}
 function date(value) {
   return encodeValue('date',value);
 }
@@ -95,16 +108,18 @@ function createBatchOps(provider,runAtomic) {
       ...insert(usage,totalRows,'(boot,day) DO UPDATE SET calls=excluded.calls, errors=excluded.errors, ms=excluded.ms')
     ];
     if(checkpoint) batch.push(statement(
-      'UPDATE '+relay+' SET observed_ms='+maxValue+'(observed_ms,'+number(2)+'),ended_ms='+number(3)+' WHERE id='+mark(1),
+      'UPDATE '+relay+' SET observed_ms='+maxValue+'(observed_ms,'+number(2)+'),ended_ms='+number(3)+' WHERE id='+mark(1)+
+      ' RETURNING id,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms',
       [encodeValue('text',boot),count(checkpoint.observed),checkpoint.ended===null?null:count(checkpoint.ended)]
     ));
-    await execute(batch);
+    const result=await execute(batch);
+    if(checkpoint)return confirmRelayCheckpoint(result.at(-1),boot,checkpoint.observed,checkpoint.ended);
   }
-  async function pruneSystem(cutoff,beforeDay){
-    const until=count(cutoff);
+  async function pruneSystem(cutoff,beforeDay,currentBoot=undefined){
+    const until=count(cutoff),keep=currentBoot!==undefined;
     await execute([
       statement('DELETE FROM '+connections+' WHERE at_ms<='+number(1),[until]),
-      statement('DELETE FROM '+relay+' WHERE observed_ms<='+number(1),[until]),
+      statement('DELETE FROM '+relay+' WHERE observed_ms<='+number(1)+(keep?' AND id<>'+mark(2):''),keep?[until,encodeValue('text',currentBoot)]:[until]),
       statement('DELETE FROM '+usage+' WHERE day<'+mark(1),[date(beforeDay)])
     ]);
   }
@@ -260,4 +275,4 @@ function createBatchOps(provider,runAtomic) {
     upsertListening,getListeningSettings,setListeningSettings,clearListening,pruneListening,exportListening,listeningStats};
 }
 
-module.exports={createBatchOps};
+module.exports={createBatchOps,confirmRelayCheckpoint};

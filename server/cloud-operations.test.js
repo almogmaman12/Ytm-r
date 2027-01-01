@@ -140,6 +140,19 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
     await api.startRelay('portable-relay',latest);
     assert.equal((await api.readRelaySession('portable-relay'))[0].observed_ms,latest);
     assert.equal((await api.readRelaySessions(cutoff))[0].observed_ms,latest);
+    await api.startRelay('idle-current','100');
+    await api.startRelay('expired-previous','100');
+    // pruneSystem coverage already belongs to the service suite; exercise
+    // this extra retention case independently of the fixed coverage ledger.
+    await operations(provider,run).pruneSystem('100','1970-01-01','idle-current');
+    assert.equal((await api.readRelaySession('idle-current')).length,1,provider);
+    assert.deepEqual(await api.readRelaySession('expired-previous'),[],provider);
+    assert.deepEqual(await api.flushSystem({boot:'idle-current',checkpoint:{observed:'101',ended:null}}),
+      {id:'idle-current',observed_ms:'101',ended_ms:null},provider);
+    assert.deepEqual(await api.flushSystem({boot:'idle-current',checkpoint:{observed:'100',ended:'100'}}),
+      {id:'idle-current',observed_ms:'101',ended_ms:'100'},provider);
+    await assert.rejects(api.flushSystem({boot:'missing-relay',checkpoint:{observed:'101',ended:null}}),/checkpoint outcome unconfirmed/,provider);
+
     const day='2026-12-24';
     const exact='9007199254740993';
     await run([
@@ -330,4 +343,47 @@ test('calendar cloud marks exact confirmed persistence, refuses stale and confli
  let simulate=0; const malformed=createCalendarCloud(async()=>{simulate++;return [{room_key:room,at_ms:String(value.at),data:'{}'}];});
  await assert.rejects(malformed.writeSnapshot(room,value),/outcome unconfirmed/);
  assert.equal(simulate,1);
+});
+
+test('relay session checkpoints require exact committed return evidence and retain pending across missing or ambiguous results',async t=>{
+ const {createSystem}=require('./system-center');
+ for(const mode of ['raw','named']){
+  const db=new PGlite();t.after(()=>db.close());
+  const started=1700000000000,boot='current-'+mode;let now=started,id=0,malform=false,attempts=0;
+  const raw=async(sql,params)=>(await db.query(sql,params)).rows;
+  const query=async(sql,params)=>{
+    const rows=await raw(sql,params);
+    if(mode==='raw'&&sql.includes('session_checkpoint AS')&&params[5]==='true'){
+      attempts++;if(malform==='lost')throw Error('synthetic lost ACK');if(malform==='wrong')return rows.map(row=>({...row,id:'wrong-boot'}));
+    }
+    return rows;
+  };
+  const direct=operations('Neon',atomic.postgres(fn=>db.transaction(tx=>fn(async(sql,params)=>(await tx.query(sql,params)).rows))));
+  const named={...direct,async flushSystem(value){
+    const result=await direct.flushSystem(value);
+    if(value.checkpoint){attempts++;if(malform==='lost')throw Error('synthetic lost ACK');if(malform==='wrong')return {...result,id:'wrong-boot'};}
+    return result;
+  }};
+  const sys=createSystem(query,{operations:mode==='named'?named:null,now:()=>now,id:()=>id++===0?boot:'event-'+mode+'-'+id,warn:()=>{}});
+  assert.equal(await sys.init(),true);
+  await raw('INSERT INTO ytmr_relay_sessions_v1(id,started_ms,observed_ms) VALUES ($1,$2::bigint,$2::bigint)',['expired-'+mode,String(started)]);
+  now+=31*86400000;
+  assert.equal(await sys.flush(),true,'retention must preserve this exact current boot');
+  assert.deepEqual((await raw('SELECT id FROM ytmr_relay_sessions_v1 ORDER BY id')).map(r=>r.id),[boot]);
+  // Simulate a missing row inside the isolated fixture. No automatic
+  // recreation or false checkpoint confirmation is allowed.
+  await raw('DELETE FROM ytmr_relay_sessions_v1 WHERE id=$1',[boot]);
+  sys.observe(true);assert.equal(await sys.flush(),false,mode);
+  assert.equal((await raw('SELECT id FROM ytmr_relay_sessions_v1')).length,0);
+  await raw('INSERT INTO ytmr_relay_sessions_v1(id,started_ms,observed_ms) VALUES ($1,$2::bigint,$2::bigint)',[boot,String(started)]);
+  malform='lost';assert.equal(await sys.flush(),false,mode);
+  assert.equal((await raw('SELECT CAST(observed_ms AS TEXT) AS observed FROM ytmr_relay_sessions_v1'))[0].observed,String(now));
+  malform='wrong';assert.equal(await sys.flush(),false,mode);
+  // The lost/malformed readback followed an actual commit. Retry must recheck
+  // the same pending observation without inventing a later timestamp.
+  assert.equal((await raw('SELECT CAST(observed_ms AS TEXT) AS observed FROM ytmr_relay_sessions_v1'))[0].observed,String(now));
+  malform=false;const before=attempts;assert.equal(await sys.flush(),true,mode);assert.equal(attempts,before+1);
+  assert.equal(await sys.flush(),true,mode);assert.equal(attempts,before+1,'confirmed checkpoint no longer pending');
+  assert.equal((await raw('SELECT CAST(observed_ms AS TEXT) AS observed FROM ytmr_relay_sessions_v1'))[0].observed,String(now));
+ }
 });

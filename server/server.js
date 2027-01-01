@@ -244,7 +244,11 @@ const degradedPlayback=require('./degraded-playback').createDegradedPlayback({ow
 let requestInitialization=()=>{};
 function relayAvailability(){
   const routing=databaseRouter?.status();
-  return startup.publicStatus(databaseReady&&!databaseRouter?.uncertain(),routing,cloudManager.recoveryQuota());
+  const status=startup.publicStatus(databaseReady&&!databaseRouter?.uncertain(),routing,cloudManager.recoveryQuota());
+  // An immutable configuration block is already known before demand. Keep
+  // the existing coarse protected status and retry interval, not a fake idle
+  // cold-start state or any private configuration detail.
+  return databaseRouter?.configurationBlocked?{...status,state:'degraded'}:status;
 }
 const rawQuery=databaseRouter?databaseRouter.query:process.env.DATABASE_URL?neonQuery(process.env.DATABASE_URL):null;
 const rawNamedOps=databaseRouter?databaseRouter.named():null;
@@ -1764,7 +1768,7 @@ if (require.main === module) {
       console.warn('Cloud startup blocked; safe retry in',wait,'ms');
       // Read only provider management telemetry, never optional SQL/replication
       // or any authority mutation while cold-start proof is absent.
-      void cloudManager.refreshRecovery().then(()=>{
+      if(!databaseRouter.configurationBlocked)void cloudManager.refreshRecovery().then(()=>{
         if(shuttingDown)return;
         const quota=cloudManager.recoveryQuota();
         if(quota&&quota.at!==lastRecoveryQuotaAt){lastRecoveryQuotaAt=quota.at;
@@ -1797,8 +1801,9 @@ if (require.main === module) {
     console.log('YTM remote relay HTTP listening on :'+PORT);
     // A one-time explicitly authorized administrative qualification is not a
     // database startup dependency and is never initiated by /livez or user IO.
-    // The default path does not contact Turso at all. No timer or public route.
-    if(!shuttingDown&&(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1'||process.env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1'))void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
+    // The default path and explicitly blocked router configurations never
+    // initiate this qualification. No timer or public route.
+    if(!shuttingDown&&!databaseRouter?.configurationBlocked&&(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1'||process.env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1'))void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
   });
 }
 

@@ -777,10 +777,50 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>observeRoute('rawBatch',null,()=>execute(batch[0].sql,batch[0].params,batch)));}};
 }
+// Distinguish an explicitly configured writer router from older single-Neon
+// installations which may use D1, KV, Redis, Turso or Supabase only as caches
+// or backups. SUPABASE_USAGE_PROJECT_REF is intentionally a router marker:
+// the management collector binds that setting exclusively to the matching
+// restricted ytmr_live.<project> replica connection (not a backup URL).
+// No credential or identifier is emitted by this classification.
+function routerRequired(env){
+  return Object.hasOwn(env,'SUPABASE_REPLICA_DATABASE_URL')||env.CLOUD_REQUIRE_ROUTER==='1'||
+    Boolean(env.SUPABASE_USAGE_PROJECT_REF)||env.CLOUD_PORTABLE_SHADOW_TURSO==='1'||env.CLOUD_PORTABLE_SHADOW_BOOTSTRAP==='1';
+}
+function blockedRouter(reason){
+  const code=reason==='configuration_incomplete'?'ROUTER_CONFIGURATION_INCOMPLETE':'ROUTER_CONFIGURATION_INVALID';
+  const blocked=()=>Object.assign(Error('Cloud router configuration unavailable'),{code});
+  const methods=require('./cloud-named-dispatch').methods;
+  const names=new Set(),fresh=()=>({attempts:0,returned:0,mutationUnconfirmed:0,otherRejected:0});
+  const routes={rawQuery:fresh(),rawBatch:fresh(),named:fresh()};
+  const reject=async(kind,name)=>{routes[kind].attempts++;routes[kind].otherRejected++;if(name)names.add(name);throw blocked();};
+  // Do not even compile/dispatch a named SQL operation or invoke tracking
+  // callbacks: the configuration block precedes every data-plane boundary.
+  const named=Object.freeze(Object.fromEntries(methods.map(name=>[name,()=>reject('named',name)])));
+  const status=()=>({witness:'uncertain',database:'uncertain',phase:'degraded',failure:{code,stage:'startup'},
+    health:{Neon:'unavailable',Supabase:'unavailable'},history:[],primary:null,quotaHold:false,
+    manualPromotion:{eligible:false,epoch:null,cursor:null,reason},
+    replication:{ready:false,state:'blocked',reason,targetQuotaExhausted:null,lagMs:null}});
+  return Object.freeze({configurationBlocked:true,uncertain:()=>true,status,
+    init:async()=>{throw blocked();},start:()=>{},stopBackground:()=>{},tick:async()=>{},
+    query:()=>reject('rawQuery'),batch:()=>reject('rawBatch'),named:()=>named,
+    requestPromotion:async()=>({status:'blocked',reason}),standbySnapshot:async()=>null,portableSnapshot:async()=>null,
+    confirmSeal:async()=>false,confirmShadowSeal:async()=>false,
+    routeObservation:()=>({mode:'process_local_legacy_observation',unit:'route_attempts',durableJournalAck:false,resetOnRestart:true,
+      routes:Object.fromEntries(Object.entries(routes).map(([k,v])=>[k,{...v}])),distinctNamedOperations:names.size,totalNamedOperations:methods.length})});
+}
 function createRouter(env,stores,isActive){
-  if(!env.DATABASE_URL||!env.SUPABASE_REPLICA_DATABASE_URL)return null;
+  if(!routerRequired(env))return null;
+  if(!env.DATABASE_URL||!env.SUPABASE_REPLICA_DATABASE_URL||!env.CLOUDFLARE_ACCOUNT_ID||!env.CLOUDFLARE_D1_DATABASE_ID||!env.CLOUDFLARE_API_TOKEN)
+    return blockedRouter('configuration_incomplete');
   const observe=(name,ms)=>stores[name]?.observe?.(ms);
-  return router({stores,isActive,requireCapacityRanking:true,migrationPreflight:true,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
-    Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe,stores[name.toLowerCase()],{existing:true})]))});
+  try{
+    return router({stores,isActive,requireCapacityRanking:true,migrationPreflight:true,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
+      Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe,stores[name.toLowerCase()],{existing:true})]))});
+  }catch{
+    // Invalid explicit configuration must never crash before HTTP bind or
+    // return null (which would select the unfenced legacy raw SQL path).
+    return blockedRouter('configuration_invalid');
+  }
 }
 module.exports={router,createRouter,isUnconfirmedMutation};

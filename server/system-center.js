@@ -1,6 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
 const {roomKey}=require('./calendar-neon');
+const {confirmRelayCheckpoint}=require('./cloud-batch-ops');
 const DAY=86400000,TTL=30*DAY;
 const dayKey=t=>new Date(t).toISOString().slice(0,10);
 const TABLES=[['Paired devices','ytmr_devices_v1'],['Calendar cache','ytmr_calendar_v1'],['Notifications','ytmr_push_v1'],['Private configuration','ytmr_private_config_v1'],['Device activity','ytmr_device_activity_v1'],['Connection history','ytmr_connections_v1'],['Relay sessions','ytmr_relay_sessions_v1'],['Usage metrics','ytmr_usage_v1'],['Migration records','ytmr_migrations_v1'],['System logs','ytmr_ops_events_v1'],['Latency samples','ytmr_ops_latency_v1'],['Feature metrics','ytmr_ops_metrics_v1'],['Alert preferences','ytmr_ops_prefs_v1']];
@@ -52,8 +53,11 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
         const batch=events.slice(),stamp=lastObserved,stop=ended,saveSession=dirtySession;
         if(batch.length||usage.length||saveSession){
           // Keep the checkpoints pending until all three changes commit together.
-          if(operations)await operations.flushSystem({boot,events:batch,totals:usage,...(saveSession?{checkpoint:{observed:stamp,ended:stop}}:{})});
-          else await raw(`WITH connection_events AS (
+          if(operations){
+            const result=await operations.flushSystem({boot,events:batch,totals:usage,...(saveSession?{checkpoint:{observed:stamp,ended:stop}}:{})});
+            if(saveSession)confirmRelayCheckpoint([result],boot,stamp,stop);
+          }else{
+            const rows=await raw(`WITH connection_events AS (
             INSERT INTO ytmr_connections_v1 (id,scope,at_ms,kind)
             SELECT x->>'id',x->>'scope',(x->>'at')::bigint,x->>'kind'
             FROM jsonb_array_elements($2::jsonb) t(x) ON CONFLICT DO NOTHING
@@ -65,7 +69,10 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
           ), session_checkpoint AS (
             UPDATE ytmr_relay_sessions_v1 SET observed_ms=GREATEST(observed_ms,$4::bigint),ended_ms=$5::bigint
             WHERE id=$1 AND $6::boolean
-          ) SELECT 1`,[boot,JSON.stringify(batch),JSON.stringify(usage),String(stamp),stop===null?null:String(stop),String(saveSession)]);
+            RETURNING id,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms
+          ) SELECT id,observed_ms,ended_ms FROM session_checkpoint`,[boot,JSON.stringify(batch),JSON.stringify(usage),String(stamp),stop===null?null:String(stop),String(saveSession)]);
+            if(saveSession)confirmRelayCheckpoint(rows,boot,stamp,stop);
+          }
           const ids=new Set(batch.map(r=>r.id));
           for(let i=events.length-1;i>=0;i--)if(ids.has(events[i].id))events.splice(i,1);
           for(const u of usage){const d=days.get(u.day);if(d){d.saved=u.calls;d.savedMs=u.ms;d.savedErrors=u.errors;d.dirty=false;}}
@@ -73,10 +80,10 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
         }
         if(now()-lastPrune>=DAY){const cutoff=String(now()-TTL);
           const day=dayKey(Number(cutoff));
-          if(operations)await operations.pruneSystem(cutoff,day);
+          if(operations)await operations.pruneSystem(cutoff,day,boot);
           else await raw(`WITH old_connections AS (DELETE FROM ytmr_connections_v1 WHERE at_ms<=$1::bigint),
-            old_sessions AS (DELETE FROM ytmr_relay_sessions_v1 WHERE observed_ms<=$1::bigint),
-            old_usage AS (DELETE FROM ytmr_usage_v1 WHERE day<$2) SELECT 1`,[cutoff,day]);
+            old_sessions AS (DELETE FROM ytmr_relay_sessions_v1 WHERE observed_ms<=$1::bigint AND id<>$3),
+            old_usage AS (DELETE FROM ytmr_usage_v1 WHERE day<$2) SELECT 1`,[cutoff,day,boot]);
           for(const k of days.keys())if(k<day)days.delete(k);
           lastPrune=now();}
         failed=false;return true;

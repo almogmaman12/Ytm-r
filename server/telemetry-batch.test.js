@@ -51,14 +51,20 @@ test('Telemetry flushes batch related writes and replay a lost acknowledgement s
     const [counts]=await query('SELECT calls,errors,ms FROM ytmr_ops_metrics_v1');
     assert.deepEqual([counts.calls,counts.errors,counts.ms].map(Number),[2,1,27]);
 
+    // This process still owns its original relay-session identity. Retain
+    // that row even across a long idle period while pruning prior boots.
+    const current=(await query('SELECT id,CAST(observed_ms AS TEXT) AS observed_ms FROM ytmr_relay_sessions_v1'))[0];
+    assert.equal(current.observed_ms,String(now));
+    await query('INSERT INTO ytmr_relay_sessions_v1(id,started_ms,observed_ms) VALUES ($1,$2::bigint,$2::bigint)',['expired-previous-boot',String(now)]);
     now+=31*86400000;
     calls=0;
     assert.equal(await system.flush(),true);
     assert.equal(await ops.flush(),true);
     assert.equal(calls,2);
-    for(const table of ['ytmr_connections_v1','ytmr_relay_sessions_v1','ytmr_usage_v1','ytmr_ops_events_v1','ytmr_ops_latency_v1','ytmr_ops_metrics_v1']){
+    for(const table of ['ytmr_connections_v1','ytmr_usage_v1','ytmr_ops_events_v1','ytmr_ops_latency_v1','ytmr_ops_metrics_v1']){
       assert.equal((await query('SELECT count(*)::int AS n FROM '+table))[0].n,0);
     }
+    assert.deepEqual(await query('SELECT id,CAST(observed_ms AS TEXT) AS observed_ms FROM ytmr_relay_sessions_v1'),[current]);
   }finally{await db.close();}
 });
 
