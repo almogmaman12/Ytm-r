@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {PGlite} from '@electric-sql/pglite';
 import {createHash,createHmac} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -8,7 +9,7 @@ import {tmpdir} from 'node:os';
 import portable from './cloud-portable.js';
 import checkpoint from './cloud-checkpoints.js';
 import layouts from './phone-layout.js';
-import {createAcceptedHeadReceiptFixture} from './cloud-accepted-head-receipt-fixture.mjs';
+import {createAcceptedHeadReceiptFixture,createAcceptedHeadReceiptAtomicFixture} from './cloud-accepted-head-receipt-fixture.mjs';
 import {createCertifiedReceiptCopiesFixture} from './cloud-certified-receipt-copies-fixture.mjs';
 import {createIsolatedTypedHistorySlot,isolatedTypedHistorySeed,createIsolatedTypedHistory,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
 import {createIsolatedPersistentDecreeAcceptor,createIsolatedSingleDecree,isolatedTypedDecreeBinding} from './cloud-quorum-single-decree-fixture.mjs';
@@ -267,4 +268,53 @@ test('warning capture uses exact retained owner pin and current two independent 
  fault='scope';await assert.rejects(api.capture(retained.head),/archive_unconfirmed/);fault='revoke';revocationAfter=warningChecks+2;await assert.rejects(api.capture(retained.head),/admission_unconfirmed/);assert.equal(warningChecks,revocationAfter);captureAllowed=true;fault=null;
  assert.equal(writes(),beforeWrites);assert.equal(casCalls,0);
  stores.Turso.offline(false);assert.equal((await makeCopies().replicate(input)).verifiedCopies,3);const afterWrites=writes();stores.Turso.corrupt();await assert.rejects(api.capture(retained.head),/archive unconfirmed/);assert.equal(writes(),afterWrites);assert.equal(casCalls,0);
+});
+
+for(const provider of ['postgres','d1','turso'])test(provider+' isolated native accepted head one competing append, lost ACK, retained floor after reopen',async t=>{
+ const f=await fixture(t),directory=mkdtempSync(join(tmpdir(),'ytmr-native-head-')),path=join(directory,provider==='postgres'?'pg':'head.sqlite');
+ let db=provider==='postgres'?new PGlite(path):new DatabaseSync(path);t.after(async()=>{await db.close();rmSync(directory,{recursive:true,force:true});});
+ const physical=async batch=>{
+   if(provider==='postgres')return db.transaction(async tx=>{const out=[];for(const {sql,params} of batch)out.push((await tx.query(sql,params)).rows);return out;});
+   db.exec('BEGIN IMMEDIATE');try{const out=batch.map(({sql,params})=>params.length?db.prepare(sql).all(Object.fromEntries(params.map((v,i)=>[String(i+1),v]))):db.prepare(sql).all());db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}
+ };
+ let armed=false,arrived=0,release;const barrier=new Promise(r=>release=r);let writeCalls=0,drop=false;
+ const runAtomic=async batch=>{const out=await physical(batch);
+  if(armed&&batch.length===1&&/^SELECT seq,CASE/.test(batch[0].sql)&&arrived<2){if(++arrived===2)release();await barrier;}
+  if(batch.length===1&&/^INSERT INTO fixture_accepted_head/.test(batch[0].sql)){writeCalls++;if(drop&&out[0].length===1){drop=false;throw Error('synthetic lost append ACK');}}
+  return out;};
+ const opts={mode:'fixture',provider,runAtomic,key:Buffer.alloc(32,9),seedRaw:f.seed.raw,typedConfig:f.config};
+ const first=await createAcceptedHeadReceiptAtomicFixture({...opts,initialize:true}),seed=await first.read(),floor0={sequence:seed.sequence,receipt:seed.receipt};
+ const second=await createAcceptedHeadReceiptAtomicFixture({...opts,expected:floor0});
+ armed=true;drop=true;const outcomes=await Promise.allSettled([first.accept(f.seed.raw,f.a),second.accept(f.seed.raw,f.b)]);armed=false;
+ assert.equal(writeCalls,2);assert.equal(outcomes.filter(x=>x.status==='rejected'&&/lost append ACK/.test(x.reason.message)).length,1);assert.equal(outcomes.filter(x=>x.status==='fulfilled'&&x.value===false).length,1);
+ const retained=await first.read();assert([f.a,f.b].includes(retained.raw));assert.equal(retained.sequence,1);const floor={sequence:retained.sequence,receipt:retained.receipt};
+ await db.close();db=provider==='postgres'?new PGlite(path):new DatabaseSync(path);
+ const fresh=await createAcceptedHeadReceiptAtomicFixture({...opts,expected:floor});assert.deepEqual(await fresh.read(),retained);assert.equal(await fresh.verifyHead(retained.head,retained.receipt),true);
+ assert.equal(await fresh.accept(f.seed.raw,retained.raw===f.a?f.b:f.a),false);assert.equal(writeCalls,2);assert.equal(fresh.productionEligible,false);
+ await physical([{sql:'DELETE FROM fixture_accepted_head WHERE seq=1',params:[]}]);await assert.rejects(fresh.read(),/accepted history unconfirmed/);await assert.rejects(createAcceptedHeadReceiptAtomicFixture({...opts,expected:floor}),/accepted history unconfirmed/);
+ // A confirmed append advances its warm floor before any next read.
+ const low=await createAcceptedHeadReceiptAtomicFixture({...opts,expected:floor0});assert.equal(await low.accept(f.seed.raw,f.a),true);
+ await physical([{sql:'DELETE FROM fixture_accepted_head WHERE seq=1',params:[]}]);await assert.rejects(low.read(),/accepted history unconfirmed/);
+ const checkTrigger=await createAcceptedHeadReceiptAtomicFixture({...opts,expected:floor0});
+ if(provider==='postgres')await physical([
+   {sql:"CREATE FUNCTION fixture_suppress_append() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.seq=1 THEN RETURN NULL; END IF; RETURN NEW; END; $$",params:[]},
+   {sql:'CREATE TRIGGER suppress_append BEFORE INSERT ON fixture_accepted_head FOR EACH ROW EXECUTE FUNCTION fixture_suppress_append()',params:[]}]);
+ else await physical([{sql:'CREATE TRIGGER suppress_append BEFORE INSERT ON fixture_accepted_head WHEN NEW.seq=1 BEGIN SELECT RAISE(IGNORE); END',params:[]}]);
+ assert.equal(await checkTrigger.accept(f.seed.raw,f.a),false);assert.equal((await checkTrigger.read()).sequence,0);
+ if(provider==='postgres')await physical([
+   {sql:'DROP TRIGGER suppress_append ON fixture_accepted_head',params:[]},
+   {sql:"CREATE FUNCTION fixture_delete_append() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.seq=1 THEN DELETE FROM fixture_accepted_head WHERE seq=1; END IF; RETURN NEW; END; $$",params:[]},
+   {sql:'CREATE TRIGGER delete_append AFTER INSERT ON fixture_accepted_head FOR EACH ROW EXECUTE FUNCTION fixture_delete_append()',params:[]}]);
+ else await physical([{sql:'DROP TRIGGER suppress_append',params:[]},{sql:'CREATE TRIGGER delete_append AFTER INSERT ON fixture_accepted_head WHEN NEW.seq=1 BEGIN DELETE FROM fixture_accepted_head WHERE seq=1; END',params:[]}]);
+ await assert.rejects(checkTrigger.accept(f.seed.raw,f.a),/accepted history unconfirmed/);await assert.rejects(checkTrigger.read(),/accepted history unconfirmed/);
+});
+
+test('local synchronous accepted-head insert cannot confirm suppressed or immediately removed receipt',async t=>{
+ const f=await fixture(t),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const store=createAcceptedHeadReceiptFixture({mode:'fixture',db,key:Buffer.alloc(32,9),seedRaw:f.seed.raw,typedConfig:f.config,initialize:true});
+ db.exec('CREATE TRIGGER suppress_head BEFORE INSERT ON fixture_accepted_head WHEN NEW.seq=1 BEGIN SELECT RAISE(IGNORE); END');
+ assert.throws(()=>store.accept(f.seed.raw,f.a),/accepted history unconfirmed/);assert.equal(store.read().sequence,0);
+ db.exec('DROP TRIGGER suppress_head; CREATE TRIGGER delete_head AFTER INSERT ON fixture_accepted_head WHEN NEW.seq=1 BEGIN DELETE FROM fixture_accepted_head WHERE seq=1; END');
+ assert.throws(()=>store.accept(f.seed.raw,f.a),/accepted history unconfirmed/);
+ assert.throws(()=>store.read(),/accepted history unconfirmed/);
 });

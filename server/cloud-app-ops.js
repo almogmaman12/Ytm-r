@@ -81,8 +81,14 @@ function createAppOps(provider,runAtomic) {
     await query(`INSERT INTO ytmr_devices_v1(id,data) VALUES (${param(1)},${param(2,'jsonb')})`,
       [deviceId(device.id),JSON.stringify(device)]);
   }
-  async function revokeDevice(id) {
-    await query(`DELETE FROM ytmr_devices_v1 WHERE id=${param(1)}`,[deviceId(id)]);
+  async function revokeDevice(id,token=undefined) {
+    token=deviceMutationScope(token);
+    const rows=await deviceMutationQuery(`DELETE FROM ytmr_devices_v1 WHERE id=${param(1)}${deviceScopePredicate(token,2)} RETURNING id`,
+      [deviceId(id),...(token===undefined?[]:[token])]);
+    // The scoped row is absent after a confirmed delete or zero-row result.
+    // No lookup or retry can convert an ambiguous dispatch into success.
+    confirmedDeviceMutation(rows,id,{});
+    return true;
   }
   async function deviceMutationQuery(sql,params){
     const result=await runAtomic([{sql,params}]);

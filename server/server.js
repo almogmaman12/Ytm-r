@@ -334,6 +334,23 @@ function refreshQuarantinedDevice(d,current,mark){
   devicePermissionUnconfirmed.delete(d.id);
   return true;
 }
+// Share the existing permission mutation lock with sign-out/revocation;
+// pending or ambiguous deletion cannot leave cached grants usable.
+async function removePairedDevice(room,d,token){
+  if(!d||d.token!==token||devices.get(d.id)!==d)return 'unconfirmed';
+  const id=d.id;
+  if(deviceAccessPending.has(id))return 'busy';
+  deviceAccessPending.add(id);
+  if(devicePermissionUnconfirmed.has(id))devicePermissionUnconfirmed.set(id,Symbol());
+  try{
+    if(cloudDevices&&await cloudDevices.remove(id,token)!==true){quarantineDevicePermission(room,d);return 'unconfirmed';}
+    if(devices.get(id)!==d)return 'unconfirmed';
+    devices.delete(id);devicePermissionUnconfirmed.delete(id);saveDevices();
+    for(const phone of room.phones){if(phone.dev!==d)continue;room.phones.delete(phone);try{phone.close(4005,'removed');}catch{}}
+    return 'confirmed';
+  }catch{quarantineDevicePermission(room,d);return 'unconfirmed';}
+  finally{deviceAccessPending.delete(id);}
+}
 // Explicit pause notification, independent of delivery of a WebSocket close code.
 // Remove the socket from room broadcasts before sending anything.
 function pauseSocket(ws,room){
@@ -1348,8 +1365,10 @@ wss.on('connection', async (ws, info) => {
       if (['pair_start','device_list','device_revoke','device_leave','device_access','device_profile'].includes(msg.cmd)) {
         if (msg.cmd === 'device_leave') {
           if(viaDevice){
-            if(cloudDevices){try{await cloudDevices.remove(viaDevice.id);}catch{console.warn('Paired phone sign-out could not be saved to Neon.');return send(ws,{type:'status',message:'Could not sign out. Database unavailable; try again.'});}}
-            devices.delete(viaDevice.id);devicePermissionUnconfirmed.delete(viaDevice.id);saveDevices();activity.record(token,viaDevice,'signed_out');log(rid,`paired phone signed itself out: ${who}`);room.phones.forEach(p=>{if(p.dev&&p.dev.id===viaDevice.id)p.close(4005,'removed');});
+            const result=await removePairedDevice(room,viaDevice,token);
+            if(result==='confirmed'){activity.record(token,viaDevice,'signed_out');log(rid,`paired phone signed itself out: ${who}`);}
+            else if(result==='busy')return send(ws,{type:'status',message:'A device update is already in progress.'});
+            else return send(ws,{type:'status',message:'Sign-out not confirmed. Reconnect to verify permissions.'});
           }
           return;
         }
@@ -1400,9 +1419,9 @@ wss.on('connection', async (ws, info) => {
           const id = String(msg.value || '');
           const d = devices.get(id);
           if (d && d.token === token) {
-            if(cloudDevices){try{await cloudDevices.remove(id);}catch{console.warn('Paired phone removal could not be saved to Neon.');return send(ws,{type:'status',message:'Could not remove phone. Database unavailable; try again.'});}}
-            devices.delete(id);devicePermissionUnconfirmed.delete(id); saveDevices();activity.record(token,d,'removed');ops.emit(token,'removed');
-            room.phones.forEach((p) => { if (p.dev && p.dev.id === id) p.close(4005, 'removed'); });
+            const result=await removePairedDevice(room,d,token);
+            if(result!=='confirmed')return send(ws,{type:'status',message:result==='busy'?'A device update is already in progress.':'Phone removal not confirmed. Paired phone must reconnect to verify permissions.'});
+            activity.record(token,d,'removed');ops.emit(token,'removed');
             log(rid, `paired phone removed by ${who}: ${d.name || id}`);
           }
           return send(ws, { type: 'devices', list: deviceList(token) });

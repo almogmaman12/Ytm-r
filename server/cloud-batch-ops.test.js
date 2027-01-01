@@ -1,5 +1,5 @@
 'use strict';
-const {trackSuccessful}=require('./cloud-operation-coverage-fixture');
+const {trackSuccessful,createOperationTrace,noteFixtureNativeBatch}=require('./cloud-operation-coverage-fixture');
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const {PGlite}=require('@electric-sql/pglite');
@@ -23,14 +23,14 @@ async function postgres(){
   await require('./listening-stats').createListeningStore(q).init();
   return {
     close:()=>db.close(), q,
-    atomic:(batch,failAt)=>db.transaction(async tx=>{
+    atomic:(batch,failAt)=>{noteFixtureNativeBatch('local_postgres_transaction');return db.transaction(async tx=>{
       const rows=[];
       for(const [i,{sql,params}] of batch.entries()){
         if(i===failAt) throw Error('synthetic transaction loss');
         rows.push((await tx.query(sql,params)).rows);
       }
       return rows;
-    })
+    });}
   };
 }
 function sqlite(){
@@ -39,7 +39,7 @@ function sqlite(){
   return {
     close:()=>db.close(),q:(sql,params=[])=>db.prepare(sql).all(...params),
     async atomic(batch,failAt){
-      db.exec('BEGIN');
+      noteFixtureNativeBatch('local_sqlite_transaction');db.exec('BEGIN');
       try{
         const rows=batch.map(({sql,params},i)=>{
           if(i===failAt) throw Error('synthetic transaction loss');
@@ -62,7 +62,8 @@ test('portable system, operations and listening batches match across four isolat
     const backend=provider==='postgres'?await postgres():sqlite();
     t.after(()=>backend.close());
     let failAt;
-    const tracked=trackSuccessful(createBatchOps(provider,batch=>backend.atomic(batch,failAt)),'batches'),adapter=tracked.api;
+    const trace=createOperationTrace(provider,'batches',batch=>backend.atomic(batch,failAt),provider==='postgres'?'local_postgres_transaction':'local_sqlite_transaction');
+    const tracked=trackSuccessful(createBatchOps(provider,trace.run),'batches',trace),adapter=tracked.api;
     await adapter.startRelay('test',100);
     const request={
       boot:'test',events:[{id:'conn',scope:room,kind:'pc_connected',at:120}],

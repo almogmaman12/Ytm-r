@@ -92,9 +92,17 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
     if(operations)return operations.insertDevice(device);
     await query('INSERT INTO ytmr_devices_v1 (id,data) VALUES ($1,$2::jsonb)', [device.id, JSON.stringify(device)]);
   }
-  async function remove(id) {
-    if(operations)return operations.revokeDevice(id);
-    await query('DELETE FROM ytmr_devices_v1 WHERE id=$1', [id]);
+  async function remove(id,token=undefined) {
+    if(typeof id!=='string'||!/^[0-9a-f]{16}$/.test(id))throw Error('Invalid device ID');
+    token=deviceMutationScope(token);
+    if(operations)return operations.revokeDevice(id,token);
+    const rows=await query("DELETE FROM ytmr_devices_v1 WHERE id=$1"+
+      (token===undefined?'':" AND data->>'token'=$2::text")+" RETURNING id",
+      [id,...(token===undefined?[]:[token])]);
+    // An exact deleted id or a definitive zero-row result confirms absence
+    // only in the requested scope. Malformed/lost acknowledgements throw.
+    confirmedDeviceMutation(rows,id,{});
+    return true;
   }
   async function rename(id, name, lastSeen, token=undefined) {
     token=deviceMutationScope(token);

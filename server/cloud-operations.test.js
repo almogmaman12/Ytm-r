@@ -1,5 +1,5 @@
 'use strict';
-const {trackSuccessful}=require('./cloud-operation-coverage-fixture');
+const {trackSuccessful,createOperationTrace,noteFixtureNativeBatch}=require('./cloud-operation-coverage-fixture');
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const {PGlite}=require('@electric-sql/pglite');
@@ -23,7 +23,7 @@ function worker(db){
     return {
       prepare(sql){return {sql,params:[],bind(...params){return {sql,params};}};},
       async batch(commands){
-        db.exec('BEGIN');
+        noteFixtureNativeBatch('local_mock_d1_primary_batch');db.exec('BEGIN');
         try{
           const result=commands.map(({sql,params})=>({success:true,results:db.prepare(sql).all(...params)}));
           db.exec('COMMIT');
@@ -44,7 +44,7 @@ function hrana(db){
     return !!results[condition.step]&&!errors[condition.step];
   }
   return async ({steps})=>{
-    const step_results=[],step_errors=[];
+    noteFixtureNativeBatch('local_mock_turso_hrana_pipeline');const step_results=[],step_errors=[];
     for(const {condition,stmt} of steps){
       if(!passed(condition,step_results,step_errors)){
         step_results.push(null);step_errors.push(null);
@@ -78,7 +78,7 @@ async function postgres(t){
   await require('./system-center').createSystem(query,{now:()=>50}).init();
   await require('./system-ops').createOps(query).init();
   await require('./listening-stats').createListeningStore(query).init();
-  const run=atomic.postgres(fn=>db.transaction(tx=>fn(async(sql,params)=>(await tx.query(sql,params)).rows)));
+  const run=atomic.postgres(fn=>{noteFixtureNativeBatch('local_postgres_transaction');return db.transaction(tx=>fn(async(sql,params)=>(await tx.query(sql,params)).rows));});
   return run;
 }
 
@@ -90,7 +90,8 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
     variants.push(['Cloudflare D1',atomic.d1(worker(d1))],['Turso',atomic.turso(hrana(turso))]);
   }
   for(const [provider,run] of variants){
-    const tracked=trackSuccessful(operations(provider,run),'operations'),api=tracked.api;
+    const trace=createOperationTrace(provider,'operations',run,provider==='Cloudflare D1'?'local_mock_d1_primary_batch':provider==='Turso'?'local_mock_turso_hrana_pipeline':'local_postgres_transaction');
+    const tracked=trackSuccessful(operations(provider,trace.run),'operations',trace),api=tracked.api;
     const cutoff='9223372036854775805',latest='9223372036854775807';
     const accepted=await api.saveCalendar({room_key:room,at_ms:latest,data:snapshot});
     assert.deepEqual(accepted.map(r=>({...r,data:canonicalJson(r.data)})),[{room_key:room,at_ms:latest,data:canonicalJson(snapshot)}],provider);

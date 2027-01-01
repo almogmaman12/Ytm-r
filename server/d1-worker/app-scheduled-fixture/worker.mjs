@@ -634,7 +634,7 @@ const FIXTURE={
   ],
   "namedRevoke": [
     {
-      "sql": "DELETE FROM ytmr_devices_v1 WHERE id=?1",
+      "sql": "DELETE FROM ytmr_devices_v1 WHERE id=?1 RETURNING id",
       "params": [
         "0123456789abcdef"
       ]
