@@ -9,6 +9,7 @@ import {sqliteV3Fixture} from '../cloud-sqlite-v3-fixture.mjs';
 import {createD1V3FixtureClient} from '../cloud-d1-v3-fixture-client.mjs';
 import {d1V3FixturePath} from '../cloud-d1-v3-fixture-worker.mjs';
 import namedDispatch from '../cloud-named-dispatch.js';
+import portable from '../cloud-portable.js';
 const sha=x=>createHash('sha256').update(x).digest('hex'),hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const subdomain=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
@@ -157,7 +158,7 @@ export async function runD1HostedRehearsal({plan,approval,key,readScope,activate
     checks.push('exactEmptySchemaAndSeal');
     ensure(await run(()=>client.verifyActiveSchema(p.claim)));
   }
-  await invoke('insertDevice',device);ensure(equal(await invoke('lookupDevice',device.id),device));confirmSample('pairedDevices');
+  await invoke('insertDevice',device);ensure(portable.canonicalJson(JSON.stringify(await invoke('lookupDevice',device.id)))===portable.canonicalJson(JSON.stringify(device)));confirmSample('pairedDevices');
   const data={at:Number(sampleTime),items:[{title:'Synthetic'}]};await invoke('saveCalendar',{room_key:sampleScope,at_ms:sampleTime,data:JSON.stringify(data)});ensure(equal(JSON.parse((await invoke('readHostCalendarSnapshots','0'))[0].data),data));confirmSample('calendar');
   await invoke('appendActivity',[{id:'synthetic-activity',room_key:sampleScope,at_ms:sampleTime,data:JSON.stringify({deviceId:'fixture'})}]);ensure(equal(JSON.parse((await invoke('readActivity',sampleScope,'0','fixture'))[0].data),{deviceId:'fixture'}));confirmSample('activity');
   const id='7'.repeat(32),config={source:id,mode:'document',retainRevisions:2,configVersion:'8'.repeat(32)};

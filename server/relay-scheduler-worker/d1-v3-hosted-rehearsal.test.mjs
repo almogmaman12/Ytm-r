@@ -10,8 +10,8 @@ const sampleNames=['insertDevice','lookupDevice','saveCalendar','readHostCalenda
 const roles=['app','control','authority'];
 const ids=roles.map((_r,i)=>`${String(i+1).repeat(8)}-1111-4111-8111-111111111111`);
 const original='99999999-1111-4111-8111-111111111111';
-function binding(db){return {withSession(mode){assert.equal(mode,'first-primary');return {prepare(sql){return {sql,params:[],bind(...params){return {sql,params};}};},async batch(rows){db.exec('BEGIN IMMEDIATE');try{const out=rows.map(({sql,params})=>({success:true,results:db.prepare(sql).all(...params)}));db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}}};}};}
-async function fixture(t){
+function binding(db,tamperDeviceRead=()=>{}){return {withSession(mode){assert.equal(mode,'first-primary');return {prepare(sql){return {sql,params:[],bind(...params){return {sql,params};}};},async batch(rows){db.exec('BEGIN IMMEDIATE');try{const out=rows.map(({sql,params})=>({success:true,results:(()=>{const results=db.prepare(sql).all(...params);tamperDeviceRead(sql,results);return results;})()}));db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}}};}};}
+async function fixture(t,{tamperDeviceRead}={}){
   const plan=await prepareD1HostedRehearsal({namespace:ns,generation:gen});
   let at=1700000000000,fetches=0,reservations=0,activations=0,observations=0;
   const dbs=Object.fromEntries(roles.map(r=>[r,new DatabaseSync(':memory:')]));t.after(()=>Object.values(dbs).forEach(d=>d.close()));
@@ -21,7 +21,7 @@ async function fixture(t){
   const scope={accountDigest:account,accountSubdomain:'example',deploymentDigest:'e'.repeat(64),setupQuota,workerName:plan.descriptor.worker,bundleDigest:plan.descriptor.bundleDigest,setupDigest:plan.descriptor.setupDigest,isolated:true,freePlanVerified:true,scopeAuthorized:true,quotaReserveVerified:true,noUnrelatedBindings:true,noProductionRoutes:true,startAt,endAt,
     databases:Object.fromEntries(roles.map((r,i)=>[r,{id:ids[i],name:plan.descriptor.names[r]}])),url:'https://'+plan.descriptor.worker+'.example.workers.dev'+d1V3FixturePath};
   const approval={accountSubdomain:scope.accountSubdomain,url:scope.url,deploymentDigest:scope.deploymentDigest,setupQuotaDigest:createHash('sha256').update(JSON.stringify(setupQuota)).digest('hex'),authorized:true,freeOnly:true,isolatedOnly:true,planDigest:plan.planDigest,accountDigest:account,expiresAt:endAt,excludedDatabaseIds:[original],databaseIds:ids};
-  const env={D1_V3_ENABLED:'1',D1_V3_NAMESPACE:ns,D1_V3_GENERATION:gen,D1_V3_HMAC_KEY:key,D1_V3_AUDIENCE:plan.descriptor.worker,D1_V3_START_MS:String(startAt),D1_V3_END_MS:String(endAt),D1_V3_APP_DB:binding(dbs.app),D1_V3_CONTROL_DB:binding(dbs.control),D1_V3_AUTHORITY_DB:binding(dbs.authority)};
+  const env={D1_V3_ENABLED:'1',D1_V3_NAMESPACE:ns,D1_V3_GENERATION:gen,D1_V3_HMAC_KEY:key,D1_V3_AUDIENCE:plan.descriptor.worker,D1_V3_START_MS:String(startAt),D1_V3_END_MS:String(endAt),D1_V3_APP_DB:binding(dbs.app,tamperDeviceRead),D1_V3_CONTROL_DB:binding(dbs.control),D1_V3_AUTHORITY_DB:binding(dbs.authority)};
   const args={plan,approval,key,now:()=>at,sleep:async ms=>{at+=ms;},readScope:async()=>{observations++;return {...scope,observedAt:at};},reserveActivation:async x=>({...x,actualProviderMetrics:true,observedAt:at,reservedRowsRead:10,reservedRowsWritten:1,reservedStorageBytes:1024,expiresAt:at+60000}),reserve:async cost=>{assert.deepEqual(cost,{workerRequests:1,nativeBatches:32});reservations++;return true;},fetchImpl:async(u,init)=>{fetches++;return worker.fetch(new Request(u,init),env);},activateSyntheticAuthority:async(statement,id)=>{activations++;assert.equal(id,ids[2]);assert.deepEqual(statement,plan.activation);return dbs.authority.prepare(statement.sql).run(...statement.params).changes===1;}};
   return {args,scope,dbs,counts:()=>({fetches,reservations,activations,observations})};
 }
@@ -32,6 +32,18 @@ test('fixed rehearsal manifest and nine service driver runs only in synthetic sc
   assert.equal(report.namedOperationCoverage.sampledNamedOperations,18);
   assert.equal(report.namedOperationCoverage.missingMethods.length,50);
   assert.equal(report.namedOperationCoverage.completeNamedCoverage,false);
+});
+test('canonical paired credential proof rejects a changed valid token',async t=>{
+  let tampered=false;
+  const f=await fixture(t,{tamperDeviceRead:(sql,rows)=>{
+    if(sql.startsWith('SELECT id,CAST(data AS TEXT) AS data FROM ytmr_devices_v1 WHERE id=')&&rows.length===1){
+      const device=JSON.parse(rows[0].data);device.token='synthetic_other_token_12345678';
+      rows[0].data=JSON.stringify(device);tampered=true;
+    }
+  }});
+  await assert.rejects(runD1HostedRehearsal(f.args));
+  assert.equal(tampered,true);
+  assert(f.counts().fetches<24);
 });
 test('unapproved, substituted bundle, overlapping live identity, wrong bound database or quota reject before any transport mutation',async t=>{
   const f=await fixture(t);
