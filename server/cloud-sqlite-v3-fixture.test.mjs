@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {sqliteV3Fixture,sqliteV3FixtureSchema} from './cloud-sqlite-v3-fixture.mjs';
 import portable from './cloud-portable.js';
@@ -200,4 +201,18 @@ for(const provider of ['Cloudflare D1','Turso'])test(provider+' warm native revi
  // Reconstructed adapter has no independently retained latest floor; this
  // intentionally does NOT establish cold safety, and no mutation is invoked.
  const fresh=f.make();assert.equal((await fresh.inspect()).revision,'11');assert.equal(fresh.productionEligible,false);
+});
+
+for(const provider of ['Cloudflare D1','Turso'])test(provider+' retained exact inventory detects same-revision tamper with warm or cold adapter',async t=>{const f=await ready(t,provider),a=f.adapter;await a.activate(f.c);f.phase('active');const pinned=structuredClone(f.c.checkpoint);assert.equal(await a.verifyActiveDataFloor(f.c,pinned),true);const alternate=f.make();await alternate.invoke(f.c,'savePreferences',[{scope,data:'{"tampered":true}'}]);assert.equal((await alternate.inspect()).revision,'11');f.db.prepare('UPDATE '+GUARD+' SET revision=10').run();for(const observer of [a,f.make()]){assert.equal((await observer.inspect()).revision,'10');assert.equal(await observer.verifyActiveSchema(f.c),true);assert.equal(await observer.verifyActiveDataFloor(f.c,pinned),false);assert.equal(await observer.verifyActiveDataFloor(f.c,{...pinned,digest:'bad'}),false);assert.equal(observer.productionEligible,false);}});
+
+for(const provider of ['Cloudflare D1','Turso'])test(provider+' bounded exact pinned row uses one atomic batch and denies equivalent-revision tamper warm/cold',async t=>{
+ const f=await ready(t,provider),a=f.adapter;await a.activate(f.c);f.phase('active');
+ const row=portable.canonicalRow('ytmr_ops_prefs_v1',{scope,data:'{"old":true}'}),pin={namespace:ns,provider,migrationId,transferId,epoch,checkpointDigest:f.c.checkpoint.digest,revision:'10',scope,rowDigest:createHash('sha256').update(JSON.stringify(row)).digest('hex')};
+ const before=f.count(),verified=await a.readPinnedPreferencesFixture(f.c,pin);assert.equal(f.count()-before,1);assert.deepEqual(verified.row,row);assert.equal(verified.status,'verified_fixture_row');assert.equal(verified.applicationAck,false);assert.equal(verified.authorityGranted,false);assert.equal(verified.productionEligible,false);
+ await assert.rejects(a.readPinnedPreferencesFixture(f.c,{...pin,rowDigest:'0'.repeat(64)}),/Pinned row unconfirmed/);await assert.rejects(a.readPinnedPreferencesFixture(f.c,{...pin,scope:'foreign'}),/Pinned row unconfirmed/);
+ const n=f.count();await assert.rejects(a.readPinnedPreferencesFixture(f.c,{...pin,transferId:'0'.repeat(64)}),/Pinned row unconfirmed/);assert.equal(f.count(),n);
+ const alternate=f.make();await alternate.invoke(f.c,'savePreferences',[{scope,data:'{"tampered":true}'}]);assert.equal((await alternate.inspect()).revision,'11');
+ const stale=f.make();await assert.rejects(stale.readPinnedPreferencesFixture(f.c,pin),/Pinned row unconfirmed/);
+ f.db.prepare('UPDATE '+GUARD+' SET revision=10').run();for(const observer of [a,f.make()]){assert.equal((await observer.inspect()).revision,'10');await assert.rejects(observer.readPinnedPreferencesFixture(f.c,pin),/Pinned row unconfirmed/);}
+ f.set(null);await assert.rejects(f.make().readPinnedPreferencesFixture(f.c,pin),/Authority unavailable/);
 });

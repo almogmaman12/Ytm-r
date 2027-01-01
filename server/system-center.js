@@ -1,14 +1,14 @@
 'use strict';
 const crypto=require('node:crypto');
 const {roomKey}=require('./calendar-neon');
-const {confirmRelayCheckpoint}=require('./cloud-batch-ops');
+const {relayStartIdentity,confirmRelayStart,confirmRelayCheckpoint}=require('./cloud-batch-ops');
 const DAY=86400000,TTL=30*DAY;
 const dayKey=t=>new Date(t).toISOString().slice(0,10);
 const TABLES=[['Paired devices','ytmr_devices_v1'],['Calendar cache','ytmr_calendar_v1'],['Notifications','ytmr_push_v1'],['Private configuration','ytmr_private_config_v1'],['Device activity','ytmr_device_activity_v1'],['Connection history','ytmr_connections_v1'],['Relay sessions','ytmr_relay_sessions_v1'],['Usage metrics','ytmr_usage_v1'],['Migration records','ytmr_migrations_v1'],['System logs','ytmr_ops_events_v1'],['Latency samples','ytmr_ops_latency_v1'],['Feature metrics','ytmr_ops_metrics_v1'],['Alert preferences','ytmr_ops_prefs_v1']];
 function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System metrics could not be saved; retrying.')}={}){
   if(operations&&['startRelay','flushSystem','pruneSystem','readConnections','readRelaySessions','readUsageTotals','measureTableStorage'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid system operation adapter');
   const boot=id(),started=now(),days=new Map(),events=[],memory=[],connections=new Map();
-  let ready=false,flight=null,lastBeat=started,lastPrune=started,dbState=null,failed=false,lastObserved=started,ended=null,dirtySession=false,storageCache=null;
+  let ready=false,startRecorded=false,flight=null,lastBeat=started,lastPrune=started,dbState=null,failed=false,lastObserved=started,ended=null,dirtySession=false,storageCache=null;
   async function track(task){
     const start=now(),day=dayKey(start),d=days.get(day)||{calls:0,errors:0,ms:0};
     days.set(day,d);d.calls++;
@@ -29,22 +29,37 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
   }
   async function init(){
     if(raw){
+      // Startup readiness is established by the exact active boot receipt,
+      // not an earlier initialization or a transport-only acknowledgement.
+      ready=false;
+      relayStartIdentity(boot,started);
       if(schemaInitializer){if(!operations)throw Error('Provider operations required');await schemaInitializer();}
       else {await raw('CREATE TABLE IF NOT EXISTS ytmr_connections_v1 (id text PRIMARY KEY,scope text NOT NULL,at_ms bigint NOT NULL,kind text NOT NULL)');
       await raw('CREATE INDEX IF NOT EXISTS ytmr_connections_scope_at ON ytmr_connections_v1 (scope,at_ms DESC)');
       await raw('CREATE TABLE IF NOT EXISTS ytmr_relay_sessions_v1 (id text PRIMARY KEY,started_ms bigint NOT NULL,observed_ms bigint NOT NULL,ended_ms bigint)');
       await raw('CREATE TABLE IF NOT EXISTS ytmr_usage_v1 (boot text NOT NULL,day text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day))');}
-      if(operations)await operations.startRelay(boot,started);
-      else await raw('INSERT INTO ytmr_relay_sessions_v1 (id,started_ms,observed_ms) VALUES ($1,$2::bigint,$2::bigint) ON CONFLICT DO NOTHING',[boot,String(started)]);
+      if(operations)confirmRelayStart([await operations.startRelay(boot,started)],boot,started);
+      else{
+        const rows=await raw('INSERT INTO ytmr_relay_sessions_v1 (id,started_ms,observed_ms) VALUES ($1,$2::bigint,$2::bigint) ON CONFLICT DO NOTHING RETURNING id,CAST(started_ms AS TEXT) AS started_ms,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms',[boot,String(started)]);
+        if(Array.isArray(rows)&&rows.length===0)
+          confirmRelayStart(await raw('SELECT id,CAST(started_ms AS TEXT) AS started_ms,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms FROM ytmr_relay_sessions_v1 WHERE id=$1',[boot]),boot,started);
+        else confirmRelayStart(rows,boot,started,true);
+      }
     }
-    ready=true;recordGlobal('relay_started');return flush();
+    ready=true;
+    // An existing pending or committed startup event belongs to this same
+    // immutable boot. A later independent startup attempt must not enqueue
+    // another event merely because an earlier flush lost its acknowledgement.
+    if(!raw||!startRecorded){recordGlobal('relay_started');if(raw)startRecorded=true;}
+    return flush();
   }
   function observe(active){
     if(!ready||!active||now()-lastBeat<1800000)return;
     lastBeat=now();lastObserved=lastBeat;dirtySession=true;
   }
   async function flush(){
-    if(!ready||!raw)return true;
+    if(!raw)return true;
+    if(!ready)return !events.length&&!dirtySession&&![...days.values()].some(d=>d.dirty!==false||d.saved!==d.calls||d.savedMs!==d.ms||d.savedErrors!==d.errors);
     if(flight)return flight;
     const usage=[...days].filter(([,d])=>d.dirty!==false||d.saved!==d.calls||d.savedMs!==d.ms||d.savedErrors!==d.errors).map(([day,d])=>({day,calls:d.calls,errors:d.errors,ms:d.ms}));
     if(!events.length&&!usage.length&&!dirtySession&&now()-lastPrune<DAY)return true;

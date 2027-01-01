@@ -163,14 +163,25 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
       return {revoked:msg.id};
     }
     if(msg.action==='update'){
-      const row=operations?await operations.readShare(room,msg.id):(await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND slot IS NOT NULL',[room,msg.id]))[0];
-      if(!row)throw fail(404,'Share not found.');
-      const old=parse(row),next=config({...old.config,...msg,consent:true,mode:old.config.mode,source:old.config.source,employee:old.config.employee,aliases:old.config.aliases,allowUnsaved:old.config.allowUnsaved,weeklyPrefix:old.config.weeklyPrefix});
-      const changed=next.employee!==old.config.employee||JSON.stringify(next.aliases)!==JSON.stringify(old.config.aliases);
-      const updated=operations?await operations.reconfigureShare(room,msg.id,{config:JSON.stringify(next),history:JSON.stringify(changed?[]:old.history.slice(0,next.retainRevisions)),synced:changed?null:row.synced,expectedConfig:rawJson(row.config),expectedHistory:rawJson(row.history)}):(await query(`UPDATE ytmr_ai_shares_v1 SET config=$3::jsonb,history=$4::jsonb,synced=$5
-        WHERE room=$1 AND id=$2 AND config=$6::jsonb AND history=$7::jsonb RETURNING *`,
-        [room,msg.id,JSON.stringify(next),JSON.stringify(changed?[]:old.history.slice(0,next.retainRevisions)),changed?null:row.synced,rawJson(row.config),rawJson(row.history)]))[0];
-      if(!updated)throw fail(409,'Share changed; retry the update.');
+      const {confirmShareRotationResult,preserveShareConfiguration,confirmShareReconfigureResult}=require('./cloud-app-ops');
+      let row,updated;
+      try{
+        const selected=operations?await operations.readShare(room,msg.id):await query('SELECT id,room,secret_hash,slot,CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history,synced FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND slot IS NOT NULL',[room,msg.id]);
+        const rows=operations?(selected===null?[]:[selected]):selected;
+        if(!Array.isArray(rows)||rows.length>1||rows.length===1&&(!Object.hasOwn(rows,0)||typeof rows[0]?.secret_hash!=='string'||!/^[0-9a-f]{64}$/.test(rows[0].secret_hash)))throw Error('Share update unconfirmed');
+        row=rows.length===0?null:confirmShareRotationResult(rows,room,msg.id,rows[0].secret_hash);
+        if(row){
+          const old=parse(row),next=config({...old.config,...msg,consent:true,mode:old.config.mode,source:old.config.source,employee:old.config.employee,aliases:old.config.aliases,allowUnsaved:old.config.allowUnsaved,weeklyPrefix:old.config.weeklyPrefix});
+          const input={config:preserveShareConfiguration(row.config,next),history:'['+canonicalShareHistoryParts(row.history).slice(0,next.retainRevisions).join(',')+']',synced:row.synced,expectedConfig:row.config,expectedHistory:row.history,expectedRow:row};
+          if(operations){const result=await operations.reconfigureShare(room,msg.id,input);updated=confirmShareReconfigureResult(result===null?[]:[result],room,msg.id,input,row);}
+          else updated=confirmShareReconfigureResult(await query(`UPDATE ytmr_ai_shares_v1 SET config=$3::jsonb,history=$4::jsonb,synced=$5
+            WHERE room=$1 AND id=$2 AND slot IS NOT NULL AND CAST(config AS TEXT) COLLATE "C"=$6::text AND CAST(history AS TEXT) COLLATE "C"=$7::text AND secret_hash=$8 AND synced IS NOT DISTINCT FROM $5::bigint
+            RETURNING id,room,secret_hash,slot,CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history,synced,requests,bytes,full_requests,change_requests,last_access,failures,streak,saved_bytes`,
+            [room,msg.id,input.config,input.history,input.synced,input.expectedConfig,input.expectedHistory,row.secret_hash]),room,msg.id,input,row);
+        }
+      }catch(e){if(e.status===400)throw fail(400,'Invalid share configuration.');throw fail(503,'Share update could not be confirmed.');}
+      if(row===null)throw fail(404,'Share not found.');
+      if(updated===null)throw fail(409,'Share changed; retry the update.');
       return {share:cleanRow(updated)};
     }
     if(msg.action==='rotate'){
@@ -193,22 +204,28 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
       return {share:cleanRow(row),url:'/ai/v1/'+secret};
     }
     if(msg.action!=='create')throw fail(400,'Unsupported sharing action.');
-    const cfg=config(msg),id=cfg.source,secret=randomBytes(32).toString('base64url');
-    if(operations){
-      const made=await operations.createShare(room,id,hash(secret),JSON.stringify(cfg));
-      if(made.status==='created')return {share:cleanRow(made.share),url:'/ai/v1/'+secret};
-      if(made.status==='grant-used')throw fail(409,'This document grant has already been used. Authorize a new share.');
+    const cfg=config(msg),id=cfg.source,secret=randomBytes(32).toString('base64url'),nextHash=hash(secret),encoded=JSON.stringify(cfg);
+    const {confirmShareCreationResult,confirmShareGrantUsed}=require('./cloud-app-ops');
+    try{
+      if(operations){
+        const made=await operations.createShare(room,id,nextHash,encoded);
+        if(!made||typeof made!=='object'||Array.isArray(made)||!Object.hasOwn(made,'status'))throw Error('Share creation unconfirmed');
+        if(made.status==='created'&&Object.hasOwn(made,'share'))return {share:cleanRow(confirmShareCreationResult([made.share],room,id,nextHash,encoded)),url:'/ai/v1/'+secret};
+        if(made.status==='grant-used')throw fail(409,'This document grant has already been used. Authorize a new share.');
+        if(made.status==='unavailable')throw fail(409,'Limit of 10 shares reached.');
+        throw Error('Share creation unconfirmed');
+      }
+      // Unique bounded slot keys make concurrent creates obey the configured room cap.
+      for(let slot=0;slot<10;slot++){
+        const rows=await query(`INSERT INTO ytmr_ai_shares_v1(id,room,secret_hash,config,slot)
+          VALUES ($1,$2,$3,$4::jsonb,$5) ON CONFLICT DO NOTHING RETURNING id,room,secret_hash,slot,CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history,synced,requests,bytes,full_requests,change_requests,last_access,failures,streak,saved_bytes`,
+          [id,room,nextHash,encoded,String(slot)]);
+        const row=confirmShareCreationResult(rows,room,id,nextHash,encoded,slot);
+        if(row!==null)return {share:cleanRow(row),url:'/ai/v1/'+secret};
+        if(confirmShareGrantUsed(await query('SELECT id FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2',[room,id]),id))throw fail(409,'This document grant has already been used. Authorize a new share.');
+      }
       throw fail(409,'Limit of 10 shares reached.');
-    }
-    // Unique bounded slot keys make concurrent creates obey the configured room cap.
-    for(let slot=0;slot<10;slot++){
-      const [row]=await query(`INSERT INTO ytmr_ai_shares_v1(id,room,secret_hash,config,slot)
-        VALUES ($1,$2,$3,$4::jsonb,$5) ON CONFLICT DO NOTHING RETURNING *`,
-        [id,room,hash(secret),JSON.stringify(cfg),String(slot)]);
-      if(row)return {share:cleanRow(row),url:'/ai/v1/'+secret};
-      if((await query('SELECT id FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2',[room,id])).length)throw fail(409,'This document grant has already been used. Authorize a new share.');
-    }
-    throw fail(409,'Limit of 10 shares reached.');
+    }catch(e){if(e.status===409&&['This document grant has already been used. Authorize a new share.','Limit of 10 shares reached.'].includes(e.message))throw e;throw fail(503,'Share creation could not be confirmed.');}
   }
   async function readForSync(room,msg){
     if(operations)return operations.readShareForSync(room,msg.id,msg.configVersion);

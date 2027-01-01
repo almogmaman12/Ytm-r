@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import portable from './cloud-portable.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pgV3Fixture} from './cloud-pg-v3-fixture.mjs';
@@ -139,4 +141,16 @@ test('embedded PG warm confirmed revision floor survives lost ACK but not pinned
  await f.fixture.rollbackRevisionForTest();await assert.rejects(f.fixture.inspect(),/revision rollback/);
  await assert.rejects(f.fixture.invoke(f.claim,'savePreferences',[{scope,data:'{"stale":true}'}]),/revision rollback/);
  await assert.rejects(f.fixture.freeze(f.claim),/revision rollback/);
+});
+
+test('retained active inventory detects same-revision synthetic data tampering missed by guard/schema',async t=>{const f=await setup(t);await f.fixture.activate(f.claim);f.phase('active');assert.equal(await f.fixture.verifyActiveDataFloor(f.claim,f.cp),true);await f.fixture.corruptPreferencesForTest();assert.equal((await f.fixture.inspect()).revision,'10');assert.equal(await f.fixture.verifyActiveSchema(f.claim),true);assert.equal(await f.fixture.verifyActiveDataFloor(f.claim,f.cp),false);assert.equal(await f.fixture.verifyActiveDataFloor(f.claim,{...f.cp,digest:'bad'}),false);assert.equal(f.fixture.productionEligible,false);});
+
+test('bounded exact pinned active preferences row read rejects tamper, stale pin and lost authority',async t=>{
+ const f=await setup(t);await f.fixture.activate(f.claim);f.phase('active');
+ const row=portable.canonicalRow('ytmr_ops_prefs_v1',{scope,data:'{"n":9007199254740993}'}),pin={namespace:ns,provider:f.claim.target,migrationId:migration,transferId:transfer,epoch,checkpointDigest:f.cp.digest,revision:'10',scope,rowDigest:createHash('sha256').update(JSON.stringify(row)).digest('hex')};
+ const verified=await f.fixture.readPinnedPreferencesFixture(f.claim,pin);assert.deepEqual(verified.row,row);assert.equal(verified.status,'verified_fixture_row');assert.equal(verified.applicationAck,false);assert.equal(verified.authorityGranted,false);assert.equal(verified.productionEligible,false);
+ await assert.rejects(f.fixture.readPinnedPreferencesFixture(f.claim,{...pin,rowDigest:'0'.repeat(64)}),/Pinned row unconfirmed/);await assert.rejects(f.fixture.readPinnedPreferencesFixture(f.claim,{...pin,scope:'foreign'}),/Pinned row unconfirmed/);
+ f.failAfter(2);await assert.rejects(f.fixture.readPinnedPreferencesFixture(f.claim,pin),/Witness offline/);f.failAfter(Infinity);
+ assert.equal((await f.fixture.inspect()).revision,'10');await f.fixture.corruptPreferencesForTest();assert.equal((await f.fixture.inspect()).revision,'10');await assert.rejects(f.fixture.readPinnedPreferencesFixture(f.claim,pin),/Pinned row unconfirmed/);
+ await f.fixture.invoke(f.claim,'savePreferences',[{scope,data:row.data}]);assert.equal((await f.fixture.inspect()).revision,'11');await assert.rejects(f.fixture.readPinnedPreferencesFixture(f.claim,pin),/Pinned row unconfirmed/);
 });

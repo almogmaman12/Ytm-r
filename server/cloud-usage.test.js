@@ -457,3 +457,89 @@ test('Turso incomplete new sample cannot requalify cached storage as current com
   missing=true;at+=HOUR;await u.refresh(true);assert.equal(turso.providerPressure(),'unknown');assert.equal(turso.providerCapacity().complete,false);
   assert.equal(u.describe('turso',info).diagnostic,'partial');
 });
+
+
+test('monthly observations without a complete billing window do not manufacture forecasts or release a known high reserve at month rollover',()=>{
+  let at=Date.parse('2026-03-31T22:00:00Z');
+  const stores={neon:store(),supabase:store(),d1:store(),turso:store(),redis:store()};
+  let unexpectedCalls=0;
+  const u=usage({},stores,()=>at,async()=>{unexpectedCalls++;throw Error('Unexpected fetch');});
+  const start=Date.parse('2026-03-23T00:00:00Z'),reset=Date.parse('2026-04-23T00:00:00Z');
+  for(const [name,key,scope] of [['neon','transfer','project'],['supabase','egress','account'],['turso','rows_read','account'],['redis','commands','database']]){
+    for(const [time,value] of [[at-2*HOUR,10],[at-HOUR,20],[at,30]])
+      u.record(name,key,value,'provider',time,{scope,limit:1000,limitSource:'provider'});
+    let metric=get(u.describe(name,info),key);
+    assert.equal(metric.used,30);assert.equal(metric.forecast,undefined);assert.equal(metric.exhaustAt,undefined);assert.equal(metric.resetAt,undefined);
+    u.record(name,key,40,'provider',at,{scope,limit:1000,limitSource:'provider',resetAt:reset});
+    metric=get(u.describe(name,info),key);assert.equal(metric.forecast,undefined,'reset without start is not a complete billing window');
+    for(const [time,value] of [[at-2*HOUR,10],[at-HOUR,20],[at,30]])
+      u.record(name,key,value,'provider',time,{scope,limit:1000,limitSource:'provider',startAt:start,resetAt:reset});
+    metric=get(u.describe(name,info),key);assert.equal(metric.forecast,Math.round((30+10/HOUR*(reset-at))*100)/100);assert.equal(metric.resetAt,reset);
+    u.record(name,key,950,'provider',at,{scope,limit:1000,limitSource:'provider'});
+    assert.equal(u.describe(name,info).deferred,true);
+  }
+  for(const [time,value] of [[at-2*HOUR,10],[at-HOUR,20],[at,30]])
+    u.record('d1','rows_written',value,'provider',time,{scope:'account'});
+  assert.equal(get(u.describe('d1',info),'rows_written').forecast,50,'documented daily UTC forecast remains available');
+  at+=3*HOUR; // New calendar month: no reset evidence for these samples.
+  for(const [name,key,scope] of [['neon','transfer','project'],['supabase','egress','account'],['turso','rows_read','account'],['redis','commands','database']]){
+    const view=u.describe(name,info),metric=get(view,key);
+    assert.equal(metric.used,null,'old reading is not shown as current');assert.equal(metric.forecast,undefined);assert.equal(view.deferred,true,'unknown reset cannot release high conservative reserve');
+    u.record(name,key,5,'provider',at,{scope,limit:1000,limitSource:'provider'});
+    assert.equal(u.describe(name,info).deferred,false,'fresh low observation replaces old high reading');
+  }
+  // A genuinely observed provider reset still clears the old period.
+  u.record('turso','rows_read',950,'provider',at,{scope:'account',limit:1000,limitSource:'provider',startAt:at-HOUR,resetAt:at+HOUR});
+  assert.equal(u.describe('turso',info).deferred,true);at+=HOUR;
+  assert.equal(u.describe('turso',info).deferred,false);
+  // A malformed future start never manufactures a provider forecast.
+  u.record('turso','rows_read',20,'provider',at,{scope:'account',limit:1000,limitSource:'provider',startAt:at+1,resetAt:at+HOUR});
+  assert.equal(get(u.describe('turso',info),'rows_read').forecast,undefined);
+  assert.equal(unexpectedCalls,0);
+});
+
+
+test('Cloudflare daily reports crossing UTC midnight are not relabeled as current usage or witness reserve evidence',async()=>{
+  let at=Date.parse('2026-03-31T23:59:59Z'),cross=true,calls=[];
+  const stores={d1:store(),kv:store()};
+  const u=usage({CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'synthetic'},stores,()=>at,async(url,options)=>{
+    assert.match(url,/graphql$/);
+    const body=JSON.parse(options.body);calls.push(body.variables.day);
+    const isD1=body.query.includes('d1AnalyticsAdaptiveGroups');
+    if(cross)await Promise.resolve(); // both requests capture original day
+    if(cross)at=Date.parse('2026-04-01T00:00:01Z');
+    return {ok:true,json:async()=>({data:{viewer:{accounts:[isD1?
+      {d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:10,rowsWritten:20}}]}:
+      {kvOperationsAdaptiveGroups:[{sum:{requests:42},dimensions:{actionType:'write'}}]}]}}})};
+  });
+  await u.refresh(true);
+  assert.deepEqual(calls,['2026-03-31','2026-03-31']);
+  for(const [name,key] of [['d1','rows_read'],['d1','rows_written'],['kv','writes']]){
+    const view=u.describe(name,info);assert.equal(view.diagnostic,'partial');assert.equal(get(view,key).used,null);
+  }
+  assert.equal(stores.d1.providerPressure(),'unknown');
+  assert.equal(stores.d1.witnessRowsReserveReady(),false);
+  cross=false;
+  await u.refresh(true);assert.equal(calls.length,2,'boundary does not trigger an extra request');
+  at+=HOUR;
+  await u.refresh(true);assert.deepEqual(calls.slice(2),['2026-04-01','2026-04-01']);
+  assert.equal(get(u.describe('d1',info),'rows_written').used,20);
+  assert.equal(get(u.describe('kv',info),'writes').used,42);
+});
+
+test('a malformed D1 row dimension never partially replaces prior valid telemetry',async()=>{
+  let at=Date.parse('2026-03-02T12:00:00Z'),invalid=false;
+  const d1=store();
+  const u=usage({CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'synthetic'},{d1},()=>at,async()=>({ok:true,json:async()=>({data:{viewer:{accounts:[{
+    d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:invalid?999:100,rowsWritten:invalid?null:200}}]
+  }]}}})}));
+  await u.refresh(true);
+  const sample=get(u.describe('d1',info),'rows_read');
+  invalid=true;at+=HOUR;await u.refresh(true);
+  const v=u.describe('d1',info);
+  assert.equal(get(v,'rows_read').used,sample.used);
+  assert.equal(get(v,'rows_read').at,sample.at);
+  assert.equal(get(v,'rows_written').used,200);
+  assert.notEqual(v.diagnostic,'available');
+  assert.equal(d1.providerPressure(),'unknown');
+});

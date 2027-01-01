@@ -91,6 +91,56 @@ function confirmPublicShareAccess(rows,id,room=null){
     typeof r.room!=='string'||!/^[0-9a-f]{64}$/.test(r.room)||(room!==null&&r.room!==room))throw Error('Share access unconfirmed');
   return true;
 }
+function canonicalShareObjectParts(raw){
+  const text=canonicalJson(raw),out=new Map();
+  if(text[0]!=='{')throw Error('Invalid share configuration');
+  let start=1,depth=0,inString=false,colon=-1;
+  for(let i=1;i<text.length;i++){
+    const c=text[i];
+    if(inString){if(c==='\\')i++;else if(c==='"')inString=false;continue;}
+    if(c==='"'){inString=true;continue;}
+    if(c===':'&&depth===0&&colon<0){colon=i;continue;}
+    if(c==='['||c==='{'){depth++;continue;}
+    if(c===']'||c==='}'){
+      if(depth>0){depth--;continue;}
+      if(i>start){if(colon<start)throw Error('Invalid share configuration');out.set(JSON.parse(text.slice(start,colon)),text.slice(colon+1,i));}
+      break;
+    }
+    if(c===','&&depth===0){if(colon<start)throw Error('Invalid share configuration');out.set(JSON.parse(text.slice(start,colon)),text.slice(colon+1,i));start=i+1;colon=-1;}
+  }
+  return out;
+}
+const shareMutableConfig=['allowOffline','allowIcs','retainRevisions','configVersion'];
+function preserveShareConfiguration(raw,changes){
+  const fields=canonicalShareObjectParts(raw);
+  for(const key of shareMutableConfig)fields.set(key,JSON.stringify(changes[key]));
+  return canonicalJson('{'+[...fields].map(([key,value])=>JSON.stringify(key)+':'+value).join(',')+'}');
+}
+function confirmShareReconfigureResult(rows,room,id,input,expected=null){
+  if(Array.isArray(rows)&&rows.length===0)return null;
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  if(!row||typeof row.secret_hash!=='string'||!/^[0-9a-f]{64}$/.test(row.secret_hash))throw Error('Share update unconfirmed');
+  const r=confirmShareRotationResult(rows,room,id,expected?expected.secret_hash:row.secret_hash);
+  if(canonicalJson(r.config)!==canonicalJson(input.config)||canonicalJson(r.history)!==canonicalJson(input.history)||
+    (input.synced===null?r.synced!==null:r.synced===null||natural64(r.synced)!==natural64(input.synced)))throw Error('Share update unconfirmed');
+  return r;
+}
+function confirmShareCreationResult(rows,room,id,hash,config,slot=null){
+  const r=confirmShareRotationResult(rows,room,id,hash);
+  if(r===null)return null;
+  if(slot!==null&&String(r.slot)!==String(slot))throw Error('Share creation unconfirmed');
+  const counters=['requests','bytes','full_requests','change_requests','failures','streak','saved_bytes'];
+  if(!counters.every(k=>Object.hasOwn(r,k)&&(r[k]===0||r[k]==='0'))||
+    !Object.hasOwn(r,'last_access')||r.last_access!==null||r.synced!==null||
+    canonicalJson(r.config)!==canonicalJson(config)||canonicalJson(r.history)!=='[]')throw Error('Share creation unconfirmed');
+  return r;
+}
+function confirmShareGrantUsed(rows,id){
+  if(Array.isArray(rows)&&rows.length===0)return false;
+  const r=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).length!==1||!Object.hasOwn(r,'id')||r.id!==id)throw Error('Share creation unconfirmed');
+  return true;
+}
 function confirmShareRotationResult(rows,room,id,hash,expected=null){
   const r=confirmPublicShareRow(rows,hash);
   if(r===null)return null;
@@ -323,29 +373,38 @@ function createAppOps(provider,runAtomic) {
     // Unique id, hash and (room,slot) prevent parallel calls assigning one
     // slot twice. Tombstoned ids remain consumed permanently.
     for(let slot=0;slot<10;slot++){
-      const [row]=await query('INSERT INTO '+shareTable+'(id,room,secret_hash,config,slot) VALUES ('+
+      const inserted=await runAtomic([{sql:'INSERT INTO '+shareTable+'(id,room,secret_hash,config,slot) VALUES ('+
         [param(1),param(2),param(3),param(4,'jsonb'),param(5,'smallint')].join(',')+
-        ') ON CONFLICT DO NOTHING RETURNING '+shareProjection,[...inputs,slot]);
-      if(row)return {status:'created',share:row};
-      const [used]=await query('SELECT id FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2),[inputs[1],inputs[0]]);
-      if(used)return {status:'grant-used'};
+        ') ON CONFLICT DO NOTHING RETURNING '+shareProjection,params:[...inputs,slot]}]);
+      if(!Array.isArray(inserted)||inserted.length!==1||!Object.hasOwn(inserted,0))throw Error('Share creation unconfirmed');
+      const row=confirmShareCreationResult(inserted[0],room,id,hash,inputs[3],slot);
+      if(row!==null)return {status:'created',share:row};
+      const used=await runAtomic([{sql:'SELECT id FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2),params:[inputs[1],inputs[0]]}]);
+      if(!Array.isArray(used)||used.length!==1||!Object.hasOwn(used,0))throw Error('Share creation unconfirmed');
+      if(confirmShareGrantUsed(used[0],id))return {status:'grant-used'};
     }
     return {status:'unavailable'};
   }
-  async function reconfigureShare(room,id,{config,history,synced,expectedConfig,expectedHistory}){
+  async function reconfigureShare(room,id,{config,history,synced,expectedConfig,expectedHistory,expectedRow=null}){
     const before=configInput(expectedConfig,id),after=configInput(config,id);
     // Only the document service can authorize source/employee/role/unsaved
     // settings. A normal reconfiguration may never alter these grant fields.
-    for(const key of ['source','mode','employee','aliases','allowUnsaved','weeklyPrefix']){
-      if(canonicalJson(JSON.stringify([before.data[key]??null]))!==canonicalJson(JSON.stringify([after.data[key]??null])))throw Error('Share grant fields are immutable');
+    const priorFields=canonicalShareObjectParts(before.raw),nextFields=canonicalShareObjectParts(after.raw);
+    for(const key of new Set([...priorFields.keys(),...nextFields.keys()])){
+      if(!shareMutableConfig.includes(key)&&priorFields.get(key)!==nextFields.get(key))throw Error('Share grant fields are immutable');
     }
     if(before.data.configVersion===after.data.configVersion)throw Error('Expected fresh share configuration version');
     const retained=historyInput(history);
     if(JSON.parse(retained).length>after.data.retainRevisions)throw Error('Too many retained revisions');
-    const [row]=await query('UPDATE '+shareTable+' SET config='+param(3,'jsonb')+',history='+param(4,'jsonb')+',synced='+param(5,'bigint')+
-      ' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND '+casPredicate(6,7)+' RETURNING '+shareProjection,
-      [scope(room),shareId(id),after.raw,retained,synced===null?null:natural64(synced),before.raw,historyInput(expectedHistory)]);
-    return row||null;
+    const collation=pg?'"C"':'BINARY';
+    if(expectedRow)confirmShareRotationResult([expectedRow],room,id,expectedRow.secret_hash);
+    const extra=expectedRow?' AND secret_hash='+param(8)+' AND '+(expectedRow.synced===null?'synced IS NULL':'CAST(synced AS TEXT)='+param(9)):'';
+    const expectedValues=expectedRow?[secretHash(expectedRow.secret_hash),...(expectedRow.synced===null?[]:[natural64(expectedRow.synced)])]:[];
+    const result=await runAtomic([{sql:'UPDATE '+shareTable+' SET config='+param(3,'jsonb')+',history='+param(4,'jsonb')+',synced='+param(5,'bigint')+
+      ' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND CAST(config AS TEXT) COLLATE '+collation+'='+param(6)+' AND CAST(history AS TEXT) COLLATE '+collation+'='+param(7)+extra+' RETURNING '+shareProjection,
+      params:[scope(room),shareId(id),after.raw,retained,synced===null?null:natural64(synced),before.raw,historyInput(expectedHistory),...expectedValues]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share update unconfirmed');
+    return confirmShareReconfigureResult(result[0],room,id,{config:after.raw,history:retained,synced},expectedRow);
   }
   async function rotateShare(room,id,newHash,expectedHash,expected=null){
     if(expected)confirmShareRotationResult([expected],room,id,expectedHash);
@@ -432,4 +491,4 @@ function createAppOps(provider,runAtomic) {
   });
 }
 
-module.exports={createAppOps,canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult,confirmShareRotationResult,shareRevocationReturning,confirmShareRevocationResult,confirmPublicShareRow,confirmPublicShareAccess};
+module.exports={createAppOps,canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult,canonicalShareObjectParts,preserveShareConfiguration,confirmShareReconfigureResult,confirmShareCreationResult,confirmShareGrantUsed,confirmShareRotationResult,shareRevocationReturning,confirmShareRevocationResult,confirmPublicShareRow,confirmPublicShareAccess};

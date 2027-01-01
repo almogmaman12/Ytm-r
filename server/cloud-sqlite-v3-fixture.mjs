@@ -18,6 +18,19 @@ const exact=(x,k)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).len
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b),hash=x=>createHash('sha256').update(x).digest('hex');
 const op=(sql,params=[])=>({sql,params});
 const cpValid=p=>exact(p,['revision','digest','schema','tables'])&&int(p.revision)&&hex(p.digest)&&p.schema===schemaVersion&&p.tables===names.length;
+// A caller-retained isolated test artifact, not authenticated durable history.
+// Exact scope/claim/revision only; a later revision must obtain new evidence.
+const prefTable='ytmr_ops_prefs_v1';
+function pinnedRow(c,p){
+  if(!exact(p,['namespace','provider','migrationId','transferId','epoch','checkpointDigest','revision','scope','rowDigest'])||p.namespace!==c.namespace||p.provider!==c.target||p.migrationId!==c.migrationId||p.transferId!==c.transferId||p.epoch!==c.epoch||p.checkpointDigest!==c.checkpoint.digest||!int(p.revision)||typeof p.scope!=='string'||!p.scope.length||Buffer.byteLength(p.scope)>256||p.scope.includes('\0')||!hex(p.rowDigest))throw Error('Pinned row unconfirmed');
+  return Object.freeze({...p});
+}
+function observedPreference(rows,p){
+  if(!atomic.resultRows(rows)||rows.length!==1||!exact(rows[0],['scope','data'])||rows[0].scope!==p.scope||typeof rows[0].data!=='string'||Buffer.byteLength(rows[0].data)>65536)throw Error('Pinned row unconfirmed');
+  const row=canonicalRow(prefTable,rows[0]);
+  if(hash(JSON.stringify(row))!==p.rowDigest)throw Error('Pinned row unconfirmed');
+  return Object.freeze({status:'verified_fixture_row',row:Object.freeze(row),productionEligible:false,authorityGranted:false,applicationAck:false});
+}
 const receipt=c=>({namespace:c.namespace,migrationId:c.migrationId,epoch:c.epoch,transferId:c.transferId,target:c.target,priorEpoch:c.priorEpoch,checkpointDigest:c.checkpoint.digest,revision:c.checkpoint.revision});
 const claim=s=>({namespace:s.namespace,migrationId:s.legacy?.migrationId,epoch:s.epoch,transferId:s.transfer?.id,target:s.owner,priorEpoch:s.transfer?.priorEpoch,checkpoint:s.transfer?.checkpoint});
 const validClaim=(c,namespace,provider)=>exact(c,['namespace','migrationId','epoch','transferId','target','priorEpoch','checkpoint'])&&c.namespace===namespace&&hex(c.migrationId)&&int(c.epoch)&&hex(c.transferId)&&c.target===provider&&int(c.priorEpoch)&&BigInt(c.epoch)===BigInt(c.priorEpoch)+1n&&cpValid(c.checkpoint);
@@ -152,6 +165,20 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
   return Object.freeze({transport:isolatedTransportContract,productionEligible:false,inspect:()=>serial(inspect),
     verifySeal:(epoch,p)=>serial(async()=>{if(!cpValid(p))return false;const v=await capture();return sameGuard(v.g,p,epoch)&&eq(v.p,p);}),
     activate:c=>serial(()=>activate(c)),freeze:c=>serial(()=>freeze(c)),invoke:(c,n,args)=>serial(()=>invoke(c,n,args)),
+    // Explicit diagnostic only. The bounded paginated capture is not a single atomic snapshot or a per-operation authority grant.
+    verifyActiveDataFloor:(c,p)=>{if(!cpValid(p))return Promise.resolve(false);const expected={revision:p.revision,digest:p.digest,schema:p.schema,tables:p.tables};return serial(async()=>{await authority(c,'active');const v=await capture();active(v.g,c);await authority(c,'active');return eq(v.p,expected);});},
+    readPinnedPreferencesFixture:async(c,pin)=>{
+      const claim=structuredClone(c),raw=structuredClone(pin);
+      if(!validClaim(claim,namespace,provider))throw Error('Invalid claim');
+      const p=pinnedRow(claim,raw);
+      return serial(async()=>{
+        await authority(claim,'active');
+        // Exactly ONE atomic batch: native guard, bounded fixed-key SELECT, native guard.
+        const v=await guardedRead([op('SELECT scope,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data END AS data FROM ytmr_ops_prefs_v1 WHERE scope=?1',[p.scope])]);
+        active(v.g,claim);if(v.g.revision!==p.revision)throw Error('Pinned row unconfirmed');
+        const result=observedPreference(v.rows[0],p);await authority(claim,'active');return result;
+      });
+    },
     verifyActiveSchema:c=>serial(async()=>{await authority(c,'active');const v=await guardedRead([schemaQuery]);active(v.g,c);schemaCheck(v.rows[0]);await authority(c,'active');return true;}),
     // Read-only synthetic checkpoint bootstrap aid; caller must preseed and
     // explicitly set the seal in a disposable fixture before any activation.

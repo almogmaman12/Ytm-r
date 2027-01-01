@@ -1,20 +1,27 @@
 // Read-only, fixture-only bridge from an independently certified and
-// archived *existing* typed warning decision to its exact native attempt.
+// archived *existing* typed warning/layout v1 decision to its exact native attempt.
 // It does not elect, grant native admission, reserve, append, replay, or
 // acknowledge application writes. Actual hosted independence not proved.
 import {createHash} from 'node:crypto';
 import {createIsolatedTypedHistoryInspector,createIsolatedTypedHistorySlot,createIsolatedTypedHistory,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
 import {createCertifiedReceiptCopiesFixture} from './cloud-certified-receipt-copies-fixture.mjs';
 import {createNativeWarningAttemptFixture} from './cloud-native-warning-attempt-fixture.mjs';
+import {createNativeLayoutAttemptFixture} from './cloud-native-layout-attempt-fixture.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex'),eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const copy=x=>JSON.parse(JSON.stringify(x));
 const exact=(x,k)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(n=>Object.hasOwn(x,n));
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 const outcome=(status,extra={})=>Object.freeze({status,...extra,applicationAck:false,authorityGranted:false,productionEligible:false});
-const purpose='archived-native-warning-acceptance-fixture-v1',MAX=4*1024*1024;
-export function createArchivedNativeWarningAcceptanceFixture({mode,typedConfig,seedRaw,before,after,certificate,decree,stores,
+const MAX=4*1024*1024;
+// Keep separate public fixture entry points and receipt purpose domains.
+// Neither can infer qualification for any other typed effect or v2 model.
+export function createArchivedNativeWarningAcceptanceFixture(options){return createArchivedNativeAcceptanceFixture('warning',options);}
+export function createArchivedNativeLayoutAcceptanceFixture(options){return createArchivedNativeAcceptanceFixture('layout',options);}
+function createArchivedNativeAcceptanceFixture(kind,{mode,typedConfig,seedRaw,before,after,certificate,decree,stores,
  retainedHead,retainedReceipt,reservationId,verifyRetainedHead,verifyCapture,readReservation}={}){
+ const warning=kind==='warning',purpose=warning?'archived-native-warning-acceptance-fixture-v1':'archived-native-layout-acceptance-fixture-v1';
+ const models=warning?{'cloud-warning-enable':'legacy-postgres-warning-enable-existing-upsert'}:{'layout-create':'legacy-postgres-layout-create','layout-update':'legacy-postgres-layout-update'};
  if(mode!=='fixture'||decree?.productionEligible!==false||decree.authorityGranted!==false||
  typeof decree.verifyTypedArchiveRequest!=='function'||!hex(retainedReceipt)||!uuid(reservationId)||
  ![verifyRetainedHead,verifyCapture,readReservation].every(f=>typeof f==='function')||
@@ -27,10 +34,10 @@ export function createArchivedNativeWarningAcceptanceFixture({mode,typedConfig,s
  const proofRaw=JSON.stringify(certificate);
  if(typeof proofRaw!=='string'||Buffer.byteLength(proofRaw)>MAX*2)throw Error('invalid archive certificate');
  const proof=JSON.parse(proofRaw),terminal=JSON.parse(after).entries.at(-1);
- // Do not extend this bridge to other typed models merely because they
- // share encrypted history. In particular v2 CAS, metrics and security
- // effects are not the v1 warning-native model.
- if(terminal?.type!=='cloud-warning-enable'||!uuid(terminal.operationId)||!hex(terminal.operationDigest)||
+ // Do not qualify other typed models merely because they share encrypted
+ // history. In particular real-clock layout v2, warning CAS v2, metrics
+ // and security effects are not these existing v1 native models.
+ if(!Object.hasOwn(models,terminal?.type)||!uuid(terminal.operationId)||!hex(terminal.operationDigest)||
     proof.value!==after||!eq(proof.certificate,inspected)||proof.applicationAck!==false||
     proof.authorityGranted!==false||proof.productionEligible!==false)throw Error('invalid archive certificate');
  const scope=typedConfig.scope,owner=typedConfig.owner,pinned=copy(head),pred=copy(prior),bindingDigest=inspector.bindingDigest,
@@ -80,17 +87,19 @@ export function createArchivedNativeWarningAcceptanceFixture({mode,typedConfig,s
   }
  });
  function nativeBinding(d){
-  return {type:d.type,operationId:d.operation.operationId,decisionDigest:d.decisionDigest,reservationId,epoch:'1',scope:d.operation.scope,owner:d.operation.owner,
+  const common={type:d.type,operationId:d.operation.operationId,decisionDigest:d.decisionDigest,reservationId,epoch:'1',scope:d.operation.scope,owner:d.operation.owner,
    baseCursor:d.nativeCursor.before,baseDigest:pred.proof.digest,receiptDigest:sha(JSON.stringify(d.effect.receipt)),
-   previousDecisionDigest:d.previousDecisionDigest,bindingDigest:d.bindingDigest,category:d.operation.category,at:d.operation.at};
+   previousDecisionDigest:d.previousDecisionDigest,bindingDigest:d.bindingDigest};
+  return warning?{...common,category:d.operation.category,at:d.operation.at}:{...common,fixtureTime:d.operation.expiresAt-60000};
  }
  async function recoverNativeDecision(){
   try{
    const s=await history.capture(pinned),d=s.decisions.at(-1);
    if(s.productionEligible!==false||s.authorityGranted!==false||s.applicationAck!==false||s.eligible!==false||!eq(s.head,pinned)||s.data.digest!==pinned.proof.digest||
-     !d||d.version!==1||d.type!=='cloud-warning-enable'||d.logicalSequence!==pinned.sequence||d.decisionDigest!==pinned.decisionDigest||
-     d.previousDecisionDigest!==pred.decisionDigest||!eq(d.proof,pinned.proof)||d.nativeCursor.model!=='legacy-postgres-warning-enable-existing-upsert'||
-     d.nativeCursor.before!==pred.proof.cursor||d.nativeCursor.after!==pinned.proof.cursor||d.operation.operationId!==operationId||
+     !d||d.version!==1||d.type!==terminal.type||!Object.hasOwn(models,d.type)||d.logicalSequence!==pinned.sequence||d.decisionDigest!==pinned.decisionDigest||
+     d.previousDecisionDigest!==pred.decisionDigest||!eq(d.proof,pinned.proof)||d.nativeCursor.model!==models[d.type]||
+     d.nativeCursor.before!==pred.proof.cursor||d.nativeCursor.after!==pinned.proof.cursor||BigInt(d.nativeCursor.after)-BigInt(d.nativeCursor.before)!==(warning?3n:2n)||
+     (!warning&&(!Number.isSafeInteger(terminal.time)||d.operation.expiresAt!==terminal.time+60000))||d.operation.operationId!==operationId||
      d.operation.digest!==terminal.operationDigest||d.operation.scope!==scope||d.operation.owner!==owner||
      d.applicationAck!==false||d.authorityGranted!==false||d.productionEligible!==false)throw Error('native archive mismatch');
    const binding=nativeBinding(d),request={purpose,binding,recordDigest,rawDigest};
@@ -109,13 +118,13 @@ export function createArchivedNativeWarningAcceptanceFixture({mode,typedConfig,s
  async function verifyAccepted(input){
   // Do not echo arbitrary caller-supplied fields or plaintext. The only
   // accepted input shape is the existing native wrapper's opaque binding.
-  const keys=['type','operationId','decisionDigest','reservationId','epoch','scope','owner','baseCursor','baseDigest','receiptDigest','previousDecisionDigest','bindingDigest','category','at'];
+  const keys=['type','operationId','decisionDigest','reservationId','epoch','scope','owner','baseCursor','baseDigest','receiptDigest','previousDecisionDigest','bindingDigest',...(warning?['category','at']:['fixtureTime'])];
   if(!exact(input,keys))return {binding:null,verified:false};
   let b;try{b=copy(input);}catch{return {binding:null,verified:false};}
-  if(b.type!=='cloud-warning-enable'||b.operationId!==operationId||b.decisionDigest!==pinned.decisionDigest||b.reservationId!==reservationId||
+  if(b.type!==terminal.type||b.operationId!==operationId||b.decisionDigest!==pinned.decisionDigest||b.reservationId!==reservationId||
      b.epoch!=='1'||b.scope!==scope||b.owner!==owner||b.baseCursor!==pred.proof.cursor||b.baseDigest!==pred.proof.digest||
      b.previousDecisionDigest!==pred.decisionDigest||!hex(b.receiptDigest)||!hex(b.bindingDigest)||
-     !['quota','provider','sync','routing','backup'].includes(b.category)||!Number.isSafeInteger(b.at))return {binding:null,verified:false};
+     (warning?(!['quota','provider','sync','routing','backup'].includes(b.category)||!Number.isSafeInteger(b.at)):b.fixtureTime!==terminal.time))return {binding:null,verified:false};
   const r=await recoverNativeDecision();
   return {binding:b,verified:r.status==='verified_fixture_decision'&&eq(r.binding,b)};
  }
@@ -131,7 +140,8 @@ export function createArchivedNativeWarningAcceptanceFixture({mode,typedConfig,s
    // Decoded full inventory is passed only to the existing isolated native
    // wrapper; archive/retained receipt never substitute for its separate
    // phase-specific synthetic authorization. No raw decision is exported.
-   const attempt=createNativeWarningAttemptFixture({mode,transaction,decision:r.decision,reservationId,baseDigest:pred.proof.digest,verifyAccepted,verifyAdmission});
+   const createNative=warning?createNativeWarningAttemptFixture:createNativeLayoutAttemptFixture;
+   const attempt=createNative({mode,transaction,decision:r.decision,reservationId,baseDigest:pred.proof.digest,verifyAccepted,verifyAdmission});
    return outcome('verified_fixture_attempt',{binding:copy(r.binding),attempt});
   }catch{return outcome('protected');}
  }

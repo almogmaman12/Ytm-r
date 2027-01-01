@@ -25,6 +25,15 @@ function bounds(at,period){
   const d=new Date(at),y=d.getUTCFullYear(),m=d.getUTCMonth();
   return [Date.UTC(y,m),Date.UTC(y,m+1)];
 }
+// Provider-period forecasts require an observed complete billing window,
+// or the documented UTC day used by D1/KV. A monthly quantity without
+// a reset/start date is still an observation, not a calendar-month forecast.
+function forecastWindow(name,period,m,at){
+  if(valid(m?.startAt)&&valid(m?.resetAt)&&m.startAt<=m.at&&m.at<=at&&m.resetAt>at&&m.startAt<m.resetAt)
+    return [m.startAt,m.resetAt];
+  if(period==='day'&&['d1','kv'].includes(name)&&currentSample(m,at,period))return bounds(m.at,period);
+  return null;
+}
 function addPoint(list,at,value){
   if(!valid(value))return;
   const point={at,value};
@@ -163,8 +172,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       if(period==='storage')continue;
       // Forecast is advisory: exact entitlement, a known billing window,
       // two recent pre-sample observations and monotonic sample timestamps.
-      const window=valid(m.startAt)&&valid(m.resetAt)&&m.startAt<=m.at&&m.resetAt>at&&m.startAt<m.resetAt?[m.startAt,m.resetAt]:
-        period==='day'&&['d1','kv'].includes(name)?bounds(m.at,period):null;
+      const window=forecastWindow(name,period,m,at);
       const points=Array.isArray(m.history)?m.history.filter(p=>valid(p?.at)&&valid(p?.value)):[];
       const prior=window?points.filter(p=>p.at>=window[0]&&m.at-p.at>900000):[];
       const increasing=points.every((p,i)=>!i||p.at>points[i-1].at);
@@ -219,8 +227,8 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       }
       if(period==='day'&&['kv','d1'].includes(name))m.resetAt=bounds(at,'day')[1];
       if(item&&at-item.at<=6*HOUR&&item.source!=='estimate'){
-        const window=item.resetAt?[item.startAt||0,item.resetAt]:null;
-        Object.assign(m,project(item.used,m.limit,item.history,item.at,period,window));
+        const window=forecastWindow(name,period,item,at);
+        if(period==='storage'||window)Object.assign(m,project(item.used,m.limit,item.history,item.at,period,window));
       }
       return m;
     });
@@ -228,7 +236,16 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     // D1 election requests bypass optional budgets. Preserve at least the
     // final fifth of both row budgets and the internal operation allowance.
     const reserve=name==='d1' ? .8 : .9;
-    if(stores[name])stores[name].deferOptional=(name==='d1'&&info.limit>0&&info.used>=reserve*info.limit)||metrics.some(m=>m.limit>0&&m.used!==null&&
+    // An old high provider reading is not a current-period total. But when
+    // no valid reset date was ever observed, crossing midnight on the first
+    // cannot by itself clear a conservative optional-work reserve. A new
+    // valid low reading or an observed reset can replace this evidence.
+    const unknownCycleHigh=Object.entries(references[name]||{}).some(([key,[reference,,period]])=>{
+      const item=samples[name+'.'+key],limit=item?.limit||reference;
+      return period==='month'&&item?.source==='provider'&&valid(item.at)&&item.at<=at&&
+        (!valid(item.resetAt)||item.resetAt<=item.at)&&valid(item.used)&&valid(limit)&&limit>0&&item.used>=reserve*limit;
+    });
+    if(stores[name])stores[name].deferOptional=unknownCycleHigh||(name==='d1'&&info.limit>0&&info.used>=reserve*info.limit)||metrics.some(m=>m.limit>0&&m.used!==null&&
       (m.source==='provider'||m.source==='measured')&&
       // Partial/relay observations are lower bounds. A crossing is useful
       // for conservation, but cannot be presented as an actual quota total.
@@ -254,7 +271,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   async function cloudflare(name){
     const account=env.CLOUDFLARE_ACCOUNT_ID,token=env.CLOUDFLARE_ANALYTICS_TOKEN||env.CLOUDFLARE_API_TOKEN;
     if(!/^[0-9a-f]{32}$/i.test(account)||!token)throw Error();
-    const date=new Date(now()).toISOString().slice(0,10),d1=name==='d1';
+    const requestedAt=now(),date=new Date(requestedAt).toISOString().slice(0,10),d1=name==='d1';
     const dataset=d1?'d1AnalyticsAdaptiveGroups':'kvOperationsAdaptiveGroups';
     const fields=d1?'sum {rowsRead rowsWritten}':'sum {requests} dimensions {actionType}';
     const ns=env.CLOUDFLARE_KV_NAMESPACE_ID?.replaceAll('-','');
@@ -262,25 +279,36 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     const query='query($account:string!,$day:Date!){viewer{accounts(filter:{accountTag:$account}){'+dataset+
       '(limit:100,filter:{date_geq:$day,date_leq:$day}){'+fields+'}'+storage+'}}}';
     const r=await json('https://api.cloudflare.com/client/v4/graphql','Bearer '+token,{query,variables:{account,day:date}});
+    // The query is explicitly scoped to a UTC calendar day. Never stamp
+    // yesterday's response as today's usage if the request spans midnight,
+    // or publish it after a local clock rollback. Ordinary refresh/backoff
+    // continues without issuing a second request here.
+    const receivedAt=now();
+    if(receivedAt<requestedAt||new Date(receivedAt).toISOString().slice(0,10)!==date)return 'partial';
     const result=r.data?.viewer?.accounts?.[0],rows=result?.[dataset];
     const bytes=result?.kvStorageAdaptiveGroups?.[0]?.max?.byteCount;
-    if(valid(bytes))emit('kv','peak_storage',bytes/1e6,'database');
+    if(valid(bytes))emit('kv','peak_storage',bytes/1e6,'database',{sampleAt:requestedAt});
     if(!r.errors?.length&&Array.isArray(rows)&&!rows.length)return valid(bytes)?'partial':'no_samples';
     if(r.errors?.length||!Array.isArray(rows)||rows.length>=100){
       const denied=Array.isArray(r.errors)&&r.errors.some(e=>/permission|not authori[sz]ed|forbidden|access denied|does not have access|authentication/i.test(e?.message));
       throw Object.assign(Error('Usage unavailable'),{denied});
     }
     if(d1){
-      for(const [field,key] of [['rowsRead','rows_read'],['rowsWritten','rows_written']]){
+      const totals=[['rowsRead','rows_read'],['rowsWritten','rows_written']].map(([field,key])=>{
         if(!rows.every(row=>valid(row.sum?.[field])))throw Error();
-        emit(name,key,rows.reduce((n,row)=>n+row.sum[field],0),'account');
-      }
+        const value=rows.reduce((n,row)=>n+row.sum[field],0);
+        if(!valid(value))throw Error();
+        return [key,value];
+      });
+      // Both row dimensions must validate before either replaces observed
+      // evidence. A malformed half-response cannot become a new sample.
+      for(const [key,value] of totals)emit(name,key,value,'account',{sampleAt:requestedAt});
     }else{
       let found=false;
       for(const [action,key] of [['read','reads'],['write','writes'],['list','lists'],['delete','deletes']]){
         const group=rows.filter(x=>String(x.dimensions?.actionType).toLowerCase()===action);
         if(group.length&&group.every(x=>valid(x.sum?.requests))){
-          emit(name,key,group.reduce((n,x)=>n+x.sum.requests,0),'account');found=true;
+          emit(name,key,group.reduce((n,x)=>n+x.sum.requests,0),'account',{sampleAt:requestedAt});found=true;
         }
       }
       if(!found)return 'no_samples';

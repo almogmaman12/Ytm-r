@@ -14,6 +14,31 @@ const relay='ytmr_relay_sessions_v1';
 function count(value) {
   return encodeValue('int64',Number.isSafeInteger(value)?String(value):value);
 }
+function relayStartTime(value){
+  const raw=count(value);
+  if(!/^(0|[1-9][0-9]{0,18})$/.test(raw))throw Error('Invalid relay start timestamp');
+  return raw;
+}
+function relayStartIdentity(boot,started){
+  const id=encodeValue('text',boot);
+  if(!id||id.length>256)throw Error('Invalid relay boot identity');
+  return {id,started_ms:relayStartTime(started)};
+}
+// A boot identity and creation timestamp are immutable. A known duplicate
+// insert may refer to this same active boot after a prior lost ACK, but only
+// an exact readback (not an arbitrary existing session) can establish that.
+function confirmRelayStart(rows,boot,started,fresh=false){
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  try{
+    const identity=relayStartIdentity(boot,started),at=identity.started_ms;
+    if(row&&typeof row==='object'&&!Array.isArray(row)&&Object.keys(row).length===4&&
+      ['id','started_ms','observed_ms','ended_ms'].every(key=>Object.hasOwn(row,key))&&row.id===boot&&
+      row.started_ms===at&&typeof row.observed_ms==='string'&&relayStartTime(row.observed_ms)===row.observed_ms&&
+      (fresh===true?row.observed_ms===at:BigInt(row.observed_ms)>=BigInt(at))&&row.ended_ms===null)
+      return {id:row.id,started_ms:row.started_ms,observed_ms:row.observed_ms,ended_ms:null};
+  }catch{}
+  throw Error('Relay start outcome unconfirmed');
+}
 // A committed batch with a zero-row checkpoint UPDATE is not an
 // observed session checkpoint. Exact int64 strings avoid driver rounding.
 function confirmRelayCheckpoint(rows,boot,observed,ended){
@@ -118,8 +143,17 @@ function createBatchOps(provider,runAtomic) {
   }
 
   async function startRelay(boot,started){
-    await execute(insert(relay,[{id:boot,started_ms:count(started),observed_ms:count(started),ended_ms:null}],
-      '(id) DO NOTHING'));
+    const {id:key,started_ms:at}=relayStartIdentity(boot,started),batch=insert(relay,[{id:key,started_ms:at,observed_ms:at,ended_ms:null}],
+      '(id) DO NOTHING');
+    batch[0].sql+=' RETURNING id,CAST(started_ms AS TEXT) AS started_ms,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms';
+    const [rows]=await execute(batch);
+    if(Array.isArray(rows)&&rows.length===0){
+      // Only a definitively empty INSERT result can precede this bounded
+      // existing-row check. Malformed/lost ACKs never trigger a retry/read.
+      const [existing]=await execute([statements(provider,relay).read({id:key})]);
+      return confirmRelayStart(existing,key,at);
+    }
+    return confirmRelayStart(rows,key,at,true);
   }
   async function flushSystem({boot,events=[],totals=[],checkpoint}){
     const eventRows=events.map(({id,scope,kind,at})=>({id,scope,kind,at_ms:count(at)}));
@@ -322,4 +356,4 @@ function createBatchOps(provider,runAtomic) {
     upsertListening,getListeningSettings,setListeningSettings,clearListening,pruneListening,exportListening,listeningStats};
 }
 
-module.exports={exactListeningSettingsRow,createBatchOps,confirmRelayCheckpoint,exactOpsPreference};
+module.exports={exactListeningSettingsRow,createBatchOps,relayStartIdentity,confirmRelayStart,confirmRelayCheckpoint,exactOpsPreference};

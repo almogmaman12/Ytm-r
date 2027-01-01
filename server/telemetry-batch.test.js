@@ -295,3 +295,102 @@ for(const mode of ['raw','Neon','Supabase','Cloudflare D1','Turso'])test(mode+' 
   assert.equal(await named.getOpsPreferences(scope,true),await read(scope));
  }
 });
+
+test('relay start proof refuses malformed/ended/wrong boot and reads only after definite no-row insert',async()=>{
+ const {createBatchOps,confirmRelayStart}=require('./cloud-batch-ops'),boot='synthetic-boot',at='9007199254740993';
+ const fresh={id:boot,started_ms:at,observed_ms:at,ended_ms:null},advanced={...fresh,observed_ms:'9007199254740994'};
+ assert.deepEqual(confirmRelayStart([fresh],boot,at,true),fresh);
+ assert.deepEqual(confirmRelayStart([advanced],boot,at),advanced);
+ for(const rows of [undefined,null,{},Array(1),[],[null],[{}],[fresh,fresh],[advanced],
+  ...[{id:'other'},{started_ms:'9007199254740992'},{observed_ms:'9007199254740992'},{started_ms:9007199254740992},
+    {observed_ms:9007199254740992},{ended_ms:at},{observed_ms:'-0'},{extra:true}].map(p=>[{...fresh,...p}])])
+   assert.throws(()=>confirmRelayStart(rows,boot,at,true),/Relay start outcome unconfirmed/);
+ for(const result of [undefined,null,{},[],Array(1),[[fresh],[]],[undefined],[null],[{}],[[{}]],[[fresh,fresh]],[[advanced]]]){
+  let calls=0;const adapter=createBatchOps('postgres',async()=>{calls++;return result;});
+  await assert.rejects(adapter.startRelay(boot,at));assert.equal(calls,1,'malformed result cannot trigger readback');
+ }
+ let calls=0;
+ const good=createBatchOps('postgres',async batch=>{calls++;assert.match(batch[0].sql,/INSERT INTO ytmr_relay_sessions_v1.*RETURNING id/);return [[fresh]];});
+ assert.deepEqual(await good.startRelay(boot,at),fresh);assert.equal(calls,1);
+ await assert.rejects(good.startRelay(boot,'-1'));await assert.rejects(good.startRelay('',at));assert.equal(calls,1,'invalid identity rejected before dispatch');
+ for(const existing of [[advanced],[],[{...advanced,started_ms:'9007199254740992'}],[{...advanced,ended_ms:at}] ]){
+  let n=0;const adapter=createBatchOps('postgres',async batch=>{
+   n++;if(n===1)return [[]];assert.match(batch[0].sql,/SELECT.*FROM "ytmr_relay_sessions_v1"/);assert.deepEqual(batch[0].params,[boot]);return [existing];
+  });
+  if(existing[0]===advanced)assert.deepEqual(await adapter.startRelay(boot,at),advanced);
+  else await assert.rejects(adapter.startRelay(boot,at),/Relay start outcome unconfirmed/);
+  assert.equal(n,2,'known conflict gets exactly one scoped read, no retry');
+ }
+ let unknownCalls=0;const unknown=createBatchOps('postgres',async()=>{unknownCalls++;throw Error('lost commit ACK');});
+ await assert.rejects(unknown.startRelay(boot,at),/lost commit ACK/);assert.equal(unknownCalls,1);
+});
+
+for(const mode of ['raw','Neon','Supabase','Cloudflare D1','Turso'])test(mode+' real relay startup lost ACK, immutable boot conflict and one startup event across retries',
+ {skip:!DatabaseSync&&['Cloudflare D1','Turso'].includes(mode)},async t=>{
+ const {postgresRecoveryMigration}=require('./cloud-portable-recovery'),{roomKey}=require('./calendar-neon');
+ const sqlite=['Cloudflare D1','Turso'].includes(mode),db=sqlite?new DatabaseSync(':memory:'):new PGlite();
+ t.after(()=>db.close());
+ const dialect=mode==='Cloudflare D1'?'d1':'turso';
+ if(sqlite)for(const {sql} of migration(undefined,dialect))db.exec(sql);else for(const {sql} of postgresRecoveryMigration())await db.query(sql);
+ const native=async(sql,p=[])=>sqlite?db.prepare(sql).all(...p):(await db.query(sql,p)).rows;
+ const mark1=sqlite?'?1':'$1',mark2=sqlite?'CAST(?2 AS INTEGER)':'$2::bigint';
+ const boot='synthetic-current-boot',otherBoot='synthetic-foreign-boot',now=1700000000000;
+ await native('INSERT INTO ytmr_relay_sessions_v1(id,started_ms,observed_ms) VALUES ('+mark1+','+mark2+','+mark2+')',[otherBoot,String(now)]);
+ const foreignScope=roomKey('other-synthetic-room');
+ if(sqlite)await native('INSERT INTO ytmr_connections_v1(id,scope,at_ms,kind) VALUES (?1,?2,CAST(?3 AS INTEGER),?4)',['foreign-event',foreignScope,String(now),'pc_connected']);
+ else await native('INSERT INTO ytmr_connections_v1(id,scope,at_ms,kind) VALUES ($1,$2,$3::bigint,$4)',['foreign-event',foreignScope,String(now),'pc_connected']);
+ let startWrites=0,startReads=0,eventWrites=0,loseStart=true,loseEvent=false,readFault=null,schemas=0,seq=0;
+ const startWrite=sql=>/^INSERT INTO ytmr_relay_sessions_v1/.test(sql)&&sql.includes('RETURNING');
+ const startRead=sql=>/^SELECT/i.test(sql)&&sql.includes('ytmr_relay_sessions_v1')&&/WHERE.*id.*=/.test(sql);
+ const eventWrite=sql=>sql.includes('INSERT INTO ytmr_connections_v1');
+ function after(batch,result){
+  if(batch.some(x=>startWrite(x.sql))){startWrites++;if(loseStart){loseStart=false;throw Error('lost boot commit ACK');}}
+  if(batch.some(x=>startRead(x.sql))){startReads++;if(readFault){const f=readFault;readFault=null;return [f(result[0])];}}
+  if(batch.some(x=>eventWrite(x.sql))){eventWrites++;if(loseEvent){loseEvent=false;throw Error('lost startup event ACK');}}
+  return result;
+ }
+ const raw=async(sql,p=[])=>after([{sql,params:p}],[await native(sql,p)])[0];
+ const run=async batch=>{
+  let rows;
+  if(sqlite){db.exec('BEGIN IMMEDIATE');try{rows=batch.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}
+  else rows=await db.transaction(async tx=>{const out=[];for(const {sql,params} of batch)out.push((await tx.query(sql,params)).rows);return out;});
+  return after(batch,rows);
+ };
+ const named=mode==='raw'?null:operations(mode,run),service=createSystem(mode==='raw'?raw:()=>{throw Error('Raw route reached named adapter');},{
+  now:()=>now,id:()=>seq++===0?boot:'synthetic-event-'+seq,warn:()=>{},...(named?{operations:named,schemaInitializer:async()=>{schemas++;return true;}}:{})});
+ const events=()=>native('SELECT id,scope,kind FROM ytmr_connections_v1 ORDER BY id');
+ const bootRow=async who=>(await native('SELECT id,CAST(started_ms AS TEXT) AS started_ms,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms FROM ytmr_relay_sessions_v1 WHERE id='+mark1,[who]))[0];
+ service.transition('synthetic-own-room','pc',true);
+ await assert.rejects(service.init(),/lost boot commit ACK/);
+ assert.equal(startWrites,1);assert.equal(startReads,0,'ambiguous boot ACK never triggers readback automatically');
+ assert.equal(eventWrites,0);assert.equal((await events()).length,1,'no relay-started before boot proof');
+ assert.equal((await bootRow(boot)).started_ms,String(now),'actual boot insert committed before lost ACK');
+ assert.equal(await service.flush(),false,'pending events cannot be reported saved before startup proof');
+ assert.equal(eventWrites,0);
+ // Next independent startup retry can verify exact active duplicate and
+ // attempt telemetry flush. Inject a lost event ACK after actual commit.
+ loseEvent=true;assert.equal(await service.init(),false);
+ assert.equal(startWrites,2);assert.equal(startReads,1);assert.equal(eventWrites,1);
+ let persisted=await events();assert.equal(persisted.length,3);
+ assert.equal(persisted.filter(r=>r.kind==='relay_started'&&r.scope==='*').length,1);
+ assert.equal(persisted.filter(r=>r.scope===roomKey('synthetic-own-room')&&r.kind==='pc_connected').length,1);
+ assert.equal(await service.init(),true);assert.equal(startWrites,3);assert.equal(startReads,2);assert.equal(eventWrites,2);
+ persisted=await events();assert.equal(persisted.length,3,'stable pending ID replay creates no duplicate start or connection');
+ assert.equal(await service.init(),true);assert.equal(startWrites,4);assert.equal(startReads,3);assert.equal(eventWrites,2,'no new relay_started after successful revalidation');
+ if(named)assert.equal(schemas,4,'every independent startup attempt verifies schema again');
+ // A malformed existing-row result cannot establish readiness.
+ readFault=rows=>[{...rows[0],id:otherBoot}];
+ await assert.rejects(service.init(),/Relay start outcome unconfirmed/);assert.equal(startWrites,5);assert.equal(startReads,4);assert.equal(eventWrites,2);
+ // A later independent attempt sees the same active boot and does not
+ // overwrite its legitimately advanced observation.
+ await native('UPDATE ytmr_relay_sessions_v1 SET observed_ms='+mark2+' WHERE id='+mark1,[boot,String(now+5000)]);
+ assert.equal(await service.init(),true);assert.equal((await bootRow(boot)).observed_ms,String(now+5000));assert.equal(eventWrites,2);
+ // A collided start timestamp or ended boot must not be silently accepted.
+ await native('UPDATE ytmr_relay_sessions_v1 SET started_ms='+mark2+' WHERE id='+mark1,[boot,String(now-1)]);
+ await assert.rejects(service.init(),/Relay start outcome unconfirmed/);assert.equal(eventWrites,2);
+ await native('UPDATE ytmr_relay_sessions_v1 SET started_ms='+mark2+' WHERE id='+mark1,[boot,String(now)]);
+ await native('UPDATE ytmr_relay_sessions_v1 SET ended_ms='+mark2+' WHERE id='+mark1,[boot,String(now+5000)]);
+ await assert.rejects(service.init(),/Relay start outcome unconfirmed/);assert.equal(eventWrites,2);
+ assert.deepEqual({...await bootRow(otherBoot)},{id:otherBoot,started_ms:String(now),observed_ms:String(now),ended_ms:null});
+ assert.deepEqual(await events(),persisted,'foreign and existing telemetry not changed by failed boot verification');
+});

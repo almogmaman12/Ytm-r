@@ -398,3 +398,29 @@ test('operator observation emits only fixed passive alarm evidence once even aft
 });
 
 test('UTC month rollback cannot overwrite charged attempts or older operator evidence',async()=>{const f=fixture(now('2027-01-01T02:00:00Z'));await f.request({action:'configure',settings:{...base(),alwaysAwake:true}});f.state.budgetMonth='2027-01';f.state.budgetAttempts=880;const jan={month:'2027-01',limitHours:650,observedUsedHours:10,observedAt:f.time,otherActiveServices:0};assert.equal((await f.request({action:'budget_configure',budget:jan})).status,200);const old={month:'2026-12',limitHours:650,observedUsedHours:0,observedAt:now('2026-12-31T23:59:00Z'),otherActiveServices:0};f.set(old.observedAt);f.envBudget(old);f.restart();await f.alarmNow();assert.equal(f.calls.length,0);assert.equal(f.state.budgetMonth,'2027-01');assert.equal(f.state.budgetAttempts,880);assert.equal(f.state.budgetPolicy.month,'2027-01');const blocked=await(await f.request({action:'status'})).json();assert.equal(blocked.budget.clockRollback,true);assert.equal(blocked.budget.reserved,true);assert.equal((await f.request({action:'budget_configure',budget:old})).status,400);f.set(jan.observedAt-60000);await f.alarmNow();assert.equal(f.calls.length,0);const future=await(await f.request({action:'status'})).json();assert.equal(future.budget.clockRollback,true);assert.equal(future.budget.observationFresh,false);f.set(jan.observedAt);await f.alarmNow();assert.equal(f.calls.length,1);assert.equal(f.state.budgetMonth,'2027-01');assert.equal(f.state.budgetAttempts,881);});
+
+test('2027 default Israel DST nights preserve contiguous overnight cutoff, on-demand activity and restart-safe prewake',async()=>{
+  for(const [name,before,firstCut,cut,preWake] of [
+    ['spring','2027-03-25T22:59:00Z','2027-03-25T23:00:00Z','2027-03-25T23:00:00Z','2027-03-26T06:55:00Z'],
+    ['autumn','2027-10-30T21:59:00Z','2027-10-30T22:00:00Z','2027-10-30T23:00:00Z','2027-10-31T07:55:00Z']
+  ]){
+    const f=fixture(now(before)),wake=now(preWake);
+    assert.equal((await f.request({action:'configure',settings:base()})).status,200);
+    await f.alarmNow();assert.equal(f.calls.length,1);
+    f.set(now(firstCut));const end=await(await f.request({action:'status'})).json();
+    // On a repeated 01:00, end on the later occurrence (the existing
+    // contiguous fold policy); never create a second start.
+    assert.equal(end.active,name==='autumn');assert.equal(end.nextWakeAt,wake);
+    if(name==='autumn'){await f.alarmNow();assert.equal(f.calls.length,1);}
+    f.set(now(cut));f.restart();await f.alarmNow();
+    assert.equal(f.calls.length,1);assert.equal(f.alarm,wake);
+    assert.equal((await(await f.request({action:'status'})).json()).state,'sleep');
+    f.set(wake-5*MIN);assert.equal((await f.request({action:'activity'})).status,200);assert.equal(f.alarm,wake);
+    f.restart();await f.alarmNow();assert.equal(f.calls.length,1);
+    f.set(wake);await Promise.all([f.alarmNow(),f.alarmNow()]);
+    assert.equal(f.calls.length,1,'genuine recently observed activity avoids redundant scheduled wake');
+    assert.equal(f.alarm,wake+7*MIN);f.restart();f.set(f.alarm);
+    await Promise.all([f.alarmNow(),f.alarmNow()]);assert.equal(f.calls.length,2);
+    assert.equal(f.state.budgetAttempts,2);
+  }
+});
