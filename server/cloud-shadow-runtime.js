@@ -9,7 +9,7 @@ const MAX_TARGET_BATCHES_PER_RUN=120,MAX_SOURCE_PAGES_PER_RUN=240,MAX_SOURCE_CAP
 const expectedNames=new Set(Object.keys(schemas).concat(Object.values(schemas).flatMap(t=>Object.keys(t.indexes||{}))));
 const marker='ytmr_shadow_checkpoint';
 const query=(sql,params=[])=>({sql,params});
-const schemaSQL="SELECT type,name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger','view') ORDER BY name";
+const schemaSQL="SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger','view') ORDER BY name";
 const normalizeDefinition=s=>typeof s==='string'?s.replace(/^CREATE (TABLE|INDEX) IF NOT EXISTS /,'CREATE $1 '):s;
 const expectedDefinitions=provider=>new Map(migration(schemaVersion,provider).map(op=>{
   const name=/^CREATE (?:TABLE|INDEX) IF NOT EXISTS "([a-z0-9_]+)"/.exec(op.sql)?.[1];
@@ -30,9 +30,10 @@ async function schemaState(target){
   // Never repair or overwrite unknown schemas on a live provider. Unrelated
   // tables (e.g. existing Turso backup storage) are left entirely untouched.
   if(!marked||normalizeDefinition(markerRow.sql)!==normalizeDefinition(provision()[0].sql)||own.length!==expectedNames.size||own.some(r=>normalizeDefinition(r.sql)!==definitions.get(r.name)))throw Error('Shadow schema mismatch');
-  // Unexpected triggers on the portable tables can change copied data.
-  const [triggers]=await target.run([query("SELECT name,tbl_name FROM sqlite_schema WHERE type='trigger'")]);
-  if(!Array.isArray(triggers)||triggers.some(r=>expectedNames.has(r.tbl_name)||r.tbl_name===marker))throw Error('Shadow trigger mismatch');
+  // The same guarded schema snapshot already contains trigger targets.
+  // Avoid a second transaction (and repeated dependency guard), while
+  // retaining the explicit trigger check and guarded marker inspection.
+  if(rows.some(r=>r.type==='trigger'&&(expectedNames.has(r.tbl_name)||r.tbl_name===marker)))throw Error('Shadow trigger mismatch');
   await inspect(target);
   return 'ready';
 }

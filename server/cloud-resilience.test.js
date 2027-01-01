@@ -89,3 +89,17 @@ test('verified target quota exhaustion suppresses standby eligibility without ch
     assert.deepEqual(report.fences,{verified:18,total:18});
   }
 });
+
+test('coordination design is topology-only and independent of live health or promotion',()=>{
+  const topology=require('./cloud-failure-domains').coordinationTopology();
+  for(const routing of [null,{primary:'Supabase',witness:'verified',database:'verified',replication:{ready:true,tables:18},health:{Neon:'connected',Supabase:'connected'}}]){
+    const report=resilience(routing);
+    assert.equal(report.coordinationDesign,topology);
+    assert.equal(topology.logicalVoters.length,3);
+    assert.equal(topology.knownSupplierGroups.length,2);
+    assert.equal(topology.supplierGroupFor.Supabase,topology.supplierGroupFor.Turso);
+    assert.equal(topology.supplierIndependenceVerified,false);
+    assert.equal(topology.productionEligible,false);
+    assert(!('reachableVoters' in topology));assert(!('logicalQuorum' in topology));assert(!('authorityGranted' in topology));
+  }
+});

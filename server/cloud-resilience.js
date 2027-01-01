@@ -1,5 +1,6 @@
 'use strict';
 const {pairedPermissionState}=require('./relay-device-auth');
+const {coordinationTopology}=require('./cloud-failure-domains');
 // The only authority is the D1 CAS witness. This report never grants access.
 function resilience(routing,shadow=null){
   const r=routing?.replication,witness=routing?.witness||'pending';
@@ -16,6 +17,7 @@ function resilience(routing,shadow=null){
     {name:'Turso',role:shadow?.enabled?'shadow':'archive',eligible:false,reason:!shadow?.enabled?'adapter_disabled':
       shadow.phase==='verified'?(shadow.stale===true||shadow.sourceAdvanced===true?'historical_checkpoint':'writer_not_qualified'):'verification_required'});
   return {mode,witness,database,adapters,queue:{enabled:false,pending:0,reason:'durability_unverified'},
+    coordinationDesign:coordinationTopology(),
     ...(sealed?{fences:{verified:r.tables,total:r.tables}}:{})};
 }
 const playback=new Set(['get_state','play','pause','toggle','next','previous','volume','seek','skip']);

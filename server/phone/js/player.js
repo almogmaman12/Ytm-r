@@ -43,7 +43,7 @@ function applyColour(url) {
 /* ---------- now playing ---------- */
 function renderPlaybackIndicator(){
   const online=$('app').dataset.pc==='on';
-  $('playingIndicator').textContent=online?(last?.title?(last.playing?'Playing':'Paused'):'Ready'):(last?.title?'Last known playback':'Playback offline');
+  $('playingIndicator').textContent=online&&protectedPlaybackMode&&protectedPlaybackSeenAt===null?phoneT('Waiting for fresh playback'):online?(last?.title?(last.playing?'Playing':'Paused'):'Ready'):(last?.title?'Last known playback':'Playback offline');
 }
 function render(s) {
   if(phoneScrub!==null&&phoneTrackKey(s)!==phoneScrubTrack)phoneEndScrub(false);
@@ -219,16 +219,17 @@ $('speedBtn').onclick=()=>openStudio('speed');
 $('sleepBtn').onclick=()=>openStudio('sleep');
 function skipBy(n) {
   if(!last||!last.duration||!cmd('skip',n))return;
-  last.position=Math.min(last.duration,Math.max(0,(last.position||0)+(last.playing?(Date.now()-lastAt)/1000*(Number(last.speed)||1):0)+n));lastAt=Date.now();tick();buzz();
+  if(!protectedPlaybackMode){last.position=Math.min(last.duration,Math.max(0,(last.position||0)+(last.playing?(Date.now()-lastAt)/1000*(Number(last.speed)||1):0)+n));lastAt=Date.now();}tick();buzz();
 }
 $('back10').onclick = () => skipBy(-10);
 $('fwd10').onclick = () => skipBy(10);
 
 function tick() {
+  if(protectedPlaybackExpire())return;
   if (!last || !last.duration) { miniExpandedTick(0,0); $('fill').style.width='0%';$('miniProgressFill').style.width='0%';$('cur').textContent='0:00';$('dur').textContent='0:00';$('queueEta').hidden=true;return; }
   let pos = last.position || 0;
   // Glide between updates, but not while the PC is offline.
-  if (last.playing && $('app').dataset.pc === 'on') pos += (Date.now() - lastAt) / 1000*(Number(last.speed)||1);
+  if (last.playing && $('app').dataset.pc === 'on') pos += (protectedPlaybackMode?(protectedPlaybackSeenAt===null?0:Math.max(0,performance.now()-protectedPlaybackSeenAt)):Date.now()-lastAt) / 1000*(Number(last.speed)||1);
   if(phoneScrub!==null)pos=phoneScrub;
   pos = Math.max(0,Math.min(pos, last.duration));
   const pct=(pos/last.duration*100)+'%';$('fill').style.width=pct;$('miniProgressFill').style.width=pct;
@@ -238,14 +239,18 @@ function tick() {
   $('seek').setAttribute('aria-valuenow', Math.round(pos / last.duration * 100));
   miniExpandedTick(pos,last.duration);
 }
-setInterval(()=>{if(!document.hidden)tick();},500);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick();});
+// The existing timer also expires protected observations in the background,
+// because lock-screen metadata can outlive the visible playback page. Browser
+// suspension may delay timers; expire immediately on the next lifecycle event.
+setInterval(()=>{if(!protectedPlaybackExpire()&&!document.hidden)tick();},500);
+document.addEventListener('visibilitychange',()=>{if(!protectedPlaybackExpire()&&!document.hidden)tick();});
+window.addEventListener('pageshow',()=>{protectedPlaybackExpire();});
 
 let phoneScrub=null,phoneScrubId=null,phoneScrubTrack='';
 function phoneSeekPosition(clientX){const r=$('seek').getBoundingClientRect();return Math.round(Math.min(1,Math.max(0,(clientX-r.left)/Math.max(1,r.width)))*last.duration);}
 function phoneEndScrub(commit){
   const value=phoneScrub,key=phoneScrubTrack;phoneScrub=null;phoneScrubId=null;$('seek').dataset.scrubbing='false';
-  if(commit&&value!==null&&last&&key===phoneTrackKey()&&cmd('seek',value)){last.position=value;lastAt=Date.now();buzz();}tick();
+  if(commit&&value!==null&&last&&key===phoneTrackKey()&&cmd('seek',value)){if(!protectedPlaybackMode){last.position=value;lastAt=Date.now();}buzz();}tick();
 }
 // BEGIN phone slider gestures
 // Native range controls can change value on touch-down before a scroll is recognized.
@@ -336,7 +341,7 @@ function togglePlay() {
   buzz();
   if (!cmd('toggle')) return;
   // Show the change at once; the PC's real state arrives a moment later and wins.
-  if (last && last.title) { last.position = (last.position || 0) + (last.playing ? (Date.now() - lastAt) / 1000*(Number(last.speed)||1) : 0); lastAt = Date.now(); last.playing = !last.playing; render(last); }
+  if (!protectedPlaybackMode && last && last.title) { last.position = (last.position || 0) + (last.playing ? (Date.now() - lastAt) / 1000*(Number(last.speed)||1) : 0); lastAt = Date.now(); last.playing = !last.playing; render(last); }
 }
 $('toggle').onclick = togglePlay;
 $('miniToggle').onclick = togglePlay;

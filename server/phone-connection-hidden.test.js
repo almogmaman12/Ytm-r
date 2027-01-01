@@ -133,3 +133,80 @@ test('connection lifetime invalidates listening on replacement, credential chang
   f.c.storedCode='new-code';f.events.window.storage({key:'code'});assert.deepEqual(listening,[true,true,true]);
   f.fn('drop()');assert.deepEqual(listening,[true,true,true,true]);
 });
+
+test('protected playback accepts only authenticated current owner state, expires monotonic observation and does not optimistically change controls',()=>{
+ const p=fs.readFileSync(__dirname+'/phone/js/player.js','utf8'),mini=fs.readFileSync(__dirname+'/phone/js/mini-player.js','utf8'),phoneSettings=fs.readFileSync(__dirname+'/phone/js/phone-settings.js','utf8');
+ const section=(source,a,b)=>source.slice(source.indexOf(a),source.indexOf(b));
+ const nodes=new Map(),commands=[],renders=[],lifecycle={},intervals=[];
+ let clock=1000,wall=100000,identity=true;
+ const $=id=>{if(!nodes.has(id))nodes.set(id,{style:{},dataset:{},textContent:'',value:'17',setAttribute(){}});return nodes.get(id);};
+ $('app').dataset.pc='on';
+ const socket={relayDegraded:true,phoneAuthed:true,readyState:1};
+ const mediaSession={metadata:{title:'previous observation'},playbackState:'playing',setPositionState(){this.positionCleared=true;}};
+ const silent={paused:false,pause(){this.paused=true;}};
+ const context=vm.createContext({$,ws:socket,phonePaused:false,getToken:()=>identity?'fixture-room':'',getCode:()=>identity?'fixture-code':'',phoneContextMatches:s=>identity&&s===socket,
+   performance:{now:()=>clock},Date:{now:()=>wall},last:null,lastAt:0,view:'playing',phoneT:x=>x,
+   document:{hidden:false,addEventListener:(n,fn)=>lifecycle[n]=fn},window:{addEventListener:(n,fn)=>lifecycle[n]=fn},setInterval:(fn,ms)=>intervals.push({fn,ms}),
+   phoneScrub:null,phoneScrubId:null,phoneScrubTrack:'',siteItems:[],miniExpandedTick(){},fmt:n=>String(Math.floor(n)),phoneTrackKey:()=> 'fixture',buzz(){},
+   expandedSeeking:true,expandedTrack:'fixture',navigator:{mediaSession},silent,mediaKey:'test-key',
+   dashboardDraw(){},cmd:(...a)=>{commands.push(a);return true},render:s=>{context.last=s;context.lastAt=wall;renders.push(s.title);if(!s.title)context.syncMedia();}});
+ vm.runInContext(section(src,'let protectedPlaybackMode=false','function setPc(')+
+   section(p,'function renderPlaybackIndicator()','function render(s)')+
+   section(p,'function skipBy(n)','$(\'back10\').onclick')+
+   section(p,'function tick()','let phoneScrub=null')+
+   section(p,'function phoneEndScrub(commit)','// BEGIN phone slider gestures')+
+   section(p,'function togglePlay()','$(\'toggle\').onclick')+
+   section(phoneSettings,'function syncMedia()','document.addEventListener(\'pointerdown\'')+
+   section(mini,"$('expandedSeek').onchange=", "for(const event of ['pointerup'"),context);
+ const ev=code=>vm.runInContext(code,context);
+ ev('protectedPlaybackMode=true');
+ context.last={title:'old private title',playing:true,duration:90,position:4};ev('protectedPlaybackClear()');
+ assert.equal(context.last,null);assert.equal(renders.at(-1),'');assert.equal($('playingIndicator').textContent,'Waiting for fresh playback');
+ context.state={title:'current track',playing:true,duration:90,position:4,speed:1};
+ socket.phoneAuthed=false;ev('protectedPlaybackReceive(ws,state)');assert.equal(context.last,null);
+ socket.phoneAuthed=true;identity=false;ev('protectedPlaybackReceive(ws,state)');assert.equal(context.last,null);
+ identity=true;ev('protectedPlaybackReceive({},state)');assert.equal(context.last,null);
+ ev('protectedPlaybackReceive(ws,state)');assert.equal(context.last.title,'current track');assert.equal(ev('protectedPlaybackSeenAt'),1000);
+ clock+=3000;wall+=400000;ev('tick()');
+ assert.equal($('cur').textContent,'7','monotonic observation controls extrapolation despite wall-clock jump');
+ const original=JSON.stringify(context.last),lastAt=context.lastAt;
+ ev('togglePlay();skipBy(10);phoneScrub=16;phoneScrubTrack="fixture";phoneEndScrub(true);');
+ $('expandedSeek').onchange();
+ assert.deepEqual(commands,[['toggle'],['skip',10],['seek',16],['seek',17]]);
+ assert.equal(JSON.stringify(context.last),original);assert.equal(context.lastAt,lastAt);assert.equal(ev('protectedPlaybackSeenAt'),1000);
+ clock=26001;context.document.hidden=true;mediaSession.metadata={title:'private stale title'};mediaSession.playbackState='playing';silent.paused=false;mediaSession.positionCleared=false;intervals.find(x=>x.ms===500).fn();
+ assert.equal(context.last,null);assert.equal(renders.at(-1),'');assert.equal($('playingIndicator').textContent,'Waiting for fresh playback');
+ assert.equal(mediaSession.metadata,null);assert.equal(mediaSession.playbackState,'none');assert.equal(silent.paused,true);assert.equal(mediaSession.positionCleared,true);
+ // If browser timers are suspended, lifecycle callbacks enforce the same limit.
+ ev('protectedPlaybackReceive(ws,state)');assert(context.last);clock+=25001;lifecycle.visibilitychange();assert.equal(context.last,null);
+ ev('protectedPlaybackReceive(ws,state)');assert(context.last);clock+=25001;lifecycle.pageshow();assert.equal(context.last,null);
+ context.document.hidden=false;ev('protectedPlaybackReceive(ws,state)');assert(context.last);ev('protectedPlaybackClear()');assert.equal(context.last,null);
+ // Normal mode retains the existing optimistic interaction behavior.
+ ev('protectedPlaybackMode=false');
+ context.last={title:'normal track',playing:true,duration:90,position:4};context.lastAt=wall;
+ ev('togglePlay()');assert.equal(context.last.playing,false);
+});
+
+test('actual protected auth, socket drop, and owner change purge existing visible playback and reject late frames',()=>{
+ const f=fixture(),c=f.c,seen=[];
+ Object.assign(c,{view:'playing',last:{title:'old normal track',playing:true},lastAt:123,performance:{now:()=>1000},
+   render:s=>{c.last=s;seen.push(s.title);},phoneSetPaused:v=>c.phonePaused=v,collectionEnterProtected(){},calendarEnterProtected:()=>false,toast(){}});
+ f.fn('connect()');const first=f.sockets[0];first.readyState=1;
+ const receive=(sock,m)=>sock.onmessage({data:JSON.stringify(m)});
+ receive(first,{type:'authed',degraded:true,serverTime:Date.now()});
+ assert.equal(c.last,null);assert.equal(seen.at(-1),'');
+ receive(first,{type:'state',state:{title:'protected live track',playing:true}});
+ assert.equal(c.last.title,'protected live track');
+ f.fn('drop()');assert.equal(c.last,null);assert.equal(seen.at(-1),'');
+ receive(first,{type:'state',state:{title:'late old private track',playing:true}});
+ assert.equal(c.last,null);
+ f.fn('connect()');const second=f.sockets[1];second.readyState=1;
+ receive(second,{type:'authed',degraded:true,serverTime:Date.now()});
+ receive(second,{type:'state',state:{title:'new current track',playing:true}});
+ assert.equal(c.last.title,'new current track');
+ c.storedCode='changed-code';f.events.window.storage({key:'code'});
+ assert.equal(c.last,null);assert.equal(seen.at(-1),'');assert(second.closed);
+ receive(second,{type:'state',state:{title:'late after access code change',playing:true}});
+ assert.equal(c.last,null);
+ assert(!seen.includes('late old private track'));assert(!seen.includes('late after access code change'));
+});

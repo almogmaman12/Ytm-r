@@ -117,3 +117,17 @@ test('retained committed lineage can only verify an existing immutable pin, neve
  let count=0;assert.equal((await f.make({...options,verifyCommitted:async()=>++count===1?proof():null}).verify()).reason,'retirement_unconfirmed');
  assert.throws(()=>f.make({verifyCommitted:true}),/unavailable/);
 });
+test('whole supplier loss differs from two surviving logical voters in one supplier group',async t=>{
+ const {default:domainModel}=await import('./cloud-failure-domains.js');
+ const f=fixture(t);assert.equal((await f.make().pin()).status,'genesis_pinned_fixture');
+ for(const domain of ['Supabase','Turso'])f.table[domain].offline(true);
+ const correlated=domainModel.coordinationFailureModel({unavailableSupplierGroups:['Supabase group']});
+ assert.equal(correlated.logicalQuorum,false);
+ const blocked=await f.make().verify();assert.equal(blocked.status,'blocked');assert.equal(blocked.confirmed,1);assert.equal(blocked.authorityGranted,false);
+ for(const domain of ['Supabase','Turso'])f.table[domain].offline(false);
+ f.table.Cloudflare.offline(true);
+ const surviving=domainModel.coordinationFailureModel({unavailableSupplierGroups:['Cloudflare']});
+ assert.equal(surviving.logicalQuorum,true);assert.equal(surviving.supplierIndependenceVerified,false);
+ const logical=await f.make().verify();assert.equal(logical.status,'genesis_pinned_fixture');assert.equal(logical.confirmed,2);assert.equal(logical.authorityGranted,false);
+ for(const v of voters)assert.equal(f.table[v.domain].calls(),1);
+});

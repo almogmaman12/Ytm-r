@@ -36,17 +36,18 @@ function sqliteShadowGuard(){
   const sourceNames=list(shadowNames),foreignNames=list(shadowNames),triggers=list(shadowNames),indexTables=list(shadowNames),indexes=list(indexNames);
   return sql(`SELECT CASE WHEN
     (SELECT COUNT(*) FROM sqlite_schema WHERE type='table')>1000
-    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name) GLOB 'ytmr_*_v[0-9]*'
-      AND name COLLATE BINARY NOT IN (${knownShadowTableSql}))
-    -- The stale-token CAS depends on the provisioned NOT NULL constraint.
-    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name)='ytmr_shadow_checkpoint'
-      AND (type<>'table' OR sql IS NOT ?${n+1}))
-    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name) IN ('ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1','portable_election_fixture_receipt','ytmr_writer_guard','ytmr_writer_v1'))
+    -- Each predicate constrains the same schema catalog; one EXISTS with
+    -- an OR of the unchanged predicates avoids redundant catalog scans.
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE
+      (type='table' AND lower(name) GLOB 'ytmr_*_v[0-9]*'
+        AND name COLLATE BINARY NOT IN (${knownShadowTableSql}))
+      -- The stale-token CAS depends on the provisioned NOT NULL constraint.
+      OR (lower(name)='ytmr_shadow_checkpoint' AND (type<>'table' OR sql IS NOT ?${n+1}))
+      OR lower(name) IN ('ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1','portable_election_fixture_receipt','ytmr_writer_guard','ytmr_writer_v1')
+      OR (type='trigger' AND lower(tbl_name) IN (${triggers}))
+      OR (type='index' AND sql IS NOT NULL AND lower(tbl_name) IN (${indexTables}) AND lower(name) NOT IN (${indexes})))
     OR EXISTS(SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f
       WHERE s.type='table' AND (lower(s.name) IN (${sourceNames}) OR lower(f."table") IN (${foreignNames})))
-    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND lower(tbl_name) IN (${triggers}))
-    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL
-      AND lower(tbl_name) IN (${indexTables}) AND lower(name) NOT IN (${indexes}))
     THEN json_extract('unsafe shadow dependencies','$') ELSE 1 END AS shadow_safe`,...params,provision()[0].sql);
 }
 function guardedShadowTarget(target){

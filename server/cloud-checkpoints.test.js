@@ -379,3 +379,78 @@ test('checkpoint schema drift cannot bypass a stale-token rollback', {skip:!Data
     assert.equal((await target.query('SELECT token FROM ytmr_shadow_checkpoint'))[0].token,'changed');
   }
 });
+
+// Exact pre-optimization assertion retained only as an equivalence oracle.
+function legacyShadowGuardForComparison(){
+  const {schemas}=require('./cloud-portable');
+  const names=Object.keys(schemas).sort(),marker='ytmr_shadow_checkpoint';
+  const infrastructure=new Set(['ytmr_writer_v1','ytmr_monitor_v1','ytmr_layout_replica_v1','ytmr_outbox_v1','ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1']);
+  const knownShadowTableSql=[...names,...infrastructure].map(name=>"'"+name+"'").join(',');
+  const shadowNames=[...names,marker],indexNames=Object.values(schemas).flatMap(t=>Object.keys(t.indexes||{}));
+  const sql=(sql,...params)=>({sql,params});
+  const params=[...shadowNames,...shadowNames,...shadowNames,...shadowNames,...indexNames];
+  let n=0;const list=a=>a.map(()=>'?'+(++n)).join(',');
+  const sourceNames=list(shadowNames),foreignNames=list(shadowNames),triggers=list(shadowNames),indexTables=list(shadowNames),indexes=list(indexNames);
+  return sql(`SELECT CASE WHEN
+    (SELECT COUNT(*) FROM sqlite_schema WHERE type='table')>1000
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name) GLOB 'ytmr_*_v[0-9]*'
+      AND name COLLATE BINARY NOT IN (${knownShadowTableSql}))
+    -- The stale-token CAS depends on the provisioned NOT NULL constraint.
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name)='ytmr_shadow_checkpoint'
+      AND (type<>'table' OR sql IS NOT ?${n+1}))
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name) IN ('ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1','portable_election_fixture_receipt','ytmr_writer_guard','ytmr_writer_v1'))
+    OR EXISTS(SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f
+      WHERE s.type='table' AND (lower(s.name) IN (${sourceNames}) OR lower(f."table") IN (${foreignNames})))
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND lower(tbl_name) IN (${triggers}))
+    OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL
+      AND lower(tbl_name) IN (${indexTables}) AND lower(name) NOT IN (${indexes}))
+    THEN json_extract('unsafe shadow dependencies','$') ELSE 1 END AS shadow_safe`,...params,provision()[0].sql);
+}
+
+test('merged shadow catalog predicates preserve every legacy guard decision and bind exactly the same parameters', {skip:!DatabaseSync},async t=>{
+  const old=legacyShadowGuardForComparison(),current=require('./cloud-checkpoints').sqliteShadowGuard();
+  assert.deepEqual(current.params,old.params,'numbered SQL parameters unchanged');
+  // Every corruption predicate has an independent counterexample; accepted
+  // cases include intentionally unrelated archive tables/indexes/triggers.
+  const cases=[
+    ['exact schema',true,''],
+    ['unrelated archive',true,'CREATE TABLE archive_fixture(id INTEGER PRIMARY KEY,body TEXT); CREATE INDEX archive_fixture_ix ON archive_fixture(body); CREATE TRIGGER archive_fixture_tr AFTER INSERT ON archive_fixture BEGIN SELECT 1; END;'],
+    ['allowed infrastructure',true,'CREATE TABLE ytmr_layout_replica_v1(id INTEGER PRIMARY KEY,body TEXT)'],
+    ['unrelated FK',true,'CREATE TABLE unrelated_one(id INTEGER PRIMARY KEY); CREATE TABLE unrelated_two(id INTEGER PRIMARY KEY,ref INTEGER REFERENCES unrelated_one(id))'],
+    ['unknown application table',false,'CREATE TABLE YTMR_Future_V2(id INTEGER PRIMARY KEY)'],
+    ['marker constraint mismatch',false,'DROP TABLE ytmr_shadow_checkpoint; CREATE TABLE ytmr_shadow_checkpoint(id INTEGER PRIMARY KEY CHECK(id=1),token TEXT,manifest TEXT NOT NULL)'],
+    ['marker substituted view',false,'DROP TABLE ytmr_shadow_checkpoint; CREATE VIEW ytmr_shadow_checkpoint AS SELECT 1 AS id'],
+    ['marker absent for provisioning',true,'DROP TABLE ytmr_shadow_checkpoint'],
+    ...['ytmr_portable_writer_guard_v1','ytmr_portable_writer_ticket_v1','portable_election_fixture_receipt','ytmr_writer_guard','ytmr_writer_v1'].map(name=>['forbidden writer '+name,false,`CREATE TABLE ${name}(id INTEGER PRIMARY KEY)`]),
+    ['mixed case writer',false,'CREATE TABLE YTMR_WRITER_GUARD(id INTEGER PRIMARY KEY)'],
+    ['outgoing FK',false,'CREATE TABLE unrelated_fixture(id TEXT PRIMARY KEY); ALTER TABLE ytmr_devices_v1 ADD COLUMN ref TEXT REFERENCES unrelated_fixture(id)'],
+    ['incoming FK',false,'CREATE TABLE unrelated_fixture(id TEXT PRIMARY KEY,ref TEXT REFERENCES ytmr_devices_v1(id))'],
+    ['portable trigger',false,'CREATE TRIGGER unsafe_fixture AFTER UPDATE ON ytmr_devices_v1 BEGIN SELECT 1; END;'],
+    ['marker trigger',false,'CREATE TRIGGER unsafe_fixture AFTER UPDATE ON ytmr_shadow_checkpoint BEGIN SELECT 1; END;'],
+    ['portable unexpected index',false,'CREATE INDEX unsafe_fixture_index ON ytmr_devices_v1(id)'],
+    ['over 1000 tables',false,Array.from({length:1001},(_,i)=>`CREATE TABLE unrelated_fixture_${i}(id INTEGER PRIMARY KEY)`).join(';')]
+  ];
+  for(const provider of ['d1','turso']){
+    const seed=new DatabaseSync(':memory:');
+    try{
+      for(const op of migration(undefined,provider))seed.prepare(op.sql).run(...op.params);
+      for(const op of provision())seed.prepare(op.sql).run(...op.params);
+      const scans=op=>seed.prepare('EXPLAIN QUERY PLAN '+op.sql).all(...op.params).filter(r=>/^SCAN (?:sqlite_schema|s)(?:\s|$)/.test(r.detail)).length;
+      const previous=scans(old),optimized=scans(current);
+      assert(optimized<previous,provider+': '+previous+' vs '+optimized);
+      t.diagnostic(provider+' local catalog scan plan '+previous+' -> '+optimized+'; provider-billed rows not measured');
+    }finally{seed.close();}
+    for(const [name,expected,ddl] of cases){
+      const db=new DatabaseSync(':memory:');
+      try{
+        db.exec('PRAGMA foreign_keys=ON');
+        for(const op of migration(undefined,provider))db.prepare(op.sql).run(...op.params);
+        for(const op of provision())db.prepare(op.sql).run(...op.params);
+        if(ddl)db.exec(ddl);
+        const outcome=op=>{try{return db.prepare(op.sql).get(...op.params).shadow_safe===1;}catch{return false;}};
+        assert.equal(outcome(old),expected,`${provider} ${name}: legacy decision`);
+        assert.equal(outcome(current),expected,`${provider} ${name}: optimized decision`);
+      }finally{db.close();}
+    }
+  }
+});

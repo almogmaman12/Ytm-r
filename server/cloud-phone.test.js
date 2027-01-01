@@ -128,6 +128,7 @@ const report = {
     tables: ['ytmr_devices_v1', 'ytmr_phone_layout_v1'], verifiedAt: now, lagMs: 1
   },
   resilience: {
+    coordinationDesign:require('./cloud-failure-domains').coordinationTopology(),
     witness: 'verified', database:'verified', mode: 'normal', fences: { verified: 18, total: 18 },
     queue: { enabled: false, pending: 0 },
     providerValidation:{
@@ -206,6 +207,24 @@ assert.match(results.textContent,/Existing database configuration Available.*Siz
 assert.match(results.textContent,/Candidate configuration Available.*Size limit verification Within.*Size limit format Bytes.*Database attachment setting False.*Delete protection setting False/);
 assert.match(results.textContent,/Configuration repair stage Repair readback verified.*Repair request Available.*Initial size limit format Invalid.*Initial attachment setting Absent/);
 
+refresh.onclick();receive(report);
+assert.match(results.textContent,/Coordination supplier groups Design only.*isolated coordination model, not active production ownership or current provider health.*Modeled logical voters 3.*Known supplier groups 2.*Modeled votes required 2.*Cloudflare Cloudflare.*Supabase group Supabase, Turso.*Supplier independence Unverified.*Tolerates any single supplier outage No/);
+assert.match(results.textContent,/Supabase and Turso share a supplier group/);
+const invalidSupplier=structuredClone(report);
+invalidSupplier.resilience.coordinationDesign.supplierGroupFor.Turso='private-untrusted-supplier';
+refresh.onclick();receive(invalidSupplier);
+assert.doesNotMatch(results.textContent,/Coordination supplier groups|private-untrusted-supplier/);
+// A sparse array can bypass Array.every's callback for a missing slot.
+// Exercise the actual VM draw directly rather than JSON transport (which
+// would turn that slot into null).
+const sparseSupplier=structuredClone(report);
+delete sparseSupplier.resilience.coordinationDesign.logicalVoters[1];
+context.sparseSupplier=sparseSupplier;
+vm.runInContext("cloudDraw($('systemResults'),$('systemStatus'),sparseSupplier)",context);
+assert.doesNotMatch(results.textContent,/Coordination supplier groups/);
+delete invalidSupplier.resilience.coordinationDesign;
+refresh.onclick();receive(invalidSupplier);
+assert.doesNotMatch(results.textContent,/Coordination supplier groups/);
 refresh.onclick();receive(report);
 
 assert.match(results.textContent,/Isolated application preflight.*Free plan catalog or subscription unconfirmed.*Organization read access Allowed.*Organization write access Blocked.*Organization management Direct.*not verified runtime access.*Plan catalog metadata Available.*Current subscription metadata Denied.*Free subscription evidence Unverified.*Billing verification detail Billing endpoint unconfirmed.*Billing cycle evidence Conflicting billing cycles.*does not reserve quota or authorize production writes/);
@@ -737,6 +756,7 @@ for(const hash of Object.values(hashes))assert(provenance.includes(hash));
 hebrew.detailed=detailed;hebrewRoot.textContent='';
 vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,detailed)',hebrew);
 assert.match(hebrewRoot.textContent,/ממתין לסנכרון/);
+assert.match(hebrewRoot.textContent,/קבוצות ספקי תיאום מודל תכנון בלבד.*גורמי הצבעה לוגיים במודל 3.*קבוצות ספקים ידועות 2.*הצבעות נדרשות במודל 2.*קבוצת Supabase Supabase, Turso.*עצמאות ספקים לא אומת/);
 assert.match(hebrewRoot.textContent,/מעבר אוטומטי טרם אומת/);
 assert.match(hebrewRoot.textContent,/חסם לאימות התור פינוי רשומות אינו מושבת/);
 assert.match(hebrewRoot.textContent,/תנאי לסנכרון ממתין לניסיון הראשון.*לא נרשם ניסיון סנכרון.*אינו עותק צל עדכני.*אינו לוח זמנים או הבטחה/);

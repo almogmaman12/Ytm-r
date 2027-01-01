@@ -1263,7 +1263,30 @@ function cloudDraw(root,status,data){
     if(resilience.queue?.reason==='durability_unverified')
       note(queue,'Emergency queue durability is not verified; operations are not acknowledged as durably queued.');
 
-    const advanced=resilience.providerValidation||resilience.shadow?section('Advanced provider verification','advanced',phoneT('Safety evidence')):topology;
+    const design=resilience.coordinationDesign;
+    // Only the explicitly versioned, topology-only model is recognized. Do not
+    // render arbitrary supplier strings, live health, or a quorum certificate.
+    const modelVoters=['Cloudflare','Supabase','Turso'],modelGroups=['Cloudflare','Supabase group'];
+    const exactSet=(xs,allowed)=>Array.isArray(xs)&&xs.length===allowed.length&&new Set(xs).size===allowed.length&&[...xs].every(x=>allowed.includes(x));
+    const supplierDesign=design?.model==='isolated-logical-voter-supplier-correlation-v1'&&
+      exactSet(design.logicalVoters,modelVoters)&&exactSet(design.knownSupplierGroups,modelGroups)&&
+      design.logicalRequired===2&&design.supplierIndependenceVerified===false&&
+      design.toleratesAnySingleKnownSupplierOutage===false&&design.productionEligible===false&&
+      design.supplierGroupFor&&Object.keys(design.supplierGroupFor).length===modelVoters.length&&
+      design.supplierGroupFor.Cloudflare==='Cloudflare'&&design.supplierGroupFor.Supabase==='Supabase group'&&
+      design.supplierGroupFor.Turso==='Supabase group';
+    const advanced=resilience.providerValidation||resilience.shadow||supplierDesign?section('Advanced provider verification','advanced',phoneT('Safety evidence')):topology;
+    if(supplierDesign){
+      const body=details(advanced,'topology:supplier-design',phoneT('Coordination supplier groups'),phoneT('Design only'),false);
+      note(body,'This is an isolated coordination model, not active production ownership or current provider health.');
+      row(body,'Modeled logical voters',integerCount(design.logicalVoters.length));
+      row(body,'Known supplier groups',integerCount(design.knownSupplierGroups.length));
+      row(body,'Modeled votes required',integerCount(design.logicalRequired));
+      for(const group of design.knownSupplierGroups)row(body,group,design.logicalVoters.filter(v=>design.supplierGroupFor[v]===group).join(', '));
+      row(body,'Supplier independence',phoneT('Unverified'));
+      row(body,'Tolerates any single supplier outage',phoneT('No'));
+      note(body,'Supabase and Turso share a supplier group. This does not prove their infrastructure is identical or that different supplier groups are independent.');
+    }
     const validation=resilience.providerValidation?.Turso;
     if(validation&&typeof validation==='object'){
       const body=details(advanced,'topology:turso-validation',phoneT('Turso transaction validation'),label(validation.status),validation.status==='verified');

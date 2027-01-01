@@ -219,3 +219,33 @@ test('advisory shadow gate reducer distinguishes never attempted, source and all
   assert.equal(shadowAdvisory({...baseline,now:NaN}).state,'evidence_unavailable');
   assert.deepEqual(shadow,{enabled:true,phase:'pending',reason:'',busy:false,lastAttempt:null,nextCheck:null});
 });
+
+test('schema metadata includes trigger targets without a redundant guarded transaction on either SQLite dialect',async t=>{
+  for(const provider of ['d1','turso']){
+    const {db,adapter}=sqlite(t,provider);
+    await provisionEmpty(adapter);
+    db.exec('CREATE TABLE unrelated_fixture(id INTEGER PRIMARY KEY); CREATE TRIGGER unrelated_fixture_trigger AFTER INSERT ON unrelated_fixture BEGIN SELECT 1; END;');
+    const calls=[];
+    const counted={...adapter,run:async ops=>{calls.push(ops.map(o=>o.sql));return adapter.run(ops);}};
+    const oldMetadata=db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger','view') ORDER BY name").all();
+    const oldTriggers=db.prepare("SELECT name,tbl_name FROM sqlite_schema WHERE type='trigger'").all();
+    const combined=db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger','view') ORDER BY name").all();
+    assert.deepEqual(combined.map(({tbl_name,...r})=>r),oldMetadata.map(r=>({...r})));
+    assert.deepEqual(combined.filter(r=>r.type==='trigger').map(({name,tbl_name})=>({name,tbl_name})),oldTriggers.map(r=>({...r})));
+    assert.equal(await schemaState(counted),'ready');assert.equal(calls.length,2,provider);
+    assert(calls.every(ops=>ops.length===2&&ops[0].includes('AS shadow_safe')),'every transaction retains dependency guard');
+    assert(calls[0][1].includes('SELECT type,name,tbl_name,sql'));assert(calls[1][1].includes('SELECT token,manifest'));
+    calls.length=0;
+    db.exec('CREATE TRIGGER unsafe_fixture_trigger AFTER UPDATE ON ytmr_devices_v1 BEGIN SELECT 1; END;');
+    await assert.rejects(schemaState(counted));assert.equal(calls.length,1,'unsafe trigger fails first guarded read');
+    db.exec('DROP TRIGGER unsafe_fixture_trigger');
+    // A dependency appearing after the catalog read but before marker
+    // inspection must still fail in the next guarded atomic transaction.
+    let attempted=0;
+    const raced={...adapter,run:async ops=>{
+      if(++attempted===2)db.exec('CREATE TRIGGER late_fixture_trigger AFTER UPDATE ON ytmr_shadow_checkpoint BEGIN SELECT 1; END;');
+      return adapter.run(ops);
+    }};
+    await assert.rejects(schemaState(raced));assert.equal(attempted,2);
+  }
+});

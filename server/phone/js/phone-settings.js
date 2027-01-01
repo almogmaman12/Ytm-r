@@ -50,6 +50,7 @@ function setupMedia() {
 }
 function syncMedia() {
   if (!('mediaSession' in navigator)) return;
+  if(protectedPlaybackMode&&protectedPlaybackSeenAt===null){if(silent&&!silent.paused)silent.pause();mediaKey='';try{navigator.mediaSession.metadata=null;navigator.mediaSession.playbackState='none';navigator.mediaSession.setPositionState();}catch{}return;}
   if(phonePaused){if(silent&&!silent.paused)silent.pause();return;}
   if (!getOpt('media')) { if (silent && !silent.paused) silent.pause(); return; }
   if (!silent) { silent = new Audio(URL.createObjectURL(silentWav())); silent.loop = true; setupMedia(); }
