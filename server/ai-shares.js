@@ -151,11 +151,15 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
     if(msg.action==='list')return {shares:(operations?await operations.listShares(room):await query('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND slot IS NOT NULL ORDER BY id LIMIT 10',[room])).map(cleanRow)};
     if(msg.action!=='create'&&!idPattern.test(msg.id||''))throw fail(400,'Invalid share.');
     if(msg.action==='revoke'){
-      const row=operations?await operations.revokeShare(room,msg.id):(await query(`UPDATE ytmr_ai_shares_v1 SET slot=NULL,secret_hash=NULL,
+      const {shareRevocationReturning,confirmShareRevocationResult}=require('./cloud-app-ops');
+      let result;
+      try{result=operations?await operations.revokeShare(room,msg.id):confirmShareRevocationResult(await query(`UPDATE ytmr_ai_shares_v1 SET slot=NULL,secret_hash=NULL,
         config='{}',history='[]',synced=NULL,requests=0,bytes=0,full_requests=0,
         change_requests=0,last_access=NULL,failures=0,streak=0,saved_bytes=0
-        WHERE room=$1 AND id=$2 RETURNING id`,[room,msg.id]))[0];
-      if(!row)throw fail(404,'Share not found.');
+        WHERE room=$1 AND id=$2 RETURNING ${shareRevocationReturning('postgres')}`,[room,msg.id]),room,msg.id);}
+      catch{throw fail(503,'Share revocation could not be confirmed.');}
+      if(result===false)throw fail(404,'Share not found.');
+      if(result!==true)throw fail(503,'Share revocation could not be confirmed.');
       return {revoked:msg.id};
     }
     if(msg.action==='update'){
@@ -170,14 +174,22 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
       return {share:cleanRow(updated)};
     }
     if(msg.action==='rotate'){
-      const secret=randomBytes(32).toString('base64url');
-      let row;
-      if(operations){
-        const prior=await operations.readShare(room,msg.id);
-        if(!prior)throw fail(404,'Share not found.');
-        row=await operations.rotateShare(room,msg.id,hash(secret),prior.secret_hash);
-      }else [row]=await query('UPDATE ytmr_ai_shares_v1 SET secret_hash=$3 WHERE room=$1 AND id=$2 AND slot IS NOT NULL RETURNING *',[room,msg.id,hash(secret)]);
-      if(!row)throw fail(404,'Share not found.');
+      const {confirmShareRotationResult}=require('./cloud-app-ops');
+      const secret=randomBytes(32).toString('base64url'),nextHash=hash(secret);
+      let row,prior=null;
+      try{
+        if(operations){
+          const selected=await operations.readShare(room,msg.id);
+          if(selected!==null){
+            if(typeof selected?.secret_hash!=='string'||!/^[0-9a-f]{64}$/.test(selected.secret_hash))throw Error('Share rotation unconfirmed');
+            prior=confirmShareRotationResult([selected],room,msg.id,selected.secret_hash);
+            const updated=await operations.rotateShare(room,msg.id,nextHash,prior.secret_hash,prior);
+            row=confirmShareRotationResult(updated===null?[]:[updated],room,msg.id,nextHash,prior);
+          }else row=null;
+        }else row=confirmShareRotationResult(await query(`UPDATE ytmr_ai_shares_v1 SET secret_hash=$3 WHERE room=$1 AND id=$2 AND slot IS NOT NULL
+          RETURNING id,room,secret_hash,slot,CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history,synced,requests,bytes,full_requests,change_requests,last_access,failures,streak,saved_bytes`,[room,msg.id,nextHash]),room,msg.id,nextHash);
+      }catch{throw fail(503,'Share rotation could not be confirmed.');}
+      if(row===null)throw fail(prior?409:404,prior?'Share changed; retry the update.':'Share not found.');
       return {share:cleanRow(row),url:'/ai/v1/'+secret};
     }
     if(msg.action!=='create')throw fail(400,'Unsupported sharing action.');

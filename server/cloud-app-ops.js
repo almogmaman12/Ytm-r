@@ -91,6 +91,30 @@ function confirmPublicShareAccess(rows,id,room=null){
     typeof r.room!=='string'||!/^[0-9a-f]{64}$/.test(r.room)||(room!==null&&r.room!==room))throw Error('Share access unconfirmed');
   return true;
 }
+function confirmShareRotationResult(rows,room,id,hash,expected=null){
+  const r=confirmPublicShareRow(rows,hash);
+  if(r===null)return null;
+  if(r.room!==room||r.id!==id||expected&&(r.config!==expected.config||r.history!==expected.history))throw Error('Share rotation unconfirmed');
+  try{
+    const cfg=JSON.parse(r.config),history=JSON.parse(r.history);
+    if(!cfg||typeof cfg!=='object'||Array.isArray(cfg)||cfg.source!==id||!['document','schedule'].includes(cfg.mode)||
+      typeof cfg.configVersion!=='string'||!/^[0-9a-f]{32}$/.test(cfg.configVersion)||!Array.isArray(history))throw Error();
+  }catch{throw Error('Share rotation unconfirmed');}
+  return r;
+}
+function shareRevocationReturning(provider){
+  if(!['postgres','d1','turso'].includes(provider))throw Error('Invalid share provider');
+  const empty=provider==='postgres'?"config='{}'::jsonb AND history='[]'::jsonb":"config='{}' AND history='[]'";
+  return 'id,room,CAST(CASE WHEN slot IS NULL AND secret_hash IS NULL AND '+empty+
+    ' AND synced IS NULL AND requests=0 AND bytes=0 AND full_requests=0 AND change_requests=0 AND last_access IS NULL AND failures=0 AND streak=0 AND saved_bytes=0 THEN 1 ELSE 0 END AS TEXT) AS revoked';
+}
+function confirmShareRevocationResult(rows,room,id){
+  if(Array.isArray(rows)&&rows.length===0)return false;
+  const r=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).length!==3||
+    !['id','room','revoked'].every(k=>Object.hasOwn(r,k))||r.id!==id||r.room!==room||r.revoked!=='1')throw Error('Share revocation unconfirmed');
+  return true;
+}
 function createAppOps(provider,runAtomic) {
   if (!['postgres','d1','turso'].includes(provider) || typeof runAtomic!=='function') {
     throw Error('Invalid application operation provider');
@@ -270,8 +294,13 @@ function createAppOps(provider,runAtomic) {
     return query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND slot IS NOT NULL ORDER BY id LIMIT 10',[scope(room)]);
   }
   async function readShare(room,id){
-    const [r]=await query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL',[scope(room),shareId(id)]);
-    return r||null;
+    const result=await runAtomic([{sql:'SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL',params:[scope(room),shareId(id)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0)||!Array.isArray(result[0]))throw Error('Share lookup unconfirmed');
+    const rows=result[0];
+    if(rows.length===0)return null;
+    const row=rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+    if(!row||typeof row.secret_hash!=='string'||!/^[0-9a-f]{64}$/.test(row.secret_hash))throw Error('Share lookup unconfirmed');
+    return confirmShareRotationResult(rows,room,id,row.secret_hash);
   }
   async function readShareForSync(room,id,version){
     const result=await runAtomic([{sql:'SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3),params:[scope(room),shareId(id),configVersion(version)]}]);
@@ -318,11 +347,16 @@ function createAppOps(provider,runAtomic) {
       [scope(room),shareId(id),after.raw,retained,synced===null?null:natural64(synced),before.raw,historyInput(expectedHistory)]);
     return row||null;
   }
-  async function rotateShare(room,id,newHash,expectedHash){
-    const [row]=await query('UPDATE '+shareTable+' SET secret_hash='+param(3)+' WHERE room='+param(1)+' AND id='+param(2)+
-      ' AND secret_hash='+param(4)+' AND slot IS NOT NULL RETURNING '+shareProjection,
-      [scope(room),shareId(id),secretHash(newHash),secretHash(expectedHash)]);
-    return row||null;
+  async function rotateShare(room,id,newHash,expectedHash,expected=null){
+    if(expected)confirmShareRotationResult([expected],room,id,expectedHash);
+    const collation=pg?'"C"':'BINARY';
+    const match=expected?' AND CAST(config AS TEXT) COLLATE '+collation+'='+param(5)+' AND CAST(history AS TEXT) COLLATE '+collation+'='+param(6):'';
+    const compare=expected?[configInput(expected.config,id).raw,historyInput(expected.history)]:[];
+    const result=await runAtomic([{sql:'UPDATE '+shareTable+' SET secret_hash='+param(3)+' WHERE room='+param(1)+' AND id='+param(2)+
+      ' AND secret_hash='+param(4)+' AND slot IS NOT NULL'+match+' RETURNING '+shareProjection,
+      params:[scope(room),shareId(id),secretHash(newHash),secretHash(expectedHash),...compare]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share rotation unconfirmed');
+    return confirmShareRotationResult(result[0],room,id,newHash,expected);
   }
   async function heartbeatShare(room,id,version,synced){
     const arrayCount=pg?'jsonb_array_length(history)':'json_array_length(history)';
@@ -363,11 +397,12 @@ function createAppOps(provider,runAtomic) {
     return confirmShareSnapshotResult(result[0],room,id,snapshot);
   }
   async function revokeShare(room,id) {
-    const [row]=await query(`UPDATE ytmr_ai_shares_v1 SET slot=NULL,secret_hash=NULL,
+    const result=await runAtomic([{sql:`UPDATE ytmr_ai_shares_v1 SET slot=NULL,secret_hash=NULL,
       config='{}',history='[]',synced=NULL,requests=0,bytes=0,full_requests=0,
       change_requests=0,last_access=NULL,failures=0,streak=0,saved_bytes=0
-      WHERE room=${param(1)} AND id=${param(2)} RETURNING id`,[scope(room),shareId(id)]);
-    return !!row;
+      WHERE room=${param(1)} AND id=${param(2)} RETURNING ${shareRevocationReturning(provider)}`,params:[scope(room),shareId(id)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share revocation unconfirmed');
+    return confirmShareRevocationResult(result[0],room,id);
   }
   async function confirmShareAccess(id,linkHash,access,expected){
     if(!expected)throw Error('Missing authorized share snapshot');
@@ -397,4 +432,4 @@ function createAppOps(provider,runAtomic) {
   });
 }
 
-module.exports={createAppOps,canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult,confirmPublicShareRow,confirmPublicShareAccess};
+module.exports={createAppOps,canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult,confirmShareRotationResult,shareRevocationReturning,confirmShareRevocationResult,confirmPublicShareRow,confirmPublicShareAccess};

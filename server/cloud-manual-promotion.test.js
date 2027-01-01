@@ -23,6 +23,7 @@ test('manual PostgreSQL promotion requires owner confirmation, exact sealed chec
   const before=structuredClone(state);
   const selection=r.status().selection;
   assert.equal(selection.mode,'automatic');assert.equal(selection.activePolicy,'legacy');
+  assert.equal(selection.lastElectiveCheck,null);assert.equal(selection.emergencyPolicy,'guarded_postgres_pair');
   assert.equal(selection.current,'Neon');assert.equal(selection.recommended,'Neon');
   assert.deepEqual(selection.providers.map(p=>[p.name,p.certified]),[['Neon',true],['Supabase',true],['D1',false],['Turso',false]]);
   assert.deepEqual(selection.providers[1].quotaMissing,['egress','cached_egress']);
@@ -128,13 +129,20 @@ test('staged symmetric elective selection uses the existing fenced transition an
   costAvailable=true;forecastAvailable=false;at+=60000;await r.tick(true);assert.equal(state.source,'Neon');
   at+=16*60000;await r.tick(true);assert.equal(state.source,'Neon','verified transfer cost alone cannot elect without complete forecast');
   assert.equal(r.status().selection.providers.find(x=>x.name==='Supabase').reason,'selection_evidence_incomplete');
+  assert.deepEqual(r.status().selection.lastElectiveCheck,{at,target:'Supabase',stage:'scheduled_evaluation',reason:'comparison_blocked'});
   forecastAvailable=true;at+=60000;await r.tick(true);assert.equal(state.source,'Neon');
+  assert.equal(r.status().selection.lastElectiveCheck.reason,'advantage_dwell');
   let checks=0;stores.d1.witnessReserveReady=()=>++checks===1;
   at+=16*60000;await r.tick(true);assert.equal(checks,2);assert.equal(state.source,'Neon','lost reserve at fenced CAS blocks and resets dwell');
+  const countsBeforeStatus=checks;assert.deepEqual(r.status().selection.lastElectiveCheck,{at,target:'Supabase',stage:'fenced_recheck',reason:'witness_reserve_unverified'});
+  // status() already reads manual-promotion reserve callbacks; the new
+  // selection observation never invokes the actual elective check again.
+  assert.equal(state.source,'Neon');assert(checks<=countsBeforeStatus+1);
   stores.d1.witnessReserveReady=()=>true;at+=60000;await r.tick(true);assert.equal(state.source,'Neon','recheck failure resets sustained advantage');
   at+=16*60000;await r.tick(true);assert.equal(state.source,'Supabase');
   assert.equal(state.history[0].reason,'intelligent_selection');
   assert.equal(casTransfers,1);assert.equal(r.status().selection.syncPayload,null,'old direction is not valid after ownership changes');
+  assert.equal(r.status().selection.lastElectiveCheck,null,'old generation observation is withheld');
   await assert.rejects(engines.Neon.query("DELETE FROM ytmr_smart_fixture_v1"),/fenced/);
   reverse=true;costAvailable=false;at+=60000;await r.tick(true);assert(state.ready);
   at+=15*60000;await r.tick(true);assert.equal(state.source,'Supabase','durable cooldown blocks immediate reverse');
@@ -147,6 +155,7 @@ test('staged symmetric elective selection uses the existing fenced transition an
   at+=60000;await r.tick(true);assert(state.ready);
   costAvailable=false;stores.d1.witnessReserveReady=()=>false;stores.supabase.manualPromotionReady=()=>false;neonDown=true;
   at+=60000;await r.tick(true);assert.equal(state.source,'Supabase');assert.equal(state.history[0].reason,'source_unavailable');assert.equal(casTransfers,3);
+  assert.equal(r.status().selection.lastElectiveCheck,null,'emergency transfer does not publish an elective gate outcome');
   assert.equal((await r.query("SELECT id FROM ytmr_smart_fixture_v1"))[0].id,'fixture');
 });
 

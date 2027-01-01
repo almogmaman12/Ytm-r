@@ -830,7 +830,7 @@ if (chrome.runtime.onMessage) {
 }
 
 chrome.tabs.onRemoved.addListener(async (id) => {
-  await calendarQueue(async()=>{calendarTabs.delete(id);publishCalendar();});
+  await calendarQueue(async()=>{if(calendarTabs.delete(id))publishCalendar();});
   const tabs = await chrome.tabs.query({ url: siteMatches() }).catch(() => []);
   if (!tabs.length) chrome.storage.local.set({ pcStatus: { state: 'no-tab', version: '', at: Date.now() } });
   ensureAgent().catch(() => {});

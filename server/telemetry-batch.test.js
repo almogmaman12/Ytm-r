@@ -164,7 +164,7 @@ for(const provider of ['Neon','Supabase','Cloudflare D1','Turso'])test(provider+
   assert.equal(rawCalls,0);
 });
 
-test('raw PostgreSQL preferences merge from verified base after lost ACK, preserve future fields and refuse lossy values',async t=>{
+test('raw PostgreSQL preferences merge from verified base after lost ACK, preserve future fields and wide values losslessly',async t=>{
  const db=new PGlite();t.after(()=>db.close());
  const {roomKey}=require('./calendar-neon'),token='synthetic-room',scope=roomKey(token);
  let at=1700000000000,lose=false,reads=0,writes=0;
@@ -208,7 +208,90 @@ test('raw PostgreSQL preferences merge from verified base after lost ACK, preser
  await reopened.setPreference('legacy-room',{readAt:at,cloud:{backup:false}});
  const explicit=JSON.parse((await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[legacy]))[0].data);
  assert.equal(explicit.readAt,at);assert.equal(explicit.cloud.backup,false);assert.equal(explicit.cloud.future,true);
- const old=(await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[wide]))[0].data;
- const count=writes;await assert.rejects(reopened.setPreference('wide-room',{push:true}),/cannot be merged safely/);
- assert.equal(writes,count);assert.equal((await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[wide]))[0].data,old);
+ const count=writes;await reopened.setPreference('wide-room',{push:true});
+ assert.equal(writes,count+1);
+ const persistedWide=(await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[wide]))[0].data;
+ assert.match(persistedWide,/"future"\s*:\s*9223372036854775807/);
+ assert.equal(JSON.parse(persistedWide).push,true);
+});
+
+for(const mode of ['raw','Neon','Supabase','Cloudflare D1','Turso'])test(mode+' lossless owner preference patch preserves unknown wide JSON and exact native predecessor',
+ {skip:!DatabaseSync&&['Cloudflare D1','Turso'].includes(mode)},async t=>{
+ const {canonicalJson}=require('./cloud-portable'),{postgresRecoveryMigration}=require('./cloud-portable-recovery'),{roomKey}=require('./calendar-neon');
+ const sqlite=['Cloudflare D1','Turso'].includes(mode),db=sqlite?new DatabaseSync(':memory:'):new PGlite();
+ t.after(()=>db.close());
+ const dialect=mode==='Cloudflare D1'?'d1':'turso';
+ if(sqlite)for(const {sql} of migration(undefined,dialect))db.exec(sql);
+ else for(const {sql} of postgresRecoveryMigration())await db.query(sql);
+ const native=async(sql,p=[])=>sqlite?db.prepare(sql).all(...p):(await db.query(sql,p)).rows;
+ const mark1=sqlite?'?1':'$1',mark2=sqlite?'?2':'$2::jsonb',token='synthetic-wide-owner',scope=roomKey(token),badToken='synthetic-bad-owner',bad=roomKey(badToken),dupToken='synthetic-dup-owner',dup=roomKey(dupToken);
+ const initial=String.raw` { "push": true, "readAt":"9223372036854775807", "cloud":{"provider":false,"backup":null,"future":{"wide":-9223372036854775808,"fraction":0.00000000000000000000000000001,"text":"quote \" comma , bracket ]"}}, "unknown":{"wide":9223372036854775807,"scale":1.000,"arr":[true,{"wide":9223372036854775806}]}, "__proto__":{"polluted":true} } `;
+ const put=async(k,data)=>native('INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES ('+mark1+','+mark2+') ON CONFLICT(scope) DO UPDATE SET data=excluded.data',[k,data]);
+ const read=async k=>(await native('SELECT CAST(data AS TEXT) AS data FROM ytmr_ops_prefs_v1 WHERE scope='+mark1,[k]))[0]?.data;
+ await put(scope,initial);await put(bad,'{"push":true,"cloud":[false,true]}');
+ const duplicate='{"cloud":{"provider":true,"future":{"same":1,"same":2}}}';
+ if(sqlite)await put(dup,duplicate);
+ let reads=0,writes=0,lose=false,now=1700000000000;
+ const prefWrite=sql=>/^(INSERT INTO|UPDATE) "?ytmr_ops_prefs_v1"?/.test(sql);
+ const prefRead=sql=>/^SELECT/i.test(sql)&&sql.includes('ytmr_ops_prefs_v1')&&/WHERE/i.test(sql);
+ const raw=async(sql,params=[])=>{
+  const r=await native(sql,params);
+  if(prefRead(sql))reads++;
+  if(prefWrite(sql)){writes++;if(lose){lose=false;throw Error('synthetic lost ACK');}}
+  return r;
+ };
+ const run=async batch=>{
+  let rows;const write=batch.some(x=>prefWrite(x.sql)),query=batch.some(x=>prefRead(x.sql));
+  if(sqlite){db.exec('BEGIN IMMEDIATE');try{rows=batch.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}
+  else rows=await db.transaction(async tx=>{const out=[];for(const {sql,params} of batch)out.push((await tx.query(sql,params)).rows);return out;});
+  if(query)reads++;
+  if(write){writes++;if(lose){lose=false;throw Error('synthetic lost ACK');}}
+  return rows;
+ };
+ const named=mode==='raw'?null:operations(mode,run),opts={now:()=>now,warn:()=>{},...(named?{operations:named,schemaInitializer:async()=>{}}:{})};
+ if(named){
+  const exact=await named.getOpsPreferences(scope,true),ordinary=await named.getOpsPreferences(scope);
+  assert.equal(exact,await read(scope));assert.equal(ordinary,canonicalJson(exact));
+  if(sqlite)assert.equal(exact,initial,'observe exact noncanonical native SQLite predecessor');
+ }
+ reads=0;
+ const service=createOps(mode==='raw'?raw:()=>{throw Error('raw route reached named adapter');},opts);
+ await service.init();assert.equal(reads+writes,0);
+ assert.equal(service.preference(token).cloud.provider,false);
+ const updated=await service.setPreference(token,{cloud:{provider:true},documents:false});
+ assert.equal(updated.cloud.provider,true);assert.equal(updated.documents,false);assert.equal(reads,0);assert.equal(writes,1,'first actual patch has no extra read');
+ const actual=canonicalJson(await read(scope));
+ const expected=canonicalJson(String.raw`{"readAt":"9223372036854775807","push":true,"documents":false,"calendar":true,"cloud":{"quota":true,"provider":true,"sync":true,"routing":true,"backup":null,"future":{"wide":-9223372036854775808,"fraction":0.00000000000000000000000000001,"text":"quote \" comma , bracket ]"}},"unknown":{"wide":9223372036854775807,"scale":1,"arr":[true,{"wide":9223372036854775806}]},"__proto__":{"polluted":true}}`);
+ assert.equal(actual,expected,'all unknown raw canonical values and untouched legacy fields retained exactly');
+ assert.equal({}.polluted,undefined,'raw owner fields never mutate JS prototypes');
+ // A native representation-only change must conflict with the stale
+ // observed base even when the JSON value is semantically equal.
+ const observed=await read(scope),rewritten=observed.replace(/"scale"\s*:\s*1(?=[,}])/,'"scale":1.00');
+ assert.notEqual(rewritten,observed);await put(scope,rewritten);
+ const external=await read(scope);
+ assert.notEqual(external,observed,'native JSONB/text preserves alternate numeral scale');
+ assert.equal(canonicalJson(external),canonicalJson(observed));
+ const n=writes;await assert.rejects(service.setPreference(token,{calendar:false}),/changed or write unconfirmed/);
+ assert.equal(writes,n+1);assert.equal(reads,0,'no automatic retry/read on conflict');
+ const fresh=await service.setPreference(token,{calendar:false});assert.equal(fresh.calendar,false);assert.equal(reads,1);assert.equal(writes,n+2);
+ assert.equal(canonicalJson(await read(scope)),expected.replace('"calendar":true','"calendar":false'));
+ lose=true;const before=writes;await assert.rejects(service.setPreference(token,{push:false}),/lost ACK/);
+ assert.equal(writes,before+1);assert.equal(reads,1);assert.equal(service.preference(token).push,true,'existing cache behavior on uncertain write unchanged');
+ const next=await service.setPreference(token,{readAt:now});assert.equal(next.push,false);assert.equal(reads,2);assert.equal(writes,before+2);
+ const final=canonicalJson(await read(scope));
+ assert.equal(final,expected.replace('"calendar":true','"calendar":false').replace('"push":true','"push":false').replace('"readAt":"9223372036854775807"','"readAt":1700000000000'));
+ const beforeBad=writes;await assert.rejects(service.setPreference(badToken,{push:false}),/cannot be merged safely/);assert.equal(writes,beforeBad,'malformed cloud object cannot be overwritten');
+ assert.equal(canonicalJson(await read(bad)),'{"cloud":[false,true],"push":true}');
+ if(sqlite){
+  const beforeRead=reads;await assert.rejects(service.setPreference(dupToken,{push:false}));assert.equal(writes,beforeBad);assert.equal(reads,beforeRead+1,'valid scope with malformed nested duplicate cannot be treated as absent');
+  assert.equal(await read(dup),duplicate);
+ }
+ if(named){
+  // Existing canonical callers are unaffected by the optional exact-native
+  // contract. All persisted fields are still returned canonically by default.
+  const old=await named.getOpsPreferences(scope);
+  assert.equal(old,final);
+  assert.equal(await named.setOpsPreferences(scope,old,old),old);
+  assert.equal(await named.getOpsPreferences(scope,true),await read(scope));
+ }
 });

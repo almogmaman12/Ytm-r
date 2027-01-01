@@ -27,13 +27,14 @@ function confirmRelayCheckpoint(rows,boot,observed,ended){
   }catch{}
   throw Error('Relay checkpoint outcome unconfirmed');
 }
-function exactOpsPreference(rows,scope){
+function exactOpsPreference(rows,scope,raw=false){
   if(Array.isArray(rows)&&rows.length===0)return null;
   const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
   if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==2||
      !Object.hasOwn(row,'scope')||!Object.hasOwn(row,'data')||row.scope!==scope||typeof row.data!=='string')
     throw Error('Notification preference outcome unconfirmed');
-  return canonicalJson(row.data);
+  const canonical=canonicalJson(row.data);
+  return raw===true?row.data:canonical;
 }
 // Exact provider result. Preserve the raw readback for a future CAS, but
 // validate its lossless JSON representation and scope before use.
@@ -164,20 +165,27 @@ function createBatchOps(provider,runAtomic) {
   async function appendActivity(rows){
     return execute(insert('ytmr_device_activity_v1',rows,'(id) DO NOTHING'));
   }
-  async function getOpsPreferences(scope){
+  async function getOpsPreferences(scope,raw=false){
     const [rows]=await execute([statements(provider,'ytmr_ops_prefs_v1').read({scope})]);
-    return exactOpsPreference(rows,scope);
+    return exactOpsPreference(rows,scope,raw);
   }
-  async function setOpsPreferences(scope,data,expected=undefined){
+  async function setOpsPreferences(scope,data,expected=undefined,raw=false){
     const value=canonicalJson(data),key=encodeValue('text',scope);
     const json=n=>mark(n)+(pg?'::jsonb':'');
     let op;
     if(expected===undefined)op=statements(provider,'ytmr_ops_prefs_v1').upsert({scope,data:value});
     else if(expected===null)op=statement('INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES ('+mark(1)+','+json(2)+') ON CONFLICT(scope) DO NOTHING',[key,value]);
-    else op=statement('UPDATE ytmr_ops_prefs_v1 SET data='+json(2)+' WHERE scope='+mark(1)+' AND data='+json(3),[key,value,canonicalJson(expected)]);
+    else{
+      const prior=canonicalJson(expected);
+      // The live service opts into exact native text CAS, including raw
+      // PostgreSQL numeric-scale differences and noncanonical SQLite JSON.
+      // Existing callers of the canonical contract keep their old behavior.
+      const match=raw===true?'CAST(data AS TEXT) COLLATE '+(pg?'"C"':'BINARY')+'='+mark(3):'data='+json(3);
+      op=statement('UPDATE ytmr_ops_prefs_v1 SET data='+json(2)+' WHERE scope='+mark(1)+' AND '+match,[key,value,raw===true?expected:prior]);
+    }
     op.sql+=' RETURNING scope,CAST(data AS TEXT) AS data';
-    const [rows]=await execute([op]),stored=exactOpsPreference(rows,key);
-    if(stored!==null&&stored!==value)throw Error('Notification preference outcome unconfirmed');
+    const [rows]=await execute([op]),stored=exactOpsPreference(rows,key,raw);
+    if(stored!==null&&canonicalJson(stored)!==value)throw Error('Notification preference outcome unconfirmed');
     return stored;
   }
 

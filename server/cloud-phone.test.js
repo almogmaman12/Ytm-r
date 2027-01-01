@@ -822,16 +822,31 @@ assert.match(selectionPanel.textContent,/Comparable performance evidence not yet
 assert.match(selectionPanel.textContent,/Verified sync payload Supabase → Neon.*Copied row JSON 1.0 KB.*Deleted key JSON 2.0 KB.*Source lookup key JSON 4.0 KB.*Comparison manifest JSON 3.0 KB/);
 assert.match(selectionPanel.textContent,/Protocol overhead and billable transfer are not measured/);
 assert.match(selectionPanel.textContent,/The existing automatic failover policy remains active/);
-const strictSelection={...selection,activePolicy:'intelligent',reason:'retain_current',retentionDetail:'selection_evidence_incomplete',providers:selection.providers.map(p=>p.name==='Neon'?{...p,eligible:false,reason:'selection_evidence_incomplete'}:p)};
+const strictSelection={...selection,activePolicy:'intelligent',reason:'retain_current',retentionDetail:'selection_evidence_incomplete',emergencyPolicy:'guarded_postgres_pair',lastElectiveCheck:{at:now-1000,target:'Neon',stage:'fenced_recheck',reason:'witness_reserve_unverified'},providers:selection.providers.map(p=>p.name==='Neon'?{...p,eligible:false,reason:'selection_evidence_incomplete'}:p)};
 refresh.onclick();receive({...report,selection:strictSelection});
 assert.match(results.textContent,/Specific ranking blocker Comparison evidence incomplete/);
-assert.match(results.textContent,/Healthy writer retained until all comparison evidence is verified; emergency failover remains active/);
+assert.match(results.textContent,/Discretionary transfer requires complete comparison evidence and sustained advantage/);
+assert.match(results.textContent,/Last elective check.*Neon.*Check stage Guarded recheck.*Observed result Coordination reserve not verified/);
+assert.match(results.textContent,/Past observation only; not current authorization or a scheduled transfer/);
+assert.match(results.textContent,/Emergency failover follows separate PostgreSQL ownership and checkpoint safeguards. This does not establish readiness/);
 assert.doesNotMatch(results.textContent,/The existing automatic failover policy remains active/);
 assert.equal(button('Promote Neon'),undefined);
 hebrew.strictSelection=strictSelection;hebrewRoot.textContent='';
 vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,{...report,selection:strictSelection});',hebrew);
 assert.match(hebrewRoot.textContent,/נתוני ההשוואה אינם מלאים/);
-assert.match(hebrewRoot.textContent,/המסד הראשי התקין נשאר פעיל עד לאימות כל נתוני ההשוואה; מעבר בחירום נשאר פעיל/);
+assert.match(hebrewRoot.textContent,/מעבר יזום מחייב נתוני השוואה מלאים ויתרון מתמשך/);
+assert.match(hebrewRoot.textContent,/בדיקת מעבר יזום אחרונה.*Neon.*שלב הבדיקה בדיקה חוזרת תחת הגנה.*תוצאה שנצפתה עתודת התיאום טרם אומתה/);
+assert.match(hebrewRoot.textContent,/תצפית קודמת בלבד; לא הרשאה נוכחית ולא מעבר מתוזמן/);
+assert.match(hebrewRoot.textContent,/מעבר בחירום כפוף להגנות בעלות ונקודת סנכרון נפרדות/);
+for(const patch of [{at:now-7200001},{at:now+7200000},{target:'Supabase'},{target:'D1'},{reason:'private-raw-gate-message'},{stage:'private-raw-gate-stage'}]){
+  refresh.onclick();receive({...report,selection:{...strictSelection,lastElectiveCheck:{...strictSelection.lastElectiveCheck,...patch}}});
+  assert.match(results.textContent,/No recent elective check observation/);
+  assert.doesNotMatch(results.textContent,/Last elective check|private.raw.gate/);
+}
+refresh.onclick();receive({...report,selection:strictSelection,resilience:{...report.resilience,witness:'uncertain',mode:'blocked'}});
+assert.match(results.textContent,/Past observation only/);
+assert.doesNotMatch(results.textContent,/Healthy writer retained/);
+assert.equal(button('Promote Neon'),undefined);
 refresh.onclick();receive({...report,selection});
 assert.doesNotMatch(selectionPanel.textContent,/98%/);
 assert.match(selectionPanel.textContent,/Ranking is advisory.*requires verified ownership, synchronization and durability.*Automatic selection policy is currently read-only/);

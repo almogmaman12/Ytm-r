@@ -1097,7 +1097,29 @@ function cloudDraw(root,status,data){
     }else note(panel,'Verified sync payload not available.');
     note(panel,'Logical payload alone cannot verify elective transfer cost.');
     if(selection.activePolicy==='legacy')note(panel,'The existing automatic failover policy remains active.');
-    else if(selection.activePolicy==='intelligent')note(panel,'Healthy writer retained until all comparison evidence is verified; emergency failover remains active.');
+    else if(selection.activePolicy==='intelligent'){
+      note(panel,'Discretionary transfer requires complete comparison evidence and sustained advantage.');
+      // Display the actual last gate result as a historical observation,
+      // never as a current grant, automatic transition or retry timer.
+      const observed=selection.lastElectiveCheck;
+      const gateReasons={authority_unverified:'Write authority not verified',comparison_blocked:'Comparison prerequisites not met',
+        target_capacity_unverified:'Target capacity not verified',target_reserve_unverified:'Target reserve not verified',
+        witness_reserve_unverified:'Coordination reserve not verified',advantage_dwell:'Waiting for sustained advantage',
+        advantage_window_met:'Sustained advantage observed'};
+      const gateStages={scheduled_evaluation:'Scheduled evaluation',fenced_recheck:'Guarded recheck'};
+      const gateTarget=selectionName(observed?.target),source=selectionName(selection.current);
+      if(['Neon','Supabase'].includes(source)&&['Neon','Supabase'].includes(gateTarget)&&source!==gateTarget&&
+        hasDate(observed?.at)&&observed.at<=now&&now-observed.at<7200000&&
+        typeof observed.reason==='string'&&Object.hasOwn(gateReasons,observed.reason)&&
+        typeof observed.stage==='string'&&Object.hasOwn(gateStages,observed.stage)){
+        row(panel,'Last elective check',timestamp(observed.at)+' · '+gateTarget);
+        row(panel,'Check stage',phoneT(gateStages[observed.stage]));
+        row(panel,'Observed result',phoneT(gateReasons[observed.reason]));
+        note(panel,'Past observation only; not current authorization or a scheduled transfer.');
+      }else note(panel,'No recent elective check observation.');
+    }
+    if(selection.emergencyPolicy==='guarded_postgres_pair')
+      note(panel,'Emergency failover follows separate PostgreSQL ownership and checkpoint safeguards. This does not establish readiness.');
     if(selectionAuthority&&hasDate(selection.nextConsiderAt)&&selection.nextConsiderAt>now)
       row(panel,'Earliest reconsideration',timestamp(selection.nextConsiderAt));
     const recommended=selectionName(selection.recommended);

@@ -147,8 +147,23 @@ function calendarRoutineFixture(source){
   fail=false;send();assert.equal(frames.length,14,'failed send never remembered');
   sandbox.calendarCache=null;send();send();assert.equal(frames.length,15);assert.equal(frames.at(-1).status,'offline');
 }
+async function calendarTabRemovalFixture(source){
+  const vm=require('node:vm');let listener,publishes=0,reconnects=0,queries=0,writes=[];
+  const tabs=new Map([[2,{status:'ok'}]]);let openTabs=[{id:7}];
+  const box=vm.createContext({calendarWork:Promise.resolve(),calendarTabs:tabs,publishCalendar:()=>{publishes++;},ensureAgent:async()=>{reconnects++;},siteMatches:()=>['https://music.youtube.com/*'],chrome:{tabs:{onRemoved:{addListener:fn=>{listener=fn;}},query:async()=>{queries++;return openTabs;}},storage:{local:{set:async data=>{writes.push(data);}}}}});
+  const queue=source.indexOf('function calendarQueue(fn)'),queueEnd=source.indexOf('\n',queue),start=source.indexOf('chrome.tabs.onRemoved.addListener'),end=source.indexOf('chrome.tabs.onUpdated.addListener',start);
+  assert(queue>=0&&queueEnd>queue&&start>=0&&end>start);
+  vm.runInContext(source.slice(queue,queueEnd)+'\n'+source.slice(start,end),box);
+  assert.equal(typeof listener,'function');await listener(7);assert.equal(publishes,0);assert.equal(reconnects,1);
+  await listener(2);assert.equal(publishes,1);assert.equal(tabs.has(2),false);assert.equal(reconnects,2);
+  await listener(2);assert.equal(publishes,1);assert.equal(reconnects,3);
+  let release;const gate=new Promise(resolve=>{release=resolve;});const save=box.calendarQueue(async()=>{await gate;tabs.set(3,{status:'ok'});});
+  const close=listener(3);assert.equal(publishes,1);release();await save;await close;assert.equal(publishes,2);assert.equal(tabs.has(3),false);
+  openTabs=[];await listener(9);assert.equal(publishes,2);assert.equal(reconnects,5);assert.equal(queries,5);assert.equal(writes.length,1);assert.equal(writes[0].pcStatus.state,'no-tab');
+}
 (async()=>{
-  for(const source of [src,fs.readFileSync(path.join(__dirname,'basic-extension/background.js'),'utf8')]){await agentRetryFixture(source);await agentSessionRestartFixture(source);calendarRoutineFixture(source);}
+  for(const source of [src,fs.readFileSync(path.join(__dirname,'basic-extension/background.js'),'utf8')]){await agentRetryFixture(source);await agentSessionRestartFixture(source);calendarRoutineFixture(source);
+    await calendarTabRemovalFixture(source);}
 
   const initial=await request('get');assert(initial.ok&&initial.settings.values.reloadShellAtStartup);assert(!JSON.stringify(initial).includes(token));
   assert((await request('set',{key:'calendar',value:true})).settings.values.calendar);

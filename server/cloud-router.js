@@ -18,7 +18,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   const selectionObservations=createSelectionObservations();
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
-  let electiveCandidate=null,electiveSince=0,lastVerifiedCopy=null;
+  let electiveCandidate=null,electiveSince=0,lastVerifiedCopy=null,lastElectiveCheck=null;
   let witnessStatus='pending',databaseStatus='pending',failure=null,phase='starting';
   // A failed cold-start proof must not leave an internal query path usable.
   // Set only after both legacy durable guards have been independently checked.
@@ -242,7 +242,15 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     const copy=lastVerifiedCopy;
     const freshCopy=copy&&copy.source===state?.source&&copy.target===NEXT[state?.source]&&copy.epoch===state?.epoch&&copy.cursor===state?.cursor&&
       ready&&at>=copy.observedAt&&at-copy.observedAt<2*3600000?{...copy}:null;
-    return {...assessment,activePolicy:intelligentSelection?'intelligent':'legacy',syncPayload:freshCopy};
+    // This is the last actual elective gate observation, not another
+    // evaluation of live reserves or a future execution promise. Never
+    // attach a result observed for another generation or process lifetime.
+    const observed=lastElectiveCheck;
+    const lastCheck=observed&&observed.epoch===state?.epoch&&observed.cursor===state?.cursor&&
+      observed.source===state?.source&&at>=observed.at&&at-observed.at<2*3600000
+      ?{at:observed.at,target:observed.target,stage:observed.stage,reason:observed.reason}:null;
+    return {...assessment,activePolicy:intelligentSelection?'intelligent':'legacy',syncPayload:freshCopy,
+      lastElectiveCheck:lastCheck,emergencyPolicy:'guarded_postgres_pair'};
   }
   // Elective selection is only an additional gate on the existing
   // independently verified PostgreSQL transition. No new owner authority.
@@ -250,21 +258,30 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // Production intentionally retains a healthy incumbent while the existing
   // logical payload measurements cannot establish normalized transfer cost.
   function electiveTarget(observe=false){
-    function blocked(){
+    // Record only the outcome of existing checks. In particular do not
+    // invoke reserve callbacks from status(), or invoke one twice here.
+    function record(outcome){
+      if(state)lastElectiveCheck={epoch:state.epoch,cursor:state.cursor,source:state.source,
+        target:NEXT[state.source],at:now(),stage:observe?'scheduled_evaluation':'fenced_recheck',reason:outcome};
+    }
+    function blocked(outcome){
+      record(outcome);
       electiveCandidate=null;electiveSince=0;
       return null;
     }
     if(!intelligentSelection||!coldVerified||!state?.ready||reason||
-      witnessStatus!=='verified'||databaseStatus!=='verified')return blocked();
+      witnessStatus!=='verified'||databaseStatus!=='verified')return blocked('authority_unverified');
     const current=state.source,target=NEXT[current],decision=selectionStatus(true);
-    if(decision.reason!=='material_advantage'||decision.recommended!==target)return blocked();
-    if(!canRouteTo(target)||providerPressure(target)!=='normal'||
-      stores[target.toLowerCase()]?.manualPromotionReady?.()!==true||
-      stores.d1?.witnessReserveReady?.()!==true)return blocked();
+    if(decision.reason!=='material_advantage'||decision.recommended!==target)return blocked('comparison_blocked');
+    if(!canRouteTo(target)||providerPressure(target)!=='normal')return blocked('target_capacity_unverified');
+    if(stores[target.toLowerCase()]?.manualPromotionReady?.()!==true)return blocked('target_reserve_unverified');
+    if(stores.d1?.witnessReserveReady?.()!==true)return blocked('witness_reserve_unverified');
     // Independent cooldown on the same candidate's sustained advantage.
     // Reset after restart, poor evidence or any ownership transition.
     if(observe&&electiveCandidate!==target){electiveCandidate=target;electiveSince=now();}
-    return electiveCandidate===target&&electiveSince>0&&now()-electiveSince>=15*60000?target:null;
+    const ready=electiveCandidate===target&&electiveSince>0&&now()-electiveSince>=15*60000;
+    record(ready?'advantage_window_met':'advantage_dwell');
+    return ready?target:null;
   }
   function status(){
     const target=NEXT[state?.source],ready=!!state?.ready&&!reason&&!syncing&&witnessStatus==='verified'&&databaseStatus==='verified';

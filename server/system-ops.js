@@ -37,6 +37,55 @@ for(const [key,[,message]] of Object.entries(cloudEvents)){
   }
 }
 function feature(sql){const q=String(sql);if(/ytmr_ai_shares_v1/.test(q))return 'AI document sync';if(/ytmr_listening_/.test(q))return 'Listening statistics';if(/ytmr_device_activity_v1/.test(q))return 'Device activity';if(/ytmr_calendar_v1/.test(q))return 'Calendar';if(/ytmr_push_v1|ytmr_private_config_v1/.test(q))return 'Notifications';if(/ytmr_devices_v1|ytmr_migrations_v1/.test(q))return 'Paired devices';return 'Diagnostics / setup';}
+// canonicalJson rejects duplicate keys at every depth and preserves exact
+// JSON numerals. Split canonical object fields as raw values so a preference
+// patch does not round or discard unknown data introduced by a future version.
+function preferenceFields(input){
+ const text=canonicalJson(input);
+ if(text[0]!=='{')throw Error('Notification preference base cannot be merged safely');
+ const fields=new Map();
+ function stringEnd(i){for(i++;i<text.length;i++){if(text[i]==='\\')i++;else if(text[i]==='"')return i+1;}throw Error('Invalid preference field');}
+ let at=1;
+ while(at<text.length-1){
+  const end=stringEnd(at),key=JSON.parse(text.slice(at,end));
+  if(text[end]!==':')throw Error('Invalid preference field');
+  const begin=end+1;let i=begin,depth=0;
+  for(;i<text.length;i++){
+   const c=text[i];
+   if(c==='"'){i=stringEnd(i)-1;continue;}
+   if(c==='{'||c==='['){depth++;continue;}
+   if(c==='}'||c===']'){if(depth===0)break;depth--;continue;}
+   if(c===','&&depth===0)break;
+  }
+  fields.set(key,text.slice(begin,i));at=i+1;
+ }
+ return fields;
+}
+const preferenceValue=value=>canonicalJson(JSON.stringify(value));
+const preferenceObject=fields=>canonicalJson('{'+[...fields].map(([k,v])=>JSON.stringify(k)+':'+v).join(',')+'}');
+function preferenceDocument(data){
+ if(data===null)return {fields:new Map(),cloud:new Map(),view:{}};
+ const canonical=canonicalJson(data),fields=preferenceFields(canonical),rawCloud=fields.get('cloud');
+ const cloud=rawCloud===undefined||rawCloud==='null'?new Map():preferenceFields(rawCloud);
+ // View is only used to derive known display/notification values. It is
+ // never serialized back as the persisted predecessor.
+ return {fields,cloud,view:JSON.parse(canonical)};
+}
+function mergePreferenceDocument(data,projected,patch){
+ const before=preferenceDocument(data);
+ const merged=new Map(Object.entries(projected).map(([k,v])=>[k,preferenceValue(v)]));
+ for(const [k,v] of before.fields)merged.set(k,v);
+ // Match existing explicit patch/default behavior without reconstructing
+ // any untouched old field through a lossy JS representation.
+ for(const k of Object.keys(patch))if(k!=='cloud')merged.set(k,preferenceValue(projected[k]));
+ if(projected.cloud){
+  const cloud=new Map(Object.entries(projected.cloud).map(([k,v])=>[k,preferenceValue(v)]));
+  for(const [k,v] of before.cloud)cloud.set(k,v);
+  if(patch.cloud)for(const k of Object.keys(patch.cloud))if(Object.hasOwn(projected.cloud,k))cloud.set(k,preferenceValue(projected.cloud[k]));
+  merged.set('cloud',preferenceObject(cloud));
+ }else if(Object.hasOwn(patch,'cloud'))merged.set('cloud',preferenceValue(projected.cloud));
+ return preferenceObject(merged);
+}
 function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{},alertJournal=null,warningJournal=null}={}){
  // Deliberately separate staged capability: normal telemetry initialization
  // emits relay_started and flushes/prunes, and preference cache is not an
@@ -142,10 +191,12 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_metrics_v1 (boot text NOT NULL,day text NOT NULL,name text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day,name))');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_prefs_v1 (scope text PRIMARY KEY,data jsonb NOT NULL)');}
   for(const r of operations?await operations.loadPreferences():await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1')){try{
-    const data=canonicalJson(typeof r.data==='string'?r.data:JSON.stringify(r.data)),p=JSON.parse(data);
+    const data=canonicalJson(r.data),p=JSON.parse(data);
     if(!p||typeof p!=='object'||Array.isArray(p))throw Error('Invalid preferences');
-    storedPrefs.set(r.scope,data);prefs.set(r.scope,preferenceView(p));
-  }catch{}}
+    // Keep the actual native predecessor for SQLite text CAS. Never
+    // manufacture it by stringifying a parsed provider object.
+    storedPrefs.set(r.scope,r.data);prefs.set(r.scope,preferenceView(p));
+  }catch{if(typeof r?.scope==='string')uncertainPrefs.add(r.scope);}}
  }ready=true;emit(null,'relay_started');return flush();}
  async function flush(){if(!ready||!raw)return true;if(flight)return flight;
   const batch=pending.slice(),points=samples.slice(),counts=[...metrics.values()].filter(d=>d.saved!==d.calls||d.savedMs!==d.ms||d.savedErrors!==d.errors).map(d=>({day:d.day,name:d.name,calls:d.calls,errors:d.errors,ms:d.ms}));
@@ -191,23 +242,12 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
  }
  function preferenceView(p){return {readAt:Number(p.readAt)||0,push:p.push===true,documents:p.documents!==false,calendar:p.calendar!==false,...(p.cloud?{cloud:cloudPreferences(p.cloud)}:{})};}
  function preference(token){return prefs.get(scope(token))||preferenceView({});}
- function preferenceDocument(data){
-   if(data===null)return {};
-   const document=JSON.parse(data);
-   // Preserve fields from other versions. Refuse a merge if this JS
-   // representation cannot reproduce the original exact JSON numerals.
-   if(!document||typeof document!=='object'||Array.isArray(document)||canonicalJson(JSON.stringify(document))!==data||
-      (document.cloud!=null&&(typeof document.cloud!=='object'||Array.isArray(document.cloud))))
-     throw Error('Notification preference base cannot be merged safely');
-   return document;
- }
  async function refreshPreference(key){
-   const row=operations?await operations.getOpsPreferences(key):
-     exactOpsPreference(await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[key]),key);
-   const data=row===null?null:canonicalJson(row);
-   const document=preferenceDocument(data);
-   if(data===null){storedPrefs.delete(key);prefs.delete(key);}
-   else{storedPrefs.set(key,data);prefs.set(key,preferenceView(document));}
+   const row=operations?await operations.getOpsPreferences(key,true):
+     exactOpsPreference(await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[key]),key,true);
+   const document=preferenceDocument(row);
+   if(row===null){storedPrefs.delete(key);prefs.delete(key);}
+   else{storedPrefs.set(key,row);prefs.set(key,preferenceView(document.view));}
    uncertainPrefs.delete(key);
  }
  let prefTail=Promise.resolve();
@@ -220,25 +260,14 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
      if(raw&&uncertainPrefs.has(key))await refreshPreference(key);
      const prev=preference(token),p={...prev,...patch,...(patch.cloud?{cloud:cloudPreferences({...prev.cloud,...patch.cloud})}:{})};
      if(raw){
-       const expected=storedPrefs.get(key)??null,before=preferenceDocument(expected);
-       // Projection may normalize legacy representations (e.g. readAt
-       // decimal strings). Only explicit patch keys may change persisted
-       // existing fields; absent fields receive the usual defaults.
-       const patched=Object.fromEntries(Object.keys(patch).filter(key=>key!=='cloud').map(key=>[key,p[key]]));
-       const merged={...p,...before,...patched};
-       if(p.cloud){
-         const nextCloud={...p.cloud,...before.cloud};
-         if(patch.cloud)for(const key of Object.keys(patch.cloud))if(Object.hasOwn(p.cloud,key))nextCloud[key]=p.cloud[key];
-         merged.cloud=nextCloud;
-       }else if(Object.hasOwn(patch,'cloud'))merged.cloud=p.cloud;
-       const data=canonicalJson(JSON.stringify(merged));
+       const expected=storedPrefs.get(key)??null,data=mergePreferenceDocument(expected,p,patch);
        try{
          let saved;
-         if(operations)saved=await operations.setOpsPreferences(key,data,expected);
-         else if(expected===null)saved=exactOpsPreference(await raw('INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES ($1,$2::jsonb) ON CONFLICT(scope) DO NOTHING RETURNING scope,data::text AS data',[key,data]),key);
-         else saved=exactOpsPreference(await raw('UPDATE ytmr_ops_prefs_v1 SET data=$2::jsonb WHERE scope=$1 AND data=$3::jsonb RETURNING scope,data::text AS data',[key,data,expected]),key);
-         if(saved!==data)throw Error('Notification preferences changed or write unconfirmed');
-         storedPrefs.set(key,data);
+         if(operations)saved=await operations.setOpsPreferences(key,data,expected,true);
+         else if(expected===null)saved=exactOpsPreference(await raw('INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES ($1,$2::jsonb) ON CONFLICT(scope) DO NOTHING RETURNING scope,data::text AS data',[key,data]),key,true);
+         else saved=exactOpsPreference(await raw('UPDATE ytmr_ops_prefs_v1 SET data=$2::jsonb WHERE scope=$1 AND CAST(data AS TEXT) COLLATE "C"=$3 RETURNING scope,data::text AS data',[key,data,expected]),key,true);
+         if(typeof saved!=='string'||canonicalJson(saved)!==data)throw Error('Notification preferences changed or write unconfirmed');
+         storedPrefs.set(key,saved);
        }catch(e){uncertainPrefs.add(key);throw e;}
      }
      prefs.set(key,p);return p;
