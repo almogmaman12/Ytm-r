@@ -230,10 +230,13 @@ function createAppOps(provider,runAtomic) {
   }
   async function heartbeatShare(room,id,version,synced){
     const arrayCount=pg?'jsonb_array_length(history)':'json_array_length(history)';
-    const [row]=await query('UPDATE '+shareTable+' SET synced='+param(4,'bigint')+',streak=0 WHERE room='+param(1)+' AND id='+param(2)+
+    const rows=await query('UPDATE '+shareTable+' SET synced='+param(4,'bigint')+',streak=0 WHERE room='+param(1)+' AND id='+param(2)+
       ' AND slot IS NOT NULL AND '+versionSql+'='+param(3)+' AND '+arrayCount+'>0 RETURNING CAST(history AS TEXT) AS history',
       [scope(room),shareId(id),configVersion(version),natural64(synced)]);
-    return row||null;
+    if(Array.isArray(rows)&&rows.length===0)return null;
+    const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==1||!Object.hasOwn(row,'history')||typeof row.history!=='string')throw Error('Share synchronization unconfirmed');
+    return row;
   }
   async function failShareSync(room,id,version){
     const capped=pg?'LEAST':'MIN';

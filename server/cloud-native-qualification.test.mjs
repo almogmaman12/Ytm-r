@@ -94,3 +94,13 @@ test('read error, deadline, shared concurrent assessment do not retry or expose 
   const y=f();const r=await y.make({readEvidence:async()=>{throw Error('sensitive-source-detail');}}).assess();assert.equal(r.reason,'read_unconfirmed');assert.ok(!JSON.stringify(r).includes('sensitive'));
 });
 
+
+test('sparse or inherited excluded-resource inventory is rejected before any evidence or metadata read',()=>{
+ for(const p of ['Cloudflare D1','Turso']){
+   const f=fixture(p),sparse=f.excluded.slice(),index=sparse.length-1;delete sparse[index];
+   assert.throws(()=>f.make({excludedLiveResourceDigests:sparse}),/configuration/);
+   const proto=Object.create(Array.prototype);proto[index]=f.excluded[index];Object.setPrototypeOf(sparse,proto);
+   assert.throws(()=>f.make({excludedLiveResourceDigests:sparse}),/configuration/);
+   assert.deepEqual(f.counts(),{reads:0,observes:0});
+ }
+});

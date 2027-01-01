@@ -215,3 +215,14 @@ for(const provider of ['postgres','d1','turso']){
     tracked.verify();
   });
 }
+
+test('named heartbeat only treats an exact empty result as no-op',async()=>{
+ const valid={history:'[{"revision":1}]'};
+ for(const provider of ['postgres','d1','turso']){
+   const make=result=>createAppOps(provider,async()=>[result]);
+   assert.equal(await make([]).heartbeatShare(room,share,version,'12'),null);
+   assert.deepEqual(await make([valid]).heartbeatShare(room,share,version,'12'),valid);
+   for(const malformed of [undefined,null,{},Array(1),[null],[{}],[{history:null}],[{history:[]}],[valid,valid],[{...valid,extra:'unexpected'}]])
+     await assert.rejects(()=>make(malformed).heartbeatShare(room,share,version,'12'),/Share synchronization unconfirmed/);
+ }
+});

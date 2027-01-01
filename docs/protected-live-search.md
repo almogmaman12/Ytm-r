@@ -32,5 +32,6 @@ search activity on that provider's account. This feature does not claim to
 disable or conceal that account-side behavior.
 
 Local synthetic tests do not prove a physical browser installation or a live
-provider search. This read-only protocol intentionally does not add autoplay,
-track-selection playback, queue operations, or other persistent writes.
+provider search. The base read-only search protocol does not add autoplay, queue operations,
+or persistent writes. A separately advertised explicit selected-song
+capability is described in [Protected selected-song playback](protected-selected-playback.md).

@@ -77,3 +77,13 @@ test('reservation or background activity denial prevents any metadata dispatch',
  const blocked=make({configuration:{Turso:f.c},observers:hooks,now:()=>NOW,canObserve:()=>false});
  assert.equal((await blocked.refresh()).Turso.capabilityConfirmed,false);assert.equal(reserves,1);assert.equal(reads,0);
 });
+
+test('sparse or inherited excluded-resource inventory never invokes any provider observer',async()=>{
+ for(const provider of ['Cloudflare D1','Turso']){
+   const f=await fixture(provider),sparse=f.c.excludedLiveResourceDigests.slice(),index=sparse.length-1;delete sparse[index];
+   let reads=0;
+   const check=async()=>{const m=make({configuration:{[provider]:{...f.c,excludedLiveResourceDigests:sparse}},observers:{[provider]:observer(async()=>{reads++;return f.observe();})},now:()=>NOW});
+     assert.equal(m.view()[provider].reason,'configuration_unconfirmed');const r=(await m.refresh())[provider];assert.equal(r.reason,'configuration_unconfirmed');assert.equal(r.capabilityConfirmed,false);assert.equal(reads,0);};
+   await check();const proto=Object.create(Array.prototype);proto[index]=f.c.excludedLiveResourceDigests[index];Object.setPrototypeOf(sparse,proto);await check();
+ }
+});

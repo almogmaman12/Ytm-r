@@ -42,4 +42,6 @@ function recoveryState(now=Date.now){
     }
   };
 }
-module.exports={recoveryState,classify};
+// Genuine demand is process-local elapsed time, never extended by wall-clock adjustments.
+function createRecoveryDemand(now=()=>performance.now()){let last=null;return {note(){const at=now();last=Number.isFinite(at)&&at>=0?at:null;},active(){const at=now();return last!==null&&Number.isFinite(at)&&at>=last&&at-last<=900000;}};}
+module.exports={recoveryState,classify,createRecoveryDemand};

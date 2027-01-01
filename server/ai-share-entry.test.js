@@ -155,3 +155,104 @@ for(const mode of ['legacy','postgres','d1','turso'])test('AI links exercise rea
     assert.doesNotMatch(await racing.text(),/PRIVATE SYNTHETIC CONTENT/,'stale authorization cannot release a prepared response');
   }
 });
+
+// Deterministic races at completed local SQL boundaries. The peer instance
+// simulates an independently authorized management/publication commit without
+// sharing this instance's cache; no remote DB or real document is involved.
+for(const mode of ['legacy','postgres','d1','turso'])test('unchanged AI heartbeat exact no-op, revoke/config race, lost ACK and cache invalidation ('+mode+')',async t=>{
+  const sqlite=mode==='d1'||mode==='turso',db=sqlite?new (require('node:sqlite').DatabaseSync)(':memory:'):new PGlite();t.after(()=>db.close());
+  const asText=rows=>rows.map(row=>Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v===null?null:typeof v==='object'?JSON.stringify(v):String(v)])));
+  const baseQuery=async(sql,params=[])=>{assert(!sqlite,'Raw legacy SQL reached SQLite');return asText((await db.query(sql,params)).rows);};
+  const run=async batch=>{if(sqlite){db.exec('BEGIN IMMEDIATE');try{const out=batch.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}}
+    await db.exec('BEGIN');try{const out=[];for(const {sql,params} of batch)out.push(await baseQuery(sql,params));await db.exec('COMMIT');return out;}catch(e){await db.exec('ROLLBACK');throw e;}};
+  const baseOps=mode==='legacy'?null:require('./cloud-app-ops').createAppOps(mode,run);
+  let hbCalls=0,readCalls=0,beforeManage=null,afterHeartbeat=null,afterRead=null,schemaReady=false;
+  async function beat(fn){hbCalls++;const row=await fn();const next=afterHeartbeat;if(next){afterHeartbeat=null;const overridden=await next(row);if(overridden!==undefined)return overridden;}return row;}
+  async function read(fn){readCalls++;const row=await fn();const next=afterRead;if(next){afterRead=null;await next(row);}return row;}
+  async function manage(fn){const hook=beforeManage;if(hook){beforeManage=null;await hook();}return fn();}
+  const query=async(sql,params)=>{
+    if(sql.startsWith('UPDATE ytmr_ai_shares_v1 SET synced='))return beat(()=>baseQuery(sql,params));
+    if(sql.startsWith('SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2')&&sql.includes("config->>'configVersion'"))return read(()=>baseQuery(sql,params));
+    if(sql.startsWith('UPDATE ytmr_ai_shares_v1 SET slot=NULL')||sql.startsWith('UPDATE ytmr_ai_shares_v1 SET secret_hash='))return manage(()=>baseQuery(sql,params));
+    return baseQuery(sql,params);
+  };
+  const operations=baseOps?{...baseOps,heartbeatShare:(...a)=>beat(()=>baseOps.heartbeatShare(...a)),readShareForSync:(...a)=>read(()=>baseOps.readShareForSync(...a)),revokeShare:(...a)=>manage(()=>baseOps.revokeShare(...a)),rotateShare:(...a)=>manage(()=>baseOps.rotateShare(...a))}:null;
+  const schemaInitializer=sqlite?async()=>{if(!schemaReady){await run(require('./cloud-portable').migration(undefined,mode));schemaReady=true;}}:null;
+  let time=Date.parse('2026-12-21T06:00:00Z');
+  const opts={isOnline:()=>true,now:()=>time,operations,schemaInitializer};
+  const api=createAiShares(query,opts),peer=createAiShares(baseQuery,{...opts,operations:baseOps});await api.init();await peer.init();
+  const room='a'.repeat(64),other='b'.repeat(64);let sequence=0;
+  const make=async(scope=room)=>api.manage(scope,{action:'create',source:(++sequence).toString(16).padStart(32,'0'),mode:'document',allowOffline:true,consent:true});
+  const cmd=(share,action='unchanged')=>({action,id:share.id,configVersion:share.configVersion});
+  const publish=(service,share,text,scope=room)=>service.sync(scope,{...cmd(share,'publish'),paragraphs:[text]});
+  const missing=row=>baseOps?row===null:Array.isArray(row)&&row.length===0;
+  const actualRow=row=>baseOps?row:row?.[0];
+  const get=async(url)=>{const res={writeHead(status,headers){this.status=status;this.headers=headers;},end(body){this.body=body;}};await api.handle({method:'GET',url,headers:{},socket:{remoteAddress:'127.0.0.1'}},res);return res;};
+  const latch=()=>{let open;const wait=new Promise(resolve=>{open=resolve;});return {wait,open};};
+
+  // First heartbeat's actual no-op is followed by a concurrent first publish.
+  // A peer revoke/config update wins after the fallback SELECT, before its
+  // second UPDATE. The raw path previously claimed success without RETURNING.
+  for(const action of ['revoke','update']){
+    const {share,url}=await make();let updated;
+    afterHeartbeat=async row=>{assert.ok(missing(row));await publish(peer,share,'first publication');afterRead=async selected=>{assert.ok(actualRow(selected));updated=await peer.manage(room,{action,id:share.id,allowOffline:false});};};
+    const before=hbCalls;await assert.rejects(api.sync(room,cmd(share)),{status:409});assert.equal(hbCalls-before,2);
+    if(action==='revoke'){assert.equal((await get(url)).status,404);await assert.rejects(api.sync(room,cmd(share)),{status:404});}
+    else{assert.notEqual(updated.share.configVersion,share.configVersion);await assert.rejects(api.sync(room,cmd(share)),{status:404});assert.equal((await api.sync(room,cmd(updated.share))).revision,1);}
+  }
+  {
+    const {share}=await make();
+    afterHeartbeat=async row=>{assert.ok(missing(row));await publish(peer,share,'first publication');afterRead=async selected=>{assert.equal(JSON.parse(actualRow(selected).history)[0].revision,1);await publish(peer,share,'second publication');};};
+    const before=hbCalls;const result=await api.sync(room,cmd(share));assert.equal(result.revision,2,'return actual guarded UPDATE history, not selected revision');assert.equal(hbCalls-before,2);
+  }
+  // Explicit post-commit ACK loss must propagate without a second mutation.
+  for(const fallback of [false,true]){
+    const {share}=await make();if(!fallback)await publish(api,share,'first publication');
+    const lost=Error('synthetic lost heartbeat acknowledgement');
+    const lose=row=>{assert.ok(!missing(row));throw lost;};
+    afterHeartbeat=fallback?async row=>{assert.ok(missing(row));await publish(peer,share,'first publication');afterHeartbeat=lose;}:lose;
+    const before=hbCalls;await assert.rejects(api.sync(room,cmd(share)),e=>e===lost);assert.equal(hbCalls-before,fallback?2:1);
+    await peer.manage(room,{action:'revoke',id:share.id});const after=hbCalls;await assert.rejects(api.sync(room,cmd(share)),{status:404});assert.equal(hbCalls-after,1,'uncertain response cannot seed a fresh cached heartbeat');
+  }
+  // A malformed returned projection is not a confirmed zero-row update.
+  // This also models a driver losing the RETURNING result after commit.
+  {
+    const {share}=await make();await publish(api,share,'document');
+    afterHeartbeat=row=>{assert.ok(!missing(row));return baseOps?{history:'[]'}:[{history:'[]'}];};
+    const before=hbCalls;await assert.rejects(api.sync(room,cmd(share)),/synchronization unconfirmed/);assert.equal(hbCalls-before,1);
+    await peer.manage(room,{action:'revoke',id:share.id});await assert.rejects(api.sync(room,cmd(share)),{status:404});
+  }
+  // A normal same-config local publication may advance the revision while
+  // an earlier committed heartbeat is delayed. It must not restore stale
+  // cache evidence after the publication finishes (other shares unaffected).
+  {
+    const {share}=await make();await publish(api,share,'one');
+    const entered=latch(),release=latch();afterHeartbeat=async row=>{assert.ok(!missing(row));entered.open();await release.wait;};
+    const late=api.sync(room,cmd(share));await entered.wait;await publish(api,share,'two');release.open();assert.equal((await late).revision,1);
+    const before=hbCalls;assert.equal((await api.sync(room,cmd(share))).revision,2);assert.equal(hbCalls-before,1);
+  }
+  // A local management mutation first clears the existing cache, then blocks
+  // further cached heartbeat success until its final invalidation. Other
+  // rooms continue to use independent authorized operations.
+  {
+    const {share,url}=await make(),foreign=await make(other);await publish(api,share,'document');await publish(api,foreign.share,'other',other);
+    await api.sync(room,cmd(share));const cached=hbCalls;await api.sync(room,cmd(share));assert.equal(hbCalls,cached);
+    const entered=latch(),release=latch();beforeManage=async()=>{entered.open();await release.wait;};
+    const revoke=api.manage(room,{action:'revoke',id:share.id});await entered.wait;
+    await assert.rejects(api.sync(room,cmd(share)),{status:409});assert.equal(hbCalls,cached,'pending management never reuses cache or dispatches heartbeat');
+    assert.equal((await api.sync(other,cmd(foreign.share))).revision,1);assert.equal(hbCalls,cached+1);
+    release.open();await revoke;assert.equal((await get(url)).status,404);await assert.rejects(api.sync(room,cmd(share)),{status:404});
+  }
+  // A heartbeat COMMITTED before revocation/rotation but delayed on return
+  // must not advertise stale success or restore an in-memory cache afterward.
+  for(const action of ['revoke','rotate','update']){
+    const {share,url}=await make();await publish(api,share,'document');
+    const entered=latch(),release=latch();afterHeartbeat=async row=>{assert.ok(!missing(row));entered.open();await release.wait;};
+    const late=api.sync(room,cmd(share));await entered.wait;const management=await api.manage(room,{action,id:share.id});release.open();await assert.rejects(late,{status:409});
+    assert.equal((await get(url)).status,action==='update'?200:404);const before=hbCalls;
+    if(action==='revoke'||action==='update')await assert.rejects(api.sync(room,cmd(share)),{status:404});
+    else{assert.equal((await api.sync(room,cmd(share))).revision,1,'same config remains authorized under rotated bearer');assert.equal((await get(management.url)).status,200);}
+    assert.equal(hbCalls-before,1,'late heartbeat cannot resurrect cache after management completion');
+    if(action==='update')assert.equal((await api.sync(room,cmd(management.share))).revision,1);
+  }
+});

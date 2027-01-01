@@ -374,7 +374,7 @@ let libTimer = null;
 // Recovery can only display an already authorized, fresh owner snapshot in this page.
 // Never trust legacy persistent cache entries as proof of a room's authorization.
 const LIB_RECOVERY_TTL=10*60000,libraryAuthorization=new WeakMap();
-let collectionProtecting=false,libraryRecoveryTimer=null,recoverySearchQuery='',protectedLiveSearch=null;
+let collectionProtecting=false,libraryRecoveryTimer=null,recoverySearchQuery='',protectedLiveSearch=null,protectedLivePlay=null;
 function collectionProtected(){return collectionProtecting||ws?.relayDegraded===true;}
 function collectionCacheIdentity(){return !phonePaused&&(getToken()||getDevice())&&ws?.phoneAuthed===true&&ws.readyState===1&&ws.collectionIdentity===commandIdentity()&&phoneContextMatches(ws)?ws.collectionIdentity:'';}
 function collectionOwnerIdentity(){return getToken()&&getCode()&&!getDevice()?collectionCacheIdentity():'';}
@@ -387,6 +387,7 @@ function protectedLiveSearchCurrent(item){
   return !!item&&item.socket===ws&&protectedSearchAvailable()&&$('q').value.trim().slice(0,100)===item.query&&performance.now()<=item.deadline&&Date.now()>=item.startedWall&&Date.now()<=item.deadlineWall;
 }
 function clearProtectedLiveSearch(){
+  clearProtectedLivePlay();
   if(!protectedLiveSearch)return;
   clearTimeout(protectedLiveSearch.timer);protectedLiveSearch=null;
   $('results').textContent='';$('searchResultCount').textContent='';$('searchEmpty').hidden=true;
@@ -394,9 +395,11 @@ function clearProtectedLiveSearch(){
 }
 function protectedSearchPeerStatus(sock,m){
   if(sock!==ws||sock.relayDegraded!==true||sock.phoneAuthed!==true||!phoneContextMatches(sock))return;
+  const hadPlay=sock.protectedSearchPlayAvailable===true;
   sock.protectedSearchAvailable=m.online===true&&m.protectedSearch===true;
-  if(!protectedSearchAvailable())clearProtectedLiveSearch();
-  if(!protectedLiveSearch&&!recoverySearchQuery&&collectionProtected())$('searchMsg').textContent=collectionUnavailable('search');
+  sock.protectedSearchPlayAvailable=sock.protectedSearchAvailable&&m.protectedSearchPlay===true;
+  if(!protectedSearchAvailable()||hadPlay&&!sock.protectedSearchPlayAvailable)clearProtectedLiveSearch();
+  if(!protectedLiveSearch&&!protectedLivePlay&&!recoverySearchQuery&&collectionProtected())$('searchMsg').textContent=collectionUnavailable('search');
 }
 function startProtectedLiveSearch(query){
   if(!protectedSearchAvailable())return false;
@@ -424,10 +427,52 @@ function receiveProtectedLiveSearch(sock,m){
   const list=$('results');list.textContent='';
   const rows=m.results.filter(r=>r&&typeof r.title==='string'&&r.title.length>0&&r.title.length<=160&&typeof r.subtitle==='string'&&r.subtitle.length<=160);
   $('searchResultCount').textContent=String(rows.length);
-  $('searchMsg').textContent=protectedSearchText('Live PC results · songs only · read only','תוצאות חיות מהמחשב · שירים בלבד · לקריאה בלבד');
-  for(const r of rows)list.append(trackRow({title:r.title,subtitle:r.subtitle},null,null));
+  item.selectors=new Set();
+  for(const r of rows){
+    const selectable=ws?.protectedSearchPlayAvailable===true&&typeof r.selector==='string'&&/^[a-f0-9]{32}$/.test(r.selector)&&!item.selectors.has(r.selector);
+    if(selectable)item.selectors.add(r.selector);
+    const selector=r.selector;
+    list.append(trackRow({title:r.title,subtitle:r.subtitle},null,selectable?()=>selectProtectedLiveSong(item,selector):null));
+  }
+  $('searchMsg').textContent=item.selectors.size?protectedSearchText('Live PC results · tap a song to request playback','תוצאות חיות מהמחשב · לחצו על שיר לבקשת ניגון'):protectedSearchText('Live PC results · songs only · read only','תוצאות חיות מהמחשב · שירים בלבד · לקריאה בלבד');
   item.phase='display';item.deadline=performance.now()+30000;item.startedWall=Date.now();item.deadlineWall=item.startedWall+30000;
   item.timer=setTimeout(()=>{if(protectedLiveSearch===item)clearProtectedLiveSearch();},30000);
+}
+function clearProtectedLivePlay(){
+  if(!protectedLivePlay)return;
+  clearTimeout(protectedLivePlay.timer);protectedLivePlay=null;
+  $('searchMsg').textContent=collectionUnavailable('search');
+}
+function protectedPlayCurrent(item){
+  return !!item&&item.socket===ws&&protectedSearchAvailable()&&ws.protectedSearchPlayAvailable===true&&
+    $('q').value.trim().slice(0,100)===item.query&&performance.now()<=item.deadline&&Date.now()>=item.startedWall&&Date.now()<=item.deadlineWall;
+}
+function protectedPlayUnconfirmed(item){
+  if(protectedLivePlay!==item)return;
+  clearProtectedLivePlay();
+  $('searchMsg').textContent=protectedSearchText('Playback request unconfirmed. Check Now playing before trying again.','בקשת הניגון לא אומתה. בדקו את הנגן לפני ניסיון נוסף.');
+}
+function selectProtectedLiveSong(search,selector){
+  if(protectedLiveSearch!==search||search.phase!=='display'||!protectedLiveSearchCurrent(search)||
+    ws?.protectedSearchPlayAvailable!==true||!search.selectors?.has(selector)||protectedLivePlay)return;
+  let selectionId;try{selectionId=[...crypto.getRandomValues(new Uint8Array(16))].map(v=>v.toString(16).padStart(2,'0')).join('');}catch{return;}
+  const socket=ws,startedWall=Date.now(),item={socket,request:search.request,query:search.query,selectionId,
+    deadline:performance.now()+10000,startedWall,deadlineWall:startedWall+10000};
+  // Remove all actions before dispatch; a lost acknowledgement cannot cause an
+  // automatic retry or allow a second tap to resend the same selection.
+  clearProtectedLiveSearch();protectedLivePlay=item;
+  $('searchMsg').textContent=protectedSearchText('Requesting selected song on your PC…','מבקש לנגן את השיר שנבחר במחשב…');
+  item.timer=setTimeout(()=>protectedPlayUnconfirmed(item),10000);
+  try{socket.send(JSON.stringify({type:'protected_search_play',request:item.request,selector,selectionId,
+    expiresAt:startedWall+(socket.serverOffset||0)+10000}));}catch{protectedPlayUnconfirmed(item);}
+}
+function receiveProtectedLivePlay(sock,m){
+  const item=protectedLivePlay;if(!protectedPlayCurrent(item)||sock!==item.socket||m.request!==item.request||m.selectionId!==item.selectionId||
+    !['not_sent','unconfirmed'].includes(m.status)||typeof m.peerReported!=='boolean')return;
+  clearProtectedLivePlay();
+  $('searchMsg').textContent=m.status==='not_sent'?protectedSearchText('Selected song request was not sent. Search again.','בקשת השיר לא נשלחה. חפשו שוב.'):
+    m.peerReported?protectedSearchText('PC reported the selected song playing; not independently verified.','המחשב דיווח שהשיר שנבחר מתנגן; לא אומת באופן עצמאי.'):
+    protectedSearchText('Playback request unconfirmed. Check Now playing before trying again.','בקשת הניגון לא אומתה. בדקו את הנגן לפני ניסיון נוסף.');
 }
 // END protected live search phone
 function authorizedRecoveryLibrary(m){
@@ -467,6 +512,7 @@ function drawRecoverySearch(){
 }
 function collectionPruneRecovery(){
   if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();
+  if(protectedLivePlay&&!protectedPlayCurrent(protectedLivePlay))clearProtectedLivePlay();
   clearTimeout(libraryRecoveryTimer);
   for(const section of Object.keys(libCache))if(!authorizedRecoveryLibrary(libCache[section]))delete libCache[section];
   const expiry=Math.min(...Object.values(libCache).map(m=>m.at+LIB_RECOVERY_TTL));
@@ -481,7 +527,7 @@ function collectionUnavailable(kind,cached=false){
   return cached?'Showing saved library · PC offline':'Not connected to your PC yet.';
 }
 function collectionLeaveProtected(){
-  const hadLive=!!protectedLiveSearch;collectionProtecting=false;clearTimeout(libraryRecoveryTimer);clearProtectedLiveSearch();clearRecoverySearch();$('libMix').disabled=false;
+  const hadLive=!!protectedLiveSearch||!!protectedLivePlay;collectionProtecting=false;clearTimeout(libraryRecoveryTimer);clearProtectedLiveSearch();clearRecoverySearch();$('libMix').disabled=false;
   const label=phoneLocale==='he'?'החיפוש אינו זמין במצב ניגון מוגן.':'Search is unavailable in protected playback.';
   if(hadLive||$('searchMsg').textContent===label)$('searchMsg').textContent='';
 }
@@ -506,7 +552,7 @@ function collectionEnterProtected(){
   clearTimeout(searchTimer);clearTimeout(libTimer);clearTimeout(suggestTimer);
   if(entering)collectionClearSearch();
   if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();
-  if(!recoverySearchQuery&&!protectedLiveSearch)$('searchMsg').textContent=collectionUnavailable('search');$('libMix').disabled=true;
+  if(!recoverySearchQuery&&!protectedLiveSearch&&!protectedLivePlay)$('searchMsg').textContent=collectionUnavailable('search');$('libMix').disabled=true;
   loadLibrary(false);
 }
 const LIB_KEY = 'lib_';
@@ -596,9 +642,9 @@ document.querySelectorAll('#libTabs .chip').forEach((b) => {
 });
 $('libRefresh').onclick = () => { buzz(); if(collectionProtected()){loadLibrary(false);return;} delete libCache[libSection]; loadLibrary(true); };
 
-$('q').addEventListener('input',()=>{if(recoverySearchQuery&&$('q').value.trim().slice(0,100)!==recoverySearchQuery)clearRecoverySearch();if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();});
+$('q').addEventListener('input',()=>{if(recoverySearchQuery&&$('q').value.trim().slice(0,100)!==recoverySearchQuery)clearRecoverySearch();if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();if(protectedLivePlay&&!protectedPlayCurrent(protectedLivePlay))clearProtectedLivePlay();});
 // Resume may have delayed a result-expiry timer; never show an expired live result as current.
-function protectedSearchResume(){if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();}
+function protectedSearchResume(){if(protectedLiveSearch&&!protectedLiveSearchCurrent(protectedLiveSearch))clearProtectedLiveSearch();if(protectedLivePlay&&!protectedPlayCurrent(protectedLivePlay))clearProtectedLivePlay();}
 document.addEventListener('visibilitychange',protectedSearchResume);window.addEventListener('pageshow',protectedSearchResume);
 $('searchForm').onsubmit = (e) => {
   e.preventDefault();

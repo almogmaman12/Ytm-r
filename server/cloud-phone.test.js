@@ -818,6 +818,17 @@ assert.match(selectionPanel.textContent,/Comparable performance evidence not yet
 assert.match(selectionPanel.textContent,/Verified sync payload Supabase → Neon.*Copied row JSON 1.0 KB.*Deleted key JSON 2.0 KB.*Source lookup key JSON 4.0 KB.*Comparison manifest JSON 3.0 KB/);
 assert.match(selectionPanel.textContent,/Protocol overhead and billable transfer are not measured/);
 assert.match(selectionPanel.textContent,/The existing automatic failover policy remains active/);
+const strictSelection={...selection,activePolicy:'intelligent',reason:'retain_current',retentionDetail:'selection_evidence_incomplete',providers:selection.providers.map(p=>p.name==='Neon'?{...p,eligible:false,reason:'selection_evidence_incomplete'}:p)};
+refresh.onclick();receive({...report,selection:strictSelection});
+assert.match(results.textContent,/Specific ranking blocker Comparison evidence incomplete/);
+assert.match(results.textContent,/Healthy writer retained until all comparison evidence is verified; emergency failover remains active/);
+assert.doesNotMatch(results.textContent,/The existing automatic failover policy remains active/);
+assert.equal(button('Promote Neon'),undefined);
+hebrew.strictSelection=strictSelection;hebrewRoot.textContent='';
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,{...report,selection:strictSelection});',hebrew);
+assert.match(hebrewRoot.textContent,/נתוני ההשוואה אינם מלאים/);
+assert.match(hebrewRoot.textContent,/המסד הראשי התקין נשאר פעיל עד לאימות כל נתוני ההשוואה; מעבר בחירום נשאר פעיל/);
+refresh.onclick();receive({...report,selection});
 assert.doesNotMatch(selectionPanel.textContent,/98%/);
 assert.match(selectionPanel.textContent,/Ranking is advisory.*requires verified ownership, synchronization and durability.*Automatic selection policy is currently read-only/);
 assert.equal(button('Promote Neon'),undefined,'Ranking cannot enable manual promotion');

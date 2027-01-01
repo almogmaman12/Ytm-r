@@ -181,3 +181,55 @@ test('protected search requires current authenticated owner and capable PC, bind
   clock+=21000;send(pc,{...result,id:next.id,query:next.query});assert.equal((await wait(one.messages,m=>m.request==='5'.repeat(32))).ok,false);
   assert.equal(pc.messages.filter(m=>m.type==='protected_search_request').length,2);
 });
+
+test('selected protected song is an opaque one-shot capability scoped to requesting owner and current music PC',async t=>{
+  let clock=Date.now();
+  const gate=createDegradedPlayback({ownerCode:()=>OWNER,pcCode:()=>PC,now:()=>clock,
+    proofOk:(code,token,role,nonce,value)=>proof(code,token,role,nonce)===value});
+  const server=http.createServer(),wss=new WebSocketServer({noServer:true});
+  server.on('upgrade',(req,socket,head)=>{const u=new URL(req.url,'http://localhost');wss.handleUpgrade(req,socket,head,ws=>gate.attach(ws,{token:u.searchParams.get('token'),role:u.searchParams.get('role'),ip:'fixture'}));});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));const clients=[];
+  t.after(()=>{gate.closeAll();for(const s of clients)s.terminate();wss.close();server.close();});
+  async function open(role,token=TOKEN){
+    const s=new WebSocket('ws://127.0.0.1:'+server.address().port+'/?role='+role+'&token='+token),messages=[];
+    clients.push(s);s.on('message',x=>messages.push(JSON.parse(String(x))));await new Promise((r,j)=>{s.once('open',r);s.once('error',j);});
+    const challenge=await wait(messages,m=>m.type==='challenge');return {s,messages,nonce:challenge.nonce,role,token};
+  }
+  const send=(c,m)=>c.s.send(JSON.stringify(m));
+  async function login(c){send(c,{type:'auth',proof:proof(c.role==='pc'?PC:OWNER,c.token,c.role,c.nonce)});await wait(c.messages,m=>m.type==='authed');}
+  const pc=await open('pc'),one=await open('phone'),two=await open('phone'),other=await open('phone',OTHER);
+  for(const c of [pc,one,two,other])await login(c);
+  send(pc,{type:'protected_search_capability',available:true});send(pc,{type:'protected_search_play_capability',available:true});
+  await wait(one.messages,m=>m.type==='pc_status'&&m.protectedSearchPlay===true);
+  async function query(request){
+    const count=pc.messages.filter(m=>m.type==='protected_search_request').length;
+    send(one,{type:'protected_search_request',request,query:'fixture song',expiresAt:clock+20000});
+    for(let i=0;i<100&&pc.messages.filter(m=>m.type==='protected_search_request').length===count;i++)await sleep(10);
+    const p=pc.messages.filter(m=>m.type==='protected_search_request').at(-1);
+    send(pc,{type:'protected_search_result',id:p.id,query:p.query,ok:true,results:[{videoId:'ABCDEFGHIJK',title:'one',subtitle:''},{videoId:'12345678901',title:'two',subtitle:''}]});
+    return wait(one.messages,m=>m.type==='protected_search_result'&&m.request===request);
+  }
+  const result=await query('1'.repeat(32));const selector=result.results[0].selector;
+  assert.match(selector,/^[a-f0-9]{32}$/);assert(!JSON.stringify(result).includes('ABCDEFGHIJK'));
+  const select=(id,sel=selector,request=result.request)=>({type:'protected_search_play',request,selector:sel,selectionId:id.repeat(32),expiresAt:clock+10000});
+  const plays=()=>pc.messages.filter(m=>m.type==='protected_search_play');
+  send(two,select('2'));send(other,select('3'));send(one,select('4','f'.repeat(32)));
+  for(const [c,k] of [[two,'2'],[other,'3'],[one,'4']])assert.equal((await wait(c.messages,m=>m.selectionId===k.repeat(32))).status,'not_sent');
+  assert.equal(plays().length,0);
+  send(one,{...select('5'),videoId:'12345678901'});await sleep(20);assert.equal(plays().length,0);
+  send(one,select('6'));const play=await wait(pc.messages,m=>m.type==='protected_search_play');
+  assert.equal(play.videoId,'ABCDEFGHIJK');assert.match(play.id,/^[a-f0-9]{32}$/);assert.notEqual(play.id,'6'.repeat(32));
+  send(one,select('6'));send(one,select('7',result.results[1].selector));
+  assert.equal((await wait(one.messages,m=>m.selectionId==='7'.repeat(32))).status,'not_sent');
+  assert(!one.messages.some(m=>m.selectionId==='6'.repeat(32)),'replayed ID never creates false not_sent');
+  send(pc,{type:'protected_search_play_result',id:play.id,videoId:'12345678901',observed:true});await sleep(20);
+  assert(!one.messages.some(m=>m.selectionId==='6'.repeat(32)));
+  send(pc,{type:'protected_search_play_result',id:play.id,videoId:play.videoId,observed:true});
+  assert.deepEqual(await wait(one.messages,m=>m.selectionId==='6'.repeat(32)),{type:'protected_search_play_result',request:result.request,selectionId:'6'.repeat(32),status:'unconfirmed',peerReported:true});
+  assert.equal(plays().length,1);assert(!two.messages.some(m=>m.selectionId==='6'.repeat(32)));
+  clock+=3000;const expired=await query('8'.repeat(32));clock+=31000;send(one,select('9',expired.results[0].selector,expired.request));
+  assert.equal((await wait(one.messages,m=>m.selectionId==='9'.repeat(32))).status,'not_sent');assert.equal(plays().length,1);
+  const old=await query('a'.repeat(32)),beforeRevoke=one.messages.length;send(pc,{type:'protected_search_play_capability',available:false});for(let i=0;i<100&&!one.messages.slice(beforeRevoke).some(m=>m.type==='pc_status'&&m.protectedSearchPlay===false&&m.protectedSearch===true);i++)await sleep(10);assert(one.messages.slice(beforeRevoke).some(m=>m.type==='pc_status'&&m.protectedSearchPlay===false&&m.protectedSearch===true));
+  send(one,select('b',old.results[0].selector,old.request));assert.equal((await wait(one.messages,m=>m.selectionId==='b'.repeat(32))).status,'not_sent');
+  clock+=3000;const readOnly=await query('c'.repeat(32));assert(!Object.hasOwn(readOnly.results[0],'selector'));assert.equal(plays().length,1);
+});

@@ -203,6 +203,7 @@ function connect() {
     else if (m.type === 'pc_status') {if(sock.relayDegraded===true)protectedSearchPeerStatus(sock,m);setPc(m.online,m.wake,m.version,m.ago,m.why,m.helper,m.yt);}
     else if (m.type === 'state') {if(sock.relayDegraded===true)protectedPlaybackReceive(sock,m.state);else render(m.state);}
     else if (m.type === 'protected_search_result') {if(sock.relayDegraded===true)receiveProtectedLiveSearch(sock,m);}
+    else if (m.type === 'protected_search_play_result') {if(sock.relayDegraded===true)receiveProtectedLivePlay(sock,m);}
     else if (m.type === 'results') renderResults(m);
     else if (m.type === 'library') renderLibrary(m);
     else if (m.type === 'status') toast(m.message);

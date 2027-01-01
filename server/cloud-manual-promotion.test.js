@@ -88,25 +88,27 @@ test('lost manual ownership CAS acknowledgement recovers without premature autom
 
 test('staged symmetric elective selection uses the existing fenced transition and continuous advantage dwell',async t=>{
   const engines={},db={};
-  let at=Date.parse('2026-01-01T00:00:00Z'),state=initial(),casTransfers=0,reverse=false;
+  let at=Date.parse('2026-01-01T00:00:00Z'),state=initial(),casTransfers=0,reverse=false,forecastAvailable=true,neonDown=false;
   const now=()=>at,stores={neon:budget('Neon','writer',50000,true,now),supabase:budget('Supabase','copy',50000,true,now)};
   for(const name of ['Neon','Supabase']){
     const store=stores[name.toLowerCase()];
     store.providerPressure=()=> 'normal';store.manualPromotionReady=()=>true;
-    store.providerCapacity=()=>({complete:true,limitBasis:'provider',observedAt:at,remainingFraction:
-      (name==='Neon')===reverse?.94:.55});
+    store.providerCapacity=()=>({complete:true,electionReady:true,limitBasis:'provider',observedAt:at,remainingFraction:
+      (name==='Neon')===reverse?.94:.55,forecastRemainingFraction:forecastAvailable?((name==='Neon')===reverse?.93:.54):null,forecastObservedAt:forecastAvailable?at:null});
   }
   stores.d1={witnessReserveReady:()=>true};
   const witness={async init(){return this.load();},async load(){return structuredClone(state);},async cas(a,b){
     assert.deepEqual(a,state);if(a.source!==b.source)casTransfers++;state=structuredClone(b);return b;}};
   for(const name of ['Neon','Supabase']){
     const pg=engines[name]=new PGlite();t.after(()=>pg.close());await pg.exec('CREATE SCHEMA ytmr_live');
-    db[name]=endpoint(name,{async connect(){return {release(){},async query(sql,p){
+    db[name]=endpoint(name,{async connect(){
+      if(name==='Neon'&&neonDown)throw Object.assign(Error('Synthetic unavailable'),{code:'ECONNREFUSED'});
+      return {release(){},async query(sql,p){
       if(typeof sql==='object')return pg.query(sql.text,sql.values);
       if(sql.startsWith('BEGIN;'))return pg.exec(sql);return pg.query(sql,p);
     }};}},()=>{});
   }
-  let costAvailable=true;
+  let costAvailable=false;
   const r=router({db,witness,stores,now,log:()=>{},requireCapacityRanking:true,intelligentSelection:true,
     selectionEvidence:()=>costAvailable?{transferCost:{fraction:.02,observedAt:at}}:null});
   await r.init();
@@ -123,17 +125,29 @@ test('staged symmetric elective selection uses the existing fenced transition an
   const passive=r.status().selection.providers.find(x=>x.name==='Neon').probeEvidence;
   assert.equal(passive.samples,3);assert.equal(passive.successFraction,1);assert(passive.latencyMs>=0);
   assert.deepEqual(r.status().selection.providers.find(x=>x.name==='Neon').probeEvidence,passive,'status is read-only, not a new probe');
-  costAvailable=true;at+=60000;await r.tick(true);assert.equal(state.source,'Neon');
+  costAvailable=true;forecastAvailable=false;at+=60000;await r.tick(true);assert.equal(state.source,'Neon');
+  at+=16*60000;await r.tick(true);assert.equal(state.source,'Neon','verified transfer cost alone cannot elect without complete forecast');
+  assert.equal(r.status().selection.providers.find(x=>x.name==='Supabase').reason,'selection_evidence_incomplete');
+  forecastAvailable=true;at+=60000;await r.tick(true);assert.equal(state.source,'Neon');
+  let checks=0;stores.d1.witnessReserveReady=()=>++checks===1;
+  at+=16*60000;await r.tick(true);assert.equal(checks,2);assert.equal(state.source,'Neon','lost reserve at fenced CAS blocks and resets dwell');
+  stores.d1.witnessReserveReady=()=>true;at+=60000;await r.tick(true);assert.equal(state.source,'Neon','recheck failure resets sustained advantage');
   at+=16*60000;await r.tick(true);assert.equal(state.source,'Supabase');
   assert.equal(state.history[0].reason,'intelligent_selection');
   assert.equal(casTransfers,1);assert.equal(r.status().selection.syncPayload,null,'old direction is not valid after ownership changes');
   await assert.rejects(engines.Neon.query("DELETE FROM ytmr_smart_fixture_v1"),/fenced/);
-  reverse=true;at+=60000;await r.tick(true);assert(state.ready);
+  reverse=true;costAvailable=false;at+=60000;await r.tick(true);assert(state.ready);
   at+=15*60000;await r.tick(true);assert.equal(state.source,'Supabase','durable cooldown blocks immediate reverse');
-  at+=31*60000;await r.tick(true);assert.equal(state.source,'Supabase','new advantage must dwell');
+  at+=31*60000;await r.tick(true);assert.equal(state.source,'Supabase','healthy incumbent retained with no actual transfer cost, even when Neon has better quota');
+  at+=16*60000;await r.tick(true);assert.equal(state.source,'Supabase');assert.equal(casTransfers,1);
+  costAvailable=true;at+=60000;await r.tick(true);assert.equal(state.source,'Supabase','new advantage must dwell');
   at+=16*60000;await r.tick(true);assert.equal(state.source,'Neon');assert.equal(casTransfers,2);
   assert.equal((await r.query("SELECT id FROM ytmr_smart_fixture_v1"))[0].id,'fixture');
   await assert.rejects(engines.Supabase.query("DELETE FROM ytmr_live.ytmr_smart_fixture_v1"),/fenced/);
+  at+=60000;await r.tick(true);assert(state.ready);
+  costAvailable=false;stores.d1.witnessReserveReady=()=>false;stores.supabase.manualPromotionReady=()=>false;neonDown=true;
+  at+=60000;await r.tick(true);assert.equal(state.source,'Supabase');assert.equal(state.history[0].reason,'source_unavailable');assert.equal(casTransfers,3);
+  assert.equal((await r.query("SELECT id FROM ytmr_smart_fixture_v1"))[0].id,'fixture');
 });
 
 test('legacy elective failback preserves strict target and witness reserves, while emergency recovery remains independent',async t=>{
@@ -181,4 +195,28 @@ test('legacy elective failback preserves strict target and witness reserves, whi
   at+=60000;await r.tick(true);assert.equal(state.source,'Supabase');assert.equal(state.history[0].reason,'source_unavailable');assert.equal(transfers,3);
   assert.equal((await r.query('SELECT id FROM ytmr_legacy_reserve_v1'))[0].id,'fixture');
   await assert.rejects(engines.Neon.query('DELETE FROM ytmr_legacy_reserve_v1'),/fenced/);
+});
+
+test('strict actual selection cannot use missing or stale forecast, paired latency, stability or transfer evidence as neutral gain',()=>{
+  const {evaluateSelection}=require('./cloud-selection-policy');
+  const at=Date.parse('2026-01-01T12:00:00Z');
+  function sample(remaining){return {certified:true,connected:true,synchronized:true,checkpointAt:at,observedAt:at,healthySince:at-3600000,
+    quota:{complete:true,observedAt:at,remainingFraction:remaining,pressure:'normal'},
+    forecast:{remainingFraction:remaining,observedAt:at},latency:{ms:10,observedAt:at},
+    stability:{successFraction:1,observedAt:at},transferCost:{fraction:.02,observedAt:at}};}
+  function decision(change){
+    const providers={Neon:sample(.45),Supabase:sample(.95)};
+    change?.(providers);
+    return evaluateSelection({now:at,current:'Neon',providers,authorityVerified:true,checkpointVerified:true,lastTransferAt:at-7200000,requireAllFactors:true});
+  }
+  assert.equal(decision().recommended,'Supabase');
+  for(const name of ['Neon','Supabase'])for(const field of ['forecast','latency','stability'])for(const stale of [false,true]){
+    const result=decision(p=>{if(stale)p[name][field].observedAt=at-7200001;else delete p[name][field];});
+    assert.equal(result.recommended,'Neon');
+    const row=result.providers.find(p=>p.name==='Supabase');assert.equal(row.reason,'selection_evidence_incomplete');assert.equal(row.eligible,false);assert.equal(row.score,null);assert(row.missing.includes(field));
+  }
+  for(const stale of [false,true]){
+    const result=decision(p=>{if(stale)p.Supabase.transferCost.observedAt=at-7200001;else delete p.Supabase.transferCost;});
+    assert.equal(result.recommended,'Neon');assert.equal(result.providers.find(p=>p.name==='Supabase').reason,'transfer_cost_unverified');
+  }
 });

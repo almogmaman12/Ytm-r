@@ -828,6 +828,8 @@ Object.assign(phoneHebrew,{
   'Capacity reserved':'קיבולת שמורה לחירום',
   'Meets ranking criteria':'עומד בתנאי הדירוג',
   'Transfer cost not verified':'עלות המעבר לא אומתה',
+  'Comparison evidence incomplete':'נתוני ההשוואה אינם מלאים',
+  'Healthy writer retained until all comparison evidence is verified; emergency failover remains active.':'המסד הראשי התקין נשאר פעיל עד לאימות כל נתוני ההשוואה; מעבר בחירום נשאר פעיל.',
   'No material advantage':'אין יתרון משמעותי',
   'Earliest reconsideration':'מועד מוקדם לבדיקה מחדש',
   'Ranking preference':'מועמד מוביל בדירוג',

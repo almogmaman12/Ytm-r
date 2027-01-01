@@ -207,7 +207,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         synchronized:certified&&ready,checkpointAt:certified&&ready?state.verifiedAt:null,
         observedAt:certified&&health[name]==='connected'?lastHealth:null,
         healthySince:certified?healthySince:null,
-        quota:{complete:c.complete===true&&c.electionReady!==false&&c.limitBasis==='provider',observedAt:c.observedAt,remainingFraction:c.remainingFraction,pressure:p},
+        quota:{complete:c.complete===true&&(intelligentSelection?c.electionReady===true:c.electionReady!==false)&&c.limitBasis==='provider',observedAt:c.observedAt,remainingFraction:c.remainingFraction,pressure:p},
         forecast:{remainingFraction:c.forecastRemainingFraction,observedAt:c.forecastObservedAt}};
       // The optional source is a trusted, passive internal observation
       // adapter, never the phone or a caller-supplied promotion payload.
@@ -222,7 +222,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     }
     const assessment=evaluateSelection({now:at,current:state?.source,authorityVerified:coldVerified&&
       witnessStatus==='verified'&&databaseStatus==='verified',checkpointVerified:ready,
-      lastTransferAt:lastOwnershipTransfer()||healthySince||null,providers:observations});
+      lastTransferAt:lastOwnershipTransfer()||healthySince||null,providers:observations,requireAllFactors:intelligentSelection});
     for(const row of assessment.providers){
       const c=capacity[row.name]||{};
       row.connected=observations[row.name].connected;
@@ -246,10 +246,12 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   // Elective selection is only an additional gate on the existing
   // independently verified PostgreSQL transition. No new owner authority.
-  // Keep this path disabled in production until evidence/CI are qualified.
+  // Missing any required comparison factor blocks discretionary transfer.
+  // Production intentionally retains a healthy incumbent while the existing
+  // logical payload measurements cannot establish normalized transfer cost.
   function electiveTarget(observe=false){
     function blocked(){
-      if(observe){electiveCandidate=null;electiveSince=0;}
+      electiveCandidate=null;electiveSince=0;
       return null;
     }
     if(!intelligentSelection||!coldVerified||!state?.ready||reason||
@@ -815,7 +817,7 @@ function createRouter(env,stores,isActive){
     return blockedRouter('configuration_incomplete');
   const observe=(name,ms)=>stores[name]?.observe?.(ms);
   try{
-    return router({stores,isActive,requireCapacityRanking:true,migrationPreflight:true,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
+    return router({stores,isActive,requireCapacityRanking:true,migrationPreflight:true,intelligentSelection:true,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
       Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe,stores[name.toLowerCase()],{existing:true})]))});
   }catch{
     // Invalid explicit configuration must never crash before HTTP bind or

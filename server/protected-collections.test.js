@@ -158,3 +158,20 @@ test('protected live search is explicit, request-bound, owner-only, read-only an
  f.submit();f.ctx.code='other';f.ctx.msg=good;f.run('receiveProtectedLiveSearch(ws,msg);collectionPruneRecovery()');assert.equal(f.$('results').rows.length,0);
  assert.equal(f.calls.length,0);
 });
+
+test('opaque selected-song action requires an explicit current owner tap and never retries or claims verified playback',()=>{
+ const f=fixture(),frames=[];f.ctx.ws.send=x=>frames.push(JSON.parse(x));f.ctx.ws.protectedSearchAvailable=true;f.ctx.ws.protectedSearchPlayAvailable=true;
+ f.submit();const req=frames[0];f.ctx.msg={type:'protected_search_result',request:req.request,query:req.query,ok:true,results:[
+   {title:'fixture selected song',subtitle:'fixture artist',selector:'a'.repeat(32)}]};
+ f.run('receiveProtectedLiveSearch(ws,msg)');
+ assert.equal(frames.length,1,'rendering results never autoplays');
+ const tap=f.$('results').rows[0].onTap;assert.equal(typeof tap,'function');tap();tap();
+ assert.equal(frames.length,2);const play=frames[1];assert.equal(play.type,'protected_search_play');assert.equal(play.request,req.request);
+ assert.equal(play.selector,'a'.repeat(32));assert(!('videoId' in play));assert.equal(f.$('results').rows.length,0);
+ f.ctx.msg={type:'protected_search_play_result',request:req.request,selectionId:play.selectionId,status:'unconfirmed',peerReported:true};
+ f.run('receiveProtectedLivePlay(ws,msg)');assert.match(f.$('searchMsg').textContent,/not independently verified/);
+ tap();assert.equal(frames.length,2);
+ f.submit();f.ctx.msg={type:'protected_search_result',request:frames.at(-1).request,query:frames.at(-1).query,ok:true,results:[{title:'next fixture',subtitle:'',selector:'b'.repeat(32)}]};
+ f.run('receiveProtectedLiveSearch(ws,msg)');const staleTap=f.$('results').rows[0].onTap;
+ f.ctx.code='different';staleTap();assert.equal(frames.length,3,'changed current owner cannot select');
+});

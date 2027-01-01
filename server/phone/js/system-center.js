@@ -941,7 +941,7 @@ function cloudDraw(root,status,data){
     not_certified:'Not certified for primary use',health_unverified:'Health not verified',stale_health:'Health evidence stale',
     checkpoint_unverified:'Checkpoint not verified',quota_unverified:'Quota evidence incomplete',
     quota_pressure:'Quota pressure',quota_reserved:'Capacity reserved',stability_window:'Waiting for stability window',
-    eligible:'Meets ranking criteria',transfer_cost_unverified:'Transfer cost not verified',insufficient_advantage:'No material advantage'};
+    eligible:'Meets ranking criteria',selection_evidence_incomplete:'Comparison evidence incomplete',transfer_cost_unverified:'Transfer cost not verified',insufficient_advantage:'No material advantage'};
   const selectionReason=code=>typeof code==='string'&&Object.hasOwn(selectionReasons,code)?phoneT(selectionReasons[code]):phoneT('Unknown');
   const selection=data.selection?.mode==='automatic'&&data.selection.advisory===true&&selectionName(data.selection.current)===selectionName(data.primary)&&
     selectionName(data.primary)?data.selection:null;
@@ -1096,6 +1096,7 @@ function cloudDraw(root,status,data){
     }else note(panel,'Verified sync payload not available.');
     note(panel,'Logical payload alone cannot verify elective transfer cost.');
     if(selection.activePolicy==='legacy')note(panel,'The existing automatic failover policy remains active.');
+    else if(selection.activePolicy==='intelligent')note(panel,'Healthy writer retained until all comparison evidence is verified; emergency failover remains active.');
     if(selectionAuthority&&hasDate(selection.nextConsiderAt)&&selection.nextConsiderAt>now)
       row(panel,'Earliest reconsideration',timestamp(selection.nextConsiderAt));
     const recommended=selectionName(selection.recommended);

@@ -19,11 +19,11 @@
   let sock = null;
   let reconnectTimer = null;
   let directPeer=null;
-  let protectedSearchPending=null,pageProtectedSearch=false;
+  let protectedSearchPending=null,pageProtectedSearch=false,protectedPlayPending=null,pageProtectedSearchPlay=false;
 
   function shutdown() {
     active = false;
-    closeDirect(false);clearProtectedSearch();
+    closeDirect(false);clearProtectedSearch();clearProtectedPlay();
     ac.abort();
     timers.forEach(clearInterval);
     clearTimeout(reconnectTimer);
@@ -168,6 +168,7 @@
       if (msg && msg.type === 'challenge') { answerChallenge(s, msg.nonce); return; }
       if (msg && msg.type === 'authed') { s.directGuarded=msg.guarded===true;s.serverOffset=Number.isFinite(msg.serverTime)?msg.serverTime-Date.now():0;s.protectedSearchAuthed=msg.degraded===true;announceProtectedSearch();report(true); sendWs({ type: 'version', version: String(CFG.version || '') }); toPage('get_state'); return; }  // the relay accepted our code
       if(msg?.type==='protected_search_request'){startProtectedSearch(msg,s);return;}
+      if(msg?.type==='protected_search_play'){startProtectedPlay(msg,s);return;}
       if(msg?.type==='direct_offer'){directOffer(msg,s).catch(()=>{});return;}
       if(msg?.type==='direct_close'){if(directPeer?.id===msg.id)closeDirect(false);return;}
       if(msg?.type==='connection_probe'&&/^[a-f0-9]{32}$/.test(msg.id||'')){
@@ -180,7 +181,7 @@
     };
     s.onclose = (ev) => {
       if (sock !== s) return;
-      closeDirect(false);clearProtectedSearch();sock = null;
+      closeDirect(false);clearProtectedSearch();clearProtectedPlay();sock = null;
       if (ev.code === 4000) {
         // Another tab or computer connected with the same token.
         replaced = true;
@@ -223,7 +224,7 @@
     // No answer within 5 seconds: the connection died while the page slept. Replace it.
     setTimeout(() => {
       if (!active || sock !== s || lastRx >= asked) return;
-      closeDirect(false);clearProtectedSearch();sock = null; try { s.close(); } catch { /* ignore */ }
+      closeDirect(false);clearProtectedSearch();clearProtectedPlay();sock = null; try { s.close(); } catch { /* ignore */ }
       note('disconnected'); scheduleReconnect();
     }, 5000);
   };
@@ -235,7 +236,7 @@
     if (!sock || sock.readyState !== WebSocket.OPEN) return;
     if (Date.now() - lastRx > 150000) {
       const s = sock;
-      closeDirect(false);clearProtectedSearch();sock = null;
+      closeDirect(false);clearProtectedSearch();clearProtectedPlay();sock = null;
       try { s.close(); } catch { /* ignore */ }
       note('disconnected');
       scheduleReconnect();
@@ -612,8 +613,14 @@
     const s=sock;
     if(!s||s.protectedSearchAuthed!==true)return;
     const available=PROTECTED_SEARCH_SITE&&pageProtectedSearch===true;
-    if(s.protectedSearchAnnounced===available)return;
-    if(sendWs({type:'protected_search_capability',available})){s.protectedSearchAnnounced=available;if(!available)clearProtectedSearch();}
+    if(s.protectedSearchAnnounced!==available){
+      if(!sendWs({type:'protected_search_capability',available}))return;
+      s.protectedSearchAnnounced=available;if(!available)clearProtectedSearch();
+    }
+    const play=available&&pageProtectedSearchPlay===true;
+    if((s.protectedSearchPlayAnnounced===true)!==play&&sendWs({type:'protected_search_play_capability',available:play})){
+      s.protectedSearchPlayAnnounced=play;if(!play)clearProtectedPlay();
+    }
   }
   function startProtectedSearch(m,s){
     if(!active||!PROTECTED_SEARCH_SITE||s!==sock||s.protectedSearchAuthed!==true||s.protectedSearchAnnounced!==true||!pageProtectedSearch||protectedSearchPending||
@@ -636,6 +643,30 @@
     sendWs({type:'protected_search_result',id:item.id,query:item.query,ok:d.ok,results:d.ok?results:[]});
   }
   // END protected search content bridge
+  // BEGIN selected protected play content bridge
+  function clearProtectedPlay(){
+    if(protectedPlayPending)clearTimeout(protectedPlayPending.timer);
+    protectedPlayPending=null;
+  }
+  function startProtectedPlay(m,s){
+    if(!active||!PROTECTED_SEARCH_SITE||s!==sock||s.protectedSearchAuthed!==true||s.protectedSearchPlayAnnounced!==true||
+      pageProtectedSearchPlay!==true||protectedPlayPending||Object.keys(m).length!==4||
+      typeof m.id!=='string'||!/^[a-f0-9]{32}$/.test(m.id)||typeof m.videoId!=='string'||!/^[A-Za-z0-9_-]{11}$/.test(m.videoId))return;
+    const remaining=m.expiresAt-Date.now()-(s.serverOffset||0);
+    if(typeof m.expiresAt!=='number'||!Number.isFinite(remaining)||remaining<=0||remaining>20000)return;
+    const item={socket:s,id:m.id,videoId:m.videoId,deadline:performance.now()+remaining,expiresAt:m.expiresAt};
+    protectedPlayPending=item;item.timer=setTimeout(()=>{if(protectedPlayPending===item)clearProtectedPlay();},remaining);
+    window.postMessage({source:'ytmr-ext',cmd:'protected_search_play',id:item.id,videoId:item.videoId,deadline:Date.now()+remaining},location.origin);
+  }
+  function finishProtectedPlay(d,origin){
+    const item=protectedPlayPending;
+    if(!item||!PROTECTED_SEARCH_SITE||origin!==location.origin||item.socket!==sock||sock?.protectedSearchPlayAnnounced!==true||
+      !active||d.id!==item.id||d.videoId!==item.videoId||typeof d.observed!=='boolean')return;
+    if(performance.now()>item.deadline||Date.now()+(sock.serverOffset||0)>item.expiresAt){clearProtectedPlay();return;}
+    clearProtectedPlay();
+    sendWs({type:'protected_search_play_result',id:item.id,videoId:item.videoId,observed:d.observed});
+  }
+  // END selected protected play content bridge
   function pageReady() {
     if (pageIsReady) return Promise.resolve(true);
     toPage('ping');
@@ -651,8 +682,9 @@
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || ev.data.source !== 'ytmr-page') return;
     const d = ev.data;
-    if (d.type === 'hello') {pageIsReady=true;if(ev.origin===location.origin){pageProtectedSearch=PROTECTED_SEARCH_SITE&&d.protectedSearch===true;announceProtectedSearch();}}
+    if (d.type === 'hello') {pageIsReady=true;if(ev.origin===location.origin){pageProtectedSearch=PROTECTED_SEARCH_SITE&&d.protectedSearch===true;pageProtectedSearchPlay=pageProtectedSearch&&d.protectedSearchPlay===true;announceProtectedSearch();}}
     else if(d.type==='protected_search_result')finishProtectedSearch(d,ev.origin);
+    else if(d.type==='protected_search_play_result')finishProtectedPlay(d,ev.origin);
     else if(d.type==='playing_identity'){playingIdentity={videoId:/^[A-Za-z0-9_-]{11}$/.test(d.videoId||'')?d.videoId:'',title:typeof d.title==='string'?d.title.slice(0,300):''};reportSoon();}
     else if (d.type === 'volume') { if (isFinite(d.value)) { pageVolume = Number(d.value); reportSoon(); } }
     else if (d.type === 'queue') sendWs({ type: 'queue', items: Array.isArray(d.items) ? d.items : [] });

@@ -28,7 +28,7 @@ function createNativeEvidenceAssessment({configuration,observers,now=Date.now,ca
   if(!c||!exact(c,['candidate','excludedLiveResourceDigests','verificationKey','verificationKeyDigest','evidence']))return blocked('blocked','configuration_unconfirmed');
   if(!c.candidate)return blocked('not_configured','candidate_not_configured');
   if(!descriptor(c.candidate,provider)||!Array.isArray(c.excludedLiveResourceDigests)||c.excludedLiveResourceDigests.length<1||c.excludedLiveResourceDigests.length>4096||
-     !c.excludedLiveResourceDigests.every(hex)||new Set(c.excludedLiveResourceDigests).size!==c.excludedLiveResourceDigests.length)
+     !Array.from({length:c.excludedLiveResourceDigests.length},(_,i)=>Object.hasOwn(c.excludedLiveResourceDigests,i)&&hex(c.excludedLiveResourceDigests[i])).every(Boolean)||new Set(c.excludedLiveResourceDigests).size!==c.excludedLiveResourceDigests.length)
    return blocked('blocked','configuration_unconfirmed');
   if(!c.verificationKey||!c.verificationKeyDigest)return blocked('blocked','trusted_verifier_unavailable');
   if(typeof c.verificationKey!=='string'||c.verificationKey.length>4096||!c.verificationKey.startsWith('-----BEGIN PUBLIC KEY-----')||!hex(c.verificationKeyDigest))

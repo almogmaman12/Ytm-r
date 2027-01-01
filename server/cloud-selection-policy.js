@@ -126,6 +126,7 @@ function evaluateSelection(input={}){
     const score=pairScore(source,observations[row.provider],now,policy.evidenceMaxAgeMs);
     Object.assign(row,score,{score:score.gain});
     if(row.gain===null){row.reason='transfer_cost_unverified';row.eligible=false;}
+    else if(input.requireAllFactors===true&&row.missing.length){row.gain=null;row.score=null;row.reason='selection_evidence_incomplete';row.eligible=false;}
     else if(row.gain<policy.minGain){row.reason='insufficient_advantage';row.eligible=false;}
     else if(cooldown){row.reason='cooldown';row.eligible=false;}
     else row.reason='material_advantage';

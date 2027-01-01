@@ -139,13 +139,76 @@ for(const provider of ['Neon','Supabase','Cloudflare D1','Turso'])test(provider+
   assert.equal((await ops.list('room-a')).filter(e=>e.kind==='calendar_allowed').length,0);
   assert.deepEqual((await ops.analytics('room-a')).map(x=>x.ms),[31]);
   const [counts]=await ops.breakdown();assert.deepEqual(counts,{name:'Calendar',calls:2,errors:1,ms:12});
-  await ops.setPreference('room-a',{push:true,cloud:{provider:false}});
+  batchCalls=0;await ops.setPreference('room-a',{push:true,cloud:{provider:false}});
+  assert.equal(batchCalls,1,'ordinary preference write has no additional read');
   const restored=createOps(raw,options);await restored.init();
   assert.equal(restored.preference('room-a').push,true);
   assert.equal(restored.cloudEnabled(require('./calendar-neon').roomKey('room-a'),'cloud_provider_down'),false);
   assert.equal(restored.preference('room-b').push,false);
+  // A committed preference patch may lose its acknowledgement. A later
+  // independent owner patch must re-read and preserve the committed field.
+  dropAck=true;await assert.rejects(ops.setPreference('room-a',{documents:false}),/Lost acknowledgement/);
+  assert.equal(ops.preference('room-a').documents,true,'failed ACK cannot change cache');
+  batchCalls=0;const read=await ops.setPreference('room-a',{readAt:now});
+  assert.equal(batchCalls,2,'one fresh read then one exact conditional mutation');
+  assert.equal(read.documents,false);assert.equal(read.push,true);assert.equal(read.readAt,now);
+  // A concurrently stale instance has no authority to overwrite either.
+  batchCalls=0;await assert.rejects(restored.setPreference('room-a',{calendar:false}),/changed or write unconfirmed/);
+  assert.equal(batchCalls,1,'conflict is not automatically replayed');
+  assert.equal(restored.preference('room-a').calendar,true);
+  batchCalls=0;const next=await restored.setPreference('room-a',{calendar:false});
+  assert.equal(batchCalls,2);assert.equal(next.documents,false);assert.equal(next.push,true);assert.equal(next.readAt,now);assert.equal(next.calendar,false);
   now+=31*86400000;assert.equal(await system.flush(),true);assert.equal(await ops.flush(),true);
   assert.equal((await system.history('room-a')).entries.filter(e=>e.kind==='pc_connected').length,0);
   assert.equal((await ops.list('room-a')).filter(e=>e.kind==='paired').length,0);
   assert.equal(rawCalls,0);
+});
+
+test('raw PostgreSQL preferences merge from verified base after lost ACK, preserve future fields and refuse lossy values',async t=>{
+ const db=new PGlite();t.after(()=>db.close());
+ const {roomKey}=require('./calendar-neon'),token='synthetic-room',scope=roomKey(token);
+ let at=1700000000000,lose=false,reads=0,writes=0;
+ const actual=async(sql,p)=>(await db.query(sql,p)).rows;
+ const query=async(sql,p)=>{
+   const rows=await actual(sql,p);
+   if(/^SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1 WHERE/.test(sql))reads++;
+   if(/^(INSERT INTO|UPDATE) ytmr_ops_prefs_v1/.test(sql)){
+     writes++;if(lose){lose=false;throw Error('synthetic lost preference ACK');}
+   }
+   return rows;
+ };
+ const opts={now:()=>at,warn:()=>{}};
+ const ops=createOps(query,opts);await ops.init();
+ lose=true;await assert.rejects(ops.setPreference(token,{push:true}),/lost preference ACK/);
+ assert.equal(writes,1);assert.equal(ops.preference(token).push,false);
+ assert.equal(JSON.parse((await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[scope]))[0].data).push,true);
+ const p=await ops.setPreference(token,{readAt:at});
+ assert.equal(p.push,true);assert.equal(p.readAt,at);assert.equal(reads,1);assert.equal(writes,2);
+ const stale=createOps(query,opts);await stale.init();
+ await ops.setPreference(token,{cloud:{provider:false}});
+ const beforeReads=reads,beforeWrites=writes;
+ await assert.rejects(stale.setPreference(token,{calendar:false}),/changed or write unconfirmed/);
+ assert.equal(reads,beforeReads);assert.equal(writes,beforeWrites+1);
+ const next=await stale.setPreference(token,{calendar:false});
+ assert.equal(reads,beforeReads+1);assert.equal(writes,beforeWrites+2);
+ assert.equal(next.cloud.provider,false);assert.equal(next.push,true);assert.equal(next.calendar,false);
+ const future=roomKey('future-room'),wide=roomKey('wide-room'),legacy=roomKey('legacy-room');
+ await actual('INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES ($1,$2::jsonb),($3,$4::jsonb),($5,$6::jsonb)',
+  [future,'{"readAt":7,"future":{"nested":"value"},"cloud":{"unknownFlag":true}}',wide,'{"readAt":8,"future":9223372036854775807}',
+   legacy,'{"readAt":"9223372036854775807","cloud":{"provider":false,"backup":null,"future":true}}']);
+ const reopened=createOps(query,opts);await reopened.init();
+ await reopened.setPreference('future-room',{push:true,cloud:{provider:false}});
+ const result=JSON.parse((await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[future]))[0].data);
+ assert.deepEqual(result.future,{nested:'value'});assert.equal(result.cloud.unknownFlag,true);assert.equal(result.readAt,7);
+ await reopened.setPreference('legacy-room',{push:true,cloud:{provider:true}});
+ const legacyResult=JSON.parse((await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[legacy]))[0].data);
+ assert.equal(legacyResult.readAt,'9223372036854775807','untouched known legacy field stays exact on wire');
+ assert.equal(legacyResult.cloud.backup,null,'untouched normalized cloud field stays exact');
+ assert.equal(legacyResult.cloud.future,true);assert.equal(legacyResult.cloud.provider,true);
+ await reopened.setPreference('legacy-room',{readAt:at,cloud:{backup:false}});
+ const explicit=JSON.parse((await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[legacy]))[0].data);
+ assert.equal(explicit.readAt,at);assert.equal(explicit.cloud.backup,false);assert.equal(explicit.cloud.future,true);
+ const old=(await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[wide]))[0].data;
+ const count=writes;await assert.rejects(reopened.setPreference('wide-room',{push:true}),/cannot be merged safely/);
+ assert.equal(writes,count);assert.equal((await actual('SELECT data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[wide]))[0].data,old);
 });

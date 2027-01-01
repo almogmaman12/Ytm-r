@@ -54,7 +54,7 @@ test('explicit partial, malformed and unavailable constructor configurations fai
  }
  // A fully valid synthetic configuration still constructs the normal lazy
  // router with the existing real constructor code, not the blocked facade.
- const normal=build(full);assert.equal(normal.configurationBlocked,undefined);assert.equal(normal.uncertain(),true);assert.equal(normal.status().phase,'starting');noIO();normal.stopBackground();
+ const normal=build(full);assert.equal(normal.configurationBlocked,undefined);assert.equal(normal.uncertain(),true);assert.equal(normal.status().phase,'starting');assert.equal(normal.status().selection.activePolicy,'intelligent');noIO();normal.stopBackground();
 });
 
 test('actual server raw selection and lazy startup stay fenced under explicit configuration failure',async()=>{

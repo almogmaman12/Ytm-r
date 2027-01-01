@@ -1,6 +1,6 @@
 'use strict';
 
-const {schemas,canonicalRow,encodeValue,statements}=require('./cloud-portable');
+const {schemas,canonicalRow,canonicalJson,encodeValue,statements}=require('./cloud-portable');
 const aggregate=require('./cloud-exact-aggregate');
 const sessions='ytmr_listening_sessions_v1';
 const settings='ytmr_listening_settings_v1';
@@ -26,6 +26,14 @@ function confirmRelayCheckpoint(rows,boot,observed,ended){
       return {id:row.id,observed_ms:row.observed_ms,ended_ms:row.ended_ms};
   }catch{}
   throw Error('Relay checkpoint outcome unconfirmed');
+}
+function exactOpsPreference(rows,scope){
+  if(Array.isArray(rows)&&rows.length===0)return null;
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==2||
+     !Object.hasOwn(row,'scope')||!Object.hasOwn(row,'data')||row.scope!==scope||typeof row.data!=='string')
+    throw Error('Notification preference outcome unconfirmed');
+  return canonicalJson(row.data);
 }
 function date(value) {
   return encodeValue('date',value);
@@ -146,10 +154,19 @@ function createBatchOps(provider,runAtomic) {
   }
   async function getOpsPreferences(scope){
     const [rows]=await execute([statements(provider,'ytmr_ops_prefs_v1').read({scope})]);
-    return rows[0]?.data??null;
+    return exactOpsPreference(rows,scope);
   }
-  async function setOpsPreferences(scope,data){
-    await execute([statements(provider,'ytmr_ops_prefs_v1').upsert({scope,data})]);
+  async function setOpsPreferences(scope,data,expected=undefined){
+    const value=canonicalJson(data),key=encodeValue('text',scope);
+    const json=n=>mark(n)+(pg?'::jsonb':'');
+    let op;
+    if(expected===undefined)op=statements(provider,'ytmr_ops_prefs_v1').upsert({scope,data:value});
+    else if(expected===null)op=statement('INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES ('+mark(1)+','+json(2)+') ON CONFLICT(scope) DO NOTHING',[key,value]);
+    else op=statement('UPDATE ytmr_ops_prefs_v1 SET data='+json(2)+' WHERE scope='+mark(1)+' AND data='+json(3),[key,value,canonicalJson(expected)]);
+    op.sql+=' RETURNING scope,CAST(data AS TEXT) AS data';
+    const [rows]=await execute([op]),stored=exactOpsPreference(rows,key);
+    if(stored!==null&&stored!==value)throw Error('Notification preference outcome unconfirmed');
+    return stored;
   }
 
   async function upsertListening(rows){
@@ -275,4 +292,4 @@ function createBatchOps(provider,runAtomic) {
     upsertListening,getListeningSettings,setListeningSettings,clearListening,pruneListening,exportListening,listeningStats};
 }
 
-module.exports={createBatchOps,confirmRelayCheckpoint};
+module.exports={createBatchOps,confirmRelayCheckpoint,exactOpsPreference};

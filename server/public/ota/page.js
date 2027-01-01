@@ -62,6 +62,42 @@
     }catch{post({type:'protected_search_result',id,query,ok:false,results:[]});}
   }
   // END protected search page bridge
+  // BEGIN selected protected play page bridge
+  const protectedPlaySeen=new Map();
+  function protectedNavigateMethod(){
+    if(location.hostname!=='music.youtube.com')return null;
+    const app=document.querySelector('ytmusic-app');
+    if(!app)return null;
+    const name=typeof app.navigate==='function'?'navigate':typeof app.navigate_==='function'?'navigate_':null;
+    return name?{app,name}:null;
+  }
+  async function protectedPlayReply(d){
+    if(location.hostname!=='music.youtube.com'||typeof d?.id!=='string'||!/^[a-f0-9]{32}$/.test(d.id)||
+      typeof d.videoId!=='string'||!/^[A-Za-z0-9_-]{11}$/.test(d.videoId)||typeof d.deadline!=='number'||
+      !Number.isFinite(d.deadline)||d.deadline<=Date.now()||d.deadline>Date.now()+20000)return;
+    for(const [id,until] of protectedPlaySeen)if(until<Date.now())protectedPlaySeen.delete(id);
+    if(protectedPlaySeen.has(d.id)||protectedPlaySeen.size>=64)return;
+    const id=d.id,videoId=d.videoId;protectedPlaySeen.set(id,d.deadline);
+    let observed=false;
+    try{
+      const chosen=protectedNavigateMethod();
+      if(chosen){
+        // One navigation invocation only. The ordinary play() fallback can
+        // insert a song into the queue, so this path must not call it.
+        const result=chosen.app[chosen.name]({watchEndpoint:{videoId}});
+        Promise.resolve(result).catch(()=>{});
+        const end=Math.min(d.deadline,Date.now()+2500),monotonicEnd=performance.now()+2500;
+        while(Date.now()<=end&&performance.now()<=monotonicEnd){
+          const media=document.querySelector('video');
+          if(currentVideoId()===videoId&&media&&media.paused===false&&media.ended===false){observed=true;break;}
+          await sleep(150);
+        }
+      }
+    }catch{}
+    // Same-origin page observation is not cryptographic playback evidence.
+    post({type:'protected_search_play_result',id,videoId,observed});
+  }
+  // END selected protected play page bridge
   // ---- Regular YouTube (www.youtube.com) ----
   // Only the basics: volume, search for videos and a connection check. Everything else on this
   // file is about YouTube Music and is never started on this site.
@@ -1525,9 +1561,11 @@
     if (ev.source !== window || !ev.data || ev.data.source !== 'ytmr-ext') return;
     const { cmd, value, by } = ev.data;
     if (cmd === 'ping') {
-      post({type:'hello',protectedSearch:location.hostname==='music.youtube.com'});
+      post({type:'hello',protectedSearch:location.hostname==='music.youtube.com',protectedSearchPlay:!!protectedNavigateMethod()});
     } else if(cmd==='protected_search'&&location.hostname==='music.youtube.com'&&ev.origin===location.origin){
       await protectedSearchReply(ev.data,q=>search(q,'song',false));
+    } else if(cmd==='protected_search_play'&&location.hostname==='music.youtube.com'&&ev.origin===location.origin){
+      await protectedPlayReply(ev.data);
     } else if (cmd === 'search') {
       try {
         // "kind|words" (kind = song, album, artist or playlist); plain words mean songs.
@@ -1612,7 +1650,7 @@
     }
   }, sig);
 
-  post({type:'hello',protectedSearch:location.hostname==='music.youtube.com'});
+  post({type:'hello',protectedSearch:location.hostname==='music.youtube.com',protectedSearchPlay:!!protectedNavigateMethod()});
   publishQueue();
   reportVolume(true);
   publishPlayingIdentity();

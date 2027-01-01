@@ -8,16 +8,17 @@ const ready=ws=>ws?.readyState===1;
 const number=(value,min,max)=>typeof value==='number'&&Number.isFinite(value)&&value>=min&&value<=max;
 const searchId=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
 const searchQuery=v=>typeof v==='string'&&v.length>0&&v.length<=100&&v===v.trim()&&!/[\x00-\x1f\x7f-\x9f]/.test(v);
-function searchRows(rows){
+function validatedSearchRows(rows){
   if(!Array.isArray(rows)||rows.length>20)return null;
   const out=[],seen=new Set(),plain=v=>typeof v==='string'?v.replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim().slice(0,160):'';
   for(const row of rows){
     if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.videoId!=='string'||!/^[A-Za-z0-9_-]{11}$/.test(row.videoId)||seen.has(row.videoId))continue;
     const title=plain(row.title);if(!title)continue;
-    seen.add(row.videoId);out.push({title,subtitle:plain(row.subtitle)});
+    seen.add(row.videoId);out.push({videoId:row.videoId,title,subtitle:plain(row.subtitle)});
   }
   return out;
 }
+const searchRows=rows=>validatedSearchRows(rows)?.map(({title,subtitle})=>({title,subtitle}))??null;
 const safeArt=value=>{try{const u=new URL(value);if(u.protocol==='https:'&&!u.username&&!u.password&&u.href.length<=500)return u.href;}catch{}return '';};
 function command(msg){
   if(!msg||msg.type!=='cmd'||!BASIC.has(msg.cmd))return null;
@@ -39,7 +40,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
   let closing=false,attemptWindow=now(),attempts=0;
   const enabled=()=>typeof ownerCode()==='string'&&ownerCode().length>=8&&typeof pcCode()==='string'&&pcCode().length>=8&&ownerCode()!==pcCode();
   const send=(ws,value)=>{if(!ready(ws)||ws.bufferedAmount>65536)return false;try{ws.send(JSON.stringify(value));return true;}catch{return false;}};
-  const status=(room,ws)=>send(ws,{type:'pc_status',online:ready(room.pc),wake:false,helper:false,yt:false,version:'',ago:ready(room.pc)?0:-1,why:ready(room.pc)?'':'never',degraded:true,protectedSearch:ready(room.pc)&&room.searchPeer===room.pc});
+  const status=(room,ws)=>send(ws,{type:'pc_status',online:ready(room.pc),wake:false,helper:false,yt:false,version:'',ago:ready(room.pc)?0:-1,why:ready(room.pc)?'':'never',degraded:true,protectedSearch:ready(room.pc)&&room.searchPeer===room.pc,protectedSearchPlay:ready(room.pc)&&room.searchPeer===room.pc&&room.searchPlayPeer===room.pc});
   const broadcast=(room,value)=>{for(const phone of room.phones)send(phone,value);};
   const notify=room=>{for(const phone of room.phones)status(room,phone);};
   // Only the current authenticated PC can produce a live state. Opening a
@@ -49,10 +50,33 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
     if(!ready(room.pc)||(room.lastStateProbe!==null&&at-room.lastStateProbe<2000))return;
     if(send(room.pc,{type:'cmd',cmd:'get_state'}))room.lastStateProbe=at;
   };
-  function finishSearch(room,item,ok,results=[]){
+  // Result selectors belong to exactly one current phone/PC pair and one
+  // search. Only opaque tokens leave the relay; video IDs stay in this bounded
+  // in-memory map and are consumed before the single selected action is sent.
+  function clearSelection(room,phone){
+    if(phone){const set=room.selections.get(phone);if(set){clearTimeout(set.timer);room.selections.delete(phone);}return;}
+    for(const owner of room.selections.keys())clearSelection(room,owner);
+  }
+  function finishSearch(room,item,ok,rows=[]){
     if(room.search!==item)return;
     clearTimeout(item.timer);room.search=null;
-    if(room.phones.has(item.phone))send(item.phone,{type:'protected_search_result',request:item.request,query:item.query,ok,results});
+    if(!room.phones.has(item.phone))return;
+    clearSelection(room,item.phone);
+    const play=ok&&rows.length>0&&room.pc===item.pc&&ready(item.pc)&&room.searchPlayPeer===item.pc;
+    const issuedAt=now(),set=play?{request:item.request,pc:item.pc,issuedAt,expiresAt:issuedAt+30000,ids:new Map()}:null;
+    const results=rows.map(({videoId,title,subtitle})=>{
+      if(!set)return {title,subtitle};
+      const selector=crypto.randomBytes(16).toString('hex');set.ids.set(selector,videoId);
+      return {title,subtitle,selector};
+    });
+    if(set){room.selections.set(item.phone,set);set.timer=setTimeout(()=>{if(room.selections.get(item.phone)===set)clearSelection(room,item.phone);},30000);set.timer.unref();}
+    if(!send(item.phone,{type:'protected_search_result',request:item.request,query:item.query,ok,results}))clearSelection(room,item.phone);
+  }
+  function finishPlay(room,item,peerReported=false){
+    if(room.play!==item)return;
+    clearTimeout(item.timer);room.play=null;
+    // A trusted page observation is not independent proof of playback.
+    if(room.phones.has(item.phone))send(item.phone,{type:'protected_search_play_result',request:item.request,selectionId:item.selectionId,status:'unconfirmed',peerReported});
   }
   function canAccept(token,role,ip){
     if(now()-attemptWindow>=60000){attemptWindow=now();attempts=0;}
@@ -65,7 +89,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
   function attach(ws,{token,role,ip}){
     if(!canAccept(token,role,ip)){ws.close(1013,'protected playback unavailable');return;}
     attempts++;clients.add(ws);ipPending.set(ip,(ipPending.get(ip)||0)+1);ws.isAlive=true;
-    let authenticated=false,room=null,closed=false,window=now(),calls=0;const seenReceipts=new Map(),seenSearch=new Map();
+    let authenticated=false,room=null,closed=false,window=now(),calls=0;const seenReceipts=new Map(),seenSearch=new Map(),seenPlay=new Map();
     const nonce=crypto.randomBytes(16).toString('hex');
     const releasePending=()=>{const n=(ipPending.get(ip)||1)-1;if(n<=0)ipPending.delete(ip);else ipPending.set(ip,n);};
     const authTimer=setTimeout(()=>ws.close(4003,'code required'),8000);authTimer.unref();
@@ -75,8 +99,8 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
     ws.on('close',()=>{
       if(closed)return;closed=true;clients.delete(ws);clearTimeout(authTimer);if(!authenticated)releasePending();
       if(!room)return;
-      if(room.pc===ws){room.pc=null;room.lastStateProbe=null;room.searchPeer=null;if(room.search)finishSearch(room,room.search,false);notify(room);}
-      room.phones.delete(ws);if(room.search?.phone===ws)finishSearch(room,room.search,false);
+      if(room.pc===ws){room.pc=null;room.lastStateProbe=null;room.searchPeer=null;room.searchPlayPeer=null;clearSelection(room);if(room.search)finishSearch(room,room.search,false);if(room.play)finishPlay(room,room.play);notify(room);}
+      room.phones.delete(ws);clearSelection(room,ws);if(room.search?.phone===ws)finishSearch(room,room.search,false);if(room.play?.phone===ws)finishPlay(room,room.play);
       for(const [id,p] of pending){if(p.pc===ws||p.phone===ws)finish(id,'unknown');}
       if(!room.pc&&!room.phones.size)rooms.delete(token);
     });
@@ -98,7 +122,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
           ws.close(1013,'protected room unavailable');return;
         }
         clearTimeout(authTimer);releasePending();authenticated=true;
-        room=existing||{pc:null,phones:new Set(),lastStateProbe:null,stateReported:false,searchPeer:null,search:null,lastSearchAt:null};rooms.set(token,room);
+        room=existing||{pc:null,phones:new Set(),lastStateProbe:null,stateReported:false,searchPeer:null,searchPlayPeer:null,search:null,lastSearchAt:null,selections:new Map(),play:null};rooms.set(token,room);
         if(role==='pc')room.pc=ws;else room.phones.add(ws);
         log('Protected playback authenticated:',role,'both connected',!!room.pc&&room.phones.size>0);onActivity();
         send(ws,{type:'authed',serverTime:at,guarded:false,calendar:false,degraded:true});
@@ -124,7 +148,14 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
       if(msg.type==='protected_search_capability'){
         if(role==='pc'&&room.pc===ws&&Object.keys(msg).length===2&&typeof msg.available==='boolean'){
           const peer=msg.available?ws:null;
-          if(room.searchPeer!==peer){room.searchPeer=peer;if(!peer&&room.search)finishSearch(room,room.search,false);notify(room);}
+          if(room.searchPeer!==peer){room.searchPeer=peer;if(!peer){room.searchPlayPeer=null;clearSelection(room);if(room.search)finishSearch(room,room.search,false);if(room.play)finishPlay(room,room.play);}notify(room);}
+        }
+        return;
+      }
+      if(msg.type==='protected_search_play_capability'){
+        if(role==='pc'&&room.pc===ws&&Object.keys(msg).length===2&&typeof msg.available==='boolean'){
+          const peer=msg.available&&room.searchPeer===ws?ws:null;
+          if(room.searchPlayPeer!==peer){room.searchPlayPeer=peer;if(!peer){clearSelection(room);if(room.play)finishPlay(room,room.play);}notify(room);}
         }
         return;
       }
@@ -133,7 +164,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
           !searchId(msg.request)||!searchQuery(msg.query)||!number(msg.expiresAt,at,at+20000))return;
         for(const [id,until] of seenSearch)if(until<at)seenSearch.delete(id);
         if(seenSearch.has(msg.request)||seenSearch.size>=128)return;
-        seenSearch.set(msg.request,msg.expiresAt);
+        seenSearch.set(msg.request,msg.expiresAt);clearSelection(room,ws);
         const reject=()=>send(ws,{type:'protected_search_result',request:msg.request,query:msg.query,ok:false,results:[]});
         if(!ready(room.pc)||room.searchPeer!==room.pc||room.search||
           room.lastSearchAt!==null&&at-room.lastSearchAt<2000){reject();return;}
@@ -148,9 +179,34 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
         if(role!=='pc'||room.pc!==ws||room.searchPeer!==ws||!item||item.pc!==ws||
           Object.keys(msg).length!==5||msg.id!==item.id||msg.query!==item.query||typeof msg.ok!=='boolean')return;
         if(at>item.expiresAt){finishSearch(room,item,false);return;}
-        const rows=searchRows(msg.results);
+        const rows=validatedSearchRows(msg.results);
         finishSearch(room,item,msg.ok===true&&rows!==null,msg.ok===true&&rows!==null?rows:[]);
         return;
+      }
+      if(msg.type==='protected_search_play'){
+        if(role!=='phone'||!room.phones.has(ws)||Object.keys(msg).length!==5||
+          !searchId(msg.request)||!searchId(msg.selector)||!searchId(msg.selectionId)||!number(msg.expiresAt,at,at+20000))return;
+        // A repeated selection ID after a possibly delivered request must not
+        // generate a misleading not_sent result for that original request.
+        for(const [id,until] of seenPlay)if(until<at)seenPlay.delete(id);
+        if(seenPlay.has(msg.selectionId)||seenPlay.size>=128)return;
+        seenPlay.set(msg.selectionId,msg.expiresAt);
+        const reject=()=>send(ws,{type:'protected_search_play_result',request:msg.request,selectionId:msg.selectionId,status:'not_sent',peerReported:false});
+        const set=room.selections.get(ws);
+        if(!set||set.request!==msg.request||set.pc!==room.pc||room.searchPlayPeer!==room.pc||room.searchPeer!==room.pc||
+          !ready(room.pc)||at<set.issuedAt||at>set.expiresAt||room.play||!set.ids.has(msg.selector)){reject();return;}
+        const videoId=set.ids.get(msg.selector),expiresAt=Math.min(set.expiresAt,msg.expiresAt);
+        clearSelection(room,ws); // Consume before forwarding, never restore on ambiguous delivery.
+        const item={phone:ws,pc:room.pc,id:crypto.randomBytes(16).toString('hex'),request:msg.request,selectionId:msg.selectionId,videoId,expiresAt};
+        room.play=item;item.timer=setTimeout(()=>finishPlay(room,item),Math.max(1,expiresAt-at));item.timer.unref();
+        if(!send(item.pc,{type:'protected_search_play',id:item.id,videoId:item.videoId,expiresAt}))finishPlay(room,item);
+        return;
+      }
+      if(msg.type==='protected_search_play_result'){
+        const item=room.play;
+        if(role!=='pc'||room.pc!==ws||room.searchPlayPeer!==ws||!item||item.pc!==ws||Object.keys(msg).length!==4||
+          msg.id!==item.id||msg.videoId!==item.videoId||typeof msg.observed!=='boolean')return;
+        finishPlay(room,item,at<=item.expiresAt&&msg.observed===true);return;
       }
       onActivity();
       if(role==='pc'){
@@ -188,7 +244,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
   function closeAll(){
     closing=true;
     for(const [id] of pending)finish(id,'unknown');
-    for(const room of rooms.values())if(room.search)finishSearch(room,room.search,false);
+    for(const room of rooms.values()){clearSelection(room);if(room.search)finishSearch(room,room.search,false);if(room.play)finishPlay(room,room.play);}
     for(const ws of clients)try{ws.close(1012,'relay recovered');}catch{}
     rooms.clear();
   }

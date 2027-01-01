@@ -47,7 +47,7 @@ function report(raw,signature,key){
 export function nativeQualification({candidate,excludedLiveResourceDigests,verificationKey,verificationKeyDigest,readEvidence,observeCandidate,now=Date.now,
   evidenceMaxAgeMs=7*86400000,metadataMaxAgeMs=5*60000,timeoutMs=15000}={}){
   if(!descriptor(candidate)||!Array.isArray(excludedLiveResourceDigests)||excludedLiveResourceDigests.length<1||excludedLiveResourceDigests.length>4096||
-    !excludedLiveResourceDigests.every(isHash)||new Set(excludedLiveResourceDigests).size!==excludedLiveResourceDigests.length||
+    !Array.from({length:excludedLiveResourceDigests.length},(_,i)=>Object.hasOwn(excludedLiveResourceDigests,i)&&isHash(excludedLiveResourceDigests[i])).every(Boolean)||new Set(excludedLiveResourceDigests).size!==excludedLiveResourceDigests.length||
     !resources.every(k=>excludedLiveResourceDigests.includes(candidate[k]))||
     typeof readEvidence!=='function'||typeof observeCandidate!=='function'||typeof now!=='function'||!isHash(verificationKeyDigest)||
     !Number.isSafeInteger(evidenceMaxAgeMs)||evidenceMaxAgeMs<1||evidenceMaxAgeMs>7*86400000||

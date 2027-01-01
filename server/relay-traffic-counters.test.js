@@ -17,7 +17,7 @@ test('bounded counts and cardinality under high volume, unknown classes never be
  let t=0;const c=createTrafficCounters(()=>t);
  for(let i=0;i<=MAX;i++)c.frame('unknown-'+i,true,'message-'+i);
  t=WINDOW_MS;const r=c.report();assert.equal(r.ws.unknown.unknown,MAX);assert.equal(r.saturated,true);
- assert.equal(Object.keys(r.ws).length,5);assert.equal(Object.keys(r.ws.unknown).length,4);assert(JSON.stringify(r).length<1200);
+ assert.equal(Object.keys(r.ws).length,5);assert.equal(Object.keys(r.ws.unknown).length,4);assert(JSON.stringify(r).length<1400);
 });
 test('clock rollback discards stale interval; no persisted state',()=>{
  let t=10000;const c=createTrafficCounters(()=>t);c.http('/livez');t=0;assert.equal(c.report(),null);
@@ -54,7 +54,7 @@ test('session sampling is fixed-size, excludes unjoined/paused/revoked sockets a
   ['CLOSED_PRIVATE_ROOM',{pc:{...joined,readyState:3},lastState:{playing:true},phones:new Set()}]
  ]);
  const report=sampleRoomSessions(rooms.values(),{deviceActive:dev=>dev.active===true,protectedConnectionPresent:true,knownPendingReceipts:3});
- assert.deepEqual(report,{phone:2,pc:2,agent:1,native:1,pcPlayingReported:1,pcStateMissing:1,knownPendingRooms:2,knownPendingReceipts:3,protectedConnectionPresent:1});
+ assert.deepEqual(report,{phone:2,pc:2,agent:1,native:1,pcPlayingReported:1,pcStateMissing:1,pcRecentPlayingReported:0,pcRecentNonplayingReported:0,pcStateFreshnessUnknown:2,knownPendingRooms:2,knownPendingReceipts:3,protectedConnectionPresent:1});
  let t=0;const c=createTrafficCounters(()=>t);c.observeSessions({...report,private:'PRIVATE_EXTRA_FIELD'});
  c.observeSessions(sampleRoomSessions([]));t=WINDOW_MS;const r=c.report();
  assert.equal(r.sessionSamples.count,2);
@@ -105,4 +105,12 @@ test('omitted categories alone do not reveal an observation, including sampled s
  c.http('/ai/v1/PRIVATE');c.frame('native',false,'ping');c.observeSessions({...sampleRoomSessions([]),phone:1,knownPendingRooms:1});
  t+=WINDOW_MS;assert(c.report());assert.equal(c.observation(),null);
  c.http('/livez');t+=WINDOW_MS;c.report();assert(c.observation()?.livenessSeen);
+});
+
+test('recent playback counts distinguish current observations from older, absent or future state and include broad known pending work',()=>{
+ const {sampleRoomSessions}=require('./relay-traffic-counters');const pc={readyState:1,joined:true},observedAt=100000;
+ const report=sampleRoomSessions([{pc,lastState:{playing:true},lastStateObservedAt:observedAt-35000,passwordVaultPending:new Map([['synthetic',{private:'REDACT_ME'}]])},{pc,lastState:{playing:false},lastStateObservedAt:observedAt},{pc,lastState:{playing:true},lastStateObservedAt:observedAt-35001},{pc,lastState:{playing:false},lastStateObservedAt:observedAt+1},{pc,lastState:{playing:true},lastStateObservedAt:null,passwordVaultPending:new Map()},{pc,lastState:{},lastStateObservedAt:observedAt},{pc:{readyState:3},lastState:{playing:true},lastStateObservedAt:observedAt}],{observedAt});
+ assert.equal(report.pc,6);assert.equal(report.pcRecentPlayingReported,1);assert.equal(report.pcRecentNonplayingReported,1);assert.equal(report.pcStateFreshnessUnknown,4);assert.equal(report.pcPlayingReported,3);assert.equal(report.knownPendingRooms,1);assert(!JSON.stringify(report).includes('REDACT_ME'));let t=0;const c=createTrafficCounters(()=>t);c.observeSessions(report);t+=WINDOW_MS;const result=c.report();assert(result);assert.equal(c.observation(),null,'only operator aggregate, never owner/public report');
+ const maxify=o=>Object.fromEntries(Object.entries(o).map(([k,v])=>[k,typeof v==='number'?MAX:v&&typeof v==='object'?maxify(v):v]));assert(JSON.stringify(maxify(result)).length<1700);
+ const source=fs.readFileSync(__dirname+'/server.js','utf8');assert.match(source,/room\.pc = ws;\s*room\.lastStateObservedAt = null;/);assert.match(source,/room\.pc = null;\s*room\.lastStateObservedAt = null;/);assert.equal((source.match(/room\.lastStateObservedAt=Date\.now\(\)/g)||[]).length,1);
 });

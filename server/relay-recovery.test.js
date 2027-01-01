@@ -338,3 +338,9 @@ test('actual startup retries lost authority before readiness and skips uncertain
   assert.deepEqual(await exited,{code:0,signal:null});
   assert.doesNotMatch(output,/FIXTURE SHUTDOWN FLUSH/);
 });
+
+test('startup demand expiry is monotonic, requires demand, and does not renew from liveness',()=>{
+ const {createRecoveryDemand}=require('./relay-recovery');let elapsed=0;const demand=createRecoveryDemand(()=>elapsed);
+ assert.equal(demand.active(),false,'cold liveness cannot authorize startup');demand.note();assert.equal(demand.active(),true);elapsed=900000;assert.equal(demand.active(),true,'same existing 15-minute boundary');elapsed=900001;assert.equal(demand.active(),false,'no requests renewed genuine demand');demand.note();assert.equal(demand.active(),true,'genuine activity resumes recovery');elapsed=899999;assert.equal(demand.active(),false,'invalid monotonic rollback fails closed');elapsed=NaN;assert.equal(demand.active(),false,'invalid clock fails closed');demand.note();elapsed=1000000;assert.equal(demand.active(),false,'invalid note cannot grant future demand');
+ const source=fs.readFileSync(__dirname+'/server.js','utf8');assert.equal((source.match(/recoveryDemand\.note\(\)/g)||[]).length,1);assert.match(source,/requestInitialization=\(\)=>\{\s*if\(shuttingDown\|\|databaseReady\)return;\s*recoveryDemand\.note\(\);/);assert.match(source,/if\(!recoveryDemand\.active\(\)\)\{startup\.idle\(\);return;\}/);const publicLiveness=source.slice(source.indexOf("if (pathname === '/livez')"),source.indexOf("if (pathname === '/relay-status.json')"));assert(!/requestInitialization|recoveryDemand/.test(publicLiveness));
+});

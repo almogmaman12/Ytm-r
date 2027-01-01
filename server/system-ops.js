@@ -21,6 +21,8 @@ const EVENTS={
 };
 const ALERTS=new Set(['pc_long_offline','pc_recovered','database_error','database_recovered','backup_failed','backup_recovered','blocked','paired','document_changed','calendar_reminder']);
 const {events:cloudEvents,preferences:cloudPreferences}=require('./cloud-monitor');
+const {canonicalJson}=require('./cloud-portable');
+const {exactOpsPreference}=require('./cloud-batch-ops');
 const providerNames=['Neon','Supabase','Upstash Redis','Cloudflare D1','Cloudflare KV','Turso'];
 const cloudKinds=new Map();
 for(const [key,[,message]] of Object.entries(cloudEvents)){
@@ -97,9 +99,9 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
   // provide accepted current head, digest, scope and independently admitted context.
   return Object.freeze({markReadJournaled,mode:'staged-alert-read',productionEligible:false});
  }
- if(operations&&['loadPreferences','setOpsPreferences','flushOps','pruneOps','readEvents','readLatency','readOpsBreakdown'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid ops operation adapter');
+ if(operations&&['loadPreferences','getOpsPreferences','setOpsPreferences','flushOps','pruneOps','readEvents','readLatency','readOpsBreakdown'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid ops operation adapter');
  let pending=[],local=[],samples=[],metrics=new Map(),flight=null,ready=false,lastPrune=0,dbState=null,failed=false;
- const prefs=new Map(),states=new Map(),lastEvent=new Map(),lastSample=new Map(),boot=id();
+ const prefs=new Map(),storedPrefs=new Map(),uncertainPrefs=new Set(),states=new Map(),lastEvent=new Map(),lastSample=new Map(),boot=id();
  const scope=t=>t?roomKey(t):'*';
  function cloudAlert(kind,provider){
    const variant=kind+'_'+providerNames.indexOf(provider);
@@ -139,7 +141,11 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
   await raw('CREATE INDEX IF NOT EXISTS ytmr_ops_latency_scope_at ON ytmr_ops_latency_v1 (scope,at_ms DESC)');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_metrics_v1 (boot text NOT NULL,day text NOT NULL,name text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day,name))');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_prefs_v1 (scope text PRIMARY KEY,data jsonb NOT NULL)');}
-  for(const r of operations?await operations.loadPreferences():await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1')){try{const p=typeof r.data==='string'?JSON.parse(r.data):r.data;prefs.set(r.scope,{readAt:Number(p.readAt)||0,push:p.push===true,documents:p.documents!==false,calendar:p.calendar!==false,...(p.cloud?{cloud:cloudPreferences(p.cloud)}:{})});}catch{}}
+  for(const r of operations?await operations.loadPreferences():await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1')){try{
+    const data=canonicalJson(typeof r.data==='string'?r.data:JSON.stringify(r.data)),p=JSON.parse(data);
+    if(!p||typeof p!=='object'||Array.isArray(p))throw Error('Invalid preferences');
+    storedPrefs.set(r.scope,data);prefs.set(r.scope,preferenceView(p));
+  }catch{}}
  }ready=true;emit(null,'relay_started');return flush();}
  async function flush(){if(!ready||!raw)return true;if(flight)return flight;
   const batch=pending.slice(),points=samples.slice(),counts=[...metrics.values()].filter(d=>d.saved!==d.calls||d.savedMs!==d.ms||d.savedErrors!==d.errors).map(d=>({day:d.day,name:d.name,calls:d.calls,errors:d.errors,ms:d.ms}));
@@ -183,9 +189,62 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
   for(const r of [...before,...local])if((r.scope===key||r.scope==='*')&&r.at>cut)rows.push(r);
   return [...new Map(rows.map(r=>[r.id,r])).values()].filter(r=>EVENTS[r.kind]&&cloudEnabled(key,r.kind)).sort((a,b)=>b.at-a.at).slice(0,400).map(r=>{const [severity,category,message]=EVENTS[r.kind];return {id:r.id,kind:r.kind,...cloudKinds.get(r.kind),at:r.at,severity,category,message,alert:ALERTS.has(r.kind)};});
  }
- function preference(token){return prefs.get(scope(token))||{readAt:0,push:false,documents:true,calendar:true};}
+ function preferenceView(p){return {readAt:Number(p.readAt)||0,push:p.push===true,documents:p.documents!==false,calendar:p.calendar!==false,...(p.cloud?{cloud:cloudPreferences(p.cloud)}:{})};}
+ function preference(token){return prefs.get(scope(token))||preferenceView({});}
+ function preferenceDocument(data){
+   if(data===null)return {};
+   const document=JSON.parse(data);
+   // Preserve fields from other versions. Refuse a merge if this JS
+   // representation cannot reproduce the original exact JSON numerals.
+   if(!document||typeof document!=='object'||Array.isArray(document)||canonicalJson(JSON.stringify(document))!==data||
+      (document.cloud!=null&&(typeof document.cloud!=='object'||Array.isArray(document.cloud))))
+     throw Error('Notification preference base cannot be merged safely');
+   return document;
+ }
+ async function refreshPreference(key){
+   const row=operations?await operations.getOpsPreferences(key):
+     exactOpsPreference(await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[key]),key);
+   const data=row===null?null:canonicalJson(row);
+   const document=preferenceDocument(data);
+   if(data===null){storedPrefs.delete(key);prefs.delete(key);}
+   else{storedPrefs.set(key,data);prefs.set(key,preferenceView(document));}
+   uncertainPrefs.delete(key);
+ }
  let prefTail=Promise.resolve();
- function setPreference(token,patch){const run=prefTail.then(async()=>{const key=scope(token),prev=preference(token),p={...prev,...patch,...(patch.cloud?{cloud:cloudPreferences({...prev.cloud,...patch.cloud})}:{})};if(raw){if(operations)await operations.setOpsPreferences(key,JSON.stringify(p));else await raw('INSERT INTO ytmr_ops_prefs_v1 VALUES ($1,$2::jsonb) ON CONFLICT(scope) DO UPDATE SET data=EXCLUDED.data',[key,JSON.stringify(p)]);}prefs.set(key,p);return p;});prefTail=run.catch(()=>{});return run;}
+ function setPreference(token,patch){
+   const run=prefTail.then(async()=>{
+     const key=scope(token);
+     // Never retry an uncertain mutation automatically. A subsequent explicit
+     // patch can first re-read its base and use exact CAS, preserving any
+     // different field that the earlier request actually committed.
+     if(raw&&uncertainPrefs.has(key))await refreshPreference(key);
+     const prev=preference(token),p={...prev,...patch,...(patch.cloud?{cloud:cloudPreferences({...prev.cloud,...patch.cloud})}:{})};
+     if(raw){
+       const expected=storedPrefs.get(key)??null,before=preferenceDocument(expected);
+       // Projection may normalize legacy representations (e.g. readAt
+       // decimal strings). Only explicit patch keys may change persisted
+       // existing fields; absent fields receive the usual defaults.
+       const patched=Object.fromEntries(Object.keys(patch).filter(key=>key!=='cloud').map(key=>[key,p[key]]));
+       const merged={...p,...before,...patched};
+       if(p.cloud){
+         const nextCloud={...p.cloud,...before.cloud};
+         if(patch.cloud)for(const key of Object.keys(patch.cloud))if(Object.hasOwn(p.cloud,key))nextCloud[key]=p.cloud[key];
+         merged.cloud=nextCloud;
+       }else if(Object.hasOwn(patch,'cloud'))merged.cloud=p.cloud;
+       const data=canonicalJson(JSON.stringify(merged));
+       try{
+         let saved;
+         if(operations)saved=await operations.setOpsPreferences(key,data,expected);
+         else if(expected===null)saved=exactOpsPreference(await raw('INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES ($1,$2::jsonb) ON CONFLICT(scope) DO NOTHING RETURNING scope,data::text AS data',[key,data]),key);
+         else saved=exactOpsPreference(await raw('UPDATE ytmr_ops_prefs_v1 SET data=$2::jsonb WHERE scope=$1 AND data=$3::jsonb RETURNING scope,data::text AS data',[key,data,expected]),key);
+         if(saved!==data)throw Error('Notification preferences changed or write unconfirmed');
+         storedPrefs.set(key,data);
+       }catch(e){uncertainPrefs.add(key);throw e;}
+     }
+     prefs.set(key,p);return p;
+   });
+   prefTail=run.catch(()=>{});return run;
+ }
  async function analytics(token){const key=scope(token),cut=now()-DAY,before=samples.slice();let points=[];
   if(raw){const r=operations?await operations.readLatency(key,String(cut)):await raw('SELECT id,role,at_ms,ms FROM ytmr_ops_latency_v1 WHERE scope=$1 AND at_ms>$2::bigint ORDER BY at_ms DESC LIMIT 900',[key,String(cut)]);points=r.map(x=>({id:x.id,role:x.role,at:Number(x.at_ms),ms:Number(x.ms)}));}
   for(const r of [...before,...samples])if(r.scope===key&&r.at>cut)points.push(r);

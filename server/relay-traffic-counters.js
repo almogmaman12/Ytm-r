@@ -5,7 +5,7 @@ const ROLES=['pc','phone','agent','native','unknown'];
 const HTTP=['liveness','readiness','ota','shell','document','backup','other'];
 const CLASSES=['heartbeat','control','other','unknown'];
 const PASSIVE=['heartbeat','periodic_snapshot','other_or_possible_work'];
-const SESSIONS=['phone','pc','agent','native','pcPlayingReported','pcStateMissing','knownPendingRooms','knownPendingReceipts','protectedConnectionPresent'];
+const SESSIONS=['phone','pc','agent','native','pcPlayingReported','pcStateMissing','pcRecentPlayingReported','pcRecentNonplayingReported','pcStateFreshnessUnknown','knownPendingRooms','knownPendingReceipts','protectedConnectionPresent'];
 // These are observed message forms, not proof of idleness or user intent.
 // State and snapshot messages can be emitted during genuine active playback;
 // AI share synchronization and document notifications are intentionally not
@@ -33,7 +33,7 @@ function messageClass(type){return type==='ping'||type==='pong'?'heartbeat':type
 // Sample only current in-memory relay relationships, with no DB or socket I/O.
 // Reported playback state may be old; an open client can also be active outside
 // this observation. These counts must never gate authentication or shutdown.
-function sampleRoomSessions(rooms,{deviceActive=()=>false,protectedConnectionPresent=false,knownPendingReceipts=0}={}){
+function sampleRoomSessions(rooms,{deviceActive=()=>false,protectedConnectionPresent=false,knownPendingReceipts=0,observedAt=null}={}){
   const result=Object.fromEntries(SESSIONS.map(k=>[k,0]));
   result.protectedConnectionPresent=protectedConnectionPresent===true?1:0;
   result.knownPendingReceipts=Number.isSafeInteger(knownPendingReceipts)&&knownPendingReceipts>=0?Math.min(MAX,knownPendingReceipts):0;
@@ -46,8 +46,10 @@ function sampleRoomSessions(rooms,{deviceActive=()=>false,protectedConnectionPre
     if(open(room.pc)){
       if(room.lastState?.playing===true)inc('pcPlayingReported');
       else if(typeof room.lastState?.playing!=='boolean')inc('pcStateMissing');
+      const at=room.lastStateObservedAt; const recent=Number.isSafeInteger(observedAt)&&Number.isSafeInteger(at)&&at>=0&&observedAt>=at&&observedAt-at<=35000&&typeof room.lastState?.playing==='boolean';
+      inc(!recent?'pcStateFreshnessUnknown':room.lastState.playing?'pcRecentPlayingReported':'pcRecentNonplayingReported');
     }
-    if(['nativePending','tabsPending','settingsPending','filesPending','aiSyncPending'].some(key=>!!room[key]))inc('knownPendingRooms');
+    if(['nativePending','tabsPending','settingsPending','filesPending','aiSyncPending'].some(key=>!!room[key])||room.passwordVaultPending instanceof Map&&room.passwordVaultPending.size>0)inc('knownPendingRooms');
   }
   return result;
 }

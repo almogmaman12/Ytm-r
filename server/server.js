@@ -245,7 +245,7 @@ const legacyCatalog=legacyDatabaseUrl?require('./legacy-catalog-gate').createLeg
   return legacyTransport(sql,params);
 }):null;
 let databaseReady=!databaseRouter&&!legacyCatalog;
-const startup=require('./relay-recovery').recoveryState();
+const {recoveryState,createRecoveryDemand}=require('./relay-recovery');const startup=recoveryState();
 const relayScheduler=require('./relay-scheduler-client').client();
 const {createTrafficCounters,sampleRoomSessions}=require('./relay-traffic-counters');
 const relayTraffic=createTrafficCounters();
@@ -730,6 +730,7 @@ wss.on('connection', async (ws, info) => {
       if (room.pc && room.pc !== ws) { log(rid, `PC replaced: ${room.pc.who} is out, ${who} is in`); room.pc.close(4000, 'replaced'); }
       listening.suspend(roomKey(token));
       room.pc = ws;
+      room.lastStateObservedAt = null; // a previous peer's state is not fresh evidence
       system.transition(token,'pc',true);ops.conn(token,'pc',true);
       ws.who = who;
       log(rid, `PC connected: ${who}`);
@@ -1540,6 +1541,7 @@ wss.on('connection', async (ws, info) => {
         shuffle: typeof s.shuffle === 'boolean' ? s.shuffle : null,
         sleep: Number.isFinite(s.sleep) ? Math.max(-1, Math.min(43200, Math.round(s.sleep))) : null,   // seconds left, -1 = end of song
       };
+      room.lastStateObservedAt=Date.now(); // passive diagnostic only
       if(calendarSecure()&&!databaseRouter?.uncertain())listening.observe(roomKey(token),room.lastState);
       room.phones.forEach((p) => send(p, { type: 'state', state: room.lastState }));
     } else if (msg.type === 'status' && typeof msg.message === 'string') {
@@ -1612,6 +1614,7 @@ wss.on('connection', async (ws, info) => {
     } else if (role === 'pc') {
       if (room.pc === ws) {
         room.pc = null;
+        room.lastStateObservedAt = null;
         listening.suspend(roomKey(token));
         if(!shuttingDown){system.transition(token,'pc',false);ops.conn(token,'pc',false);}
         room.lastSeen = Date.now();
@@ -1673,7 +1676,7 @@ const heartbeat = setInterval(() => {
   // Existing timer only; no extra traffic, storage, or empty-window logs.
   // Passive evidence of open sessions and known work; never an idle/sleep gate.
   relayTraffic.observeSessions(sampleRoomSessions(rooms.values(),{
-    deviceActive,protectedConnectionPresent:degradedPlayback.active(),knownPendingReceipts:remoteReceipts.size
+    deviceActive,protectedConnectionPresent:degradedPlayback.active(),knownPendingReceipts:remoteReceipts.size,observedAt:Date.now()
   }));
   const traffic=relayTraffic.report();if(traffic)console.log('Relay traffic aggregate:',JSON.stringify(traffic));
   wss.clients.forEach((ws) => {
@@ -1778,10 +1781,11 @@ if (require.main === module) {
     // Optional provider probe must never block startup or expose credentials.
     void cloudProbes.probe().then(result=>console.log('Optional cloud connectivity:',JSON.stringify(result.providers))).catch(()=>console.warn('Optional cloud connectivity unavailable'));
   }
-  let lastRecoveryQuotaAt=0,lastRecoveryMeasurementsAt=0,initFlight=false,retryTimer=null,lastDemandAt=0;
+  let lastRecoveryQuotaAt=0,lastRecoveryMeasurementsAt=0,initFlight=false,retryTimer=null;
+  const recoveryDemand=createRecoveryDemand();
   async function startWhenReady(attempt=0){
     if(shuttingDown||databaseReady||initFlight)return;
-    if(Date.now()-lastDemandAt>900000){startup.idle();return;}
+    if(!recoveryDemand.active()){startup.idle();return;}
     initFlight=true;
     try{await start();}
     catch(e){
@@ -1819,7 +1823,7 @@ if (require.main === module) {
   if(databaseRouter)console.log('Protected playback fallback configured:',degradedPlayback.enabled());
   requestInitialization=()=>{
     if(shuttingDown||databaseReady)return;
-    lastDemandAt=Date.now();
+    recoveryDemand.note();
     if(!retryTimer&&!initFlight)void startWhenReady();
   };
   server.listen(PORT,()=>{
