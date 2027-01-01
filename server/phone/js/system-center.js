@@ -154,12 +154,14 @@ async function connectionCheckStart(){
   const request=reqId(),root=$('connectionCheckRows');root.replaceChildren();$('connectionCheckUpdates').replaceChildren();$('connectionCheckRun').disabled=true;
   for(const title of connectionLabels){sysEvent(root,phoneT(title),phoneT('Checking…'));root.lastElementChild.dataset.state='checking';}
   $('connectionCheckStatus').textContent=phoneT('Running connection and update checks…');
-  const run=connectionCheck={request,socket:ws,snapshot:null,queue:[],nativeRequest:'',timer:null};
+  const run=connectionCheck={request,socket:ws,snapshot:null,queue:[],nativeRequest:'',timer:null,protected:ws?.relayDegraded===true};
   const online=navigator.onLine!==false;connectionRow(0,online?'ok':'failed',online?'Phone network is available.':'Phone has no network connection.');
   if(!online||ws?.readyState!==1||!ws.phoneAuthed){connectionRow(1,'failed','Relay is not authenticated or connected.');for(let i=2;i<5;i++)connectionRow(i,'unknown','Not checked.');connectionCheckFinish();return;}
   connectionRow(1,'checking','Waiting for relay response.');
   run.timer=setTimeout(()=>{if(connectionCheck!==run)return;connectionRow(1,'failed','Relay did not answer the diagnostic request.');for(let i=2;i<5;i++)connectionRow(i,'unknown','Not checked.');connectionCheckFinish();},8000);
   if(!rawCmd('connection_check',{request})){connectionCheckDisconnect();return;}
+  // The protected diagnostic only checks the existing secure socket.
+  if(run.protected)return;
   try{
     const resp=await fetch('/app-version.json',{cache:'no-store',signal:AbortSignal.timeout(10000)});
     if(!resp.ok)throw Error('version');const data=await resp.json();if(!/^[a-f0-9]{16}$/.test(data.version))throw Error('version');
@@ -174,6 +176,18 @@ function connectionCheckMaybeFinish(run){
 }
 function connectionCheckReceive(m){
   const run=connectionCheck;if(!run||m.request!==run.request||run.socket!==ws)return;
+  if(run.protected){
+    if(m.stage!=='protected_snapshot'||typeof m.pc!=='boolean'||ws?.relayDegraded!==true||
+      !getToken()||!getCode()||!phoneContextMatches(ws)||ws.readyState!==1||!ws.phoneAuthed||phonePaused)return;
+    clearTimeout(run.timer);
+    connectionRow(1,'ok','Authenticated protected relay responded.');
+    connectionRow(2,'unknown','Background helper not checked in protected recovery.');
+    connectionRow(3,m.pc?'unknown':'failed',m.pc?'Music socket connected; player not checked.':'No connected YouTube Music or YouTube tab.');
+    connectionRow(4,'unknown','Windows companion not checked in protected recovery.');
+    connectionUpdate('Update checks','Unavailable during protected recovery.','warn');
+    connectionCheckFinish();return;
+  }
+  if(m.stage==='protected_snapshot')return;
   if(m.stage==='snapshot'){
     run.snapshot=m;connectionRow(1,'ok','Authenticated relay responded.');
     connectionRow(2,m.helper?'ok':m.pc?'unknown':'failed',m.helper?'Chrome background helper connected.':m.pc?'Playback connected; background helper unavailable.':'Chrome extension helper is offline.');

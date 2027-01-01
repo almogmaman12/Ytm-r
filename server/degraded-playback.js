@@ -84,6 +84,17 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
       }
       if(!enabled()){ws.close(1013,'protected playback unavailable');return;}
       if(msg.type==='ping'){send(ws,{type:'pong'});return;}
+      // Direct owner only: report the existing room's music socket boolean,
+      // never probe the player, helper or Companion, request DB initialization,
+      // or disclose data from another room. No legacy response fallback.
+      if(role==='phone'&&room.phones.has(ws)&&msg.type==='cmd'&&msg.cmd==='connection_check'){
+        const v=msg.value;
+        if(Object.keys(msg).length!==4||!['type','cmd','value','expiresAt'].every(k=>Object.hasOwn(msg,k))||
+          !number(msg.expiresAt,at,at+20000)||!v||typeof v!=='object'||Array.isArray(v)||
+          Object.keys(v).length!==1||typeof v.request!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(v.request))return;
+        send(ws,{type:'connection_check',request:v.request,stage:'protected_snapshot',pc:ready(room.pc)});
+        return;
+      }
       onActivity();
       if(role==='pc'){
         if(room.pc!==ws)return;

@@ -48,3 +48,35 @@ test('ephemeral owner/PC real WebSockets require fresh independent challenges, i
   const closed=Promise.all([pc,phone,other].map(c=>new Promise(r=>c.s.once('close',code=>{assert.equal(code,1012);r();}))));
   gate.closeAll();await closed;assert.equal(gate.canAccept(TOKEN,'pc','fixture'),false);
 });
+
+test('protected diagnostic is authenticated same-room socket status only and never initializes or forwards',async t=>{
+  let activity=0;
+  const gate=createDegradedPlayback({ownerCode:()=>OWNER,pcCode:()=>PC,onActivity:()=>activity++,
+    proofOk:(code,token,role,nonce,value)=>proof(code,token,role,nonce)===value});
+  const server=http.createServer(),wss=new WebSocketServer({noServer:true});
+  server.on('upgrade',(req,socket,head)=>{const u=new URL(req.url,'http://localhost');wss.handleUpgrade(req,socket,head,ws=>gate.attach(ws,{token:u.searchParams.get('token'),role:u.searchParams.get('role'),ip:'fixture'}));});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const clients=[];
+  t.after(()=>{for(const s of clients)s.terminate();wss.close();server.close();});
+  async function open(role,token=TOKEN){const s=new WebSocket('ws://127.0.0.1:'+server.address().port+'/?role='+role+'&token='+token),messages=[];clients.push(s);s.on('message',x=>messages.push(JSON.parse(String(x))));await new Promise((r,j)=>{s.once('open',r);s.once('error',j);});const challenge=await wait(messages,m=>m.type==='challenge');return {s,messages,nonce:challenge.nonce,role,token};}
+  const auth=async c=>{c.s.send(JSON.stringify({type:'auth',proof:proof(c.role==='pc'?PC:OWNER,c.token,c.role,c.nonce)}));await wait(c.messages,m=>m.type==='authed');};
+  const diag=(request,extra={})=>({type:'cmd',cmd:'connection_check',value:{request},expiresAt:Date.now()+10000,...extra});
+  const send=(c,m)=>c.s.send(JSON.stringify(m));
+  const pc=await open('pc'),phone=await open('phone'),other=await open('phone',OTHER);
+  send(phone,diag('unauth'));await auth(pc);await auth(phone);await auth(other);
+  await wait(pc.messages,m=>m.cmd==='get_state');await wait(phone.messages,m=>m.type==='pc_status'&&m.online===true);await wait(other.messages,m=>m.type==='pc_status');
+  assert(!phone.messages.some(m=>m.type==='connection_check'));
+  const before=activity,pcBefore=pc.messages.length;
+  send(phone,diag('local'));
+  assert.deepEqual(await wait(phone.messages,m=>m.type==='connection_check'&&m.request==='local'),{type:'connection_check',request:'local',stage:'protected_snapshot',pc:true});
+  send(other,diag('other'));
+  assert.deepEqual(await wait(other.messages,m=>m.type==='connection_check'&&m.request==='other'),{type:'connection_check',request:'other',stage:'protected_snapshot',pc:false});
+  const malformed=[diag('receipt',{receipt:'extra'}),diag('late',{expiresAt:Date.now()-10}),
+    diag('extra',{value:{request:'extra',private:true}}),diag('bad/request'),diag('outer',{other:1})];
+  for(const m of malformed)send(phone,m);
+  await sleep(100);
+  assert.equal(activity,before,'diagnostics do not schedule initialization or relay activity');
+  assert.equal(pc.messages.length,pcBefore,'diagnostics never probe or forward to a PC');
+  assert.deepEqual(phone.messages.filter(m=>m.type==='connection_check').map(m=>m.request),['local']);
+  assert.deepEqual(other.messages.filter(m=>m.type==='connection_check').map(m=>m.request),['other']);
+});

@@ -854,3 +854,50 @@ context.opsAction('push',{enabled:false});
 context.opsReceive({type:'ops_push',request:sent.at(-1).value.request,data:{prefs:{}}});
 assert.match(element('systemStatus').textContent,/not confirmed/);
 assert.equal(vm.runInContext('opsData.prefs.push',context),true);
+
+// Actual cold protected diagnostic UI and rawCmd: no private data or network
+// work outside the authenticated current owner socket.
+{
+  const map=new Map(),sentFrames=[],updates=[];
+  let owner=true,code='fixture-code',identity=true,requestNumber=0,fetches=0,versionChecks=0;
+  const mk=()=>{
+    const row={dataset:{},children:[],nodes:{},disabled:false,textContent:'',replaceChildren(){this.children=[];},append(x){this.children.push(x);},get lastElementChild(){return this.children.at(-1);},
+      querySelector(k){return this.nodes[k]??(this.nodes[k]={textContent:'',className:''});}};
+    return row;
+  };
+  const $=id=>{if(!map.has(id))map.set(id,mk());return map.get(id);};
+  const makeSocket=()=>({relayDegraded:true,phoneAuthed:true,readyState:1,serverOffset:0,send:raw=>sentFrames.push(JSON.parse(raw))});
+  const first=makeSocket();
+  const proto=vm.createContext({$,getToken:()=>owner?'owner-room':'',getCode:()=>code,phoneContextMatches:s=>identity&&s===first,
+    phonePaused:false,phoneLocale:'en',ws:first,phoneT:x=>x,reqId:()=>String(++requestNumber),
+    navigator:{onLine:true},setTimeout:()=>1,clearTimeout:()=>{},sysEvent:(root,title,detail)=>{const row=mk();row.querySelector('span').textContent=title;row.querySelector('small').textContent=detail;root.append(row);if(root===$('connectionCheckUpdates'))updates.push({title,detail});},
+    fetch:()=>{fetches++;throw Error('Unexpected update fetch');},checkAppUpdate:()=>{versionChecks++;},
+    Date,toast:()=>{},commandFailure:()=>{},chosenChromeProfile:()=>null});
+  vm.runInContext(scriptSection('function rawCmd(c, value)', 'let pairTimer = null;')+
+    scriptSection('// Read-only checks. Existing companion check actions', 'function systemDisconnected()'),proto);
+  proto.connectionCheckStart();
+  assert.equal(sentFrames.length,1);
+  assert.deepEqual(Object.keys(sentFrames[0]).sort(),['cmd','expiresAt','type','value']);
+  assert.equal(sentFrames[0].cmd,'connection_check');assert(Number.isSafeInteger(sentFrames[0].expiresAt));
+  const request=sentFrames[0].value.request;
+  proto.connectionCheckReceive({request,stage:'snapshot',pc:true,companion:true});
+  assert.equal($('connectionCheckRows').children[1].dataset.state,'checking','normal private snapshot not rendered during protected diagnostic');
+  identity=false;proto.connectionCheckReceive({request,stage:'protected_snapshot',pc:true});
+  assert.equal($('connectionCheckRows').children[1].dataset.state,'checking','changed owner context cannot populate diagnostics');
+  identity=true;proto.connectionCheckReceive({request,stage:'protected_snapshot',pc:true});
+  assert.equal($('connectionCheckRows').children[1].dataset.state,'ok');
+  assert.deepEqual($('connectionCheckRows').children.map(x=>x.dataset.state),['ok','ok','unknown','unknown','unknown']);
+  assert.equal($('connectionCheckRun').disabled,false);assert.equal(fetches,0);assert.equal(versionChecks,0);assert.equal(sentFrames.length,1);
+  proto.connectionCheckStart();
+  const disconnectedRequest=sentFrames.at(-1).value.request;
+  proto.connectionCheckReceive({request:disconnectedRequest,stage:'protected_snapshot',pc:false});
+  assert.deepEqual($('connectionCheckRows').children.map(x=>x.dataset.state),['ok','ok','unknown','failed','unknown']);
+  assert.equal(fetches,0);assert.equal(versionChecks,0);
+  const n=sentFrames.length;
+  assert.equal(proto.rawCmd('native_action',{action:'companion_check'}),false);
+  assert.equal(proto.rawCmd('connection_check',{request:'r',extra:true}),false);
+  owner=false;assert.equal(proto.rawCmd('connection_check',{request:'r'}),false);
+  owner=true;identity=false;assert.equal(proto.rawCmd('connection_check',{request:'r'}),false);
+  identity=true;proto.phonePaused=true;assert.equal(proto.rawCmd('connection_check',{request:'r'}),false);
+  assert.equal(sentFrames.length,n);
+}
