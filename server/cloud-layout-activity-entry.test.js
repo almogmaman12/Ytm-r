@@ -114,9 +114,9 @@ test('owner layout command accepts only exact conditional save bases and forward
   const end=source.indexOf("      if(msg.cmd==='pc_files'){",start);
   assert.ok(start>=0&&end>start);
   const {validLayoutExpectedVersion,isLayoutMutationUnconfirmed,layoutMutationUnconfirmed}=require('./phone-layout');
-  const execute=new Function('deps',`return async()=>{const {msg,calendarOwner,ws,send,validLayoutExpectedVersion,cloudQuery,roomKey,token,phoneLayout,isUnconfirmedMutation,isLayoutMutationUnconfirmed}=deps;let phoneLayoutBusy=false,lastPhoneLayout=0;${source.slice(start,end)}}`) ;
+  const execute=new Function('deps',`return async()=>{const {msg,calendarOwner,ws,send,validLayoutExpectedVersion,cloudQuery,roomKey,token,phoneLayout,isUnconfirmedMutation,isLayoutMutationUnconfirmed,databaseRouter}=deps;let phoneLayoutBusy=false,lastPhoneLayout=0;${source.slice(start,end)}}`) ;
   const calls=[],responses=[],token='fixture',scope='a'.repeat(64),request='r1';
-  const deps={calendarOwner:()=>true,ws:{joined:true,readyState:1,dev:false},send:(_ws,frame)=>responses.push(frame),validLayoutExpectedVersion,cloudQuery:true,roomKey:t=>{assert.equal(t,token);return scope;},token,phoneLayout:{save:async(...args)=>{calls.push(args);return {updated:44};},load:async()=>({layout:null})},isUnconfirmedMutation:()=>false,isLayoutMutationUnconfirmed};
+  const deps={calendarOwner:()=>true,ws:{joined:true,readyState:1,dev:false},send:(_ws,frame)=>responses.push(frame),validLayoutExpectedVersion,cloudQuery:true,databaseRouter:null,roomKey:t=>{assert.equal(t,token);return scope;},token,phoneLayout:{save:async(...args)=>{calls.push(args);return {updated:44};},load:async()=>({layout:null})},isUnconfirmedMutation:()=>false,isLayoutMutationUnconfirmed};
   async function cmd(value,overrides={}){await execute({...deps,msg:{cmd:'phone_layout',value:{request,...value}},...overrides})();}
   await cmd({action:'save',layout,expectedVersion:'123'},{calendarOwner:()=>false});assert.equal(calls.length,0);
   for(const expectedVersion of [12,'01','9223372036854775808',true,{},undefined])await cmd({action:'save',layout,expectedVersion});
