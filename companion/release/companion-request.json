@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0.40",
-  "reason": "Owner-phone passkey recovery and local pairing, replacing Windows account authentication"
+  "version": "0.1.0.41",
+  "reason": "Durable owner-device wake enrollment and safe revocation before relay handoff"
 }
