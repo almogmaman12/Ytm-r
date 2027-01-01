@@ -154,6 +154,9 @@ for(const mode of ['raw','named'])test(mode+' backup refuses false saved acknowl
   let fault='none',calls=0,stored;
   function answer(row){
     if(fault==='empty')return [];
+    if(fault==='sparse')return Array(1);
+    if(fault==='inherited-row')return Object.setPrototypeOf(Array(1),Object.assign(Object.create(Array.prototype),{0:row}));
+    if(fault==='inherited-field')return [Object.assign(Object.create({room:row.room}),{envelope:row.envelope,updated:row.updated,extra:true})];
     if(fault==='wrong-room')return [{...row,room:'a'.repeat(64)}];
     if(fault==='wrong-envelope')return [{...row,envelope:otherCipher}];
     if(fault==='wrong-version')return [{...row,updated:'1'}];
@@ -174,7 +177,7 @@ for(const mode of ['raw','named'])test(mode+' backup refuses false saved acknowl
   };
   const ops=mode==='named'?{putCompanionBackup:put,getCompanionBackup:get}:null;
   const url=await localService(t,createCompanionBackup(raw,()=>code,()=>true,ops));
-  for(const [i,value] of ['empty','wrong-room','wrong-envelope','wrong-version','duplicate','numeric-version','lost'].entries()){
+  for(const [i,value] of ['empty','wrong-room','wrong-envelope','wrong-version','duplicate','numeric-version','lost','sparse','inherited-row','inherited-field'].entries()){
     fault=value;const request=signedFixture(code,token+i,'put',cipher),before=calls;
     const denied=await fetch(url,request);assert.equal(denied.status,503,value);
     const response=await denied.text();assert(!response.includes(cipher)&&!response.includes(otherCipher)&&!response.includes(stored.room),value);
@@ -184,7 +187,7 @@ for(const mode of ['raw','named'])test(mode+' backup refuses false saved acknowl
   fault='none';
   const saved=await fetch(url,signedFixture(code,token+'ok','put',cipher));
   assert.equal(saved.status,200);assert.equal(await saved.text(),'{"updated":'+stored.updated+'}');
-  for(const value of ['wrong-room','duplicate','numeric-version','invalid-envelope','oversized-envelope']){
+  for(const value of ['wrong-room','duplicate','numeric-version','invalid-envelope','oversized-envelope','sparse','inherited-row','inherited-field']){
     fault=value;const denied=await fetch(url,signedFixture(code,token+'ok','get'));
     assert.notEqual(denied.status,200,value);assert(!(await denied.text()).includes(cipher),value);
   }
@@ -214,7 +217,8 @@ test('actual suppressed PostgreSQL backup write is not reported saved through ra
 
 test('named backup deletion requires a complete single result, exact room or known scoped absence',async()=>{
   const room='a'.repeat(64),other='b'.repeat(64),valid={room};
-  for(const malformed of [undefined,null,{},[],Array(1),[[valid],[]],[undefined],[null],[{}],[Array(1)],[[null]],[[{}]],[[{room:other}]],[[valid,valid]],[[{room,envelope:'private'}]]]){
+  const inherited=Object.setPrototypeOf(Array(1),Object.assign(Object.create(Array.prototype),{0:valid}));
+  for(const malformed of [undefined,null,{},[],Array(1),[[valid],[]],[undefined],[null],[{}],[Array(1)],[inherited],[[Object.assign(Object.create({room}),{extra:true})]],[[null]],[[{}]],[[{room:other}]],[[valid,valid]],[[{room,envelope:'private'}]]]){
     let calls=0;
     const ops=operations('Neon',async()=>{calls++;return malformed;});
     await assert.rejects(ops.deleteCompanionBackup(room),/deletion unconfirmed/);

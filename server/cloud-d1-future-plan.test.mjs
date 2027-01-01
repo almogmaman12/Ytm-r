@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import portable from './cloud-portable.js';
 import {nativeQualificationChecks} from './cloud-native-qualification.mjs';
-import {assessD1FuturePlan,d1FuturePlanDigest,d1FutureStepId,d1FuturePlanRequirements as req} from './cloud-d1-future-plan.mjs';
+import {assessD1FuturePlan,d1FuturePlanDigest,d1FutureStepId,d1FuturePlanRequirements as req,d1FutureProtocolManifest,assessD1FutureProtocol} from './cloud-d1-future-plan.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex'),retryPolicy='never_replay_ambiguous';
 function fixture(){
   const scope={namespace:sha('synthetic namespace'),generation:sha('synthetic generation'),scopePin:sha('synthetic exact scope'),rehearsalPlanDigest:sha('synthetic parent rehearsal'),
@@ -65,4 +65,36 @@ test('no multi-operation HTTP envelope, shared reservations, missing fault check
   fails('fault_reserve',p=>{const c=p.checks.find(c=>c.name==='constraintRollback');c.reservedWorkerRequests=1;c.reservedNativeBatchUnits=32;});
   fails('fault_reserve',p=>p.checks.find(c=>c.name==='lostAckNoReplay').reservedNativeBatchUnits=32);
   fails('check_pin',p=>p.checks.find(c=>c.name==='lostAckNoReplay').retryPolicy='retry');
+});
+test('redacted full68 protocol manifest binds distinct stable phase/slot identities and cumulative one-scope caps',()=>{
+ const f=fixture(),draft=d1FutureProtocolManifest(f.args()),again=d1FutureProtocolManifest(fixture().args());
+ assert.equal(draft.manifestDigest,again.manifestDigest);assert.deepEqual(draft,again);
+ const r=assessD1FutureProtocol({...f.args(),reviewedManifestDigest:draft.manifestDigest});
+ assert.equal(r.status,'offline_protocol_pin_matches');assert.equal(r.requiresLargerAuthorization,true);
+ assert.deepEqual(r.minimumRequired,{workerRequests:90,nativeBatchUnits:2880,workerNonceRequests:90,minimumInterRequestSpacingMs:801000,minimumScopeWindowMs:816001});
+ assert.deepEqual(r.fitsCurrent,{driverRequests:false,driverNativeUnits:false,workerNonces:false,workflowTime:false,scopeWindow:true});
+ const slots=r.phases.flatMap(p=>p.slots),named=r.phases.filter(p=>p.kind==='named_group').flatMap(p=>p.slots),faults=r.phases.filter(p=>p.kind==='fault_reservation_only').flatMap(p=>p.slots);
+ assert.equal(slots.length,90);assert.equal(new Set(slots.map(s=>s.slotId)).size,90);assert.equal(new Set(r.phases.map(p=>p.phaseId)).size,r.phases.length);assert.deepEqual(slots.map(s=>s.globalOrdinal),Array.from({length:90},(_,i)=>i+1));
+ assert.equal(named.length,68);assert.equal(faults.length,16);assert(faults.every(s=>s.bodyBytes===null));
+ const steps=f.plan.groups.flatMap(g=>g.steps);
+ for(const [i,s] of named.entries()){const step=steps[i];assert.equal(s.name,step.name);assert.equal(s.sourceId,step.operationId);assert.equal(s.bodyBytes,Buffer.byteLength(JSON.stringify({version:1,op:'invoke',claim:f.plan.claim,name:step.name,args:step.args}),'utf8'));}
+ let cumulative=0;for(const phase of r.phases){cumulative+=phase.workerRequests;assert.equal(phase.cumulativeWorkerRequests,cumulative);assert.equal(phase.cumulativeNativeBatchUnits,cumulative*32);assert.equal(phase.cumulativeMinimumSpacingMs,(cumulative-1)*9000);assert(Object.isFrozen(phase.slots));}
+ assert.deepEqual(r.phases[0].slots.map(s=>s.name),['inspect','verifySeal','activate','verifyActiveSchema']);assert.deepEqual(r.phases.find(p=>p.kind==='control_after_named').slots.map(s=>s.name),['freeze','inspect']);
+ assert.equal(r.executionAuthorized,false);assert.equal(r.productionEligible,false);assert.equal(r.independentReviewVerified,false);assert.equal(r.actualProviderQuotaVerified,false);assert.equal(r.faultBodiesAndUpperBoundsVerified,false);assert.equal(r.phaseOrderIsAccountingOnly,true);assert.equal(r.externalActivationMetadataCleanupNotIncluded,true);
+ assert(!JSON.stringify(r).includes(f.plan.claim.migrationId));assert(!JSON.stringify(r).includes(f.plan.scope.namespace));
+});
+test('protocol pin cannot be reused after valid repinned operation/phase changes or bypass incomplete/oversized budgets',()=>{
+ const f=fixture(),pin=d1FutureProtocolManifest(f.args()).manifestDigest;
+ assert.throws(()=>assessD1FutureProtocol({...f.args(),reviewedManifestDigest:'0'.repeat(64)}),e=>e.code==='protocol_review_pin');
+ assert.throws(()=>assessD1FutureProtocol(f.args()),e=>e.code==='protocol_review_pin');
+ const s=f.plan.groups[0].steps[0];s.args=['synthetic secret marker'];repin(s);
+ assert.throws(()=>assessD1FutureProtocol({...f.args(),reviewedManifestDigest:pin}),e=>e.code==='protocol_review_pin');
+ const revised=d1FutureProtocolManifest(f.args());assert.notEqual(revised.manifestDigest,pin);assert(!JSON.stringify(revised).includes('synthetic secret marker'));
+ const check=f.plan.checks.find(c=>c.phase==='separate_isolated_fault');check.reservedWorkerRequests=3;check.reservedNativeBatchUnits=96;
+ assert.throws(()=>assessD1FutureProtocol({...f.args(),reviewedManifestDigest:revised.manifestDigest}),e=>e.code==='protocol_review_pin');
+ const larger=d1FutureProtocolManifest(f.args());assert.equal(larger.minimumRequired.workerRequests,91);assert.equal(larger.requiresLargerAuthorization,true);
+ check.reservedWorkerRequests=1024;check.reservedNativeBatchUnits=32768;
+ assert.throws(()=>d1FutureProtocolManifest(f.args()),e=>e.code==='protocol_slot_bound');
+ const malformed=fixture();const huge=malformed.plan.groups.flatMap(g=>g.steps).find(x=>x.name==='appendActivity');huge.args=[Array.from({length:300},()=>({id:'fictional'}))];repin(huge);
+ assert.throws(()=>d1FutureProtocolManifest(malformed.args()),e=>e.code==='operation_args_limit');
 });

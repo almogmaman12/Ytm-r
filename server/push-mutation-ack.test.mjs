@@ -12,6 +12,7 @@ import cloud from './cloud-operations.js';
 import calendar from './calendar-neon.js';
 const {operations,confirmPushMutation}=cloud,{canonicalJson,migration}=portable,{createCalendarCloud}=calendar;
 const endpoint='https://example.invalid/SENSITIVE_SYNTHETIC_ENDPOINT',scope='a'.repeat(64),otherScope='b'.repeat(64),key='key-a',keys={p256dh:'synthetic-private-key',auth:'synthetic-auth'};
+const inheritedRow=row=>Object.setPrototypeOf(Array(1),Object.assign(Object.create(Array.prototype),{0:row}));
 const identity={endpoint,room_key:scope,key_id:key},confirmed={...identity,applied:'1'};
 test('notification ACK proof requires exact room/key/endpoint and equality flag; scoped empty sent differs from delete',async()=>{
  assert.equal(confirmPushMutation([confirmed],'subscribe',endpoint,scope,key),true);
@@ -24,9 +25,15 @@ test('notification ACK proof requires exact room/key/endpoint and equality flag;
   [{...confirmed,endpoint:'wrong'}],[{...confirmed,room_key:otherScope}],[{...confirmed,key_id:'wrong'}],
   [{...confirmed,applied:'0'}],[{...confirmed,applied:true}],[{...confirmed,applied:1}],[{...confirmed,push_keys:'SECRET'}]])
    for(const action of ['subscribe','sent','unsubscribe'])assert.throws(()=>confirmPushMutation(rows,action,endpoint,scope,key),e=>/unconfirmed/.test(e.message)&&!e.message.includes(endpoint));
+ for(const action of ['subscribe','sent','unsubscribe']){
+  const value=action==='unsubscribe'?identity:confirmed;
+  assert.throws(()=>confirmPushMutation(inheritedRow(value),action,endpoint,scope,key),/unconfirmed/);
+  const {endpoint:inherited,...own}=value;
+  assert.throws(()=>confirmPushMutation([Object.assign(Object.create({endpoint:inherited}),own,{extra:true})],action,endpoint,scope,key),/unconfirmed/);
+ }
  let preflight=0;const invalid=operations('Neon',async()=>{preflight++;return [[confirmed]];});
  await assert.rejects(invalid.subscribe(endpoint,{},key,JSON.stringify(keys)));assert.equal(preflight,0);
- for(const result of [undefined,null,{},[],Array(1),[[confirmed],[]],[undefined],[null],[{}]]){
+ for(const result of [undefined,null,{},[],Array(1),inheritedRow([confirmed]),[inheritedRow(confirmed)],[[confirmed],[]],[undefined],[null],[{}]]){
   let calls=0;const ops=operations('Neon',async()=>{calls++;return result;});
   await assert.rejects(ops.subscribe(endpoint,scope,key,JSON.stringify(keys)),/unconfirmed/);assert.equal(calls,1);
  }
@@ -68,7 +75,7 @@ for(const mode of ['raw','Neon','Supabase','Cloudflare D1','Turso'])test(mode+' 
  assert.equal(await svc.unsubscribe(endpoint,scope,key),true);assert.equal((await get()).key_id,'key-b');
  assert.equal(await svc.unsubscribe(endpoint,scope,'key-b'),true);assert.equal(await get(),undefined);
  // Faults replace the returned native result after the genuine commit.
- const faults=[()=>undefined,()=>null,()=>{},()=>Array(1),()=>[{}],()=>[null],
+ const faults=[()=>undefined,()=>null,()=>{},()=>Array(1),rows=>inheritedRow(rows[0]),rows=>{const {endpoint,...own}=rows[0];return [Object.assign(Object.create({endpoint}),own,{extra:true})];},()=>[{}],()=>[null],
   rows=>[rows[0],rows[0]],rows=>[{...rows[0],endpoint:'wrong'}],rows=>[{...rows[0],room_key:otherScope}],rows=>[{...rows[0],key_id:'wrong'}],rows=>[{...rows[0],push_keys:'SECRET_PRIVATE'}]];
  let seq=0;const url=()=>endpoint+'-'+(++seq);
  const safe=e=>/unconfirmed/.test(e.message)&&!e.message.includes(endpoint)&&!e.message.includes('SECRET_PRIVATE');

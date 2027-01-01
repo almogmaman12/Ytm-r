@@ -2,7 +2,7 @@
 // Server-only, gated adapter API. No client-supplied identifiers or SQL.
 // All authentication, room ownership and writer fencing remain required
 // above these operations. A portable transport cannot elect a primary.
-const {statements,encodeValue,schemas,canonicalJson}=require('./cloud-portable');
+const {statements,encodeValue,schemas,canonicalJson,canonicalRow}=require('./cloud-portable');
 const {createAppOps}=require('./cloud-app-ops');
 const {createBatchOps}=require('./cloud-batch-ops');
 const aggregate=require('./cloud-exact-aggregate');
@@ -11,7 +11,7 @@ const dialects=Object.freeze({Neon:'postgres',Supabase:'postgres','Cloudflare D1
 // is idempotent absence, not an unknown/missing transport response.
 function confirmCompanionBackupDeletion(rows,room){
   if(Array.isArray(rows)&&rows.length===0)return true;
-  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
   if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==1||
     !Object.hasOwn(row,'room')||row.room!==room)throw Error('Backup deletion unconfirmed');
   return true;
@@ -35,7 +35,7 @@ function confirmPushMutation(rows,action,endpoint,scope,key){
     if(action==='sent')return false; // stale scope, not a persisted sent marker
     throw Error('Notification registration unconfirmed');
   }
-  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null,fields=action==='unsubscribe'?['endpoint','room_key','key_id']:['endpoint','room_key','key_id','applied'];
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null,fields=action==='unsubscribe'?['endpoint','room_key','key_id']:['endpoint','room_key','key_id','applied'];
   if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==fields.length||
     !fields.every(k=>Object.hasOwn(row,k))||row.endpoint!==endpoint||row.room_key!==scope||row.key_id!==key||
     (action!=='unsubscribe'&&row.applied!=='1'))throw Error('Notification mutation unconfirmed');
@@ -65,6 +65,51 @@ function confirmHostPushSubscriptionRows(rows,key){
     }
   }catch{throw Error('Host subscription load unconfirmed');}
   return rows;
+}
+// Existing opaque backup is versioned by the relay-authenticated receive
+// timestamp (not a client payload value). A delayed older UPSERT cannot
+// erase a newer confirmed backup. Exact equal-version/equal-envelope retry
+// is permitted; an equal-version different envelope is a known conflict.
+function backupMonotonicWhere(provider){
+  if(!['postgres','d1','turso'].includes(provider))throw Error('Invalid backup provider');
+  const collate=provider==='postgres'?'"C"':'BINARY';
+  return ' WHERE ytmr_companion_backup_v1.updated<excluded.updated OR (ytmr_companion_backup_v1.updated=excluded.updated AND ytmr_companion_backup_v1.envelope COLLATE '+collate+'=excluded.envelope COLLATE '+collate+')';
+}
+function confirmCompanionBackupPut(rows,value){
+  const expected=canonicalRow('ytmr_companion_backup_v1',value);
+  if(BigInt(expected.updated)<0n)throw Error('Invalid backup timestamp');
+  if(Array.isArray(rows)&&rows.length===0)return rows; // known stale/conflict
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==3||
+    !['room','envelope','updated'].every(k=>Object.hasOwn(row,k))||row.room!==expected.room||
+    row.envelope!==expected.envelope||row.updated!==expected.updated)throw Error('Backup write unconfirmed');
+  return rows;
+}
+// Do not let sparse/inherited result rows or incomplete mixed batches
+// masquerade as empty calendar/subscription state after startup mutations.
+function confirmCalendarRows(rows,fields,message='Calendar load unconfirmed'){
+  if(!Array.isArray(rows))throw Error(message);
+  for(let i=0;i<rows.length;i++){
+    if(!Object.hasOwn(rows,i))throw Error(message);
+    const row=rows[i];
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==fields.length||
+      !fields.every(k=>Object.hasOwn(row,k)))throw Error(message);
+  }
+  return rows;
+}
+function confirmCalendarSave(rows,input){
+  const value=canonicalRow('ytmr_calendar_v1',input),error='Calendar snapshot outcome unconfirmed';
+  confirmCalendarRows(rows,['room_key','at_ms','data'],error);
+  if(rows.length===0)return rows;
+  const row=rows.length===1?rows[0]:null;
+  if(!row||row.room_key!==value.room_key||row.at_ms!==value.at_ms||typeof row.data!=='string')throw Error(error);
+  try{if(canonicalJson(row.data)!==value.data)throw Error();}catch{throw Error(error);}
+  return rows;
+}
+function confirmCalendarLoadBatch(result,fields,message='Calendar load unconfirmed'){
+  if(!Array.isArray(result)||result.length!==2||!Object.hasOwn(result,0)||!Object.hasOwn(result,1)||
+    !Array.isArray(result[0])||result[0].length!==0)throw Error(message);
+  return confirmCalendarRows(result[1],fields,message);
 }
 function operations(name,runAtomic){
   if(!Object.hasOwn(dialects,name)||typeof runAtomic!=='function')throw Error('Invalid adapter');
@@ -102,8 +147,10 @@ function operations(name,runAtomic){
   }
   return Object.freeze({
     ...createAppOps(provider,runAtomic),...createBatchOps(provider,runAtomic),
-    loadCalendar:cut=>last(stmt('DELETE FROM ytmr_calendar_v1 WHERE at_ms<='+p(1,'bigint'),timestamp(cut)),
-      stmt('SELECT room_key,'+text('data')+' AS data FROM ytmr_calendar_v1 ORDER BY at_ms DESC,room_key LIMIT 100')),
+    async loadCalendar(cut){
+      return confirmCalendarLoadBatch(await runAtomic([stmt('DELETE FROM ytmr_calendar_v1 WHERE at_ms<='+p(1,'bigint'),timestamp(cut)),
+        stmt('SELECT room_key,'+text('data')+' AS data FROM ytmr_calendar_v1 ORDER BY at_ms DESC,room_key LIMIT 100')]),['room_key','data']);
+    },
     // Read-only host bootstrap: never execute the legacy pruning or VAPID
     // creation paths while staging an unpublished generation.
     readHostDevices:()=>last(stmt('SELECT id,'+text('data')+' AS data FROM ytmr_devices_v1 ORDER BY id LIMIT 10001')),
@@ -114,13 +161,15 @@ function operations(name,runAtomic){
       if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Host subscription load unconfirmed');
       return confirmHostPushSubscriptionRows(result[0],key);
     },
-    saveCalendar(value){
-      const op=calendar.upsert(value);
+    async saveCalendar(value){
+      const expected=canonicalRow('ytmr_calendar_v1',value),op=calendar.upsert(expected);
       // A timestamp is the snapshot identity. Older or conflicting same-time
       // updates must not appear durable; exact same content is an idempotent
       // retry. One atomic statement returns the actual resulting row.
       op.sql+=' WHERE ytmr_calendar_v1.at_ms<excluded.at_ms OR (ytmr_calendar_v1.at_ms=excluded.at_ms AND ytmr_calendar_v1.data=excluded.data) RETURNING room_key,CAST(at_ms AS TEXT) AS at_ms,'+text('data')+' AS data';
-      return last(op);
+      const result=await runAtomic([op]);
+      if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Calendar snapshot outcome unconfirmed');
+      return confirmCalendarSave(result[0],expected);
     },
     async deleteCalendar(room_key,cutoff=undefined){
       const op=cutoff===undefined?calendar.remove({room_key}):
@@ -130,10 +179,15 @@ function operations(name,runAtomic){
       if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Calendar deletion outcome unconfirmed');
       return result[0];
     },
-    loadNotificationKey:candidate=>last(stmt("INSERT INTO ytmr_private_config_v1(name,data) VALUES ('vapid-v1',"+p(1,'jsonb')+") ON CONFLICT DO NOTHING",json(candidate)),
-      config.read({name:'vapid-v1'})),
-    loadSubscriptions:key=>last(stmt('DELETE FROM ytmr_push_v1 WHERE key_id<>'+p(1),key),
-      stmt('SELECT endpoint,room_key,'+text('sent')+' AS sent,'+text('push_keys')+' AS push_keys FROM ytmr_push_v1 WHERE key_id='+p(1),key)),
+    async loadNotificationKey(candidate){
+      return confirmCalendarLoadBatch(await runAtomic([stmt("INSERT INTO ytmr_private_config_v1(name,data) VALUES ('vapid-v1',"+p(1,'jsonb')+") ON CONFLICT DO NOTHING",json(candidate)),
+        config.read({name:'vapid-v1'})]),['name','data'],'Notification key load unconfirmed');
+    },
+    async loadSubscriptions(key){
+      return confirmCalendarLoadBatch(await runAtomic([stmt('DELETE FROM ytmr_push_v1 WHERE key_id<>'+p(1),key),
+        stmt('SELECT endpoint,room_key,'+text('sent')+' AS sent,'+text('push_keys')+' AS push_keys FROM ytmr_push_v1 WHERE key_id='+p(1),key)]),
+        ['endpoint','room_key','sent','push_keys'],'Notification subscription load unconfirmed');
+    },
     subscribe:(endpoint,scope,key,keys)=>pushMutation('subscribe',`INSERT INTO ytmr_push_v1(endpoint,room_key,key_id,push_keys)
       VALUES (${p(1)},${p(2)},${p(3)},${p(4,'jsonb')}) ON CONFLICT(endpoint) DO UPDATE SET
       room_key=excluded.room_key,key_id=excluded.key_id,push_keys=excluded.push_keys,
@@ -142,10 +196,14 @@ function operations(name,runAtomic){
     unsubscribe:(endpoint,scope,key)=>pushMutation('unsubscribe',`DELETE FROM ytmr_push_v1 WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key),
     recordNotifications:(endpoint,scope,key,sent)=>pushMutation('sent',`UPDATE ytmr_push_v1 SET sent=${p(4,'jsonb')} WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key,json(sent)),
     getCompanionBackup:room=>last(backup.read({room})),
-    putCompanionBackup(value){
-      const op=backup.upsert(value);
-      op.sql+=' RETURNING room,envelope,CAST(updated AS TEXT) AS updated';
-      return last(op);
+    async putCompanionBackup(value){
+      const expected=canonicalRow('ytmr_companion_backup_v1',value);
+      confirmCompanionBackupPut([],expected);
+      const op=backup.upsert(expected);
+      op.sql+=backupMonotonicWhere(provider)+' RETURNING room,envelope,CAST(updated AS TEXT) AS updated';
+      const result=await runAtomic([op]);
+      if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Backup write unconfirmed');
+      return confirmCompanionBackupPut(result[0],expected);
     },
     async deleteCompanionBackup(room){
       const op=backup.remove({room});op.sql+=' RETURNING room';
@@ -182,4 +240,4 @@ function operations(name,runAtomic){
       WHERE scope IN (${p(1)},'*') AND at_ms>${p(2,'bigint')} ORDER BY at_ms DESC,id DESC LIMIT 200`,scope,timestamp(cut)))
   });
 }
-module.exports={operations,dialects,confirmHostPushSubscriptionRows,confirmCompanionBackupDeletion,pushMutationReturning,confirmPushMutation};
+module.exports={operations,dialects,confirmCalendarRows,confirmCalendarSave,confirmCalendarLoadBatch,backupMonotonicWhere,confirmCompanionBackupPut,confirmHostPushSubscriptionRows,confirmCompanionBackupDeletion,pushMutationReturning,confirmPushMutation};

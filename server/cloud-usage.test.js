@@ -658,3 +658,39 @@ test('Neon estimate and measured storage cannot erase future provider high obser
   u.record('neon','storage',1,'provider',at,{scope:'project',receivedAt:at});
   assert.equal(u.describe('neon',info).deferred,false);
 });
+
+
+test('provider forecast history is bound to identical entitlement, time window and meter quality',()=>{
+  let at=Date.parse('2026-03-15T12:00:00Z');
+  const start=Date.parse('2026-03-01T00:00:00Z'),reset=Date.parse('2026-04-01T00:00:00Z'),stores={neon:store(),supabase:store(),d1:store()};
+  let calls=0;const u=usage({},stores,()=>at,async()=>{calls++;throw Error('Unexpected provider fetch');});
+  const base={scope:'project',limit:1000,limitSource:'provider',startAt:start,resetAt:reset};
+  for(const [when,value] of [[at-2*HOUR,10],[at-HOUR,20],[at,30]])u.record('neon','compute',value,'provider',when,base);
+  assert.equal(get(u.describe('neon',info),'compute').forecast,30+10/HOUR*(reset-at));
+  // Entitlement change: observed quantity still usable, forecast does not
+  // borrow the old plan's points before the new basis is observed.
+  at+=HOUR;const changed={...base,limit:500};u.record('neon','compute',40,'provider',at,changed);
+  assert.equal(get(u.describe('neon',info),'compute').used,40);assert.equal(get(u.describe('neon',info),'compute').forecast,undefined);
+  at+=HOUR;u.record('neon','compute',50,'provider',at,changed);assert.equal(get(u.describe('neon',info),'compute').forecast,50+10/HOUR*(reset-at));
+  // Corrected overlapping dates: old points happen to be in the new
+  // interval, but belong to the previous provider cycle.
+  at+=HOUR;const corrected={...changed,startAt:start-HOUR,resetAt:reset+HOUR};u.record('neon','compute',60,'provider',at,corrected);
+  assert.equal(get(u.describe('neon',info),'compute').forecast,undefined);
+  // A change in source quality must not promote provisional trend evidence.
+  const supa={...base,scope:'account',quality:'hourly_provisional'};
+  for(const [when,value] of [[at-2*HOUR,1],[at-HOUR,2],[at,3]])u.record('supabase','egress',value,'provider',when,supa);
+  assert.equal(get(u.describe('supabase',info),'egress').forecast,3+1/HOUR*(reset-at));
+  at+=HOUR;u.record('supabase','egress',4,'provider',at,{...supa,quality:'verified'});
+  assert.equal(get(u.describe('supabase',info),'egress').forecast,undefined);
+  const legacy=usage({},stores,()=>at);
+  legacy.importHistory({'neon.compute':{at,used:20,source:'provider',...base,history:[{at:at-HOUR,value:10},{at,value:20}]}});
+  assert.equal(get(legacy.describe('neon',info),'compute').forecast,undefined,'unbound imported provider history is not forecast evidence');
+  at+=HOUR;legacy.record('neon','compute',30,'provider',at,base);
+  assert.equal(get(legacy.describe('neon',info),'compute').forecast,undefined);
+  // Daily account meter retains only its documented UTC day.
+  at=Date.parse('2026-03-15T23:00:00Z');u.record('d1','rows_written',10,'provider',at-HOUR,{scope:'account'});u.record('d1','rows_written',20,'provider',at,{scope:'account'});
+  assert.equal(get(u.describe('d1',info),'rows_written').forecast,30);
+  at+=2*HOUR;u.record('d1','rows_written',30,'provider',at,{scope:'account'});
+  assert.equal(get(u.describe('d1',info),'rows_written').forecast,undefined);
+  assert.equal(calls,0);
+});

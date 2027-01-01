@@ -2,7 +2,7 @@
 const crypto=require('node:crypto');
 const {TTL}=require('./calendar-cache');
 const {canonicalJson,encodeValue}=require('./cloud-portable');
-const {pushMutationReturning,confirmPushMutation}=require('./cloud-operations');
+const {pushMutationReturning,confirmPushMutation,confirmCalendarRows,confirmCalendarSave}=require('./cloud-operations');
 const roomKey=token=>crypto.createHash('sha256').update('ytmr-calendar-v1\0'+token).digest('hex');
 const hashKey=key=>crypto.createHash('sha256').update(key).digest('hex');
 function confirmCalendarDeletion(rows,key,cutoff=undefined){
@@ -57,7 +57,7 @@ function createCalendarCloud(query,operations=null,{schemaInitializer=null,calen
       await query('DELETE FROM ytmr_calendar_v1 WHERE at_ms <= $1::bigint',[String(now-TTL)]);
       rows=await query('SELECT room_key, data::text AS data FROM ytmr_calendar_v1 ORDER BY at_ms DESC LIMIT 100');
     }
-    return rows.map(r=>[r.room_key,JSON.parse(r.data)]).reverse();
+    return confirmCalendarRows(rows,['room_key','data']).map(r=>[r.room_key,JSON.parse(r.data)]).reverse();
   }
   async function writeSnapshot(key,snapshot,cutoff=undefined){
     if(!snapshot){
@@ -77,9 +77,8 @@ function createCalendarCloud(query,operations=null,{schemaInitializer=null,calen
       RETURNING room_key,CAST(at_ms AS TEXT) AS at_ms,data::text AS data`,[key,at,data]);
     // Empty confirmed result is an intentional stale/conflicting no-op,
     // not persisted. Never infer success from transport acknowledgement alone.
-    if(Array.isArray(rows)&&rows.length===0)return Object.freeze({status:'not_applied'});
-    if(!Array.isArray(rows)||rows.length!==1||!Object.hasOwn(rows,0)||rows[0]?.room_key!==key||rows[0]?.at_ms!==at||
-       typeof rows[0]?.data!=='string'||canonicalJson(rows[0].data)!==data)throw Error('Calendar snapshot outcome unconfirmed');
+    const verified=confirmCalendarSave(rows,{room_key:key,at_ms:at,data});
+    if(verified.length===0)return Object.freeze({status:'not_applied'});
     return Object.freeze({status:'persisted'});
   }
   async function vapid(candidate){
@@ -87,9 +86,10 @@ function createCalendarCloud(query,operations=null,{schemaInitializer=null,calen
     if(operations)rows=await operations.loadNotificationKey(JSON.stringify(candidate));
     else{
       await query("INSERT INTO ytmr_private_config_v1 (name,data) VALUES ('vapid-v1',$1::jsonb) ON CONFLICT DO NOTHING",[JSON.stringify(candidate)]);
-      rows=await query("SELECT data::text AS data FROM ytmr_private_config_v1 WHERE name='vapid-v1'");
+      rows=await query("SELECT name,data::text AS data FROM ytmr_private_config_v1 WHERE name='vapid-v1'");
     }
-    if(rows.length!==1)throw Error('Missing persistent notification key');
+    confirmCalendarRows(rows,['name','data'],'Notification key load unconfirmed');
+    if(rows.length!==1||rows[0].name!=='vapid-v1'||typeof rows[0].data!=='string')throw Error('Missing persistent notification key');
     return JSON.parse(rows[0].data);
   }
   async function loadSubscriptions(keyId){
@@ -100,7 +100,7 @@ function createCalendarCloud(query,operations=null,{schemaInitializer=null,calen
       await query('DELETE FROM ytmr_push_v1 WHERE key_id<>$1',[keyId]);
       rows=await query('SELECT endpoint,room_key,sent::text AS sent,push_keys::text AS push_keys FROM ytmr_push_v1 WHERE key_id=$1',[keyId]);
     }
-    return rows.map(r=>({url:r.endpoint,roomKey:r.room_key,sent:JSON.parse(r.sent),keys:r.push_keys?JSON.parse(r.push_keys):null}));
+    return confirmCalendarRows(rows,['endpoint','room_key','sent','push_keys'],'Notification subscription load unconfirmed').map(r=>({url:r.endpoint,roomKey:r.room_key,sent:JSON.parse(r.sent),keys:r.push_keys?JSON.parse(r.push_keys):null}));
   }
   async function subscribe(url,key,keyId,keys){
     try{

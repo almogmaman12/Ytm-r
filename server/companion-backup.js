@@ -1,8 +1,8 @@
 'use strict';
 const crypto=require('crypto');
-const {confirmCompanionBackupDeletion}=require('./cloud-operations');
+const {confirmCompanionBackupDeletion,backupMonotonicWhere,confirmCompanionBackupPut}=require('./cloud-operations');
 const MAX=16384;
-function createCompanionBackup(query, code, secure, operations=null,{schemaInitializer=null}={}) {
+function createCompanionBackup(query, code, secure, operations=null,{schemaInitializer=null,now=Date.now}={}) {
   const seen=new Map(), limits=new Map();
   const prune=()=>{const now=Date.now();for(const [k,v] of seen)if(v<now)seen.delete(k);for(const [k,v] of limits)if(v.until<now)limits.delete(k);};
   const replyBody=(res,status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(body);};
@@ -17,7 +17,7 @@ function createCompanionBackup(query, code, secure, operations=null,{schemaIniti
     return raw;
   }
   function checkedBackupRow(rows,room){
-    const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+    const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
     if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==3||
       !['room','envelope','updated'].every(key=>Object.hasOwn(row,key))||row.room!==room||!validEnvelope(row.envelope)||
       typeof row.updated!=='string')throw Error('Backup outcome unconfirmed');
@@ -30,8 +30,8 @@ function createCompanionBackup(query, code, secure, operations=null,{schemaIniti
     let chunks=[],size=0;
     try{
       for await(const chunk of req){size+=chunk.length;if(size>MAX){reply(res,413,{error:'too large'});return;}chunks.push(chunk);}
-      const body=Buffer.concat(chunks),ts=String(req.headers['x-ytmr-time']||''),nonce=String(req.headers['x-ytmr-nonce']||''),proof=String(req.headers['x-ytmr-proof']||'');
-      if(!/^\d{13}$/.test(ts)||Math.abs(Date.now()-Number(ts))>120000||! /^[a-f0-9]{32}$/.test(nonce)||! /^[a-f0-9]{64}$/.test(proof))return reply(res,401,{error:'authentication'});
+      const body=Buffer.concat(chunks),receivedAt=now(),ts=String(req.headers['x-ytmr-time']||''),nonce=String(req.headers['x-ytmr-nonce']||''),proof=String(req.headers['x-ytmr-proof']||'');
+      if(!Number.isSafeInteger(receivedAt)||receivedAt<0||!/^\d{13}$/.test(ts)||Math.abs(receivedAt-Number(ts))>120000||! /^[a-f0-9]{32}$/.test(nonce)||! /^[a-f0-9]{64}$/.test(proof))return reply(res,401,{error:'authentication'});
       const hash=crypto.createHash('sha256').update(body).digest('hex');
       const expected=crypto.createHmac('sha256',code()).update('companion-backup|'+ts+'|'+nonce+'|'+hash).digest();
       if(!crypto.timingSafeEqual(expected,Buffer.from(proof,'hex')))return reply(res,401,{error:'authentication'});
@@ -42,10 +42,11 @@ function createCompanionBackup(query, code, secure, operations=null,{schemaIniti
       const limit=limits.get(room)||{n:0,until:Date.now()+60000};if(limit.n>=10||(!limits.has(room)&&limits.size>=4096))return reply(res,429,{error:'retry later'});limit.n++;limits.set(room,limit);
       if(m.action==='put'){
         if(!validEnvelope(m.envelope))return reply(res,400,{error:'invalid envelope'});
-        const updated=String(Date.now());
+        const updated=String(receivedAt);
         try{
           const rows=operations?await operations.putCompanionBackup({room,envelope:m.envelope,updated}):
-            await query('INSERT INTO ytmr_companion_backup_v1(room,envelope,updated) VALUES ($1,$2,$3::bigint) ON CONFLICT(room) DO UPDATE SET envelope=EXCLUDED.envelope,updated=EXCLUDED.updated RETURNING room,envelope,CAST(updated AS TEXT) AS updated',[room,m.envelope,updated]);
+            await query('INSERT INTO ytmr_companion_backup_v1(room,envelope,updated) VALUES ($1,$2,$3::bigint) ON CONFLICT(room) DO UPDATE SET envelope=EXCLUDED.envelope,updated=EXCLUDED.updated'+backupMonotonicWhere('postgres')+' RETURNING room,envelope,CAST(updated AS TEXT) AS updated',[room,m.envelope,updated]);
+          confirmCompanionBackupPut(rows,{room,envelope:m.envelope,updated});
           const confirmed=checkedBackupRow(rows,room);
           if(confirmed.updated!==updated||confirmed.envelope!==m.envelope)throw Error('Backup outcome unconfirmed');
           // The Companion advances its saved fingerprint only on HTTP 200.

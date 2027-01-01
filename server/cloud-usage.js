@@ -41,6 +41,19 @@ function forecastWindow(name,period,m,at){
   if(period==='day'&&['d1','kv'].includes(name)&&currentSample(m,at,period))return bounds(m.at,period);
   return null;
 }
+// Forecasts need observations of the same meter and billing evidence,
+// not just the same provider/scope. An entitlement, window or quality
+// change invalidates trend comparison even if old timestamps overlap.
+function providerHistoryBasis(name,key,sample){
+  const period=references[name]?.[key]?.[2];
+  return JSON.stringify([sample.scope??null,sample.limit??null,sample.limitSource??null,sample.quality??null,
+    sample.startAt??null,sample.resetAt??null,period==='day'&&['d1','kv'].includes(name)?bounds(sample.at,period)[0]:null]);
+}
+function forecastHistory(name,key,sample){
+  if(!Array.isArray(sample?.history))return [];
+  if(sample.source==='provider'&&sample.historyBasis!==providerHistoryBasis(name,key,sample))return [];
+  return sample.history;
+}
 function addPoint(list,at,value){
   if(!valid(value))return;
   const point={at,value};
@@ -180,7 +193,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       // Forecast is advisory: exact entitlement, a known billing window,
       // two recent pre-sample observations and monotonic sample timestamps.
       const window=forecastWindow(name,period,m,at);
-      const points=Array.isArray(m.history)?m.history.filter(p=>valid(p?.at)&&valid(p?.value)):[];
+      const points=forecastHistory(name,key,m).filter(p=>valid(p?.at)&&valid(p?.value));
       const prior=window?points.filter(p=>p.at>=window[0]&&m.at-p.at>900000):[];
       const increasing=points.every((p,i)=>!i||p.at>points[i-1].at);
       const projected=official&&m.source==='provider'&&window&&increasing&&prior.length>=2?project(m.used,limit,points,m.at,period,window):{};
@@ -204,10 +217,12 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   let flight;
   function record(name,key,value,source='measured',at=now(),extra={}){
     if(!valid(value)||!references[name]?.[key])return;
-    const id=name+'.'+key,prev=samples[id];
-    const history=prev?.source===source&&prev.scope===extra.scope?prev.history:[];
+    const id=name+'.'+key,prev=samples[id],basis=source==='provider'?providerHistoryBasis(name,key,{...extra,at}):null;
+    const compatible=prev?.source===source&&prev.scope===extra.scope&&Array.isArray(prev.history)&&
+      (source!=='provider'||prev.historyBasis===basis);
+    const history=compatible?prev.history:[];
     addPoint(history,at,value);
-    samples[id]={at,used:value,source,history,...extra};
+    samples[id]={at,used:value,source,history,...extra,...(source==='provider'?{historyBasis:basis}:{})};
   }
   function describe(name,info){
     const at=now(),history=local[name]??=[];
@@ -245,7 +260,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       if(period==='day'&&['kv','d1'].includes(name))m.resetAt=bounds(at,'day')[1];
       if(item&&at-item.at<=6*HOUR&&item.source!=='estimate'){
         const window=forecastWindow(name,period,item,at);
-        if(period==='storage'||window)Object.assign(m,project(item.used,m.limit,item.history,item.at,period,window));
+        if(period==='storage'||window)Object.assign(m,project(item.used,m.limit,forecastHistory(name,key,item),item.at,period,window));
       }
       return m;
     });

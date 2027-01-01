@@ -126,11 +126,11 @@ test('read-only replay position observes exact native root/A/B and rejects misma
  // Process restarts BEFORE any native effect. Both accepted A/B are durable,
  // while the native guard still describes the seed (the crash gap).
  await pg.close();pg=new PGlite(nativePath);reopenProofs();
- let captureAllowed=true,pinAllowed=true,resAllowed=true,planAllowed=true,stalePlan=false,withdrawAfter=false;
+ let captureAllowed=true,pinAllowed=true,resAllowed=true,planAllowed=true,stalePlan=false,withdrawAfter=false,mismatchedPin=false;
  const challenges=[],nonces=new Set();
  const opts=(id,reservationId)=>({mode:'fixture',typedConfig,seedRaw:seed.raw,before:rawA,after:rawB,certificate:certB,decree:decreeB,stores:archives,
   retainedHead:headB,retainedReceipt:pinB.initial.receipt,targetOperationId:id,reservationId,
-  verifyRetainedHead:async q=>{assertOpaque(q);return {...q,verified:pinAllowed&&q.purpose===purpose&&q.targetOperationId===id&&pinB.verify(q.head,q.receipt)};},
+  verifyRetainedHead:async q=>{assertOpaque(q);return {...q,...(mismatchedPin?{head:{...q.head,sequence:'3'}}:{}),verified:pinAllowed&&q.purpose===purpose&&q.targetOperationId===id&&pinB.verify(q.head,q.receipt)};},
   verifyCapture:async q=>{assertOpaque(q);return {...q,allowed:captureAllowed&&q.purpose===purpose&&q.operationId===id&&q.scope===scope&&q.owner===owner&&q.phase==='capture-only'};},
   readReservation:async q=>{assertOpaque(q);const row=resDb.prepare('SELECT record FROM reservation WHERE op=?').get(q.binding.operationId);return {...q,claimed:resAllowed&&!!row&&row.record===JSON.stringify(q)};}
  });
@@ -175,6 +175,66 @@ test('read-only replay position observes exact native root/A/B and rejects misma
   throw Error('synthetic rollback');
  }),/synthetic rollback/);
  assert.equal((await tx(snap)).digest,base.digest);assert.deepEqual(await tx(q=>postgres.guard(q)),guard);
+ // A supplier is one correlated failure domain, not one vote per service.
+ // Model Cloudflare's voter AND archive going offline together. The
+ // original two-voter/copy certificate cannot prove recovery on Supabase
+ // alone while the PostgreSQL native inventory is still the seed.
+ function logicalDomainOffline(domain,value){
+  vB.holders[domain].offline(value);archives[domain].offline(value);
+ }
+ logicalDomainOffline('Cloudflare',true);
+ const originalWrites=writes();
+ assert.equal((await inspect(inspectorB,bindingB)).status,'protected');
+ assert.equal(writes(),originalWrites);
+ logicalDomainOffline('Cloudflare',false);
+ // Independently warm the third archive as *fixture setup only*, with
+ // an exact separately verified predecessor certificate. The other
+ // archives have B and cannot be overwritten with old A. This is not
+ // an automated repair or an application ACK.
+ assert.equal(await vA.make().verifyTypedCertificate(certA),true);
+ archives.Turso.offline(false);
+ assert.equal(await archives.Turso.accept(seed.raw,rawA),true);
+ const catchupCopies=createCertifiedReceiptCopiesFixture({mode:'fixture',stores:archives,verifyCertificate:decreeB.verifyTypedArchiveRequest});
+ assert.equal(noAck(await catchupCopies.replicate({before:rawA,after:rawB,certificate:certB})).verifiedCopies,3);
+ const warmedWrites=writes();assert.equal(warmedWrites,originalWrites+2);
+ floors.Turso=archives.Turso.floor(); // preserve newly verified exact floor on process restart
+ // Matching archives alone cannot replace the missing exact voter.
+ logicalDomainOffline('Cloudflare',true);
+ assert.equal((await inspect(inspectorB,bindingB)).status,'protected');
+ logicalDomainOffline('Cloudflare',false);
+ // A separate synthetic *write* phase obtains a new same-value ballot
+ // with exact current acceptance from all three logical stores; previous
+ // read-only observations do not grant this or perform any mutation.
+ const originalCertificate=certB;
+ certB=noAck(await decreeB.propose(rawB,'2'));assert.equal(certB.status,'decided_fixture');
+ assert.equal(certB.value,originalCertificate.value);assert.equal(certB.ballot.round,'2');
+ assert.deepEqual([...certB.accepted].sort(),[...domains].sort());
+ assert.equal(await decreeB.verifyTypedCertificate(originalCertificate),false);
+ const acceptedVoters=Object.fromEntries(await Promise.all(domains.map(async d=>[d,await vB.holders[d].adapter().read()])));
+ inspectorA=make(opA,reserveA);inspectorB=make(opB,reserveB);
+ logicalDomainOffline('Cloudflare',true);
+ expected(await inspect(inspectorB,bindingB),'blocked_by_prior',0,2,1,seed.head.proof);
+ expected(await inspect(inspectorA,bindingA),'is_next',0,1,1,seed.head.proof);
+ // Supabase and Turso are separate logical stores but correlated in
+ // the same corporate supplier group; exact readbacks establish only
+ // this fixture's read-only observation, never new supplier-independent
+ // authority. Lose Turso first, then its whole group including Supabase.
+ // If the retained pin or immutable reservation is itself in the failed domain,
+ // lose that prerequisite too: correlated storage is no substitute for
+ // independent trusted evidence even with two other current copies.
+ logicalDomainOffline('Turso',true);
+ assert.equal((await inspect(inspectorB,bindingB)).status,'protected');
+ logicalDomainOffline('Supabase',true);
+ assert.equal((await inspect(inspectorB,bindingB)).status,'protected');
+ logicalDomainOffline('Supabase',false);logicalDomainOffline('Turso',false);
+ pinAllowed=false;assert.equal((await inspect(inspectorB,bindingB)).status,'protected');pinAllowed=true;
+ resAllowed=false;assert.equal((await inspect(inspectorB,bindingB)).status,'protected');resAllowed=true;
+ mismatchedPin=true;assert.equal((await inspect(inspectorA,bindingA)).status,'protected');mismatchedPin=false;
+ planAllowed=false;assert.equal((await inspect(inspectorA,bindingA)).status,'protected');planAllowed=true;
+ expected(await inspect(inspectorB,bindingB),'blocked_by_prior',0,2,1,seed.head.proof);
+ logicalDomainOffline('Cloudflare',false);
+ assert.equal(writes(),warmedWrites);assert.deepEqual(await tx(q=>postgres.guard(q)),guard);
+ assert.equal((await tx(snap)).digest,base.digest);
  // Existing isolated native wrappers materialize the independently
  // accepted synthetic A/B effects; the inspector exposes no write API.
  // The setup verifier reads current cert/copies, retained current B and
@@ -194,6 +254,9 @@ test('read-only replay position observes exact native root/A/B and rejects misma
  await pg.close();pg=new PGlite(nativePath);reopenProofs();inspectorA=make(opA,reserveA);inspectorB=make(opB,reserveB);
  expected(await inspect(inspectorA,bindingA),'present_in_native_prefix',1,1,2,decisionA.proof);
  expected(await inspect(inspectorB,bindingB),'is_next',1,2,2,decisionA.proof);
+ logicalDomainOffline('Cloudflare',true);
+ expected(await inspect(inspectorB,bindingB),'is_next',1,2,2,decisionA.proof);
+ logicalDomainOffline('Cloudflare',false);
  assert.equal(noAck(await native(decisionA,bindingA,rowA).read()).status,'committed_fixture');
  const configB=native(decisionB,bindingB,rowB);assert.equal(noAck(await configB.claim(null,c)).status,'claimed_fixture');
  await configB.materialize(c); // separately discard native ACK
@@ -210,61 +273,10 @@ test('read-only replay position observes exact native root/A/B and rejects misma
   assert.equal((await inspect(inspectorA,bindingA,fn=>fn(q))).status,'protected');throw Error('synthetic rollback');
  }),/synthetic rollback/);
  assert.equal((await tx(snap)).digest,final.digest);assert.deepEqual(await tx(q=>postgres.guard(q)),nativeGuard);
- assert.equal(resDb.prepare('SELECT count(*) AS n FROM reservation').get().n,2);assert.equal(writes(),4);
+ assert.equal(resDb.prepare('SELECT count(*) AS n FROM reservation').get().n,2);assert.equal(writes(),warmedWrites);
  expected(await inspect(inspectorB,bindingB),'caught_up',2,2,null,decisionB.proof);
- // A supplier is one correlated failure domain, not one vote per service.
- // Model Cloudflare's voter AND archive going offline together. The
- // original two-voter/copy certificate cannot prove recovery on Supabase
- // alone even when the complete PostgreSQL native history is present.
- function logicalDomainOffline(domain,value){
-  vB.holders[domain].offline(value);archives[domain].offline(value);
- }
  logicalDomainOffline('Cloudflare',true);
- const originalWrites=writes();
- assert.equal((await inspect(inspectorB,bindingB)).status,'protected');
- assert.equal(writes(),originalWrites);
- logicalDomainOffline('Cloudflare',false);
- // Independently warm the third archive as *fixture setup only*, with
- // an exact separately verified predecessor certificate. The other
- // archives have B and cannot be overwritten with old A. This is not
- // an automated repair or an application ACK.
- assert.equal(await vA.make().verifyTypedCertificate(certA),true);
- archives.Turso.offline(false);
- assert.equal(await archives.Turso.accept(seed.raw,rawA),true);
- const catchupCopies=createCertifiedReceiptCopiesFixture({mode:'fixture',stores:archives,verifyCertificate:decreeB.verifyTypedArchiveRequest});
- assert.equal(noAck(await catchupCopies.replicate({before:rawA,after:rawB,certificate:certB})).verifiedCopies,3);
- const warmedWrites=writes();assert.equal(warmedWrites,originalWrites+2);
- // Matching archives alone cannot replace the missing exact voter.
- logicalDomainOffline('Cloudflare',true);
- assert.equal((await inspect(inspectorB,bindingB)).status,'protected');
- logicalDomainOffline('Cloudflare',false);
- // A separate synthetic *write* phase obtains a new same-value ballot
- // with exact current acceptance from all three logical stores; previous
- // read-only observations do not grant this or perform any mutation.
- const originalCertificate=certB;
- certB=noAck(await decreeB.propose(rawB,'2'));assert.equal(certB.status,'decided_fixture');
- assert.equal(certB.value,originalCertificate.value);assert.equal(certB.ballot.round,'2');
- assert.deepEqual([...certB.accepted].sort(),[...domains].sort());
- assert.equal(await decreeB.verifyTypedCertificate(originalCertificate),false);
- const acceptedVoters=Object.fromEntries(await Promise.all(domains.map(async d=>[d,await vB.holders[d].adapter().read()])));
- const currentInspector=make(opB,reserveB);
- logicalDomainOffline('Cloudflare',true);
- expected(await inspect(currentInspector,bindingB),'caught_up',2,2,null,decisionB.proof);
- // Supabase and Turso are separate logical stores but correlated in
- // the same corporate supplier group; exact readbacks establish only
- // this fixture's read-only observation, never new supplier-independent
- // authority. Lose Turso first, then its whole group including Supabase.
- // If the retained pin or immutable reservation is itself in the failed domain,
- // lose that prerequisite too: correlated storage is no substitute for
- // independent trusted evidence even with two other current copies.
- logicalDomainOffline('Turso',true);
- assert.equal((await inspect(currentInspector,bindingB)).status,'protected');
- logicalDomainOffline('Supabase',true);
- assert.equal((await inspect(currentInspector,bindingB)).status,'protected');
- logicalDomainOffline('Supabase',false);logicalDomainOffline('Turso',false);
- pinAllowed=false;assert.equal((await inspect(currentInspector,bindingB)).status,'protected');pinAllowed=true;
- resAllowed=false;assert.equal((await inspect(currentInspector,bindingB)).status,'protected');resAllowed=true;
- expected(await inspect(currentInspector,bindingB),'caught_up',2,2,null,decisionB.proof);
+ expected(await inspect(inspectorB,bindingB),'caught_up',2,2,null,decisionB.proof);
  logicalDomainOffline('Cloudflare',false);
  for(const d of domains)assert.equal(await vB.holders[d].adapter().read(),acceptedVoters[d],'read-only recommendation never casts a vote');
  assert.equal(writes(),warmedWrites);assert.deepEqual(await tx(q=>postgres.guard(q)),nativeGuard);

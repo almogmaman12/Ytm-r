@@ -18,7 +18,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   const selectionObservations=createSelectionObservations();
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
   let pendingSince=0,healthySince=0,reads=0,lastWork=0,failures=0,nextRetry=0;
-  let electiveCandidate=null,electiveSince=0,lastVerifiedCopy=null,lastElectiveCheck=null;
+  let electiveCandidate=null,electiveContext=null,electiveSince=0,lastVerifiedCopy=null,lastElectiveCheck=null;
   let witnessStatus='pending',databaseStatus='pending',failure=null,phase='starting';
   // A failed cold-start proof must not leave an internal query path usable.
   // Set only after both legacy durable guards have been independently checked.
@@ -143,6 +143,12 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       b.remainingFraction>=0&&b.remainingFraction<=1&&a.remainingFraction-b.remainingFraction>=.20;
   }
   function lastOwnershipTransfer(){return state?.history?.find(e=>['failover','failback'].includes(e.kind))?.at||0;}
+  // Paired probes are workload-context observations. Ordinary writes and
+  // seals keep the same lineage; a physical ownership transition (even an
+  // away-and-back sequence) invalidates old comparison/dwell evidence.
+  function selectionContext(s=state){
+    return s?JSON.stringify([s.source,(s.history||[]).filter(e=>['failover','failback'].includes(e.kind))]):null;
+  }
   function manualPromotionStatus(){
     const source=state?.source,target=NEXT[source],epoch=state?String(state.epoch):null,cursor=state?.cursor||null;
     const result={eligible:false,source,target,epoch,cursor,reason:'checkpoint_unverified'};
@@ -213,7 +219,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       // adapter, never the phone or a caller-supplied promotion payload.
       // Do not reuse aggregate request latency as comparable workload data.
       try{
-        const observed=selectionObservations.read(name,at);
+        const observed=selectionObservations.read(name,at,selectionContext());
         observations[name].latency=observed.latency;observations[name].stability=observed.stability;
         observations[name].probeCount=observed.sampleCount;
         const extra=selectionEvidence?.(name);
@@ -266,7 +272,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     }
     function blocked(outcome){
       record(outcome);
-      electiveCandidate=null;electiveSince=0;
+      electiveCandidate=null;electiveContext=null;electiveSince=0;
       return null;
     }
     if(!intelligentSelection||!coldVerified||!state?.ready||reason||
@@ -278,8 +284,9 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     if(stores.d1?.witnessReserveReady?.()!==true)return blocked('witness_reserve_unverified');
     // Independent cooldown on the same candidate's sustained advantage.
     // Reset after restart, poor evidence or any ownership transition.
-    if(observe&&electiveCandidate!==target){electiveCandidate=target;electiveSince=now();}
-    const ready=electiveCandidate===target&&electiveSince>0&&now()-electiveSince>=15*60000;
+    const context=selectionContext();
+    if(observe&&(electiveCandidate!==target||electiveContext!==context)){electiveCandidate=target;electiveContext=context;electiveSince=now();}
+    const ready=electiveCandidate===target&&electiveContext===context&&electiveSince>0&&now()-electiveSince>=15*60000;
     record(ready?'advantage_window_met':'advantage_dwell');
     return ready?target:null;
   }
@@ -296,6 +303,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   async function init(){
     coldVerified=false;databaseStatus='pending';phase='verifying_authority';
+    selectionObservations.clear();electiveCandidate=null;electiveContext=null;electiveSince=0;healthySince=0;
     try{
       state=await witness.init();
       const prior=state,peer=NEXT[prior.source];
@@ -401,7 +409,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       await activate(q,row,state,true);
     }));
     if(state===prior)return;
-    pendingSince=now();healthySince=0;electiveCandidate=null;electiveSince=0;reason='';databaseStatus='verified';
+    pendingSince=now();healthySince=0;electiveCandidate=null;electiveContext=null;electiveSince=0;reason='';databaseStatus='verified';
     log('Cloud ownership changed:',name,state.epoch,why);
     }finally{phase='ready';}
   }
@@ -608,7 +616,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       await serial(async()=>{
         try{
         const previous=state;state=await witness.load();
-        if(previous?.source!==state.source){healthySince=0;electiveCandidate=null;electiveSince=0;}
+        if(selectionContext(previous)!==selectionContext(state)){healthySince=0;electiveCandidate=null;electiveContext=null;electiveSince=0;}
         const name=state.source,other=NEXT[name];
         if(stores[other.toLowerCase()]?.providerExhausted?.()===true&&databaseStatus==='verified'&&
           (!reason||reason==='replica_unavailable')){
@@ -632,7 +640,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         const [up,available]=copying?
           [true,true]:await Promise.all([probe(name,undefined,paired),probe(other,e=>{peerFailure=e;},paired)]);
         lastHealth=now();
-        if(!copying)selectionObservations.record(lastHealth,paired);
+        if(!copying)selectionObservations.record(lastHealth,paired,selectionContext());
         if(!up){
           databaseStatus='uncertain';healthySince=0;
           if(state.ready&&available)await switchTo(other,'source_unavailable');
@@ -673,7 +681,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       const detail=['Source fenced','Target is not fenced','Unsupported schema','Schema mismatch','Verification failed','Missing original table','Copy limit','Lost ownership race'].includes(e.message)?e.message:'check';
       log('Cloud checkpoint blocked:',code,detail);
     }finally{
-      if(reason){electiveCandidate=null;electiveSince=0;failures++;nextRetry=now()+Math.min(900000,30000*2**Math.min(failures-1,5));}
+      if(reason){electiveCandidate=null;electiveContext=null;electiveSince=0;failures++;nextRetry=now()+Math.min(900000,30000*2**Math.min(failures-1,5));}
       else{failures=0;nextRetry=0;failure=null;}
       syncing=false;
     }

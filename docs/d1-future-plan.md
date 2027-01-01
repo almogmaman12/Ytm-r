@@ -76,3 +76,15 @@ Run the synthetic tests with
 `node --test cloud-d1-future-plan.test.mjs` from `server/`. Tests use
 fictional arguments/digests and prove only plan shape/accounting, overflow
 rejection and absence of an execution capability.
+
+The unsigned `d1FutureProtocolManifest` binds each redacted phase and each
+request slot to the reviewed plan, scope and global ordinal. It preserves
+the exact current wire byte count for every named operation and the six
+control requests; fault-slot bodies and their actual upper bounds remain
+unknown. A matching `assessD1FutureProtocol` digest is an offline equality
+check, not independent approval. The same complete fictional baseline
+needs at least 90 requests, 2,880 native units, 90 nonce slots, 801 seconds
+between requests, and a scope window of at least 816,001 milliseconds
+including the current driver end margin. These are lower bounds, excluding
+setup, external activation/metadata/cleanup, request latency and any extra
+fault steps. No current cap, credential, or execution authorization is changed.

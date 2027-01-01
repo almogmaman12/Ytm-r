@@ -124,3 +124,59 @@ export function assessD1FuturePlan({plan,reviewedPlanDigest,reviewedScopePin}={}
     reservationsArePlanningLowerBoundsOnly:true,multiOperationHttpEnvelopeSupported:false,operationSemanticTestsVerified:false,faultUpperBoundVerified:false,actualProviderQuotaVerified:false,
     independentReviewVerified:false,executionAuthorized:false,productionEligible:false});
 }
+// Offline redacted identity/accounting manifest. A phase is NOT a new
+// authorization window or an executable replay plan. Fault slots reserve
+// distinct space but do not pretend their wire bodies/semantics are known.
+export function d1FutureProtocolManifest(input={}){
+  gate(exact(input,['plan','reviewedPlanDigest','reviewedScopePin']),'protocol_shape');
+  const {plan,reviewedPlanDigest,reviewedScopePin}=input;
+  const assessed=assessD1FuturePlan(input),scopePin=assessed.scopePin;
+  // Explicit offline memory bound; never increase reviewed driver caps.
+  gate(assessed.reservedWorkerRequests<=1024,'protocol_slot_bound');
+  const phases=[],phaseIds=new Set(),slotIds=new Set();let requestOrdinal=0;
+  const wire=body=>{const bodyBytes=Buffer.byteLength(JSON.stringify(body),'utf8');gate(bodyBytes<=CURRENT.requestBodyBytes,'protocol_body_limit');return {sourceId:sha(JSON.stringify(body)),bodyBytes};};
+  const control=(name,fields={})=>({name,...wire({version:1,op:name,...fields})});
+  function addPhase(kind,sourceId,requests){
+    const ordinal=phases.length+1,phaseId=sha(canonical({domain:'d1-future-protocol-phase-v1',scopePin,reviewedPlanDigest,ordinal,kind,sourceId}));
+    gate(!phaseIds.has(phaseId),'protocol_phase_collision');phaseIds.add(phaseId);
+    const slots=requests.map(request=>{
+      const globalOrdinal=++requestOrdinal;
+      const slotId=sha(canonical({domain:'d1-future-protocol-slot-v1',scopePin,reviewedPlanDigest,phaseId,globalOrdinal,sourceId:request.sourceId,bodyBytes:request.bodyBytes}));
+      gate(!slotIds.has(slotId),'protocol_slot_collision');slotIds.add(slotId);
+      return Object.freeze({globalOrdinal,slotId,name:request.name,sourceId:request.sourceId,bodyBytes:request.bodyBytes,reservedNativeBatchUnits:CURRENT.workerNativeBatchesPerRequest});
+    });
+    phases.push(Object.freeze({ordinal,phaseId,kind,sourceId,slots:Object.freeze(slots),workerRequests:slots.length,nativeBatchUnits:slots.length*CURRENT.workerNativeBatchesPerRequest,
+      cumulativeWorkerRequests:requestOrdinal,cumulativeNativeBatchUnits:requestOrdinal*CURRENT.workerNativeBatchesPerRequest,cumulativeMinimumSpacingMs:(requestOrdinal-1)*CURRENT.minRequestSpacingMs}));
+  }
+  const claim=plan.claim;
+  const pre=[control('inspect'),control('verifySeal',{epoch:claim.priorEpoch,checkpoint:claim.checkpoint}),control('activate',{claim}),control('verifyActiveSchema',{claim})];
+  addPhase('control_before_named',sha(canonical(pre)),pre);
+  for(const group of plan.groups){
+    const slots=group.steps.map(step=>({name:step.name,sourceId:step.operationId,bodyBytes:wire({version:1,op:'invoke',claim,name:step.name,args:step.args}).bodyBytes}));
+    addPhase('named_group',sha(canonical({groupOrdinal:group.ordinal,slots})),slots);
+  }
+  const post=[control('freeze',{claim}),control('inspect')];
+  addPhase('control_after_named',sha(canonical(post)),post);
+  for(const check of plan.checks.filter(c=>c.phase==='separate_isolated_fault')){
+    const sourceId=sha(canonical({name:check.name,procedureDigest:check.procedureDigest,assertionDigest:check.assertionDigest}));
+    const slots=Array.from({length:check.reservedWorkerRequests},(_,i)=>({name:check.name,sourceId:sha(canonical({domain:'d1-future-fault-reservation-v1',sourceId,ordinal:i+1})),bodyBytes:null}));
+    addPhase('fault_reservation_only',sourceId,slots);
+  }
+  gate(requestOrdinal===assessed.reservedWorkerRequests&&slotIds.size===requestOrdinal&&requestOrdinal*CURRENT.workerNativeBatchesPerRequest===assessed.reservedNativeBatchUnits,'protocol_accounting');
+  const minimumScopeWindowMs=assessed.minimumInterRequestSpacingMs+15001; // existing driver end margin, not actual duration
+  const minimumRequired=Object.freeze({workerRequests:requestOrdinal,nativeBatchUnits:assessed.reservedNativeBatchUnits,workerNonceRequests:requestOrdinal,
+    minimumInterRequestSpacingMs:assessed.minimumInterRequestSpacingMs,minimumScopeWindowMs});
+  const fitsCurrent=Object.freeze({driverRequests:assessed.fitsCurrentDriverRequestBudget,driverNativeUnits:assessed.fitsCurrentDriverNativeBudget,workerNonces:assessed.fitsCurrentWorkerNonceBudget,
+    workflowTime:assessed.minimumInterRequestSpacingMs<CURRENT.workflowTimeoutMs,scopeWindow:minimumScopeWindowMs<=CURRENT.windowMs});
+  const payload=Object.freeze({version:1,kind:'future_isolated_d1_protocol_manifest',scopePin,planDigest:reviewedPlanDigest,operationSequenceDigest:assessed.operationSequenceDigest,
+    phases:Object.freeze(phases),minimumRequired,fitsCurrent,currentLimits:CURRENT,requiresLargerAuthorization:Object.values(fitsCurrent).some(v=>!v),
+    phaseOrderIsAccountingOnly:true,externalActivationMetadataCleanupNotIncluded:true,faultBodiesAndUpperBoundsVerified:false,operationSemanticTestsVerified:false,
+    actualProviderQuotaVerified:false,independentReviewVerified:false,executionAuthorized:false,productionEligible:false});
+  return Object.freeze({...payload,status:'unsigned_protocol_planning_manifest',manifestDigest:sha(canonical(payload))});
+}
+export function assessD1FutureProtocol(input={}){
+  gate(exact(input,['plan','reviewedPlanDigest','reviewedScopePin','reviewedManifestDigest'])&&hex(input.reviewedManifestDigest),'protocol_review_pin');
+  const {reviewedManifestDigest,...base}=input,draft=d1FutureProtocolManifest(base);
+  gate(draft.manifestDigest===reviewedManifestDigest,'protocol_review_pin');
+  return Object.freeze({...draft,status:'offline_protocol_pin_matches',reviewedManifestDigest,independentReviewVerified:false,executionAuthorized:false,productionEligible:false});
+}

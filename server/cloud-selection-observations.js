@@ -6,16 +6,18 @@ const MAX_AGE=2*3600000,MAX_PAIRS=24,MIN_PAIRS=3;
 const validTime=n=>Number.isSafeInteger(n)&&n>0;
 const validMetric=x=>x&&typeof x.ok==='boolean'&&(x.ok?Number.isFinite(x.ms)&&x.ms>=0&&x.ms<=120000:x.ms===null);
 function createSelectionObservations(){
-  let samples=[];
-  function record(at,pair){
+  let samples=[],context=null;
+  function record(at,pair,ownerContext=null){
     if(!validTime(at)||!pair||!NAMES.every(name=>validMetric(pair[name]))||
-      samples.length&&at<=samples.at(-1).at)return false;
+      (ownerContext!==null&&typeof ownerContext!=='string'))return false;
+    if(context!==ownerContext){samples=[];context=ownerContext;}
+    if(samples.length&&at<=samples.at(-1).at)return false;
     samples=samples.filter(s=>at-s.at<MAX_AGE).slice(-(MAX_PAIRS-1));
     samples.push({at,...Object.fromEntries(NAMES.map(name=>[name,{ok:pair[name].ok,ms:pair[name].ms}]))});
     return true;
   }
-  function read(name,at){
-    if(!NAMES.includes(name)||!validTime(at))return {};
+  function read(name,at,ownerContext=null){
+    if(!NAMES.includes(name)||!validTime(at)||context!==ownerContext)return {};
     const recent=samples.filter(s=>s.at<=at&&at-s.at<MAX_AGE);
     if(recent.length<MIN_PAIRS)return {};
     const observedAt=recent[0].at; // Age of complete comparison window, not last attempt.
@@ -28,6 +30,7 @@ function createSelectionObservations(){
     const latency=ms.length>=MIN_PAIRS?{ms:ms[Math.floor(ms.length/2)],observedAt:paired[0].at}:undefined;
     return {stability,...(latency?{latency}:{}),sampleCount:count,latencySampleCount:paired.length};
   }
-  return Object.freeze({record,read});
+  function clear(){samples=[];context=null;}
+  return Object.freeze({record,read,clear});
 }
 module.exports={createSelectionObservations};

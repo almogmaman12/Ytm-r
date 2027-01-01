@@ -142,6 +142,7 @@ test('staged symmetric elective selection uses the existing fenced transition an
   at+=16*60000;await r.tick(true);assert.equal(state.source,'Supabase');
   assert.equal(state.history[0].reason,'intelligent_selection');
   assert.equal(casTransfers,1);assert.equal(r.status().selection.syncPayload,null,'old direction is not valid after ownership changes');
+  assert.equal(r.status().selection.providers.find(x=>x.name==='Neon').probeEvidence,undefined,'old ownership role observations are not used');
   assert.equal(r.status().selection.lastElectiveCheck,null,'old generation observation is withheld');
   await assert.rejects(engines.Neon.query("DELETE FROM ytmr_smart_fixture_v1"),/fenced/);
   reverse=true;costAvailable=false;at+=60000;await r.tick(true);assert(state.ready);
@@ -228,4 +229,21 @@ test('strict actual selection cannot use missing or stale forecast, paired laten
     const result=decision(p=>{if(stale)p.Supabase.transferCost.observedAt=at-7200001;else delete p.Supabase.transferCost;});
     assert.equal(result.recommended,'Neon');assert.equal(result.providers.find(p=>p.name==='Supabase').reason,'transfer_cost_unverified');
   }
+});
+
+
+test('paired selection observations cannot carry comparison evidence across owner lineage contexts',()=>{
+  const {createSelectionObservations}=require('./cloud-selection-observations');
+  const observations=createSelectionObservations(),t=Date.parse('2026-01-01T12:00:00Z');
+  const pair={Neon:{ok:true,ms:10},Supabase:{ok:true,ms:100}};
+  for(let i=0;i<3;i++)assert(observations.record(t+i*60000,pair,'Neon-lineage-1'));
+  assert.equal(observations.read('Neon',t+3*60000,'Neon-lineage-1').sampleCount,3);
+  assert.deepEqual(observations.read('Neon',t+3*60000,'Neon-lineage-2'),{});
+  assert.equal(observations.read('Neon',t+3*60000,'Neon-lineage-1').sampleCount,3,'status read does not clear old observations');
+  for(let i=0;i<2;i++)assert(observations.record(t+(3+i)*60000,pair,'Neon-lineage-2'));
+  assert.deepEqual(observations.read('Neon',t+5*60000,'Neon-lineage-2'),{});
+  assert(observations.record(t+5*60000,pair,'Neon-lineage-2'));
+  assert.equal(observations.read('Neon',t+6*60000,'Neon-lineage-2').sampleCount,3);
+  assert.deepEqual(observations.read('Neon',t+6*60000,'Neon-lineage-1'),{});
+  observations.clear();assert.deepEqual(observations.read('Neon',t+6*60000,'Neon-lineage-2'),{});
 });
