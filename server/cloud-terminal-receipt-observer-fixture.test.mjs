@@ -14,7 +14,15 @@ const checkpoint={revision:'1000',digest:'d'.repeat(64),schema,tables:18};
 const candidate=raw({version:2,mode:'migration_read_only',source:'Neon',epoch:'8',ready:false,legacyBody:legacy,portable:{epoch:'7',...checkpoint},migrationId,createdAt:124});
 const retired=raw({...JSON.parse(candidate),mode:'retired_read_only'});
 const l={migrationId,witnessDigest:sha(legacy),migrationWitnessDigest:sha(candidate),retiredWitnessDigest:sha(retired),source:'Neon',epoch:'7',checkpoint};
-const floors=Object.fromEntries(['Neon','Supabase'].map(name=>[name,{epoch:'8',phase:'retired_v2:'+migrationId,checkpointDigest:checkpoint.digest,proofDigest:sha(name)}]));
+// Reconstruct the exact synthetic terminal floor for each native PG
+// provider from the immutable legacy + migration + retirement lineage.
+// Provider identity is part of the digest; a placeholder or swapped hash
+// cannot stand in for a retained native retirement proof.
+const nativeFloor={epoch:'8',revision:'1000',phase:'retired_v2:'+migrationId,digest:JSON.parse(legacy).digest};
+const floors=Object.fromEntries(['Neon','Supabase'].map(provider=>[provider,{
+ epoch:nativeFloor.epoch,phase:nativeFloor.phase,checkpointDigest:checkpoint.digest,
+ proofDigest:sha(raw({namespace,provider,retiredWitnessDigest:sha(retired),native:nativeFloor,canonical:checkpoint}))
+}]));
 const retirement={namespace,migrationId,legacyWitnessDigest:l.witnessDigest,migrationWitnessDigest:l.migrationWitnessDigest,retiredWitnessDigest:l.retiredWitnessDigest,legacySource:'Neon',legacyEpoch:'7',retiredEpoch:'8',checkpoint,floors};
 const genesisRaw=raw({version:3,namespace,index:'1',phase:'retired_read_only',epoch:'8',owner:null,legacy:l,retirement,checkpoint,transfer:null});
 const bootstrapMarker=raw({version:0,namespace,phase:'bootstrap_ready',beforeDigest:sha(retired),afterDigest:sha(genesisRaw)});
@@ -74,4 +82,19 @@ test('no stale/cross-binding or alias identity, independent pinned receipt diges
  assert.throws(()=>make({bootstrapMarker:raw({...JSON.parse(bootstrapMarker),beforeDigest:'0'.repeat(64)})}),/conflict/);
  assert.throws(()=>make({namespace:'f'.repeat(64)}));
  const o=make({legacyReceiptDigest:sha(alternate)});assert.equal((await o.observe()).reason,'receipt_conflict');assert.equal(original.snapshot(),committed);
+});
+
+test('forged native retirement floor digest is rejected even with a self-consistent outer genesis marker',async t=>{
+ const {make,original,archives}=fixtures(t);
+ for(const [provider,replacement] of [['Neon',floors.Supabase.proofDigest],['Supabase','0'.repeat(64)]]){
+  const forged=JSON.parse(genesisRaw);forged.retirement.floors[provider].proofDigest=replacement;
+  const forgedRaw=raw(forged),forgedMarker=raw({...JSON.parse(bootstrapMarker),afterDigest:sha(forgedRaw)});
+  const observer=make({genesisRaw:forgedRaw,bootstrapMarker:forgedMarker});
+  assert.equal((await observer.observe()).reason,'receipt_conflict');
+  original.failure=unavailable;
+  assert.equal((await observer.observe()).reason,'receipt_conflict');
+  assert.equal(archives.Cloudflare.reads,0);
+  original.failure=null;
+ }
+ assert.equal(original.snapshot(),committed);
 });

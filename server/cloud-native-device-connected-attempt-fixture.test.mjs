@@ -103,7 +103,7 @@ test('isolated native device connected append: immutable encrypted prior, fresh 
  await confirmBase();
  await tx(async q=>{await q("CREATE FUNCTION fixture_skip_device_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$");
   await q('CREATE TRIGGER fixture_skip_device_event BEFORE INSERT ON ytmr_device_activity_v1 FOR EACH ROW EXECUTE FUNCTION fixture_skip_device_event()');});
- await assert.rejects(fresh.materialize(b),/activity write unconfirmed/);
+ await assert.rejects(fresh.materialize(b),/Activity outcome unconfirmed/);
  await confirmBase();assert.equal(noAck(await fresh.read()).attemptId,b);
  await tx(async q=>{await q('DROP TRIGGER fixture_skip_device_event ON ytmr_device_activity_v1');await q('DROP FUNCTION fixture_skip_device_event()');});
  control.denyCommit=true;await assert.rejects(fresh.materialize(b),/fixture admission unavailable/);control.denyCommit=false;
@@ -123,7 +123,7 @@ test('isolated native device connected append: immutable encrypted prior, fresh 
  assert.equal(final.rows.get(receiptTable).size,1);assert.doesNotMatch(decision.effect.receipt.data,/synthetic-owner-token-fixture|synthetic-foreign-token-fixture|99999999999999999999999999999999|Synthetic phone/);
  assert.equal(writes.length,4);
  for(const write of writes){
-  assert.match(write.sql,/INSERT INTO ytmr_device_activity_v1 .* ON CONFLICT \(id\) DO NOTHING$/);
+  assert.match(write.sql,/INSERT INTO ytmr_device_activity_v1 .* ON CONFLICT \(id\) DO NOTHING RETURNING id,room_key,CAST\(at_ms AS TEXT\) AS at_ms,CAST\(data AS TEXT\) AS data$/);
   assert.deepEqual(JSON.parse(write.params[0]),[decision.effect.after]);
  }
  const challengesBefore=challenges.length;
