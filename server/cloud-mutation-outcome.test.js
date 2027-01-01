@@ -47,6 +47,16 @@ test('dispatched mutations with unconfirmed acknowledgement are never replayed o
   await r.batch([{sql:'UPDATE ytmr_phone_layout_v1 SET updated=updated+1',params:[]},{sql:'SELECT 1',params:[]}]);
   mode='lost';
   await assert.rejects(r.batch([{sql:'UPDATE ytmr_phone_layout_v1 SET updated=updated+1',params:[]}]),e=>e===lost&&isUnconfirmedMutation(e));
+  // The status can observe cached quota proof without changing any write path.
+  const unchanged={dispatches,writes,cas};
+  assert.equal(r.status().replication.targetQuotaExhausted,null);
+  stores.neon.providerExhausted=()=>true;
+  assert.equal(r.status().replication.targetQuotaExhausted,true);
+  stores.neon.providerExhausted=()=>false;
+  assert.equal(r.status().replication.targetQuotaExhausted,null);
+  stores.neon.providerExhausted=()=>{throw Error('fixture evidence unavailable');};
+  assert.equal(r.status().replication.targetQuotaExhausted,null);
+  assert.deepEqual({dispatches,writes,cas},unchanged);
   const stable={dispatches,writes,cas};
   const observation=r.routeObservation();
   assert.deepEqual(observation,{mode:'process_local_legacy_observation',unit:'route_attempts',durableJournalAck:false,resetOnRestart:true,

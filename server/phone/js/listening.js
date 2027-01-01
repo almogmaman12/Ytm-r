@@ -1,5 +1,20 @@
 /* ---------- listening statistics ---------- */
-let listeningPeriod='7',listeningPending=null,listeningTimer=null,listeningExport=null;
+let listeningPeriod='7',listeningPending=null,listeningTimer=null,listeningExport=null,listeningGeneration=0;
+function listeningSession(sock,generation=listeningGeneration){
+  return !!sock&&ws===sock&&sock.readyState===1&&sock.phoneAuthed===true&&!sock.relayDegraded&&!phonePaused&&phoneContextMatches(sock)&&$('listeningDlg').open&&generation===listeningGeneration;
+}
+function listeningClearDisplay(){
+  for(const id of ['listeningMetrics','listeningDaily','listeningTracks','listeningArtists','listeningHistory','listeningHighlights','listeningHeatmap','listeningStory','listeningChartDetail'])$(id).replaceChildren();
+  for(const id of ['listeningHighlights','listeningStory','listeningHeatmap','listeningChartDetail','listeningPrivacyJump'])$(id).hidden=true;
+  $('listeningStatus').dataset.active='false';$('listeningStatus').textContent='';
+  for(const id of ['listeningEnabled','listeningYoutube','listeningPaired'])$(id).checked=false;
+  $('listeningRetention').value='';
+}
+function listeningInvalidate(close=false){
+  listeningGeneration++;listeningPending=null;listeningExport=null;clearTimeout(listeningTimer);listeningTimer=null;
+  listeningClearDisplay();$('listeningSettings').hidden=true;
+  if(close&&$('listeningDlg').open)$('listeningDlg').close();
+}
 function listeningDate(ms){return new Date(ms).toISOString().slice(0,10);}
 function listeningRange(){
   const to=listeningDate(Date.now());
@@ -7,19 +22,23 @@ function listeningRange(){
   return {from:listeningPeriod==='all'?'2000-01-01':listeningDate(Date.now()-(Number(listeningPeriod)-1)*86400000),to};
 }
 function listeningRequest(action,extra={}){
-  if(listeningPending)return false;
+  const sock=ws,generation=listeningGeneration;
+  if(listeningPending||!listeningSession(sock,generation)||(listeningExport&&action!=='export'))return false;
   const request=reqId();
   if(!rawCmd('listening_stats',{request,action,...extra}))return false;
-  listeningPending={request,action};$('listeningStatus').textContent=action==='export'?'Preparing export…':'Loading…';
-  clearTimeout(listeningTimer);listeningTimer=setTimeout(()=>{listeningPending=null;listeningExport=null;if($('listeningMetrics').querySelector('.insight-loading'))$('listeningMetrics').replaceChildren();$('listeningStatus').textContent='Request timed out. Try again.';},25000);
+  listeningPending={request,action,sock,generation};$('listeningStatus').textContent=action==='export'?'Preparing export…':'Loading…';
+  const job=listeningPending;
+  clearTimeout(listeningTimer);listeningTimer=setTimeout(()=>{if(listeningPending!==job||!listeningSession(sock,generation))return;listeningPending=null;listeningExport=null;if($('listeningMetrics').querySelector('.insight-loading'))$('listeningMetrics').replaceChildren();$('listeningStatus').textContent='Request timed out. Try again.';},25000);
   return true;
 }
 function listeningRefresh(){return listeningRequest('read',listeningRange());}
 function openListening(){
+  listeningInvalidate();
   if(!$('listeningDlg').open)$('listeningDlg').showModal();
-  $('listeningSettings').hidden=!getToken()||!getCode();$('listeningPrivacyJump').hidden=true;$('listeningStatus').dataset.active='false';$('listeningDlg').scrollTop=0;
+  // Never expose cleared setting defaults before a fresh authenticated settings response.
+  $('listeningSettings').hidden=true;$('listeningPrivacyJump').hidden=true;$('listeningStatus').dataset.active='false';$('listeningDlg').scrollTop=0;
   if(!$('listeningFrom').value)$('listeningFrom').value=listeningDate(Date.now()-6*86400000);if(!$('listeningTo').value)$('listeningTo').value=listeningDate(Date.now());
-  for(const id of ['listeningMetrics','listeningDaily','listeningTracks','listeningArtists','listeningHistory','listeningHighlights','listeningHeatmap','listeningStory'])$(id).replaceChildren();$('listeningHighlights').hidden=true;$('listeningStory').hidden=true;$('listeningHeatmap').hidden=true;$('listeningChartDetail').hidden=true;for(let i=0;i<5;i++)$('listeningMetrics').append(sysEl('div','insight-loading'));
+  for(let i=0;i<5;i++)$('listeningMetrics').append(sysEl('div','insight-loading'));
   if(!listeningRefresh()){$('listeningMetrics').replaceChildren();$('listeningStatus').textContent='Relay unavailable. Reconnect and refresh.';}
 }
 function listeningTime(ms){const sec=Math.max(0,Math.floor((Number(ms)||0)/1000));if(sec<60)return sec+(phoneLocale==='he'?' שנ׳':'s');const m=Math.floor(sec/60);if(phoneLocale==='he')return m>=60?Math.floor(m/60)+' שע׳ '+m%60+' דק׳':m+' דק׳';return m>=60?Math.floor(m/60)+'h '+m%60+'m':m+'m';}
@@ -113,26 +132,26 @@ function listeningDownload(rows,format){
   const url=URL.createObjectURL(new Blob([content],{type:format==='json'?'application/json':'text/csv;charset=utf-8'})),a=document.createElement('a');
   a.href=url;a.download='ytmr-listening-'+listeningDate(Date.now())+'.'+format;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-function listeningReceive(m){
-  if(!listeningPending||m.request!==listeningPending.request)return;
-  const action=listeningPending.action;listeningPending=null;clearTimeout(listeningTimer);
-  if(m.error){listeningExport=null;if($('listeningMetrics').querySelector('.insight-loading'))$('listeningMetrics').replaceChildren();$('listeningStatus').textContent=m.error;return;}
-  if(m.settings)listeningSettingsDraw(m.settings);
+function listeningReceive(m,sock){
+  if(!listeningPending||m.request!==listeningPending.request||sock!==listeningPending.sock||!listeningSession(sock,listeningPending.generation))return;
+  const {action,generation}=listeningPending;listeningPending=null;clearTimeout(listeningTimer);
+  if(m.error){listeningExport=null;listeningClearDisplay();$('listeningSettings').hidden=true;$('listeningStatus').textContent=m.error;return;}
+  if(m.settings){$('listeningSettings').hidden=!getToken()||!getCode();listeningSettingsDraw(m.settings);}
   if(action==='export'){
-    if(!listeningExport)return;listeningExport.rows.push(...(m.rows||[]));
-    if(m.next&&listeningExport.rows.length<100000){const job=listeningExport;setTimeout(()=>{if(listeningExport===job)listeningRequest('export',{...job.range,cursor:m.next});},550);return;}
+    if(!listeningExport||listeningExport.sock!==sock||listeningExport.generation!==generation)return;listeningExport.rows.push(...(m.rows||[]));
+    if(m.next&&listeningExport.rows.length<100000){const job=listeningExport;setTimeout(()=>{if(listeningExport!==job)return;if(!listeningSession(job.sock,job.generation)||!listeningRequest('export',{...job.range,cursor:m.next}))listeningExport=null;},550);return;}
     if(m.next){listeningExport=null;$('listeningStatus').textContent='Export too large. Select a shorter date range.';return;}
     listeningDownload(listeningExport.rows,listeningExport.format);listeningExport=null;$('listeningStatus').textContent='Export ready.';return;
   }
   if(m.stats){listeningDraw(m.stats);$('listeningStatus').dataset.active=String(!!m.settings?.enabled);$('listeningPrivacyJump').hidden=!!m.settings?.enabled||$('listeningSettings').hidden;$('listeningStatus').textContent=m.settings?.enabled?'Tracking enabled · charts show the last 31 calendar days of your selected period (UTC)':'Tracking is off. Enable it to begin your listening history.';}
-  else{$('listeningStatus').textContent=m.cleared?'History cleared.':'Settings saved.';setTimeout(()=>{if($('listeningDlg').open)listeningRefresh();},550);}
+  else{$('listeningStatus').textContent=m.cleared?'History cleared.':'Settings saved.';setTimeout(()=>{if(listeningSession(sock,generation))listeningRefresh();},550);}
 }
 $('dashListening').onclick=openListening;$('libListening').onclick=openListening;
 $('listeningClose').onclick=()=>$('listeningDlg').close();$('listeningRefreshBtn').onclick=listeningRefresh;$('listeningPrivacyJump').onclick=()=>{$('listeningSettings').open=true;$('listeningSettings').scrollIntoView({block:'start'});};
-$('listeningDlg').addEventListener('close',()=>{listeningPending=null;listeningExport=null;clearTimeout(listeningTimer);});
-$('listeningPeriods').onclick=e=>{const b=e.target.closest('[data-period]');if(!b||listeningPending)return;listeningPeriod=b.dataset.period;$('listeningDates').hidden=listeningPeriod!=='custom';for(const x of $('listeningPeriods').querySelectorAll('button'))x.setAttribute('aria-pressed',String(x===b));if(listeningPeriod!=='custom')listeningRefresh();};
+$('listeningDlg').addEventListener('close',()=>{if(!$('listeningDlg').open)listeningInvalidate();});
+$('listeningPeriods').onclick=e=>{const b=e.target.closest('[data-period]');if(!b||listeningPending||listeningExport)return;listeningPeriod=b.dataset.period;$('listeningDates').hidden=listeningPeriod!=='custom';for(const x of $('listeningPeriods').querySelectorAll('button'))x.setAttribute('aria-pressed',String(x===b));if(listeningPeriod!=='custom')listeningRefresh();};
 $('listeningApplyDates').onclick=()=>{const r=listeningRange();if(!r.from||!r.to||r.from>r.to){$('listeningStatus').textContent='Choose a valid date range.';return;}listeningRefresh();};
-$('listeningSave').onclick=()=>listeningRequest('configure',{settings:{enabled:$('listeningEnabled').checked,includeYoutube:$('listeningYoutube').checked,allowPaired:$('listeningPaired').checked,retentionDays:Number($('listeningRetention').value)}});
+$('listeningSave').onclick=()=>!$('listeningSettings').hidden&&listeningRequest('configure',{settings:{enabled:$('listeningEnabled').checked,includeYoutube:$('listeningYoutube').checked,allowPaired:$('listeningPaired').checked,retentionDays:Number($('listeningRetention').value)}});
 $('listeningClear').onclick=()=>{if(confirm(phoneT('Permanently delete all listening history for this room?')))listeningRequest('clear',{confirm:true});};
-for(const [id,format] of [['listeningCsv','csv'],['listeningJson','json']])$(id).onclick=()=>{if(listeningPending||listeningExport)return;listeningExport={format,range:listeningRange(),rows:[]};if(!listeningRequest('export',listeningExport.range))listeningExport=null;};
+for(const [id,format] of [['listeningCsv','csv'],['listeningJson','json']])$(id).onclick=()=>{if(listeningPending||listeningExport)return;listeningExport={format,range:listeningRange(),rows:[],sock:ws,generation:listeningGeneration};if(!listeningRequest('export',listeningExport.range))listeningExport=null;};
 

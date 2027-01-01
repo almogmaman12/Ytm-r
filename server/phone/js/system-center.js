@@ -1184,8 +1184,11 @@ function cloudDraw(root,status,data){
         const key='topology:'+role+':'+adapter.name;
         if(seen.has(key))continue;
         seen.add(key);
-        const eligible=['primary','standby'].includes(role)&&resilience.witness==='verified'&&resilience.mode==='normal'&&adapter.eligible===true&&
-          (role==='primary'?resilience.database==='verified':readiness&&adapter.name===replication?.target);
+        // Writer ownership and the standby's freshness are separate facts.
+        const ownerVerified=role==='primary'&&adapter.name===data.primary&&resilience.witness==='verified'&&
+          resilience.database==='verified'&&['normal','degraded'].includes(resilience.mode);
+        const eligible=role==='primary'?ownerVerified:role==='standby'&&readiness&&
+          adapter.name===replication?.target&&adapter.eligible===true;
         const body=details(nodes,key,adapter.name,phoneT(roleLabel),role==='primary'&&eligible);
         body.parentElement.firstElementChild.setAttribute('aria-label',[adapter.name,phoneT(roleLabel),
           phoneT(role==='primary'?(eligible?'Verified':'Unverified'):(eligible?'Eligible':'Ineligible'))].join(' · '));
@@ -1211,7 +1214,7 @@ function cloudDraw(root,status,data){
           note(body,'A verified shadow is a data copy, not an authorized writer.');
         }
 
-        if(Object.hasOwn(reasons,adapter.reason))note(body,reasons[adapter.reason]);
+        if(Object.hasOwn(reasons,adapter.reason)&&!(ownerVerified&&adapter.reason==='verification_required'))note(body,reasons[adapter.reason]);
         if(providers.some(provider=>provider.name===adapter.name)){
           const actions=sysEl('div','ops-actions cloud-actions');
           opsButton(actions,'Provider details',()=>{

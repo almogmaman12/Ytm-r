@@ -5,7 +5,7 @@ function fixture(){
  let seq=0;
  const c={document:{hidden:false,addEventListener:(n,fn)=>events.document[n]=fn},window:{addEventListener:(n,fn)=>events.window[n]=fn},navigator:{onLine:true},location:{protocol:'https:',host:'fixture.invalid'},token:'fictional',phonePaused:false,ws:null,retry:1000,retryTimer:null,phoneConnectTimer:null,phoneProbeTimer:null,lastRx:Date.now(),AbortController,Date,
    fetch:async(_url,opts)=>{requests.push(opts);return {ok:true,headers:{get:()=> 'application/json'},json:async()=>({state:'degraded',retryAfterSeconds:60})};},
-   setTimeout:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq},clearTimeout:id=>{timers.delete(id);clears.push(id);},setInterval:(fn,ms)=>intervals.push({fn,ms}),getToken:()=>c.storedToken,getDevice:()=>c.storedDevice,storedToken:'fictional',storedDevice:null,storedCode:'test-code',commandIdentity:()=> (c.storedToken||c.storedDevice)+'|'+c.storedCode,collectionProtected:()=>false,collectionHideLibrary(){},collectionInvalidateLibrary(){},collectionClearSearch(){},
+   setTimeout:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq},clearTimeout:id=>{timers.delete(id);clears.push(id);},setInterval:(fn,ms)=>intervals.push({fn,ms}),getToken:()=>c.storedToken,getDevice:()=>c.storedDevice,storedToken:'fictional',storedDevice:null,storedCode:'test-code',commandIdentity:()=> (c.storedToken||c.storedDevice)+'|'+c.storedCode,collectionProtected:()=>false,collectionHideLibrary(){},collectionInvalidateLibrary(){},collectionClearSearch(){},listeningInvalidate(){},
    WebSocket:class{constructor(url){this.url=url;this.readyState=0;this.sent=[];sockets.push(this)}send(v){this.sent.push(v)}close(){this.closed=true;this.readyState=3;}},
    $:()=>({classList:{remove(){},add(){}},style:{},dataset:{}}),localStorage:{
      getItem:k=>k==='code'?c.storedCode:k==='token'?c.storedToken:k==='device'?c.storedDevice:'',
@@ -103,4 +103,33 @@ test('drop clears collections when socket context differs or is absent, but pres
   if(mode==='changed')f.c.storedCode='new-code';
   f.fn('drop()');assert.deepEqual(cleared,expected,mode);
  }
+});
+
+
+test('actual listening UI binds paged export, replies and retained display to the open authenticated socket and dialog generation',()=>{
+const SRC=fs.readFileSync(__dirname+'/phone/js/listening.js','utf8');
+const nodes=new Map(); const make=()=>({open:false,children:[],dataset:{},value:'',hidden:false,checked:false,textContent:'',replaceChildren(){this.children=[]},querySelector(){return null},append(...a){this.children.push(...a)},addEventListener(name,fn){this[name]=fn},close(){this.open=false;this.closeEvent=this['close'];},showModal(){this.open=true}}); const $=(id)=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)}; // avoid close method overwritten by addEventListener
+const dlg=$('listeningDlg');dlg.addEventListener=(name,fn)=>{dlg.onClose=fn};dlg.close=()=>{dlg.open=false;dlg.onClose?.()};
+let t=0,req=0,ctx='owner1';const timers=new Map(),sent=[],downloads=[]; const socket=()=>({readyState:1,phoneAuthed:true,relayDegraded:false,ctx});const a=socket();const cx=vm.createContext({$,Date,Number,console,ws:a,phonePaused:false,phoneContextMatches:s=>s.ctx===ctx,getToken:()=>ctx==='paired'?null:'tok',getCode:()=> 'code',reqId:()=>String(++req),rawCmd:(c,v)=>{sent.push({sock:cx.ws,c,v});return true},setTimeout:(fn,ms)=>{timers.set(++t,{fn,ms});return t},clearTimeout:id=>timers.delete(id),sysEl:()=>make(),confirm:()=>true,phoneT:v=>v});
+vm.runInContext(SRC,cx);const run=s=>vm.runInContext(s,cx);run("listeningDownload=(rows,format)=>deliver(rows,format)");cx.deliver=(r,f)=>downloads.push([r,f]);
+const fire=ms=>{for(const [id,v] of [...timers])if(v.ms===ms){timers.delete(id);v.fn()}};
+const start=()=>{dlg.open=true;$('listeningCsv').onclick();return sent.at(-1).v.request;};
+const page=(request,next,rows,sock=cx.ws)=>{cx.reply={request,next,rows};cx.sourceSock=sock;run('listeningReceive(reply,sourceSock)')};
+run('openListening()');assert.equal($('listeningSettings').hidden,true);$('listeningSave').onclick();assert.equal(sent.length,1,'cleared settings must not be saved before readback');run('listeningInvalidate(true)');sent.length=0;
+let r=start();page(r,'next',[{title:'a'}]);ctx='owner2';cx.ws=socket();fire(550);assert.equal(sent.length,1);assert.equal(downloads.length,0);assert.equal(run('listeningExport'),null);
+run('listeningInvalidate(true)');r=start();page(r,'next',[{title:'b'}]);fire(550);assert.equal(sent.at(-1).v.cursor,'next');page(sent.at(-1).v.request,null,[{title:'c'}]);assert.equal(downloads.length,1);assert.deepEqual(Array.from(downloads[0][0],x=>x.title),['b','c']);
+run('listeningInvalidate(true)');r=start();const old=cx.ws;page(r,null,[{title:'wrong'}],a);assert.equal(downloads.length,1);page(r,null,[{title:'right'}],old);assert.equal(downloads.length,2);
+run('listeningInvalidate(true)');r=start();page(r,'next',[{title:'x'}]);$('listeningHistory').children=[{text:'private record'}];$('listeningChartDetail').children=[{text:'private chart detail'}];run('listeningInvalidate(true)');dlg.open=true;fire(550);assert.equal(downloads.length,2);assert.equal(run('listeningExport'),null);assert.equal($('listeningHistory').children.length,0);assert.equal($('listeningChartDetail').children.length,0);assert.equal($('listeningSettings').hidden,true);
+run('listeningInvalidate(true)');dlg.open=true;ctx='paired';cx.ws=socket();assert.equal(run('listeningRefresh()'),true);assert.equal(sent.at(-1).v.action,'read'); 
+});
+
+test('connection lifetime invalidates listening on replacement, credential changes and drop',()=>{
+  const f=fixture(),listening=[];
+  f.c.listeningInvalidate=close=>listening.push(close);
+  f.fn('connect()');assert.deepEqual(listening,[true]);
+  const a=f.sockets[0];a.readyState=3;f.fn('connect()');assert.deepEqual(listening,[true,true]);
+  const b=f.sockets[1];b.readyState=1;b.phoneAuthed=true;
+  a.onclose({code:1006});assert.deepEqual(listening,[true,true],'stale socket cannot invalidate current data');
+  f.c.storedCode='new-code';f.events.window.storage({key:'code'});assert.deepEqual(listening,[true,true,true]);
+  f.fn('drop()');assert.deepEqual(listening,[true,true,true,true]);
 });

@@ -260,8 +260,11 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   function status(){
     const target=NEXT[state?.source],ready=!!state?.ready&&!reason&&!syncing&&witnessStatus==='verified'&&databaseStatus==='verified';
+    // This callback observes cached, verified quota evidence only. Unknown is not a quota clearance.
+    let targetQuotaExhausted=null;
+    try{if(target&&stores[target.toLowerCase()]?.providerExhausted?.()===true)targetQuotaExhausted=true;}catch{/* no verified quota evidence */}
     return {witness:witnessStatus,database:databaseStatus,phase,failure,migrationPreparation:migration?{...migration.status(state),gate:migrationPreparationGate()}:undefined,manualPromotion:manualPromotionStatus(),selection:selectionStatus(ready),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
-      replication:{source:state?.source,target,ready,reason,
+      replication:{source:state?.source,target,ready,reason,targetQuotaExhausted,
         state:syncing?'syncing':reason||witnessStatus==='uncertain'||databaseStatus==='uncertain'?'blocked':ready?'ready':'dirty',
         epoch:state?.epoch,cursor:state?.cursor,verifiedAt:state?.verifiedAt,tables:state?.tables,
         lagMs:ready?0:pendingSince?Math.max(0,now()-pendingSince):null}};

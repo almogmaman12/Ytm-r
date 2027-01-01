@@ -111,7 +111,7 @@ document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { b
 $('miniCard').onclick = (e) => { if (!e.target.closest('button')&&Date.now()>=miniSuppressClick) openMiniExpanded(); };
 
 function show() {
-  if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded(true);
+  listeningInvalidate(true);closeMiniExpanded(true);
   token = getToken() || (getDevice() ? 'paired' : null);
   $('setup').hidden = !!token;
   $('app').hidden = !token;

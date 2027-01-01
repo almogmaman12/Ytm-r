@@ -76,3 +76,16 @@ test('degraded owner can refresh live connection/playback status but cannot insp
   assert.equal(emergencyAllowed('phone',{type:'cmd',cmd:'connection_check'},{...owner,paired:true}),false);
   assert.equal(emergencyAllowed('phone',{type:'cmd',cmd:'connection_check'},{...owner,secure:false}),false);
 });
+
+test('verified target quota exhaustion suppresses standby eligibility without changing ownership',()=>{
+  const base={primary:'Supabase',witness:'verified',database:'verified',health:{Neon:'connected',Supabase:'connected'},replication:{ready:true,tables:18,target:'Neon'}};
+  for(const value of [true,false,null]){
+    const report=resilience({...base,replication:{...base.replication,targetQuotaExhausted:value}});
+    assert.equal(report.mode,'normal');assert.equal(report.database,'verified');
+    const [neon,supabase]=report.adapters;
+    assert.equal(neon.eligible,value!==true);
+    assert.equal(neon.reason,value===true?'quota_pressure':'verified');
+    assert.equal(supabase.eligible,true);
+    assert.deepEqual(report.fences,{verified:18,total:18});
+  }
+});

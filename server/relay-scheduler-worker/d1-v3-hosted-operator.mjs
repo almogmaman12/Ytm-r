@@ -96,13 +96,22 @@ export async function uploadOperatorWorker({plan,authorization,token,key,claimUp
   must(a?.authorized===true&&a.isolatedOnly===true&&a.freeOnly===true&&(replacing?a.setupCompletedVerified===true&&/^[a-f0-9]{64}$/.test(a.expectedSetupDeploymentDigest):a.blankWorkerVerified===true)&&a.setupQuotaVerified===true&&typeof a.setupQuotaDigest==='string'&&/^[a-f0-9]{64}$/.test(a.setupQuotaDigest)&&a.noRoutesOrTriggersVerified===true&&a.workerScopedTokenVerified===true&&a.planDigest===p.planDigest&&accountId(a.account)&&accountId(a.workerId)&&subdomain(a.accountSubdomain)&&uuid(replacing?a.expectedSetupVersion:a.expectedBlankVersion)&&exactIDs(a.dbIds)&&Array.isArray(a.excludedDatabaseIds)&&a.excludedDatabaseIds.every(uuid)&&a.dbIds.every(id=>!a.excludedDatabaseIds.includes(id))&&validWindow(a.startAt,a.endAt)&&Number.isSafeInteger(a.expiresAt)&&now()<a.expiresAt&&a.endAt<=a.expiresAt&&typeof token==='string'&&token.length>=20&&token.length<=512&&!/\s/.test(token)&&typeof key==='string'&&/^[a-f0-9]{64}$/.test(key)&&![p.descriptor.namespace,p.descriptor.generation].includes(key)&&typeof claimUpload==='function'&&typeof fetchImpl==='function');
   const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/';
   async function get(path){const r=await fetchImpl(base+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/json'},signal:AbortSignal.timeout(10000)});must(r.ok&&!r.redirected);const text=await boundedText(r,1024*1024);const j=JSON.parse(text);must(j.success===true&&!!j.result);return j.result;}
-  const w=await get('workers/'+a.workerId);
-  must(w.id===a.workerId&&w.name===p.descriptor.worker&&w.subdomain?.url==='https://'+p.descriptor.worker+'.'+a.accountSubdomain+'.workers.dev'&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&Array.isArray(w.tail_consumers)&&w.tail_consumers.length===0&&!!w.references&&['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'].every(k=>Array.isArray(w.references[k])&&w.references[k].length===0));
+  const getWorker=async()=>{
+    const w=await get('workers/'+a.workerId);
+    must(w.id===a.workerId&&w.name===p.descriptor.worker&&w.subdomain?.url==='https://'+p.descriptor.worker+'.'+a.accountSubdomain+'.workers.dev'&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&Array.isArray(w.tail_consumers)&&w.tail_consumers.length===0&&!!w.references&&['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'].every(k=>Array.isArray(w.references[k])&&w.references[k].length===0));
+    return w;
+  };
+  const w=await getWorker();
   const predecessor=replacing?a.expectedSetupVersion:a.expectedBlankVersion;
   const d=singleDeployment(await get(deploymentPath(p)));must(uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0]?.percentage===100&&d.versions[0].version_id===predecessor);
   if(replacing){const prior=await readOperatorWorker({plan:p,authorization:a,token,fetchImpl,now,mode:'setup'});must(prior.deploymentDigest===a.expectedSetupDeploymentDigest);}
   else{const blank=await get('workers/'+a.workerId+'/versions/'+predecessor);must(blank.id===predecessor&&Array.isArray(blank.bindings)&&blank.bindings.length===0);if(mode==='setup')must(uuid(d.id)&&a.expectedBlankDeploymentDigest===sha(JSON.stringify({worker:w.id,deployment:d.id,version:predecessor,bindings:[]})));}
   must(now()<a.expiresAt&&await claimUpload(Object.freeze({planDigest:p.planDigest,accountDigest:sha(a.account),workerId:a.workerId,blankVersion:predecessor,mode}))===true);
+  must(now()<a.expiresAt&&now()<a.endAt);
+  // A durable one-shot claim does not pin independently mutable metadata.
+  // Reverify isolation before reading the final deployment and sending PUT.
+  await getWorker();
+  must(now()<a.expiresAt&&now()<a.endAt);
   const final=singleDeployment(await get(deploymentPath(p)));
   must(final?.id===d.id&&Array.isArray(final.versions)&&final.versions.length===1&&final.versions[0]?.percentage===100&&final.versions[0].version_id===predecessor);
   must(now()<a.expiresAt&&now()<a.endAt);

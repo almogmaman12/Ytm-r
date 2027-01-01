@@ -270,7 +270,7 @@ new MutationObserver(()=>{if($('studioDlg').open)studioSync();$('settingsCalenda
 new MutationObserver(()=>{$('settingsCalendar').hidden=$('calendarBtn').hidden;}).observe($('calendarBtn'),{attributes:true,attributeFilter:['hidden']});
 $('settingsCalendar').hidden=$('calendarBtn').hidden;
 function phoneSetPaused(paused){
-  if(paused){collectionInvalidateLibrary();commandDisconnect();commandClearFeedback();connectionCheckDisconnect();if($('listeningDlg').open)$('listeningDlg').close();closeMiniExpanded(true);}
+  if(paused){collectionInvalidateLibrary();commandDisconnect();commandClearFeedback();connectionCheckDisconnect();listeningInvalidate(true);closeMiniExpanded(true);}
   if(paused){
     phonePaused=true;rememberPause(true);$('status').textContent='Device paused';$('waking').classList.remove('on');
     $('app').hidden=true;$('glow').hidden=true;

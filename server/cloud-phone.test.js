@@ -698,13 +698,23 @@ assert.match(css,/prefers-reduced-motion:reduce[^\n]*animation:none/);
 
 // Measured storage is comparable only to the same scope and the reference
 // must never be described as a provider-reported plan allowance.
+const quotaBlocked=structuredClone(tiles);
+quotaBlocked.replication.targetQuotaExhausted=true;
+const quotaStandby=quotaBlocked.resilience.adapters.find(a=>a.role==='standby');
+quotaStandby.eligible=false;quotaStandby.reason='quota_pressure';
+refresh.onclick();receive(quotaBlocked);
+assert.match(results.textContent,/Failover not ready/);
+assert.match(results.textContent,/Supabase Primary.*Writer ownership Verified.*Neon Standby.*Failover eligibility Ineligible.*Quota pressure/);
 const detailed=structuredClone(tiles);
 detailed.providers[1].metrics=[{key:'storage',source:'measured',scope:'database',limitScope:'database',used:50,limit:500,at:Date.now()}];
 detailed.resilience.providerValidation.Redis.reason='eviction_not_disabled';
 detailed.resilience.shadow={provider:'Turso',phase:'pending',advisory:{state:'awaiting_first_attempt',observedAt:now,neverAttempted:true,retryNotBefore:now+10000}};
 detailed.replication.state='dirty';detailed.replication.ready=false;detailed.replication.lagMs=1000;
+for(const adapter of detailed.resilience.adapters)if(['primary','standby'].includes(adapter.role)){adapter.eligible=false;adapter.reason='verification_required';}
 refresh.onclick();receive(detailed);
 assert.match(results.textContent,/Waiting to sync/);
+assert.match(results.textContent,/Failover not ready/);
+assert.match(results.textContent,/Supabase Primary.*Writer ownership Verified.*Neon Standby.*Failover eligibility Ineligible/);
 assert.match(results.textContent,/Replication path Supabase → Neon.*Pending replication age 1 sec/);
 assert.match(results.textContent,/Waiting for a fresh standby checkpoint. Automatic transfer is not yet confirmed/);
 assert.match(results.textContent,/Queue validation restriction Eviction not disabled/);

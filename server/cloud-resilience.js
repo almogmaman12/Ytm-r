@@ -6,10 +6,12 @@ function resilience(routing,shadow=null){
   const database=routing?.database||'pending';
   const sealed=!!r?.ready&&witness==='verified'&&database==='verified';
   const mode=witness!=='verified'||database!=='verified'?'blocked':r?.state==='blocked'?'degraded':'normal';
-  const adapters=['Neon','Supabase'].map(name=>({
-    name,role:name===routing?.primary?'primary':'standby',
-    eligible:sealed&&routing?.health?.[name]==='connected',reason:sealed&&routing?.health?.[name]==='connected'?'verified':'verification_required'
-  }));
+  const adapters=['Neon','Supabase'].map(name=>{
+    const role=name===routing?.primary?'primary':'standby';
+    const quotaBlocked=role==='standby'&&name===r?.target&&r.targetQuotaExhausted===true;
+    const eligible=sealed&&routing?.health?.[name]==='connected'&&!quotaBlocked;
+    return {name,role,eligible,reason:quotaBlocked?'quota_pressure':eligible?'verified':'verification_required'};
+  });
   adapters.push({name:'Cloudflare D1',role:'witness',eligible:false,reason:'shared_failure_domain'},
     {name:'Turso',role:shadow?.enabled?'shadow':'archive',eligible:false,reason:!shadow?.enabled?'adapter_disabled':
       shadow.phase==='verified'?(shadow.stale===true||shadow.sourceAdvanced===true?'historical_checkpoint':'writer_not_qualified'):'verification_required'});

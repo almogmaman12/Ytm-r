@@ -150,6 +150,7 @@ function connect() {
   const context=phoneConnectionContext();
   if(!context){collectionInvalidateLibrary();collectionClearSearch();return;}
   const sock = new WebSocket(`${proto}://${location.host}/ws?role=phone&${context.device ? 'device=' + encodeURIComponent(context.device) : 'token=' + encodeURIComponent(context.owner)+'&recovery=1'}`);
+  listeningInvalidate(true);
   ws = sock;
   sock.phoneAuthed=false;sock.phoneStarted=Date.now();sock.phoneContext=context;sock.collectionIdentity=(context.owner||context.device)+'|'+context.code;
   clearTimeout(phoneConnectTimer);
@@ -163,7 +164,7 @@ function connect() {
   };
   sock.onmessage = (ev) => {
     if (ws !== sock) return;
-    if(!phoneContextMatches(sock)){collectionInvalidateLibrary();collectionClearSearch();try{sock.close();}catch{}return;}
+    if(!phoneContextMatches(sock)){listeningInvalidate(true);collectionInvalidateLibrary();collectionClearSearch();try{sock.close();}catch{}return;}
     lastRx = Date.now();
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if(m.type==='device_paused'&&m.paused===true){phoneSetPaused(true);return;}
@@ -186,7 +187,7 @@ function connect() {
     else if (m.type === 'pair_code') showPairCode(m);
     else if (m.type === 'devices') renderDevices(m.list);
     else if(m.type==='phone_layout')dashboardCloudReceive(m);
-    else if(m.type==='listening_stats')listeningReceive(m);
+    else if(m.type==='listening_stats')listeningReceive(m,sock);
     else if(m.type==='relay_health')relayHealthReceive(m);
     else if(m.type==='native_status'){if(!dashboardReceive(m)&&!calendarSyncReceive(m)&&!chromeProfileReceive(m))nativeReceive(m);}
     else if(m.type==='chrome_tabs'){if(!calendarSyncReceive(m))pcTabsReceive(m);}
@@ -217,7 +218,7 @@ function connect() {
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
-    passwordUiLeave();
+    passwordUiLeave();listeningInvalidate(true);
     directStop(false);commandDisconnect();connectionCheckDisconnect();clearTimeout(phoneConnectTimer);clearTimeout(phoneProbeTimer);phoneProbeTimer=null;ws = null;wasOnline=false;dashboardResetConnection();clearTimeout(chromeProfileTimer);clearTimeout(chromeProfileLaunchTimer);chromeProfileRequest='';chromeProfileLaunchRequest='';$('chromeProfileChoice').disabled=true;$('chromeProfileRefresh').disabled=false;relayHealthDisconnected();systemDisconnected();pcClear();
     $('app').dataset.pc = 'off';renderPlaybackIndicator();if(collectionProtected())collectionEnterProtected();else collectionHideLibrary();
     if(ev.code===4008){collectionInvalidateLibrary();phoneSetPaused(true);retryTimer=setTimeout(connect,20000);return;}
@@ -249,7 +250,7 @@ function connect() {
 
 // Close the current connection without scheduling a retry.
 function drop() {
-  passwordUiLeave();
+  passwordUiLeave();listeningInvalidate(true);
   directStop();commandDisconnect();connectionCheckDisconnect();
   const s = ws;
   if(!s||s.phoneAuthed!==true||!phoneContextMatches(s)){collectionInvalidateLibrary();collectionClearSearch();}
@@ -298,7 +299,7 @@ window.addEventListener('offline',()=>{if(!token)return;drop();$('status').textC
 
 // Same-tab storage writes do not dispatch a storage event. Credential setters call this too.
 function collectionCredentialsChanged(){
-  collectionInvalidateLibrary();collectionClearSearch();if(collectionProtected())collectionEnterProtected();
+  listeningInvalidate(true);collectionInvalidateLibrary();collectionClearSearch();if(collectionProtected())collectionEnterProtected();
   if(ws&&!phoneContextMatches(ws)){try{ws.close();}catch{}}
 }
 window.addEventListener('storage',e=>{if(e.key===null||['token','device','code'].includes(e.key))collectionCredentialsChanged();});

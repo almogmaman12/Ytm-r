@@ -31,6 +31,23 @@ test('one-shot exact Worker upload uses only scoped token, no D1 operations, ver
   await assert.rejects(uploadOperatorWorker({...args,claimUpload:async()=>false}));assert.equal(uploads,0);
   await assert.rejects(uploadOperatorWorker({...args,fetchImpl:async(url,req)=>{if(req.method==='PUT'){uploads++;throw Error('ambiguous ACK');}return fetchImpl(url,req);}}));assert.equal(uploads,1);
 });
+test('same deployment cannot authorize upload if Worker isolation changes after durable claim',async()=>{
+ const changes=[w=>w.subdomain.previews_enabled=true,w=>w.subdomain.enabled=false,w=>w.logpush=true,w=>w.observability.enabled=true,w=>w.tail_consumers.push({name:'different-tail'}),w=>w.references.domains.push({id:'different-domain'}),w=>delete w.references.queues,w=>w.id='d'.repeat(32)];
+ for(const mutate of changes){
+  const f=await fixture(),blank='66666666-1111-4111-8111-111111111111';
+  const authorization={...f.args.authorization,freeOnly:true,soleWriterVerified:true,blankWorkerVerified:true,setupQuotaVerified:true,setupQuotaDigest:'e'.repeat(64),noRoutesOrTriggersVerified:true,workerScopedTokenVerified:true,expectedBlankVersion:blank};
+  let uploads=0,claims=0,workerReads=0;
+  const fetchImpl=async(url,req)=>{
+   if(req.method==='PUT'){uploads++;throw Error('unexpected PUT');}
+   if(url.endsWith('/deployments?page=1&per_page=1'))return new Response(JSON.stringify({success:true,result:{deployments:[{id:deployment,versions:[{version_id:blank,percentage:100}]}]}}));
+   if(url.endsWith('/versions/'+blank))return new Response(JSON.stringify({success:true,result:{id:blank,bindings:[]}}));
+   if(url.endsWith('/workers/'+workerId))workerReads++;
+   return f.args.fetchImpl(url,req);
+  };
+  await assert.rejects(uploadOperatorWorker({...f.args,authorization,key:'f'.repeat(64),fetchImpl,claimUpload:async()=>{claims++;mutate(f.worker);return true;}}));
+  assert.equal(claims,1);assert.equal(workerReads,2);assert.equal(uploads,0);
+ }
+});
 test('setup artifact cannot be mistaken for final fixture and fixture replacement is pinned to exact setup deployment',async()=>{
   const f=await fixture(),{buildHostedSetup}=await import('./d1-v3-hosted-setup.mjs'),setup=await buildHostedSetup(f.args.plan);
   f.v.modules[0].content_base64=Buffer.from(setup.source).toString('base64');
