@@ -8,6 +8,8 @@ const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
 // Internal outcome classification; never authorize retry or expose provider errors.
 const uncertainMutations=new WeakSet();
+const nativeAlertSources=new WeakMap();
+const isNativeAlertReceiptSource=x=>!!x&&typeof x.writeNativeAlertReceipt==='function'&&nativeAlertSources.get(x)===x.writeNativeAlertReceipt;
 function markUnconfirmedMutation(e){
   const error=e&&(typeof e==='object'||typeof e==='function')?e:Error('Mutation outcome unconfirmed');
   uncertainMutations.add(error);return error;
@@ -541,6 +543,105 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       }
     }
   }
+  // One real owner operation, not a general mutation callback. A branded
+  // fixed native receipt attempt is prepared under the same existing PG
+  // guard BEFORE changing the witness/owner state; absence, collision,
+  // capacity, or invalid preference cannot dispatch a mutation.
+  function nativeAlertReceiptAvailable(){
+    return !background.stopped()&&coldVerified&&!!state&&witnessStatus==='verified'&&databaseStatus==='verified'&&
+      (!reason||reason==='replica_unavailable')&&health[state.source]==='connected'&&pressure(state.source)!=='critical';
+  }
+  async function writeNativeAlertReceipt(attempt){
+    if(!require('./cloud-native-alert-receipt').isNativeAlertReceiptAttempt(attempt))throw Error('Native receipt unavailable');
+    return serial(async()=>{
+      const prior=state;
+      if(background.stopped()||!coldVerified||!prior||(reason&&reason!=='replica_unavailable')||health[prior.source]!=='connected'||pressure(prior.source)==='critical')throw Error('Native receipt unavailable');
+      // An uncertain previous ACK may be resolved by exact current-guard
+      // receipt readback; an unverified state never admits a NEW operation.
+      const admitNew=nativeAlertReceiptAvailable();
+      const name=prior.source;
+      let sent=false,transitionAttempted=false;
+      async function checkedOwner(q,current){
+        const row=await guard(q);checkFloor(row);
+        // Never reopen a dirty/frozen generation in this optional path.
+        // The ordinary router owns any lost-CAS repair.
+        if(current.ready?row.phase!=='frozen'||!matches(row,current):
+           row.phase!=='active'||row.epoch!==current.epoch||BigInt(row.revision)<BigInt(current.cursor))
+          throw Error('Native receipt authority unconfirmed');
+        const live=await witness.load();
+        if(JSON.stringify(live)!==JSON.stringify(current))throw Error('Native receipt authority changed');
+        return row;
+      }
+      try{
+        if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+        const outcome=await db[name].transaction(async q=>{
+          if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+          const row=await checkedOwner(q,prior),observed=await observeRoute('rawQuery',null,()=>attempt.read(q));
+          if(observed.name!==null){
+            const confirmed=attempt.confirmed(observed,row.revision);
+            if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+            return {confirmed,revision:row.revision};
+          }
+          // Preflight detects a full journal, bad row or malformed request
+          // before any witness transition or native writer epoch mutation.
+          if(!admitNew)throw Error('Native receipt authority unavailable');
+          const futureEpoch=String(prior.epoch+(prior.ready?1:0));
+          const plan=attempt.plan(observed,{provider:name,epoch:futureEpoch,revision:row.revision});
+          if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+          if(prior.ready){
+            await verify(q,prior);
+            if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+            transitionAttempted=true;
+            state=await witness.cas(prior,transition(prior,name,'write_pending',now()));
+            pendingSince=now();
+            if(String(state.epoch)!==futureEpoch)throw Error('Native receipt epoch unconfirmed');
+            await activate(q,row,state,true);
+          }else if(JSON.stringify(await witness.load())!==JSON.stringify(prior)){
+            throw Error('Native receipt authority changed');
+          }
+          if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+          await q("SELECT set_config('ytmr.writer_epoch',$1,true)",[futureEpoch]);
+          if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+          attempt.onMutation();sent=true;
+          // Explicitly MUTATING CTE via the retained guard. Any result or
+          // revision mismatch throws inside this transaction, so the receipt
+          // and preference cannot commit separately.
+          await observeRoute('rawBatch',null,()=>attempt.commit(q,plan));
+          const after=await guard(q);checkFloor(after);
+          if(after.phase!=='active'||String(after.epoch)!==futureEpoch||after.revision!==plan.body.effectRevision)
+            throw Error('Native receipt effect unconfirmed');
+          if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+          return {plan,revision:after.revision};
+        });
+        observeRevision(outcome.revision);
+        if(outcome.confirmed){
+          if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+          health[name]='connected';databaseStatus='verified';return outcome.confirmed;
+        }
+        // Read exact committed receipt and current own row in a new guarded
+        // transaction; no alternate provider, retry, or inferred ACK.
+        if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+        const current=state;
+        if(current?.source!==name||current.ready||String(current.epoch)!==outcome.plan.body.epoch)
+          throw Error('Native receipt authority changed');
+        const readback=await db[name].transaction(async q=>{
+          const row=await checkedOwner(q,current);
+          if(BigInt(row.revision)<BigInt(outcome.revision))throw Error('Native receipt revision rollback');
+          if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+          const confirmed=attempt.confirmed(await observeRoute('rawQuery',null,()=>attempt.read(q)),row.revision,outcome.plan);
+          return {confirmed,revision:row.revision};
+        });
+        observeRevision(readback.revision);health[name]='connected';databaseStatus='verified';
+        if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+        return readback.confirmed;
+      }catch(e){
+        // A lost commit or uncertain transition is never reissued or
+        // redirected. Existing guarded recovery/readback decides later.
+        if(sent||transitionAttempted){databaseStatus='uncertain';throw markUnconfirmedMutation(e);}
+        throw e;
+      }
+    });
+  }
   const unavailableCode=e=>['53000','53100','53200','53300','53400','ECONNREFUSED','ECONNRESET','ETIMEDOUT','ENOTFOUND','RATE_LIMIT','PROVIDER_QUOTA_EXHAUSTED'].includes(codeOf(e));
   const preMutationCheckpointFailures=new WeakSet();
   async function probe(name,recordFailure=()=>{},observe=null){
@@ -873,11 +974,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   // Stop scheduling only; admitted transactions and final validated service
   // flushes still use the original serial/fenced database APIs.
-  return {init,start,stopBackground:()=>{background.stop();checkpointObserver=null;pendingCheckpointNotice=null;lastCheckpointNotice=null;},
-    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,tick,named,requestPromotion,standbySnapshot,sealedOwnerArchiveSnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
+  const api={init,start,stopBackground:()=>{background.stop();checkpointObserver=null;pendingCheckpointNotice=null;lastCheckpointNotice=null;},
+    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,tick,named,requestPromotion,standbySnapshot,sealedOwnerArchiveSnapshot,nativeAlertReceiptAvailable,writeNativeAlertReceipt,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>observeRoute('rawBatch',null,()=>execute(batch[0].sql,batch[0].params,batch)));}};
+  nativeAlertSources.set(api,writeNativeAlertReceipt);
+  return api;
 }
 // Distinguish an explicitly configured writer router from older single-Neon
 // installations which may use D1, KV, Redis, Turso or Supabase only as caches
@@ -936,4 +1039,4 @@ function createRouter(env,stores,isActive){
     return blockedRouter('configuration_invalid');
   }
 }
-module.exports={router,createRouter,isUnconfirmedMutation};
+module.exports={router,createRouter,isUnconfirmedMutation,isNativeAlertReceiptSource};

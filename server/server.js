@@ -235,6 +235,10 @@ const hasAuthenticatedClient=()=>[...wss.clients].some(c=>c.joined&&c.readyState
 const {isUnconfirmedMutation}=require('./cloud-router');
 const {validLayoutExpectedVersion,isLayoutMutationUnconfirmed}=require('./phone-layout');
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores,hasAuthenticatedClient);
+// Active only on the real existing legacy guarded router. The independent
+// journal-required policy cannot be bypassed by this narrower native receipt.
+const nativeAlertReceipts=(process.env.YTMR_ALERT_JOURNAL_POLICY||'disabled')==='disabled'?
+  require('./cloud-native-alert-receipt').createNativeAlertReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY}):null;
 // Versioned alert intent boundary. No qualified hosted V3 journal adapter
 // ships in this relay generation. Even an explicitly requested policy cannot
 // enable writes until the real independent acceptance/authority factory exists.
@@ -276,7 +280,7 @@ function relayAvailability(){
 }
 const rawQuery=databaseRouter?databaseRouter.query:legacyCatalog?.query||null;
 const rawNamedOps=databaseRouter?databaseRouter.named():null;
-const {ops,system}=createTelemetryServices({query:rawQuery,operations:rawNamedOps,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudDeliveryEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
+const {ops,system}=createTelemetryServices({query:rawQuery,operations:rawNamedOps,nativeAlertReceipts,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudDeliveryEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
 const serviceHealth=createServiceHealth(cloudQuery,{routedStatus:databaseRouter?()=>({...databaseRouter.status(),ready:databaseReady&&!databaseRouter.uncertain()}):null});
 // Migrate live application callsites incrementally onto the named operation
@@ -1287,7 +1291,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
         lastSystemRead=Date.now();
         return send(ws,{type:'native_status',request,data:nativeView(room)});
       }
-      if(['ops_cloud','ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_push','ops_notification_pref'].includes(msg.cmd)){
+      if(['ops_cloud','ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_mark_read_native','ops_push','ops_notification_pref'].includes(msg.cmd)){
         if(viaDevice||!accessCode())return;
         const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
         if(Date.now()-lastOpsRead<(msg.cmd==='ops_cloud'&&msg.value?.action==='preferences'?250:1000))return send(ws,{type:msg.cmd,request,error:'Wait a moment before refreshing.'});
@@ -1353,6 +1357,30 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
               data={primary:routing?.primary,replication:routing?.replication,promotionResult,scheduler:schedulerResult,schedulerWritable,reportUnavailable:true,partial:true,sampledAt:Date.now()};
             }
           }
+          else if(msg.cmd==='ops_mark_read_native'){
+            // Separate command: an older relay ignores it rather than
+            // interpreting a stable receipt request as ordinary mark-read.
+            const verifyOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady;
+            const intent=msg.value?.nativeReceiptIntent;
+            if(!nativeAlertReceipts||!ops.markReadNative||!verifyOwner()||
+               Object.keys(msg.value).length!==2||!Object.hasOwn(msg.value,'nativeReceiptIntent')||
+               !require('./cloud-native-alert-receipt').validIntent(intent))
+              return send(ws,{type:msg.cmd,request,outcome:'pending_confirmation',error:'Native preference receipt is unavailable or unconfirmed. Do not use a different request.'});
+            try{
+              data=await ops.markReadNative(token,intent,verifyOwner);
+              if(!verifyOwner())throw Error('Owner access unavailable');
+            }catch(e){
+              // Only the actual guarded preflight can say capacity without
+              // mutation. Never interpret an ambiguous transport error as
+              // an unadmitted operation or a reason for legacy fallback.
+              if(e?.code==='NATIVE_ALERT_RECEIPT_CAPACITY'&&!isUnconfirmedMutation(e)&&verifyOwner())
+                return send(ws,{type:msg.cmd,request,outcome:'not_admitted_capacity',data:{nativeReceiptFull:{version:1,scope:roomKey(token),
+                  operationId:intent.operationId,readAt:intent.readAt,limit:require('./cloud-native-alert-receipt').LIMIT,
+                  mutationDispatched:false,independentAcceptance:false,durableJournalAck:false}},
+                  error:'Native receipt journal is full. No change was made.'});
+              return send(ws,{type:msg.cmd,request,outcome:'pending_confirmation',error:'Cloud preference save is unconfirmed. Do not retry until verified.'});
+            }
+          }
           else if(msg.cmd==='ops_mark_read'){
             // Explicit journal intent or required mode has no legacy fallback,
             // including malformed requests, unavailable authority and lost ACK.
@@ -1385,6 +1413,10 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
             let events,partial=false;try{events=await ops.list(token,msg.cmd==='ops_logs'&&msg.value.live===true);}catch{events=await ops.list(token,true);partial=true;}
             const prefs=ops.preference(token);
             data={events:msg.cmd==='ops_security'?events.filter(e=>e.category==='security'||e.category==='device'):msg.cmd==='ops_overview'?events.filter(e=>e.alert):events,prefs,mode:partial?'partial':ops.mode,subscriptions:subscriptionsFor(token).length};
+            if(msg.cmd==='ops_overview'&&nativeAlertReceipts?.available()&&ops.markReadNative&&calendarOwner()&&
+               ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady&&databaseRouter?.uncertain()===false)
+              data.nativeAlertReceipt={version:1,mode:'native_only',scope:roomKey(token)};
+
           }
           return send(ws,{type:msg.cmd,request,data});
         }catch(e){

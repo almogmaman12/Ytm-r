@@ -745,10 +745,136 @@ function systemReceive(m){
 /* System Center 2.0 owner-only views */
 function opsMetric(root,pairs){const g=sysEl('div','system-metrics');for(const [label,value] of pairs){const c=sysEl('div','system-metric');c.append(sysEl('small','',phoneT(label)),sysEl('strong','',phoneT(String(value))));g.append(c);}root.append(g);}
 function opsButton(root,label,fn){const b=sysEl('button','secondary',phoneT(label));b.type='button';b.onclick=fn;root.append(b);return b;}
+// Native-only durable mark-read receipt. Persist one exact operation UUID
+// before dispatch, retain it through unknown results, and never issue a
+// legacy command after an unresolved receipt attempt. No independent ACK.
+let nativeAlertContext=null;
+function nativeAlertKeys(scope){return {pending:'ytmr:native-alert-op-v1:'+scope,marker:'ytmr:native-alert-ever-v1:'+scope};}
+function nativeAlertRecord(value){
+  const validHash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1||
+     typeof value.operationId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[a-f0-9]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.operationId)||
+     !Number.isSafeInteger(value.readAt)||value.readAt<=0||value.readAt>253402300739999||!['pending','confirmed','not_admitted_capacity'].includes(value.phase))throw Error();
+  const record={version:1,operationId:value.operationId,readAt:value.readAt,phase:value.phase};
+  if(value.phase==='confirmed'){if(!validHash(value.receiptDigest))throw Error();record.receiptDigest=value.receiptDigest;}
+  if(Object.keys(value).length!==Object.keys(record).length||Object.keys(record).some(k=>!Object.hasOwn(value,k)))throw Error();
+  return record;
+}
+// localStorage read/compare/write alone is not atomic across tabs. The
+// scoped Web Lock covers both allocation+dispatch and receipt confirmation.
+function nativeAlertLock(scope,action){
+  const locks=typeof navigator!=='undefined'?navigator.locks:null;
+  if(!locks||typeof locks.request!=='function')return Promise.resolve().then(()=>action(false));
+  return locks.request('ytmr-native-alert-v1:'+scope,{mode:'exclusive',ifAvailable:true},lock=>{
+    if(!lock)throw Error();return action(true);
+  });
+}
+function nativeAlertStored(keys){
+  const marker=localStorage.getItem(keys.marker),stored=localStorage.getItem(keys.pending);
+  if(marker!==null&&marker!=='1'||marker!==null&&stored===null)throw Error();
+  const previous=stored===null?null:nativeAlertRecord(JSON.parse(stored));
+  if(previous&&JSON.stringify(previous)!==stored)throw Error();
+  return {marker,stored,previous};
+}
+async function requestNativeAlertMarkRead(admission){
+  const token=getToken();
+  try{
+    if(!token||!getCode()||systemTab!=='overview'||systemId)throw Error();
+    const scope=await cloudWarningScope(token),keys=nativeAlertKeys(scope);
+    await nativeAlertLock(scope,locked=>{
+      if(getToken()!==token||!getCode()||systemTab!=='overview'||systemId)throw Error();
+      const {stored,previous}=nativeAlertStored(keys);
+      if(admission===null&&(!previous||previous.phase==='confirmed')){
+        nativeAlertContext=null;opsAction('mark_read');return;
+      }
+      // A native request cannot be allocated/dispatched without cross-tab
+      // serialization; unsupported browsers may use normal legacy only
+      // when no unresolved native record and no native grant exist.
+      if(!locked)throw Error();
+      if(admission!==null&&(!admission||typeof admission!=='object'||Array.isArray(admission)||Object.keys(admission).length!==3||
+         admission.version!==1||admission.mode!=='native_only'||admission.scope!==scope))throw Error();
+      const offset=typeof ws!=='undefined'&&Number.isFinite(ws?.serverOffset)?Math.round(ws.serverOffset):0;
+      const intent=previous&&previous.phase!=='confirmed'?nativeAlertRecord({...previous,phase:'pending'}):
+        nativeAlertRecord({version:1,operationId:crypto.randomUUID(),readAt:Date.now()+offset,phase:'pending'});
+      const raw=JSON.stringify(intent);
+      localStorage.setItem(keys.marker,'1');
+      if(localStorage.getItem(keys.marker)!=='1'||localStorage.getItem(keys.pending)!==stored)throw Error();
+      localStorage.setItem(keys.pending,raw);
+      if(localStorage.getItem(keys.pending)!==raw||getToken()!==token||!getCode()||systemTab!=='overview'||systemId)throw Error();
+      nativeAlertContext={token,scope,keys,raw,intent};
+      // Same distinct native command even if capability disappeared. Older
+      // relays reject it rather than silently performing a legacy write.
+      opsAction('mark_read_native',{nativeReceiptIntent:{version:1,operationId:intent.operationId,readAt:intent.readAt}});
+    });
+  }catch{opsMarkUnconfirmed();}
+}
+async function confirmNativeAlertReply(m){
+  const ctx=nativeAlertContext;nativeAlertContext=null;
+  try{
+    if(!ctx)return false;
+    return await nativeAlertLock(ctx.scope,locked=>{
+      if(!locked||getToken()!==ctx.token||!getCode()||systemTab!=='overview'||
+         localStorage.getItem(ctx.keys.marker)!=='1'||localStorage.getItem(ctx.keys.pending)!==ctx.raw)throw Error();
+      if(m.outcome==='not_admitted_capacity'){
+        const r=m.data?.nativeReceiptFull;
+        if(!r||Object.keys(r).length!==8||r.version!==1||r.scope!==ctx.scope||
+           r.operationId!==ctx.intent.operationId||r.readAt!==ctx.intent.readAt||r.limit!==512||
+           r.mutationDispatched!==false||r.independentAcceptance!==false||r.durableJournalAck!==false)throw Error();
+        const full=JSON.stringify(nativeAlertRecord({...ctx.intent,phase:'not_admitted_capacity'}));
+        localStorage.setItem(ctx.keys.pending,full);
+        if(localStorage.getItem(ctx.keys.pending)!==full)throw Error();
+        return 'full';
+      }
+      const r=m.data?.nativeReceipt,p=m.data?.prefs;
+      if(m.error||m.outcome!==undefined||!r||r.version!==1||r.kind!=='legacy-native-only'||r.verified!==true||
+         r.independentAcceptance!==false||r.durableJournalAck!==false||r.operationId!==ctx.intent.operationId||
+         r.readAt!==ctx.intent.readAt||!Number.isSafeInteger(r.appliedReadAt)||r.appliedReadAt<0||
+         typeof r.receiptDigest!=='string'||!/^[a-f0-9]{64}$/.test(r.receiptDigest)||!validOpsPrefs(p)||p.readAt<r.appliedReadAt)throw Error();
+      const confirmed=JSON.stringify(nativeAlertRecord({...ctx.intent,phase:'confirmed',receiptDigest:r.receiptDigest}));
+      localStorage.setItem(ctx.keys.pending,confirmed);
+      if(localStorage.getItem(ctx.keys.pending)!==confirmed)throw Error();
+      return true;
+    });
+  }catch{return false;}
+}
+// The separate button is available only after an exact, guarded definite
+// non-admission capacity reply. No fallback on timeout, unavailable key,
+// unknown commit, collision or malformed result.
+async function requestNativeAlertLegacyAfterFull(){
+  const token=getToken();
+  try{
+    if(!token||!getCode()||systemTab!=='overview'||systemId)throw Error();
+    const scope=await cloudWarningScope(token),keys=nativeAlertKeys(scope);
+    await nativeAlertLock(scope,locked=>{
+      if(!locked||getToken()!==token||!getCode()||systemTab!=='overview'||systemId)throw Error();
+      const {marker,previous}=nativeAlertStored(keys);
+      if(marker!=='1'||previous?.phase!=='not_admitted_capacity')throw Error();
+      nativeAlertContext=null;opsAction('mark_read');
+    });
+  }catch{opsMarkUnconfirmed();}
+}
+function nativeAlertCapacityMessage(){
+  opsMarkUnconfirmed();
+  $('systemStatus').textContent=phoneLocale==='he'?'יומן הקבלות המקומי מלא (512). לא בוצע שינוי. אפשר לבחור סימון ללא קבלה.':'Native receipt journal is full (512). No change was made. You can explicitly mark read without a receipt.';
+  const root=$('systemResults');
+  if(!root.querySelector('[data-native-alert-fallback]')){
+    const b=opsButton(root,phoneLocale==='he'?'סמן כנקרא ללא קבלה':'Mark read without a receipt',requestNativeAlertLegacyAfterFull);
+    b.dataset.nativeAlertFallback='1';
+  }
+}
 function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return;systemId=reqId();opsPendingAction=command;$('systemRefresh').disabled=true;$('systemStatus').textContent='Saving…';if(!rawCmd('ops_'+command,{request:systemId,...value})){systemDisconnected();return;}clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;opsMarkUnconfirmed();},20000);}
 function validOpsPrefs(p){return !!p&&typeof p==='object'&&!Array.isArray(p)&&Number.isSafeInteger(p.readAt)&&p.readAt>=0&&['push','calendar','documents'].every(k=>typeof p[k]==='boolean');}
-function opsReceive(m){
+async function opsReceive(m){
   if(!getToken()||(systemTab==='cloud'&&!getCode())||m.request!==systemId||m.type!=='ops_'+(opsPendingAction||systemTab))return;
+  if(opsPendingAction==='mark_read_native'){
+    clearTimeout(systemTimer);const confirmed=await confirmNativeAlertReply(m);
+    if(m.request!==systemId||opsPendingAction!=='mark_read_native')return;
+    if(confirmed!==true){
+      systemId='';opsPendingAction='';$('systemRefresh').disabled=false;
+      if(confirmed==='full')nativeAlertCapacityMessage();else opsMarkUnconfirmed();
+      return;
+    }
+  }
   clearTimeout(systemTimer);systemId='';$('systemRefresh').disabled=false;
   if(m.outcome==='pending_confirmation'||(opsPendingAction&&!m.error&&(m.outcome!==undefined||!validOpsPrefs(m.data?.prefs)))){
     if(systemTab==='cloud')invalidateCloudPromotion();opsPendingAction='';opsMarkUnconfirmed();return;
@@ -780,7 +906,7 @@ function opsDraw(){
     status.textContent=unread+' unread · last 30 days · '+(d.mode==='neon'?'Saved in Neon':'Session only');
     opsMetric(root,[['Unread alerts',unread],['System push',p.push?'On':'Off']]);
     if(opsUnconfirmedHere())root.append(sysEl('p','relay-health-caption',phoneT(opsUnconfirmedLabel)));
-    const a=sysEl('div','ops-actions');opsButton(a,'Mark all read',()=>opsAction('mark_read'));opsButton(a,p.push?'Disable push alerts':'Enable push alerts',()=>opsAction('push',{enabled:!p.push}));root.append(a);
+    const a=sysEl('div','ops-actions');opsButton(a,'Mark all read',()=>requestNativeAlertMarkRead(Object.hasOwn(d,'nativeAlertReceipt')?d.nativeAlertReceipt:null));opsButton(a,p.push?'Disable push alerts':'Enable push alerts',()=>opsAction('push',{enabled:!p.push}));root.append(a);
     sysTitle(root,'Background notification preferences');
     const preferences=sysEl('div','ops-actions');
     for(const [category,label] of [['calendar','Calendar reminders'],['documents','Document changes']]){
