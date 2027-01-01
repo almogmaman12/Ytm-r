@@ -1,6 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
 const {TTL}=require('./calendar-cache');
+const {canonicalJson}=require('./cloud-portable');
 const roomKey=token=>crypto.createHash('sha256').update('ytmr-calendar-v1\0'+token).digest('hex');
 const hashKey=key=>crypto.createHash('sha256').update(key).digest('hex');
 function createCalendarCloud(query,operations=null,{schemaInitializer=null,calendarJournal=null}={}){
@@ -49,15 +50,26 @@ function createCalendarCloud(query,operations=null,{schemaInitializer=null,calen
     }
     return rows.map(r=>[r.room_key,JSON.parse(r.data)]).reverse();
   }
-  async function writeSnapshot(key,snapshot){
-    if(operations){
-      if(!snapshot)return operations.deleteCalendar(key);
-      return operations.saveCalendar({room_key:key,at_ms:String(snapshot.at),data:JSON.stringify(snapshot)});
+  async function writeSnapshot(key,snapshot,cutoff=undefined){
+    if(!snapshot){
+      if(cutoff!==undefined&&!Number.isSafeInteger(cutoff))throw Error('Invalid calendar expiry cutoff');
+      if(operations)return operations.deleteCalendar(key,cutoff===undefined?undefined:String(cutoff));
+      return cutoff===undefined?query('DELETE FROM ytmr_calendar_v1 WHERE room_key=$1',[key]):
+        query('DELETE FROM ytmr_calendar_v1 WHERE room_key=$1 AND at_ms<=$2::bigint',[key,String(cutoff)]);
     }
-    if(!snapshot)return query('DELETE FROM ytmr_calendar_v1 WHERE room_key=$1',[key]);
-    return query(`INSERT INTO ytmr_calendar_v1 (room_key,at_ms,data) VALUES ($1,$2::bigint,$3::jsonb)
+    if(cutoff!==undefined)throw Error('Unexpected calendar expiry cutoff');
+    const at=String(snapshot.at),data=canonicalJson(JSON.stringify(snapshot));
+    const rows=operations?await operations.saveCalendar({room_key:key,at_ms:at,data}):
+      await query(`INSERT INTO ytmr_calendar_v1 (room_key,at_ms,data) VALUES ($1,$2::bigint,$3::jsonb)
       ON CONFLICT (room_key) DO UPDATE SET at_ms=EXCLUDED.at_ms,data=EXCLUDED.data
-      WHERE ytmr_calendar_v1.at_ms<=EXCLUDED.at_ms`,[key,String(snapshot.at),JSON.stringify(snapshot)]);
+      WHERE ytmr_calendar_v1.at_ms<EXCLUDED.at_ms OR (ytmr_calendar_v1.at_ms=EXCLUDED.at_ms AND ytmr_calendar_v1.data=EXCLUDED.data)
+      RETURNING room_key,CAST(at_ms AS TEXT) AS at_ms,data::text AS data`,[key,at,data]);
+    // Empty confirmed result is an intentional stale/conflicting no-op,
+    // not persisted. Never infer success from transport acknowledgement alone.
+    if(Array.isArray(rows)&&rows.length===0)return Object.freeze({status:'not_applied'});
+    if(!Array.isArray(rows)||rows.length!==1||rows[0]?.room_key!==key||rows[0]?.at_ms!==at||
+       typeof rows[0]?.data!=='string'||canonicalJson(rows[0].data)!==data)throw Error('Calendar snapshot outcome unconfirmed');
+    return Object.freeze({status:'persisted'});
   }
   async function vapid(candidate){
     let rows;

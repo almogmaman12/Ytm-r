@@ -96,9 +96,9 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   L.offline=true;await assert.rejects(make().runtimeReadOnlyWitness().read(),/offline/);L.offline=false;
   const {createIsolatedGenesisPin,isolatedGenesisVoterEmpty,isolatedGenesisVoterContract}=await import('./cloud-quorum-genesis-pin.mjs');
   const generation='d'.repeat(64),voters=['Cloudflare','Supabase','Turso'].map((domain,i)=>({domain,id:String(i+1).repeat(64)}));
-  const pinStores=Object.fromEntries(voters.map(v=>{
+  const pinLocal={},pinStores=Object.fromEntries(voters.map(v=>{
     const empty=isolatedGenesisVoterEmpty({namespace,generation,voters,domain:v.domain}),local=store(t,v.domain,empty);
-    return [v.domain,{...local,namespace,generation,membershipDigest:JSON.parse(empty).membershipDigest,voterId:v.id,
+    pinLocal[v.domain]=local;return [v.domain,{...local,namespace,generation,membershipDigest:JSON.parse(empty).membershipDigest,voterId:v.id,
       failureDomain:v.domain,transport:isolatedGenesisVoterContract,productionEligible:false}];
   }));
   const lineageReader=make();
@@ -181,12 +181,29 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   // exact retained current-generation pin, never by learning a new digest
   // from an outage read. Neither the original PG nor any write is accessed.
   const activeRaw=A.raw,activeJournal=J.raw,activeDiagnostic=makeDiagnostic(sha(activeRaw)),activeCalls=storedCalls(),beforeDiagnosticOld=oldReads;
+  const reopenedPin=createIsolatedGenesisPin({namespace,generation,voters,stores:pinStores,genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,
+    verifyRetired:()=>lineageReader.readPinnedGenesisFixture(),verifyCommitted:()=>lineageReader.readPinnedGenesisFromCommittedFixture({expectedAuthorityDigest:sha(activeRaw)})});
+  const pinCalls=Object.values(pinLocal).map(x=>x.calls);
+  assert.deepEqual(await lineageReader.readPinnedGenesisFromCommittedFixture({expectedAuthorityDigest:sha(activeRaw)}),{genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker});
+  const latePin=await reopenedPin.verify();assert.equal(latePin.status,'genesis_pinned_fixture');assert.equal(latePin.authorityGranted,false);assert.equal(latePin.productionEligible,false);
+  assert.equal((await genesisPin.verify()).status,'blocked');
+  assert.equal((await reopenedPin.pin()).status,'blocked','later evidence cannot authorize a new genesis pin');
+  await assert.rejects(lineageReader.readPinnedGenesisFromCommittedFixture(),/retained/);
+  await assert.rejects(lineageReader.readPinnedGenesisFromCommittedFixture({expectedAuthorityDigest:'0'.repeat(64)}),/retained/);
   terminalOffline=true;L.offline=true;
+  assert.equal((await reopenedPin.verify()).status,'blocked','original terminal receipt still required');
   assert.equal((await diagnostic.inspect()).status,'protected');
   assert.equal((await activeDiagnostic.inspect()).status,'committed_lineage_matches_fixture_pin');
   A.restore(v3);J.restore(committed);assert.equal((await makeDiagnostic(sha(activeRaw)).inspect()).status,'protected');A.restore(activeRaw);J.restore(activeJournal);
   assert.deepEqual(storedCalls(),activeCalls);assert.equal(oldReads,beforeDiagnosticOld);
   terminalOffline=false;L.offline=false;
+  // Even when both stores are rolled back to their old coherent pair,
+  // the independently retained active-generation digest rejects the proof.
+  A.restore(v3);J.restore(committed);assert.equal((await reopenedPin.verify()).status,'blocked');
+  A.restore(activeRaw);J.restore(activeJournal);
+  assert.equal((await reopenedPin.verify()).status,'genesis_pinned_fixture');
+  assert.deepEqual(Object.values(pinLocal).map(x=>x.calls),pinCalls);
+  assert.deepEqual(storedCalls(),activeCalls);assert.equal(oldReads,beforeDiagnosticOld);
   const {createPortableHost}=await import('./cloud-portable-host.mjs');
   // Fixed, publicly known P-256 point encodings only; no private key or
   // production calendar-push module is loaded or created.

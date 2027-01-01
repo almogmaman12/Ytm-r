@@ -137,6 +137,7 @@ export function checkedBudget(input,now,previous,attemptHours=0){
      !Number.isFinite(input.observedUsedHours)||input.observedUsedHours<0||input.observedUsedHours>WORKSPACE_LIMIT_HOURS||
      !Number.isSafeInteger(input.observedAt)||input.observedAt<0||input.observedAt>now||now-input.observedAt>MAX_OBSERVATION_AGE||
      new Date(input.observedAt).toISOString().slice(0,7)!==input.month)throw Error('Invalid budget evidence');
+  if(previous?.month>input.month)throw Error('Clock moved before accepted budget month');
   const old=previous?.month===input.month?previous:null;
   const repeated=old?.observedAt===input.observedAt;
   if(old&&(input.observedAt<old.observedAt||input.observedUsedHours<old.observedUsedHours||
@@ -206,7 +207,8 @@ function budget(state,now){
   const policy=state.budgetPolicy?.month===month?state.budgetPolicy:null;
   const configuredLimitHours=policy?policy.limitHours:DEFAULT_CAP_HOURS;
   const adaptive=policy?.mode==='adaptive';
-  const observationFresh=policy?now-policy.observedAt<=MAX_OBSERVATION_AGE:null;
+  const clockRollback=(typeof state.budgetMonth==='string'&&state.budgetMonth>month)||(typeof state.budgetPolicy?.month==='string'&&state.budgetPolicy.month>month)||(!!policy&&(now<policy.observedAt||(Number.isSafeInteger(policy.acceptedAt)&&now<policy.acceptedAt)));
+  const observationFresh=policy?!clockRollback&&now>=policy.observedAt&&now-policy.observedAt<=MAX_OBSERVATION_AGE:null;
   // An expired adaptive observation cannot indefinitely authorize an
   // increase beyond the default conservative estimate. Preserve tighter
   // historical operator caps and all counted attempts; don't pause if still
@@ -221,9 +223,10 @@ function budget(state,now){
       limitHours=Math.min(limitHours,policy.anchorAttemptHours+Math.max(0,policy.availableNewAttemptHours-unreservedOther));
     }else limitHours=Math.min(limitHours,DEFAULT_CAP_HOURS);
   }
-  return {month,attempts,estimatedAttemptHours:attempts*ATTEMPT_HOURS,limitHours,configuredLimitHours,
+  if(clockRollback)limitHours=0;
+  return {month,attempts,estimatedAttemptHours:attempts*ATTEMPT_HOURS,limitHours,configuredLimitHours,clockRollback,
     freshnessLimited:limitHours<configuredLimitHours,resetAt,
-    reserved:attempts*ATTEMPT_HOURS+ATTEMPT_HOURS>limitHours,
+    reserved:clockRollback||attempts*ATTEMPT_HOURS+ATTEMPT_HOURS>limitHours,
     source:adaptive?'operator_adaptive':policy?'operator_observed':'conservative_default',observedWorkspaceUsedHours:policy?.observedUsedHours??null,
     observedWorkspaceLimitHours:policy?WORKSPACE_LIMIT_HOURS:null,observedAt:policy?.observedAt??null,
     observationFresh,observationChannel:policy?.channel==='worker_operator_env'?'worker_operator_env':policy?'signed_operator':null,
@@ -235,7 +238,7 @@ function budget(state,now){
     remainingHoursAtAcceptance:adaptive?policy.remainingHoursAtAcceptance:null,
     allocationMode:adaptive?policy.allocationMode??null:null,allocationHorizonAt:adaptive?policy.allocationHorizonAt??null:null,
     fullMonthFeasibility:adaptive&&policy.allocationMode==='rolling_24h'?'unknown_rolling_observation':'estimate_only',
-    note:adaptive?'Historical operator aggregate plus conservative scheduler-attempt and service-allocation estimates; not actual billing':
+    note:clockRollback?'Clock precedes durable budget evidence; scheduler attempts suspended':adaptive?'Historical operator aggregate plus conservative scheduler-attempt and service-allocation estimates; not actual billing':
       policy?'Historical operator workspace observation; scheduler attempts estimated separately':'Conservative scheduler attempt estimate only; actual shared workspace usage is unknown'};
 }
 // Cloudflare operator-managed configuration, not a public HTTP setting.
@@ -243,6 +246,7 @@ function budget(state,now){
 // malformed, older, stale or conflicting environment values cannot reset or
 // weaken a durable budget. Existing signed operator route still works.
 function applyOperatorBudgetEnv(state,env,now){
+  if(budget(state,now).clockRollback)return false;
   const raw=env.SCHEDULER_OPERATOR_BUDGET_JSON;
   if(typeof raw!=='string'||raw.length===0||raw.length>2048)return false;
   let input,exact;
@@ -434,7 +438,7 @@ export function createSchedulerClass({clock=Date.now,random=Math.random,fetchImp
           // A settings refresh or repeated save must not defeat a pending
           // network backoff or crash-safe preclaim. Preserve both.
         }else if(auth.body.action==='budget_configure'){
-          try{state.budgetPolicy=checkedBudget(auth.body.budget,now,state.budgetPolicy,budget(state,now).estimatedAttemptHours);}
+          try{const current=budget(state,now);if(current.clockRollback)throw Error('Clock precedes durable budget evidence');state.budgetPolicy=checkedBudget(auth.body.budget,now,state.budgetPolicy,current.estimatedAttemptHours);}
           catch{await this.save(state,this.plan(state,now).nextAt);return json({error:'invalid_budget'},400);}
           // This action changes only the current month's absolute attempt cap.
           // Existing attempts, backoff and preclaim survive both configuration paths.

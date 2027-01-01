@@ -26,10 +26,10 @@ export function isolatedGenesisVoterEmpty({namespace,generation,voters,domain}){
 }
 // Inputs (including pin configuration and the lineage callback) are trusted
 // fixture dependencies, not phone, HTTP, caller-selected or remote evidence.
-export function createIsolatedGenesisPin({namespace,generation,voters,stores,genesisRaw,legacyReceiptDigest,bootstrapMarker,verifyRetired,
+export function createIsolatedGenesisPin({namespace,generation,voters,stores,genesisRaw,legacyReceiptDigest,bootstrapMarker,verifyRetired,verifyCommitted,
  timeoutMs=5000,now=Date.now,monotonic=()=>performance.now()}={}){
  const list=membership(namespace,generation,voters),membershipDigest=sha(JSON.stringify({namespace,generation,voters:list}));
- if(!hex(legacyReceiptDigest)||typeof verifyRetired!=='function'||typeof now!=='function'||typeof monotonic!=='function'||
+ if(!hex(legacyReceiptDigest)||typeof verifyRetired!=='function'||(verifyCommitted!==undefined&&typeof verifyCommitted!=='function')||typeof now!=='function'||typeof monotonic!=='function'||
     !Number.isSafeInteger(timeoutMs)||timeoutMs<10||timeoutMs>10000||!exact(stores,DOMAINS))throw unavailable();
  const genesis=validateAuthorityRecord(genesisRaw,namespace),marker=canonical(bootstrapMarker,16384),genesisDigest=sha(genesisRaw);
  if(genesis.phase!=='retired_read_only'||genesis.index!=='1'||!exact(marker,['version','namespace','phase','beforeDigest','afterDigest'])||
@@ -75,9 +75,12 @@ export function createIsolatedGenesisPin({namespace,generation,voters,stores,gen
       time();const elapsed=monotonic()-started;if(!Number.isFinite(elapsed)||elapsed<0||elapsed>=cap)throw unavailable();return r;
      }finally{clearTimeout(alarm);ctl.signal.removeEventListener('abort',abort);local.abort();}
     };
-    // Existing committed retired lineage proof must still be available;
-    // this is not authorization to retire or skip the old chain.
-    if(!lineageMatches(await bounded(verifyRetired)))return result('blocked','retirement_unconfirmed');
+    // New pins always require the original exact retired genesis. A
+    // read-only verification of existing pins may use a separately
+    // retained committed-generation proof from the same immutable chain.
+    // Neither path grants current write authority.
+    const verifyLineage=write?verifyRetired:(verifyCommitted||verifyRetired);
+    if(!lineageMatches(await bounded(verifyLineage)))return result('blocked','retirement_unconfirmed');
     const observations=await Promise.all(list.map(async v=>{
      try{
       const s=pinnedStores[v.domain],first=validate(await bounded(s.read.bind(s)),v);
@@ -103,7 +106,7 @@ export function createIsolatedGenesisPin({namespace,generation,voters,stores,gen
     if(final.includes('conflict')){conflicted=true;return result('blocked','voter_conflict');}
     n=final.filter(x=>x==='pinned').length;
     if(n<2)return result('blocked','quorum_unconfirmed',n);
-    if(!lineageMatches(await bounded(verifyRetired)))return result('blocked','retirement_unconfirmed',n);
+    if(!lineageMatches(await bounded(verifyLineage)))return result('blocked','retirement_unconfirmed',n);
     return result('genesis_pinned_fixture',null,n);
    }catch{return result('blocked','proof_unconfirmed');}
    finally{clearTimeout(timer);ctl?.abort();}

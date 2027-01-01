@@ -30,6 +30,13 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
   const status=(room,ws)=>send(ws,{type:'pc_status',online:ready(room.pc),wake:false,helper:false,yt:false,version:'',ago:ready(room.pc)?0:-1,why:ready(room.pc)?'':'never',degraded:true});
   const broadcast=(room,value)=>{for(const phone of room.phones)send(phone,value);};
   const notify=room=>{for(const phone of room.phones)status(room,phone);};
+  // Only the current authenticated PC can produce a live state. Opening a
+  // phone never replays cached playback as fresh, and reconnect bursts share
+  // an existing get_state probe; the peer reports every 10 s independently.
+  const requestState=(room,at)=>{
+    if(!ready(room.pc)||(room.lastStateProbe!==null&&at-room.lastStateProbe<2000))return;
+    if(send(room.pc,{type:'cmd',cmd:'get_state'}))room.lastStateProbe=at;
+  };
   function canAccept(token,role,ip){
     if(now()-attemptWindow>=60000){attemptWindow=now();attempts=0;}
     return attempts<120&&!closing&&enabled()&&tokenPattern.test(token)&&['pc','phone'].includes(role)&&!isBlocked(ip)&&clients.size<32&&(ipPending.get(ip)||0)<4;
@@ -51,7 +58,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
     ws.on('close',()=>{
       if(closed)return;closed=true;clients.delete(ws);clearTimeout(authTimer);if(!authenticated)releasePending();
       if(!room)return;
-      if(room.pc===ws){room.pc=null;room.state=null;notify(room);}
+      if(room.pc===ws){room.pc=null;room.lastStateProbe=null;notify(room);}
       room.phones.delete(ws);
       for(const [id,p] of pending){if(p.pc===ws||p.phone===ws)finish(id,'unknown');}
       if(!room.pc&&!room.phones.size)rooms.delete(token);
@@ -74,12 +81,12 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
           ws.close(1013,'protected room unavailable');return;
         }
         clearTimeout(authTimer);releasePending();authenticated=true;
-        room=existing||{pc:null,phones:new Set(),state:null,stateReported:false};rooms.set(token,room);
+        room=existing||{pc:null,phones:new Set(),lastStateProbe:null,stateReported:false};rooms.set(token,room);
         if(role==='pc')room.pc=ws;else room.phones.add(ws);
         log('Protected playback authenticated:',role,'both connected',!!room.pc&&room.phones.size>0);onActivity();
         send(ws,{type:'authed',serverTime:at,guarded:false,calendar:false,degraded:true});
-        if(role==='pc'){notify(room);send(ws,{type:'cmd',cmd:'get_state'});}
-        else{status(room,ws);if(room.state&&ready(room.pc))send(ws,{type:'state',state:room.state});}
+        if(role==='pc'){room.lastStateProbe=null;notify(room);requestState(room,at);}
+        else{status(room,ws);requestState(room,at);}
         return;
       }
       if(!enabled()){ws.close(1013,'protected playback unavailable');return;}
@@ -98,7 +105,7 @@ function createDegradedPlayback({ownerCode,pcCode,proofOk,isBlocked=()=>false,no
       onActivity();
       if(role==='pc'){
         if(room.pc!==ws)return;
-        if(msg.type==='state'){const state=stateOf(msg.state);if(state){room.state=state;broadcast(room,{type:'state',state});if(room.phones.size&&!room.stateReported){room.stateReported=true;log('Protected playback live state delivered');}}}
+        if(msg.type==='state'){const state=stateOf(msg.state);if(state){broadcast(room,{type:'state',state});if(room.phones.size&&!room.stateReported){room.stateReported=true;log('Protected playback live state delivered');}}}
         if(msg.type==='command_receipt'&&typeof msg.id==='string'){
           const item=pending.get(msg.id);if(item&&item.pc===ws&&item.room===room){finish(msg.id,msg.expired===true?'expired':'received');if(msg.expired!==true)log('Protected playback command acknowledged');}
         }

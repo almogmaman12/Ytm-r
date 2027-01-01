@@ -124,7 +124,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // requires complete fresh telemetry and materially more headroom.
   function preferRecovered(target,current){
     if(!canRouteTo(target))return false;
-    if(requireCapacityRanking&&providerPressure(target)!=='normal')return false;
+    // Elective legacy failback must preserve the same target quota and
+    // witness reserves as explicit/staged elective transfers. These read
+    // cached evidence only and are rechecked inside the existing guarded
+    // CAS path. Emergency failover does not use this predicate.
+    if(requireCapacityRanking&&(providerPressure(target)!=='normal'||
+      stores[target.toLowerCase()]?.manualPromotionReady?.()!==true||
+      stores.d1?.witnessReserveReady?.()!==true))return false;
     const targetCapacity=stores[target.toLowerCase()]?.providerCapacity;
     const currentCapacity=stores[current.toLowerCase()]?.providerCapacity;
     // Legacy isolated router fixtures do not install the production usage

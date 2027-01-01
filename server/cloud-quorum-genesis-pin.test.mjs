@@ -102,3 +102,18 @@ test('retirement proof must bind receipt digest and marker, not just genesis raw
  }
  for(const v of voters)assert.equal(f.table[v.domain].calls(),0);
 });
+test('retained committed lineage can only verify an existing immutable pin, never create one',async t=>{
+ const f=fixture(t);let committedReads=0,retiredReads=0;
+ const proof=()=>({...f.base,legacyReceiptDigest});
+ const options={verifyRetired:async()=>{retiredReads++;throw Error('genesis phase advanced');},verifyCommitted:async()=>{committedReads++;return proof();}};
+ const reader=f.make(options);
+ assert.equal((await reader.pin()).status,'blocked');assert.equal(retiredReads,1);assert.equal(committedReads,0);
+ assert.equal((await reader.verify()).reason,'quorum_unconfirmed');assert.equal(committedReads,1);
+ for(const v of voters)assert.equal(f.table[v.domain].calls(),0);
+ assert.equal((await f.make().pin()).status,'genesis_pinned_fixture');
+ const confirmed=await reader.verify();assert.equal(confirmed.status,'genesis_pinned_fixture');assert.equal(confirmed.authorityGranted,false);assert.equal(confirmed.productionEligible,false);assert.equal(committedReads,3);
+ assert.equal((await reader.pin()).status,'blocked');assert.equal(committedReads,3);
+ for(const v of voters)assert.equal(f.table[v.domain].calls(),1);
+ let count=0;assert.equal((await f.make({...options,verifyCommitted:async()=>++count===1?proof():null}).verify()).reason,'retirement_unconfirmed');
+ assert.throws(()=>f.make({verifyCommitted:true}),/unavailable/);
+});

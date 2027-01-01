@@ -135,3 +135,50 @@ test('staged symmetric elective selection uses the existing fenced transition an
   assert.equal((await r.query("SELECT id FROM ytmr_smart_fixture_v1"))[0].id,'fixture');
   await assert.rejects(engines.Supabase.query("DELETE FROM ytmr_live.ytmr_smart_fixture_v1"),/fenced/);
 });
+
+test('legacy elective failback preserves strict target and witness reserves, while emergency recovery remains independent',async t=>{
+  const engines={},db={};let at=Date.parse('2026-03-01T00:00:00Z'),state=initial(),transfers=0,neonDown=false;
+  const now=()=>at,stores={neon:budget('Neon','writer',50000,true,now),supabase:budget('Supabase','copy',50000,true,now),d1:{witnessReserveReady:()=>true}};
+  for(const name of ['Neon','Supabase']){
+    const store=stores[name.toLowerCase()];
+    store.providerPressure=()=> 'normal';store.manualPromotionReady=()=>true;
+    store.providerCapacity=()=>({complete:true,electionReady:true,limitBasis:'provider',observedAt:at,remainingFraction:name==='Neon'?.95:.55});
+  }
+  const witness={async init(){return this.load();},async load(){return structuredClone(state);},async cas(a,b){
+    assert.deepEqual(a,state);if(a.source!==b.source)transfers++;state=structuredClone(b);return b;
+  }};
+  for(const name of ['Neon','Supabase']){
+    const pg=engines[name]=new PGlite();t.after(()=>pg.close());await pg.exec('CREATE SCHEMA ytmr_live');
+    db[name]=endpoint(name,{async connect(){
+      if(name==='Neon'&&neonDown)throw Object.assign(Error('Synthetic unavailable'),{code:'ECONNREFUSED'});
+      return {release(){},async query(sql,p){
+        if(typeof sql==='object')return pg.query(sql.text,sql.values);if(sql.startsWith('BEGIN;'))return pg.exec(sql);return pg.query(sql,p);
+      }};
+    }},()=>{});
+  }
+  const r=router({db,witness,stores,now,log:()=>{},requireCapacityRanking:true});await r.init();
+  await r.query('CREATE TABLE ytmr_legacy_reserve_v1(id text PRIMARY KEY,data jsonb NOT NULL)');
+  await r.query("INSERT INTO ytmr_legacy_reserve_v1 VALUES ('fixture','{}')");
+  await r.tick(true);at+=310000;await r.tick(true);
+  assert.equal((await r.requestPromotion({...r.status().manualPromotion,confirmation:true})).status,'promoted');
+  at+=60000;await r.tick(true);assert(state.ready);assert.equal(state.source,'Supabase');assert.equal(transfers,1);
+  const sealed=structuredClone(state);
+  // Healthy Supabase must not elect Neon just because its capacity ranking
+  // is attractive when discretionary reserve evidence is absent.
+  stores.d1.witnessReserveReady=()=>false;
+  at+=310000;await r.tick(true);assert.deepEqual(state,sealed);assert.equal(transfers,1);
+  stores.d1.witnessReserveReady=()=>true;delete stores.neon.manualPromotionReady;
+  at+=60000;await r.tick(true);assert.deepEqual(state,sealed);assert.equal(transfers,1);
+  stores.neon.manualPromotionReady=()=>true;
+  let checks=0;stores.d1.witnessReserveReady=()=>++checks===1;
+  at+=60000;await r.tick(true);assert.equal(checks,2,'reserve must also be rechecked inside guarded election');assert.deepEqual(state,sealed);assert.equal(transfers,1);
+  stores.d1.witnessReserveReady=()=>true;
+  at+=60000;await r.tick(true);assert.equal(state.source,'Neon');assert.equal(state.history[0].reason,'recovered');assert.equal(transfers,2);
+  at+=60000;await r.tick(true);assert(state.ready);
+  // Separate emergency path must remain available when discretionary
+  // headroom is unknown or low, subject to original authority/fencing.
+  stores.d1.witnessReserveReady=()=>false;stores.supabase.manualPromotionReady=()=>false;neonDown=true;
+  at+=60000;await r.tick(true);assert.equal(state.source,'Supabase');assert.equal(state.history[0].reason,'source_unavailable');assert.equal(transfers,3);
+  assert.equal((await r.query('SELECT id FROM ytmr_legacy_reserve_v1'))[0].id,'fixture');
+  await assert.rejects(engines.Neon.query('DELETE FROM ytmr_legacy_reserve_v1'),/fenced/);
+});

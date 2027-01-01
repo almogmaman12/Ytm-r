@@ -191,3 +191,113 @@ test('calendar cache startup retry re-reads authoritative snapshots without revi
   await cache.flush();await assert.rejects(cache.init(),/pending changes/);
   assert.equal(cache.get(second).items[0].title,'Pending');assert.equal(writes,1);
 });
+
+test('calendar cache never reports a known rejected snapshot saved, does not retry it, and accepts subsequent fresh snapshots',async()=>{
+ const {createCalendarCache,TTL}=require('./calendar-cache'),{roomKey}=require('./calendar-neon');
+ const token='synthetic-room',other='synthetic-other',calls=[],status=[];let now=1700000000000,mode='reject';
+ const cloud={loadSnapshots:async()=>[[roomKey(token),{at:now-1,items:[{title:'Previously confirmed'}]}]],
+  writeSnapshot:async(key,value)=>{calls.push({key,value});if(!value)return [];if(mode==='lost')throw Error('unconfirmed');
+    return {status:mode==='reject'?'not_applied':'persisted'};}};
+ const cache=createCalendarCache('unused',{cloud,now:()=>now,onStatus:(k,ok)=>status.push([k,ok]),warn:()=>{}});
+ await cache.init();assert.equal(cache.diagnostics(token).savedAt,now-1);
+ const rejected={at:now,items:[{title:'Known rejected'}]};
+ cache.put(token,rejected);assert.equal(await cache.flush(),false);
+ assert.deepEqual(cache.diagnostics(token),{mode:'neon',at:now,count:1,savedAt:null,pending:false,writeFailed:true});
+ for(let i=0;i<10;i++){cache.sweep();cache.put(token,rejected);assert.equal(await cache.flush(),false);}
+ assert.equal(calls.length,1);assert.deepEqual(status,[[roomKey(token),false]]);
+ // A new actual snapshot is not blocked by the previous no-op.
+ mode='accept';now++;
+ cache.put(token,{at:now,items:[{title:'Fresh'}]});assert.equal(await cache.flush(),true);
+ assert.equal(cache.diagnostics(token).savedAt,now);assert.equal(cache.diagnostics(token).writeFailed,false);
+ assert.equal(calls.length,2);assert.deepEqual(status,[[roomKey(token),false],[roomKey(token),true]]);
+ // A rejected cache can expire without accidentally deleting an unseen
+ // authoritative snapshot which caused its rejection.
+ mode='reject';cache.put(other,{at:now,items:[{title:'Other'}]});assert.equal(await cache.flush(),false);
+ now+=TTL+1;cache.get(other);await cache.flush();
+ assert.equal(calls.filter(x=>x.key===roomKey(other)).length,1);
+ assert.equal(cache.diagnostics(other).at,null);
+ // Confirmed removal remains explicit and may delete the authoritative row.
+ cache.remove(other);await cache.flush();assert.equal(calls.at(-1).key,roomKey(other));assert.equal(calls.at(-1).value,null);
+ // An ambiguous transport failure is not converted to known rejection.
+ mode='lost';cache.put(other,{at:now,items:[{title:'Ambiguous'}]});assert.equal(await cache.flush(),false);
+ assert.equal(cache.diagnostics(other).pending,true);assert.equal(cache.diagnostics(other).savedAt,null);
+});
+
+test('calendar cache distinguishes implicit expiry from explicit removal while rejected write is in flight',async()=>{
+ const {createCalendarCache,TTL}=require('./calendar-cache'),{roomKey}=require('./calendar-neon');
+ for(const explicit of [false,true]){
+   let now=1700000000000,resolveWrite;const token='synthetic-room',calls=[];
+   const cloud={loadSnapshots:async()=>[],writeSnapshot:(key,value)=>{
+     calls.push({key,value});
+     if(value)return new Promise(resolve=>{resolveWrite=resolve;});
+     return Promise.resolve([]);
+   }};
+   const cache=createCalendarCache('unused',{cloud,now:()=>now,warn:()=>{}});
+   await cache.init();cache.put(token,{at:now,items:[{title:'Deferred write'}]});
+   const pending=cache.flush();assert.equal(calls.length,1);
+   if(explicit)cache.remove(token);
+   else{now+=TTL+1;assert.equal(cache.get(token),null);}
+   resolveWrite({status:'not_applied'});
+   assert.equal(await pending,false);
+   assert.equal(calls.length,explicit?2:1,'only an explicit removal may delete an unseen authoritative row');
+   if(explicit)assert.deepEqual(calls[1],{key:roomKey(token),value:null});
+   cache.sweep();await cache.flush();
+   assert.equal(calls.length,explicit?2:1,'no implicit retry after resolution');
+ }
+});
+
+test('calendar cache flush remains incomplete when an unrelated snapshot succeeds while a rejection remains',async()=>{
+ const {createCalendarCache}=require('./calendar-cache'),{roomKey}=require('./calendar-neon');
+ const now=1700000000000;
+ const cloud={loadSnapshots:async()=>[],writeSnapshot:async(key)=>({status:key===roomKey('rejected')?'not_applied':'persisted'})};
+ const cache=createCalendarCache('unused',{cloud,now:()=>now,warn:()=>{}});
+ await cache.init();cache.put('rejected',{at:now,items:[{title:'Rejected'}]});assert.equal(await cache.flush(),false);
+ cache.put('accepted',{at:now,items:[{title:'Accepted'}]});
+ assert.equal(await cache.flush(),false,'global completeness cannot ignore an unrelated rejection');
+ assert.equal(cache.diagnostics('accepted').savedAt,now);
+ assert.equal(cache.diagnostics('rejected').savedAt,null);
+});
+
+test('ambiguous calendar write at expiry stays pending until resolved, then uses a conditional cutoff only',async()=>{
+ const {createCalendarCache,TTL}=require('./calendar-cache'),{roomKey}=require('./calendar-neon');
+ let now=1700000000000,rejectWrite,resolveRetry;const token='synthetic',calls=[];
+ const cloud={loadSnapshots:async()=>[],writeSnapshot:(key,value,cutoff)=>{
+   calls.push({key,value,cutoff});
+   if(calls.length===1)return new Promise((_,reject)=>{rejectWrite=reject;});
+   if(calls.length===2)return new Promise(resolve=>{resolveRetry=resolve;});
+   return Promise.resolve([]);
+ }};
+ const cache=createCalendarCache('unused',{cloud,now:()=>now,warn:()=>{}});
+ await cache.init();cache.put(token,{at:now,items:[{title:'Deferred'}]});const first=cache.flush();
+ now+=TTL+1;assert.equal(cache.get(token),null);rejectWrite(Error('ambiguous acknowledgement'));
+ assert.equal(await first,false);assert.equal(cache.diagnostics(token).pending,true);
+ assert.equal(calls.length,1);
+ cache.sweep();const second=cache.flush();assert.equal(calls.length,2);
+ assert.deepEqual(calls[1],calls[0],'retry resolves exact pending snapshot, not deletion');
+ resolveRetry({status:'persisted'});assert.equal(await second,true);
+ assert.deepEqual(calls[2],{key:roomKey(token),value:null,cutoff:now-TTL});
+ // Conditional cleanup is never a confirmed explicit deletion.
+ cache.remove(token);assert.equal(await cache.flush(),true);
+ assert.deepEqual(calls[3],{key:roomKey(token),value:null,cutoff:undefined});
+});
+test('explicit calendar removal survives an in-flight conditional expiry and capped eviction does not delete durable rows',async()=>{
+ const {createCalendarCache,TTL}=require('./calendar-cache'),{roomKey}=require('./calendar-neon');
+ let now=1700000000000,resolveExpiry;const token='synthetic',calls=[];
+ const cloud={loadSnapshots:async()=>[[roomKey(token),{at:now,items:[{title:'Previously confirmed'}]}]],writeSnapshot:(key,value,cutoff)=>{
+   calls.push({key,value,cutoff});
+   if(calls.length===1)return new Promise(resolve=>{resolveExpiry=resolve;});
+   return Promise.resolve([]);
+ }};
+ const cache=createCalendarCache('unused',{cloud,now:()=>now,warn:()=>{}});
+ await cache.init();now+=TTL+1;assert.equal(cache.get(token),null);const pending=cache.flush();
+ assert.deepEqual(calls[0],{key:roomKey(token),value:null,cutoff:now-TTL});
+ cache.remove(token);resolveExpiry([]);assert.equal(await pending,true);
+ assert.deepEqual(calls[1],{key:roomKey(token),value:null,cutoff:undefined});
+ cache.remove(token);await cache.flush();assert.equal(calls.length,2);
+ const capCalls=[],capCloud={loadSnapshots:async()=>Array.from({length:100},(_,i)=>[roomKey('cap-'+i),{at:now,items:[{title:'Cache'}]}]),
+  writeSnapshot:async(key,value,cutoff)=>{capCalls.push({key,value,cutoff});return {status:'persisted'};}};
+ const capped=createCalendarCache('unused',{cloud:capCloud,now:()=>now,warn:()=>{}});
+ await capped.init();capped.put('cap-new',{at:now,items:[{title:'New'}]});assert.equal(await capped.flush(),true);
+ assert.equal(capped.get('cap-0'),null);
+ assert.equal(capCalls.length,1);assert.equal(capCalls[0].key,roomKey('cap-new'));
+});

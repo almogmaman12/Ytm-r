@@ -45,6 +45,7 @@ export function createMigrationChain({namespace,authorityStore,legacyJournal,boo
     const genesis=JSON.stringify({version:3,namespace,index:'1',phase:'retired_read_only',epoch:s.retirement.retiredEpoch,
       owner:null,legacy:s.legacy,retirement:s.retirement,checkpoint:s.legacy.checkpoint,transfer:null});
     if(sha(genesis)!==pin.afterDigest)throw Error('V3 genesis lineage mismatch');
+    return genesis;
   }
   // No journal inspection bypass after v2 retirement. The terminal legacy
   // journal is immutable by contract; read it independently around *each* new
@@ -100,5 +101,20 @@ export function createMigrationChain({namespace,authorityStore,legacyJournal,boo
     if(last.raw!==first.raw)throw Error('Legacy receipt changed');
     return Object.freeze({genesisRaw,legacyReceiptDigest:sha(last.raw),bootstrapMarker:JSON.stringify(pin)});
   }
-  return Object.freeze({retire,start:boot.start,recoverPending:boot.recoverPending,runtimeWitness,runtimeReadOnlyWitness,readPinnedGenesisFixture,productionEligible:false});
+  // Verify an already-pinned immutable genesis after a normal generation
+  // advanced, only against independently retained exact current-generation
+  // evidence. This is a read-only fixture, not a new bootstrap or authority
+  // grant; no digest is learned from an outage read and the legacy receipt
+  // is still required.
+  async function readPinnedGenesisFromCommittedFixture({expectedAuthorityDigest}={}){
+    if(!hex(expectedAuthorityDigest))throw Error('Exact retained generation digest required');
+    const first=await readReceipt(),currentRaw=await runtimeReadOnlyWitness().read(),s=parse(currentRaw,16384);
+    if(s.version!==3||s.namespace!==namespace||!['active','sealed'].includes(s.phase)||sha(currentRaw)!==expectedAuthorityDigest)
+      throw Error('Exact retained generation unconfirmed');
+    const genesisRaw=assertLineage(currentRaw,first);
+    const last=await readReceipt();
+    if(last.raw!==first.raw)throw Error('Legacy receipt changed');
+    return Object.freeze({genesisRaw,legacyReceiptDigest:sha(last.raw),bootstrapMarker:JSON.stringify(pin)});
+  }
+  return Object.freeze({retire,start:boot.start,recoverPending:boot.recoverPending,runtimeWitness,runtimeReadOnlyWitness,readPinnedGenesisFixture,readPinnedGenesisFromCommittedFixture,productionEligible:false});
 }

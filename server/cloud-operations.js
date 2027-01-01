@@ -45,10 +45,14 @@ function operations(name,runAtomic){
     readHostPushSubscriptions:key=>last(stmt('SELECT endpoint,room_key,'+text('sent')+' AS sent,'+text('push_keys')+' AS push_keys FROM ytmr_push_v1 WHERE key_id='+p(1)+' ORDER BY endpoint LIMIT 1001',key)),
     saveCalendar(value){
       const op=calendar.upsert(value);
-      op.sql+=' WHERE ytmr_calendar_v1.at_ms<=excluded.at_ms';
+      // A timestamp is the snapshot identity. Older or conflicting same-time
+      // updates must not appear durable; exact same content is an idempotent
+      // retry. One atomic statement returns the actual resulting row.
+      op.sql+=' WHERE ytmr_calendar_v1.at_ms<excluded.at_ms OR (ytmr_calendar_v1.at_ms=excluded.at_ms AND ytmr_calendar_v1.data=excluded.data) RETURNING room_key,CAST(at_ms AS TEXT) AS at_ms,'+text('data')+' AS data';
       return last(op);
     },
-    deleteCalendar:room_key=>last(calendar.remove({room_key})),
+    deleteCalendar:(room_key,cutoff=undefined)=>cutoff===undefined?last(calendar.remove({room_key})):
+      last(stmt('DELETE FROM ytmr_calendar_v1 WHERE room_key='+p(1)+' AND at_ms<='+p(2,'bigint'),encodeValue('text',room_key),timestamp(cutoff))),
     loadNotificationKey:candidate=>last(stmt("INSERT INTO ytmr_private_config_v1(name,data) VALUES ('vapid-v1',"+p(1,'jsonb')+") ON CONFLICT DO NOTHING",json(candidate)),
       config.read({name:'vapid-v1'})),
     loadSubscriptions:key=>last(stmt('DELETE FROM ytmr_push_v1 WHERE key_id<>'+p(1),key),

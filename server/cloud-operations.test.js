@@ -92,11 +92,19 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
   for(const [provider,run] of variants){
     const tracked=trackSuccessful(operations(provider,run),'operations'),api=tracked.api;
     const cutoff='9223372036854775805',latest='9223372036854775807';
-    await api.saveCalendar({room_key:room,at_ms:latest,data:snapshot});
-    await api.saveCalendar({room_key:room,at_ms:cutoff,data:'{"stale": true}'});
+    const accepted=await api.saveCalendar({room_key:room,at_ms:latest,data:snapshot});
+    assert.deepEqual(accepted.map(r=>({...r,data:canonicalJson(r.data)})),[{room_key:room,at_ms:latest,data:canonicalJson(snapshot)}],provider);
+    assert.deepEqual(await api.saveCalendar({room_key:room,at_ms:cutoff,data:'{"stale": true}'}),[],provider);
+    assert.deepEqual(await api.saveCalendar({room_key:room,at_ms:latest,data:'{"conflicting":true}'}),[],provider);
+    assert.deepEqual((await api.saveCalendar({room_key:room,at_ms:latest,data:snapshot})).map(r=>({...r,data:canonicalJson(r.data)})),[{room_key:room,at_ms:latest,data:canonicalJson(snapshot)}],provider);
     await api.saveCalendar({room_key:other,at_ms:cutoff,data:'{"other": true}'});
     assert.deepEqual((await api.readHostCalendarSnapshots(cutoff)).map(r=>({...r,data:canonicalJson(r.data)})),[{room_key:room,at_ms:latest,data:canonicalJson(snapshot)}],provider);
     assert.equal((await run([op("SELECT room_key FROM ytmr_calendar_v1")]))[0].length,2,'read-only bootstrap does not prune');
+    await api.deleteCalendar(room,cutoff);
+    assert.equal((await run([op("SELECT room_key FROM ytmr_calendar_v1")]))[0].length,2,'conditional expiry leaves newer authoritative snapshot');
+    await api.deleteCalendar(other,cutoff);
+    assert.equal((await run([op("SELECT room_key FROM ytmr_calendar_v1")]))[0].length,1,'conditional expiry removes only eligible row');
+    await api.saveCalendar({room_key:other,at_ms:cutoff,data:'{"other": true}'});
     assert.deepEqual((await api.loadCalendar(cutoff)).map(r=>({...r,data:canonicalJson(r.data)})),[{room_key:room,data:canonicalJson(snapshot)}],provider);
     await api.deleteCalendar(other);
     assert.equal((await api.loadCalendar(cutoff)).length,1);
@@ -294,4 +302,32 @@ test('exact split aggregate rejects malformed or out-of-range native partials',(
     assert.throws(()=>aggregate.decode({ms_hi:value,ms_lo:'0'},['ms']),/aggregate unconfirmed/);
     assert.throws(()=>aggregate.decode({ms_hi:'0',ms_lo:value},['ms']),/aggregate unconfirmed/);
   }
+});
+
+test('calendar cloud marks exact confirmed persistence, refuses stale and conflicting writes, and rejects malformed return rows',async t=>{
+ const {createCalendarCloud}=require('./calendar-neon');
+ const db=new PGlite();t.after(()=>db.close());
+ const query=async(sql,params)=>(await db.query(sql,params)).rows;
+ const cache=createCalendarCloud(query);await cache.init();
+ const value={at:1700000000000,items:[{title:'Synthetic'}]},stale={...value,at:value.at-1},conflicting={...value,items:[]};
+ assert.deepEqual(await cache.writeSnapshot(room,value),{status:'persisted'});
+ assert.deepEqual(await cache.writeSnapshot(room,stale),{status:'not_applied'});
+ assert.deepEqual(await cache.writeSnapshot(room,conflicting),{status:'not_applied'});
+ assert.deepEqual(await cache.writeSnapshot(room,value),{status:'persisted'});
+ const api=operations('Neon',atomic.postgres(fn=>db.transaction(tx=>fn(async(sql,params)=>(await tx.query(sql,params)).rows))));
+ const named=createCalendarCloud(query,api);
+ assert.deepEqual(await named.writeSnapshot(room,conflicting),{status:'not_applied'});
+ assert.deepEqual(await named.writeSnapshot(room,{...value,at:value.at+1}),{status:'persisted'});
+ await cache.writeSnapshot(room,null,value.at);
+ assert.deepEqual(await named.writeSnapshot(room,value),{status:'not_applied'},'raw PG conditional expiry preserves newer row');
+ await named.writeSnapshot(room,null,value.at);
+ assert.equal((await query('SELECT room_key FROM ytmr_calendar_v1')).length,1);
+ await cache.writeSnapshot(room,null,value.at+1);
+ assert.equal((await query('SELECT room_key FROM ytmr_calendar_v1')).length,0);
+ assert.deepEqual(await named.writeSnapshot(room,value),{status:'persisted'});
+ await named.writeSnapshot(room,null,value.at);
+ assert.equal((await query('SELECT room_key FROM ytmr_calendar_v1')).length,0);
+ let simulate=0; const malformed=createCalendarCloud(async()=>{simulate++;return [{room_key:room,at_ms:String(value.at),data:'{}'}];});
+ await assert.rejects(malformed.writeSnapshot(room,value),/outcome unconfirmed/);
+ assert.equal(simulate,1);
 });

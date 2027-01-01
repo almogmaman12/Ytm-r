@@ -80,3 +80,54 @@ test('protected diagnostic is authenticated same-room socket status only and nev
   assert.deepEqual(phone.messages.filter(m=>m.type==='connection_check').map(m=>m.request),['local']);
   assert.deepEqual(other.messages.filter(m=>m.type==='connection_check').map(m=>m.request),['other']);
 });
+
+test('new protected owner never receives cached state, requests current PC at most once per two seconds and only receives fresh reports',async t=>{
+  let clock=Date.now();
+  const gate=createDegradedPlayback({ownerCode:()=>OWNER,pcCode:()=>PC,now:()=>clock,
+    proofOk:(code,token,role,nonce,value)=>proof(code,token,role,nonce)===value});
+  const server=http.createServer(),wss=new WebSocketServer({noServer:true});
+  server.on('upgrade',(req,socket,head)=>{const u=new URL(req.url,'http://localhost');wss.handleUpgrade(req,socket,head,ws=>gate.attach(ws,{token:u.searchParams.get('token'),role:u.searchParams.get('role'),ip:'fixture'}));});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));const clients=[];
+  t.after(()=>{for(const s of clients)s.terminate();wss.close();server.close();});
+  async function open(role,token=TOKEN){
+    const s=new WebSocket('ws://127.0.0.1:'+server.address().port+'/?role='+role+'&token='+token),messages=[];
+    clients.push(s);s.on('message',x=>messages.push(JSON.parse(String(x))));
+    await new Promise((r,j)=>{s.once('open',r);s.once('error',j);});
+    const challenge=await wait(messages,m=>m.type==='challenge');
+    return {s,messages,nonce:challenge.nonce,role,token};
+  }
+  async function login(c){
+    c.s.send(JSON.stringify({type:'auth',proof:proof(c.role==='pc'?PC:OWNER,c.token,c.role,c.nonce)}));
+    await wait(c.messages,m=>m.type==='authed');
+  }
+  const pc=await open('pc');await login(pc);
+  const probes=()=>pc.messages.filter(m=>m.type==='cmd'&&m.cmd==='get_state').length;
+  await wait(pc.messages,m=>m.cmd==='get_state');
+  const first=await open('phone');await login(first);
+  pc.s.send(JSON.stringify({type:'state',state:{title:'old observation',position:2,playing:true}}));
+  await wait(first.messages,m=>m.type==='state'&&m.state.title==='old observation');
+  const second=await open('phone');await login(second);
+  await wait(second.messages,m=>m.type==='pc_status');
+  await sleep(50);
+  assert.equal(probes(),1,'nearby reconnects share initial probe');
+  assert(!second.messages.some(m=>m.type==='state'),'no cached report even within probe window');
+  clock+=60000;
+  const third=await open('phone');await login(third);
+  await wait(third.messages,m=>m.type==='pc_status');
+  for(let i=0;i<50&&probes()<2;i++)await sleep(10);
+  assert.equal(probes(),2,'later genuine owner connection asks same-room PC for current state');
+  assert(!third.messages.some(m=>m.type==='state'),'an old report is never treated as current');
+  const other=await open('phone',OTHER);await login(other);
+  await wait(other.messages,m=>m.type==='pc_status');
+  assert.equal(other.messages.find(m=>m.type==='pc_status').online,false);
+  const unauth=await open('phone');
+  unauth.s.send(JSON.stringify({type:'cmd',cmd:'get_state'}));
+  await sleep(50);
+  assert.equal(probes(),2,'different room and unauthenticated sockets cannot request this PC');
+  assert(!unauth.messages.some(m=>m.type==='state'));
+  pc.s.send(JSON.stringify({type:'state',state:{title:'new observation',position:9,playing:false}}));
+  for(const phone of [first,second,third])await wait(phone.messages,m=>m.type==='state'&&m.state.title==='new observation');
+  assert.deepEqual(second.messages.filter(m=>m.type==='state').map(m=>m.state.title),['new observation']);
+  assert.deepEqual(third.messages.filter(m=>m.type==='state').map(m=>m.state.title),['new observation']);
+  assert(!other.messages.some(m=>m.type==='state'));
+});
