@@ -572,8 +572,12 @@
   let lastPos = null;
   let lastPosAt = 0;
   let lastPlaying = false;
+  // Only one routine duplicate may be coalesced after a confirmed local
+  // send; the next ordinary 10s tick still republishes even if unchanged.
+  // No inference of overall idleness or change to connection heartbeats.
+  let lastWireState = null;
 
-  function report(force) {
+  function report(force, routine=false) {
     const s = getState();
     if (!s) return;
     const key = JSON.stringify([s.videoId, s.title, s.artist, s.art, s.playing, s.volume, s.duration, s.speed, s.like, s.repeat, s.shuffle, s.ad, s.sleep == null ? null : s.sleep < 0 ? -1 : Math.ceil(s.sleep / 60)]);
@@ -583,11 +587,12 @@
       jumped = Math.abs(s.position - expected) > 2.5;
     }
     if (!force && key === lastKey && !jumped) return;
+    let wire; try { wire = JSON.stringify(s); } catch { wire = null; } const at = performance.now(), currentSocket = sock; if (routine === true && force && document.hidden === true && s.playing === false && video()?.paused === true && wire !== null && lastWireState && lastWireState.socket === currentSocket && !lastWireState.skipped && lastWireState.wire === wire && Number.isFinite(at) && Number.isFinite(lastWireState.at) && at >= lastWireState.at && at-lastWireState.at < 20000) {lastWireState.skipped = true; return;}
     lastKey = key;
     lastPos = s.position;
     lastPosAt = Date.now();
     lastPlaying = s.playing;
-    sendWs({ type: 'state', state: s });
+    if (sendWs({ type: 'state', state: s })) lastWireState = {socket:currentSocket,wire,at,skipped:false}; else lastWireState = null;
   }
 
   let reportTimer = null;
@@ -604,7 +609,7 @@
     if (replaced && Date.now() - lastReclaim > 60000) reclaim(0);
   }, { capture: true, signal: ac.signal });
   every(() => report(false), 1000);
-  every(() => report(true), 10000);
+  every(() => report(true, true), 10000);
 
   // ---- Talking to page.js (runs in the page's own JS world) ----
   let pageIsReady = false;

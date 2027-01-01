@@ -71,7 +71,8 @@ test('named result arrays must be dense own-index records, but confirmed empty r
   await assert.rejects(api.insertDevice(device),/outcome unconfirmed/);assert.equal(calls,1);
  }
  let calls=0;const {api}=createNamedDispatch({serialize:fixtureSerial(),select:()=>({provider:'Neon',epoch:'1'}),dispatch:async()=>{calls++;return [[]];}});
- await api.insertDevice(device);assert.equal(calls,1);
+ assert.equal(await api.lookupDevice(device.id),null);assert.equal(calls,1);
+ await assert.rejects(api.insertDevice(device),/outcome unconfirmed/);assert.equal(calls,2);
 });
 test('atomic transports reject sparse params/results and inherited indexes before treating them as confirmed',async()=>{
  const atomic=require('./cloud-atomic'),command={sql:'SELECT 1',params:[]};

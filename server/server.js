@@ -678,13 +678,17 @@ wss.on('connection', async (ws, info) => {
     pairCodes.delete(info.pair);
     if (deviceList(entry.token).length+(pendingPairs.get(entry.token)||0) >= MAX_DEVICES_PER_ROOM) return ws.close(4007, 'too many paired phones');
     const id = crypto.randomBytes(8).toString('hex');
+    if(devices.has(id))return ws.close(1013,'pairing unavailable');
     const secret = crypto.randomBytes(24).toString('base64url');
     const record={id,name:'',hash:sha(secret),token:entry.token,created:Date.now(),lastSeen:Date.now(),paused:false,calendar:false,profile:'full'};
     if(cloudDevices){
       pendingPairs.set(entry.token,(pendingPairs.get(entry.token)||0)+1);
-      try{await cloudDevices.insert(record);}catch{console.warn('Paired phone could not be saved to Neon.');return ws.close(1013,'database unavailable');}
+      try{if(await cloudDevices.insert(record)!==true)return ws.close(1013,'registration unconfirmed');}catch{console.warn('Paired phone registration unconfirmed.');return ws.close(1013,'registration unconfirmed');}
       finally{const n=(pendingPairs.get(entry.token)||1)-1;if(n)pendingPairs.set(entry.token,n);else pendingPairs.delete(entry.token);}
     }
+    // The code is one-use; never issue a key or replay a registration after
+    // an uncertain write, changed authority, or a disconnected claimant.
+    if(ws.readyState!==1||databaseRouter?.uncertain()||devices.has(id))return ws.close(1013,'registration unconfirmed');
     devices.set(id,record);saveDevices();activity.record(entry.token,record,'paired');ops.emit(entry.token,'paired');
     log(roomId(entry.token), `phone paired with a code: ${device}, ${ip}`);
     send(ws, { type: 'paired', device: `${id}.${secret}` });

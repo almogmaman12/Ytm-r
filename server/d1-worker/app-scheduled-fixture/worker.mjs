@@ -575,7 +575,7 @@ const FIXTURE={
   ],
   "namedWrite": [
     {
-      "sql": "INSERT INTO ytmr_devices_v1(id,data) VALUES (?1,?2)",
+      "sql": "INSERT INTO ytmr_devices_v1(id,data) VALUES (?1,?2) RETURNING id,CASE WHEN data=?2 THEN 'yes' ELSE 'no' END AS applied",
       "params": [
         "0123456789abcdef",
         "{\"id\":\"0123456789abcdef\",\"hash\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"token\":\"synthetic-owner-abcdefghijkl\",\"name\":\"Synthetic\",\"created\":1,\"lastSeen\":2,\"paused\":false,\"calendar\":false,\"profile\":\"viewer\"}"

@@ -772,6 +772,11 @@ Object.assign(phoneHebrew,{
   'Cloud preference save is unconfirmed. Do not retry until verified.':'לא התקבל אישור לשמירת ההעדפה בענן. אין לנסות שוב עד לאימות השמירה.',
   'Cloud change not confirmed. Values shown may be from before the request. Do not repeat until independently verified.':'שינוי הענן לא אומת. ייתכן שהערכים המוצגים קודמים לבקשה. אין לחזור על הפעולה עד לאימות עצמאי.'
 });
+
+Object.assign(phoneHebrew,{
+  'Pairing could not be confirmed. Ask the owner for a new pairing code.':'לא ניתן לאמת את הצימוד. בקשו מהמנהל קוד צימוד חדש.',
+  'Too many phones are paired. Remove one, then request a new pairing code.':'יותר מדי טלפונים מצומדים. הסירו אחד, ואז בקשו קוד צימוד חדש.'
+});
 function phoneT(value){
   if(phoneLocale!=='he'||typeof value!=='string')return value;
   if(Object.hasOwn(phoneHebrew,value))return phoneHebrew[value];

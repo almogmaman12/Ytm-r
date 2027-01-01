@@ -1,6 +1,8 @@
 'use strict';
 const {randomBytes,createHash}=require('node:crypto');
 const {diffWorkSchedules}=require('./work-schedule');
+const {canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult}=require('./cloud-app-ops');
+const {canonicalJson}=require('./cloud-portable');
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const measure=s=>Buffer.byteLength(s,'utf8');
 const idPattern=/^[a-f0-9]{32}$/;
@@ -93,8 +95,13 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
   // In-process cache coordination only. Never treat these tokens as durable
   // or cross-relay authority. Keep entries only while requests are active.
   const roomActivities=new Map(),snapshotActivities=new Map();
-  function roomActivity(room){let a=roomActivities.get(room);if(!a){a={manages:0,heartbeats:0,epoch:Symbol()};roomActivities.set(room,a);}return a;}
-  function releaseRoomActivity(room,a){if(!a.manages&&!a.heartbeats&&roomActivities.get(room)===a)roomActivities.delete(room);}
+  function roomActivity(room){let a=roomActivities.get(room);if(!a){a={manages:0,heartbeats:0,epoch:Symbol(),publishActivities:new Map()};roomActivities.set(room,a);}return a;}
+  function releaseRoomActivity(room,a){if(!a.manages&&!a.heartbeats&&!a.publishActivities.size&&roomActivities.get(room)===a)roomActivities.delete(room);}
+  // Owner operations on a different share must not invalidate a confirmed
+  // publish. Track only concurrent same-room, same-share work in memory;
+  // the database CAS still guards independent relays and concurrent writes.
+  function publishActivity(a,id){let p=a.publishActivities.get(id);if(!p){p={publishes:0,manages:0,epoch:Symbol()};a.publishActivities.set(id,p);}return p;}
+  function releasePublishActivity(a,id,p){if(!p.publishes&&!p.manages&&a.publishActivities.get(id)===p)a.publishActivities.delete(id);}
   function invalidateRoom(room,a){
     a.epoch=Symbol();listGeneration++;syncLists.delete(room);
     for(const [key,h] of heartbeats)if(h.room===room)heartbeats.delete(key);
@@ -131,7 +138,13 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
   async function manage(room,msg){
     if(msg.action==='list')return manageInternal(room,msg);
     const a=roomActivity(room);a.manages++;invalidateRoom(room,a);
-    try{return await manageInternal(room,msg);}finally{invalidateRoom(room,a);a.manages--;releaseRoomActivity(room,a);}
+    const id=msg.action==='create'?msg.source:msg.id;
+    const p=typeof id==='string'&&idPattern.test(id)?publishActivity(a,id):null;
+    if(p){p.manages++;p.epoch=Symbol();}
+    try{return await manageInternal(room,msg);}finally{
+      if(p){p.epoch=Symbol();p.manages--;releasePublishActivity(a,id,p);}
+      invalidateRoom(room,a);a.manages--;releaseRoomActivity(room,a);
+    }
   }
   async function manageInternal(room,msg){
     available();
@@ -186,7 +199,11 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
     throw fail(409,'Limit of 10 shares reached.');
   }
   async function readForSync(room,msg){
-    return operations?operations.readShareForSync(room,msg.id,msg.configVersion):(await query("SELECT * FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND slot IS NOT NULL AND config->>'configVersion'=$3",[room,msg.id,msg.configVersion]))[0];
+    if(operations)return operations.readShareForSync(room,msg.id,msg.configVersion);
+    const publish=msg.action==='publish',projection=publish?'id,room,CAST(slot AS TEXT) AS slot,CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history':'*';
+    const rows=await query("SELECT "+projection+" FROM ytmr_ai_shares_v1 WHERE room=$1 AND id=$2 AND slot IS NOT NULL AND config->>'configVersion'=$3",[room,msg.id,msg.configVersion]);
+    if(publish&&(!Array.isArray(rows)||rows.length>1||rows.length===1&&(!Object.hasOwn(rows,0)||!rows[0])))throw fail(503,'Snapshot synchronization could not be confirmed.');
+    return rows[0];
   }
   async function persistHeartbeat(room,msg){
     let updated;
@@ -252,26 +269,60 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
     const heartbeatKey=room+':'+msg.id+':'+msg.configVersion;
     if(msg.action==='unchanged')return syncUnchanged(room,msg,heartbeatKey);
     const snapshotState=beginSnapshot(heartbeatKey);
+    const a=msg.action==='publish'?roomActivity(room):null,p=a?publishActivity(a,msg.id):null,epoch=p?.epoch;
+    if(p)p.publishes++;
+    const checkPublish=()=>{if(p&&(p.manages||p.epoch!==epoch))throw fail(409,'Share changed; retry synchronization.');};
     try{
+    checkPublish();
     if(msg.action==='failure'){
             const streak=operations?await operations.failShareSync(room,msg.id,msg.configVersion):(await query("UPDATE ytmr_ai_shares_v1 SET failures=failures+1,streak=LEAST(streak+1,4) WHERE room=$1 AND id=$2 AND config->>'configVersion'=$3 RETURNING streak",[room,msg.id,msg.configVersion]))[0]?.streak;
       if(streak===null||streak===undefined)throw fail(404,'Share not found.');
       return {id:msg.id,failed:true,alert:Number(streak)===3};
     }
-    const row=await readForSync(room,msg);
-    if(!row)throw fail(404,'Share not found.');
+    let row;
+    try{row=await readForSync(room,msg);}catch(e){if(msg.action==='publish')throw fail(503,'Snapshot synchronization could not be confirmed.');throw e;}
+    checkPublish();
+    if(row===null||row===undefined)throw fail(404,'Share not found.');
     if(msg.action!=='publish')throw fail(400,'Unsupported synchronization action.');
-    const {config:cfg,history}=parse(row),content=snapshot(cfg,msg),serialized=JSON.stringify(content);
+    // Validate the selected source before deriving document content. Both
+    // native readers preserve config/history as text; do not round historical
+    // unknown JSON fields by converting retained entries to JS numbers.
+    const snapshotUnconfirmed=()=>fail(503,'Snapshot synchronization could not be confirmed.');
+    if(!row||typeof row!=='object'||Array.isArray(row)||!['id','room','slot','config','history'].every(k=>Object.hasOwn(row,k))||
+       row.id!==msg.id||row.room!==room||!((typeof row.slot==='string'&&/^\d$/.test(row.slot))||(Number.isInteger(row.slot)&&row.slot>=0&&row.slot<=9))||
+       typeof row.config!=='string'||typeof row.history!=='string')throw snapshotUnconfirmed();
+    let cfg,historyParts,prior;
+    try{
+      cfg=JSON.parse(canonicalJson(row.config));historyParts=canonicalShareHistoryParts(row.history);
+      prior=historyParts.length?JSON.parse(historyParts[0]):null;
+      if(cfg?.source!==msg.id||cfg.configVersion!==msg.configVersion||!['document','schedule'].includes(cfg.mode)||historyParts.length>8||
+         historyParts.length&&(!Number.isSafeInteger(prior?.revision)||prior.revision<=0||typeof prior.checksum!=='string'||!/^[a-f0-9]{64}$/.test(prior.checksum)))throw Error();
+    }catch{throw snapshotUnconfirmed();}
+    const content=snapshot(cfg,msg),serialized=JSON.stringify(content);
     if(measure(serialized)>58000)throw fail(413,'Snapshot exceeds size limit.');
-    const checksum=hash(serialized),changed=history[0]?.checksum!==checksum;
-    const revision=(history[0]?.revision||0)+(changed?1:0);
-    const next=changed?[{checksum,revision,content,at:now()},...history].slice(0,cfg.retainRevisions||4):history;
-    const updated=operations?await operations.saveShareSnapshotIfCurrent(room,msg.id,{configVersion:msg.configVersion,history:JSON.stringify(next),synced:String(now()),expectedHistory:rawJson(row.history),expectedConfig:rawJson(row.config)}):(await query(`UPDATE ytmr_ai_shares_v1 SET history=$4::jsonb,synced=$5,streak=0
-      WHERE room=$1 AND id=$2 AND config->>'configVersion'=$3 AND history=$6::jsonb RETURNING id`,
-      [room,msg.id,msg.configVersion,JSON.stringify(next),String(now()),rawJson(row.history)]))[0];
-    if(!updated)throw fail(409,'Snapshot changed; retry synchronization.');
-    return {id:msg.id,revision,changed,alert:changed&&cfg.mode==='schedule'&&history.length>0};
-    }finally{endSnapshot(heartbeatKey,snapshotState);}
+    const checksum=hash(serialized),changed=prior?.checksum!==checksum,revision=(prior?.revision||0)+(changed?1:0);
+    if(!Number.isSafeInteger(revision)||revision<=0)throw snapshotUnconfirmed();
+    const retained=cfg.retainRevisions||4;
+    if(!Number.isInteger(retained)||retained<1||retained>8)throw snapshotUnconfirmed();
+    const next=changed?'['+[JSON.stringify({checksum,revision,content,at:now()}),...historyParts].slice(0,retained).join(',')+']':row.history;
+    const input={configVersion:msg.configVersion,history:next,synced:String(now()),expectedHistory:row.history,expectedConfig:row.config};
+    let updated;
+    try{
+      if(operations)updated=await operations.saveShareSnapshotIfCurrent(room,msg.id,input);
+      else updated=confirmShareSnapshotResult(await query(`UPDATE ytmr_ai_shares_v1 SET history=$4::jsonb,synced=$5,streak=0
+        WHERE room=$1 AND id=$2 AND slot IS NOT NULL AND config->>'configVersion'=$3
+          AND CAST(history AS TEXT) COLLATE "C"=$6::text AND CAST(config AS TEXT) COLLATE "C"=$7::text
+        RETURNING ${shareSnapshotReturning('postgres')}`,
+        [room,msg.id,msg.configVersion,next,input.synced,row.history,row.config]),room,msg.id,input);
+    }catch{throw snapshotUnconfirmed();}
+    checkPublish();
+    if(updated===false)throw fail(409,'Snapshot changed; retry synchronization.');
+    if(updated!==true)throw snapshotUnconfirmed();
+    return {id:msg.id,revision,changed,alert:changed&&cfg.mode==='schedule'&&historyParts.length>0};
+    }finally{
+      endSnapshot(heartbeatKey,snapshotState);
+      if(p){p.publishes--;releasePublishActivity(a,msg.id,p);releaseRoomActivity(room,a);}
+    }
   }
   async function handle(req,res){
     const headers={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow, noarchive','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"};

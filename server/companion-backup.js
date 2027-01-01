@@ -1,5 +1,6 @@
 'use strict';
 const crypto=require('crypto');
+const {confirmCompanionBackupDeletion}=require('./cloud-operations');
 const MAX=16384;
 function createCompanionBackup(query, code, secure, operations=null,{schemaInitializer=null}={}) {
   const seen=new Map(), limits=new Map();
@@ -52,7 +53,14 @@ function createCompanionBackup(query, code, secure, operations=null,{schemaIniti
           return replyBody(res,200,'{"updated":'+confirmed.updated+'}');
         }catch{return reply(res,503,{error:'Backup write unconfirmed'});}
       }
-      if(m.action==='delete'){if(operations)await operations.deleteCompanionBackup(room);else await query('DELETE FROM ytmr_companion_backup_v1 WHERE room=$1',[room]);return reply(res,200,{deleted:true});}
+      if(m.action==='delete'){
+        try{
+          const rows=operations?await operations.deleteCompanionBackup(room):
+            await query('DELETE FROM ytmr_companion_backup_v1 WHERE room=$1 RETURNING room',[room]);
+          confirmCompanionBackupDeletion(rows,room);
+          return reply(res,200,{deleted:true});
+        }catch{return reply(res,503,{error:'Backup deletion unconfirmed'});}
+      }
       const rows=operations?await operations.getCompanionBackup(room):await query('SELECT room,envelope,CAST(updated AS TEXT) AS updated FROM ytmr_companion_backup_v1 WHERE room=$1',[room]);
       if(Array.isArray(rows)&&rows.length===0)return reply(res,404,{error:'No backup'});
       const {envelope,updated}=checkedBackupRow(rows,room);

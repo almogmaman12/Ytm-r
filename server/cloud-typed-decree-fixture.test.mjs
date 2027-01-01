@@ -318,3 +318,58 @@ test('local synchronous accepted-head insert cannot confirm suppressed or immedi
  assert.throws(()=>store.accept(f.seed.raw,f.a),/accepted history unconfirmed/);
  assert.throws(()=>store.read(),/accepted history unconfirmed/);
 });
+async function nativeReceiptCopies(t,f){
+ const directory=mkdtempSync(join(tmpdir(),'ytmr-native-copy-')),stores={};
+ const handles=[];t.after(async()=>{for(const close of handles)await close();rmSync(directory,{recursive:true,force:true});});
+ for(const [i,domain] of domains.entries()){
+  const provider=domain==='Supabase'?'postgres':domain==='Cloudflare'?'d1':'turso',path=join(directory,provider==='postgres'?'pg':domain+'.sqlite'),key=Buffer.alloc(32,70+i);
+  const open=()=>provider==='postgres'?new PGlite(path):new DatabaseSync(path);
+  let db=open(),store,offline=false,lost=false,calls=0,seedCalls=0;
+  handles.push(async()=>{await db.close();});
+  const physical=async batch=>{
+   if(provider==='postgres')return db.transaction(async tx=>{const out=[];for(const {sql,params} of batch)out.push((await tx.query(sql,params)).rows);return out;});
+   db.exec('BEGIN IMMEDIATE');try{const out=batch.map(({sql,params})=>params.length?db.prepare(sql).all(Object.fromEntries(params.map((v,j)=>[String(j+1),v]))):db.prepare(sql).all());db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}
+  };
+  const runAtomic=async batch=>{
+   if(batch.some(x=>/^CREATE TABLE fixture_accepted_head/.test(x.sql)))seedCalls++;
+   const out=await physical(batch);
+   if(lost&&batch.length===1&&/^INSERT INTO fixture_accepted_head/.test(batch[0].sql)&&out[0].length===1){lost=false;throw Error('lost native copy ACK');}
+   return out;
+  };
+  const opts={mode:'fixture',provider,runAtomic,key,seedRaw:f.seed.raw,typedConfig:f.config};
+  store=await createAcceptedHeadReceiptAtomicFixture({...opts,initialize:true});
+  const floor=async()=>{if(offline)throw Error('copy offline');const {sequence,receipt}=await store.read();return{sequence,receipt};};
+  stores[domain]={domain,identity:sha('typed-native-copy:'+domain),productionEligible:false,
+   async read(){if(offline)throw Error('copy offline');return store.read();},
+   async accept(before,after){if(offline)throw Error('copy offline');calls++;return store.accept(before,after);},
+   offline(v){offline=v;},lose(){lost=true;},calls:()=>calls,seedCalls:()=>seedCalls,
+   async reopen(expected){await db.close();db=open();store=await createAcceptedHeadReceiptAtomicFixture({...opts,expected});},floor,
+   async corrupt(){await physical([{sql:provider==='postgres'?'UPDATE fixture_accepted_head SET receipt=$1 WHERE seq=1':'UPDATE fixture_accepted_head SET receipt=?1 WHERE seq=1',params:['0'.repeat(64)]}]);},
+   async truncate(){await physical([{sql:'DELETE FROM fixture_accepted_head WHERE seq=1',params:[]}]);}
+  };
+ }
+ return stores;
+}
+test('certified typed copies use three distinct local native archives, lost ACK and retained floor',async t=>{
+ const f=await fixture(t),stores=await nativeReceiptCopies(t,f),p=f.make(),r=await p.propose(f.a,'1');assert.equal(r.status,'decided_fixture');
+ const input={before:f.seed.raw,after:f.a,certificate:r},archive=x=>createCertifiedReceiptCopiesFixture({mode:'fixture',stores,verifyCertificate:x.verifyTypedArchiveRequest});
+ const calls=()=>Object.values(stores).reduce((n,s)=>n+s.calls(),0),seeds=()=>Object.values(stores).reduce((n,s)=>n+s.seedCalls(),0);
+ assert.equal((await archive(p).replicate({...input,after:f.b})).reason,'certificate_unconfirmed');assert.equal(calls(),0);assert.equal(seeds(),3);
+ const tursoSeedFloor=await stores.Turso.floor();stores.Cloudflare.lose();stores.Turso.offline(true);
+ const copy=await archive(p).replicate(input);assert.equal(copy.status,'verified_fixture_copies');assert.equal(copy.verifiedCopies,2);assert.equal(copy.applicationAck,false);assert.equal(copy.authorityGranted,false);assert.equal(copy.productionEligible,false);assert.equal(calls(),2);
+ const floors={Cloudflare:await stores.Cloudflare.floor(),Supabase:await stores.Supabase.floor(),Turso:tursoSeedFloor};
+ assert.equal(floors.Cloudflare.sequence,1);assert.equal(floors.Supabase.sequence,1);assert.equal(floors.Turso.sequence,0);
+ f.reopen();for(const d of domains)await stores[d].reopen(floors[d]);assert.equal(seeds(),3);
+ const fresh=f.make();assert.equal((await archive(fresh).verify(input)).verifiedCopies,2);assert.equal(calls(),2);
+ // Independent voters remain mandatory even when native copies survive.
+ f.holders.Cloudflare.offline(true);f.holders.Supabase.offline(true);assert.equal((await archive(fresh).verify(input)).reason,'certificate_unconfirmed');assert.equal(calls(),2);
+ f.holders.Cloudflare.offline(false);f.holders.Supabase.offline(false);stores.Turso.offline(false);
+ assert.equal((await archive(fresh).replicate(input)).verifiedCopies,3);assert.equal(calls(),3);assert.equal(seeds(),3);
+ const newFloor=await stores.Turso.floor();assert.equal(newFloor.sequence,1);
+ const adopted=await fresh.propose(f.b,'2');assert.equal(adopted.status,'conflict');assert.equal(adopted.value,f.a);
+ assert.equal((await archive(fresh).verify(input)).reason,'certificate_unconfirmed');assert.equal((await archive(fresh).verify({...input,certificate:adopted})).verifiedCopies,3);assert.equal(calls(),3);
+ await stores.Turso.corrupt();assert.equal((await archive(fresh).verify({...input,certificate:adopted})).reason,'copy_conflict');assert.equal(calls(),3);
+ await assert.rejects(stores.Turso.reopen(newFloor),/accepted history unconfirmed/);assert.equal(seeds(),3);
+ await stores.Cloudflare.truncate();await assert.rejects(stores.Cloudflare.read(),/accepted history unconfirmed/);
+ await assert.rejects(stores.Cloudflare.reopen(floors.Cloudflare),/accepted history unconfirmed/);assert.equal(seeds(),3);
+});

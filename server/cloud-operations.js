@@ -7,6 +7,15 @@ const {createAppOps}=require('./cloud-app-ops');
 const {createBatchOps}=require('./cloud-batch-ops');
 const aggregate=require('./cloud-exact-aggregate');
 const dialects=Object.freeze({Neon:'postgres',Supabase:'postgres','Cloudflare D1':'d1',Turso:'turso'});
+// On the existing backup schema a scoped DELETE returning no matching row
+// is idempotent absence, not an unknown/missing transport response.
+function confirmCompanionBackupDeletion(rows,room){
+  if(Array.isArray(rows)&&rows.length===0)return true;
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==1||
+    !Object.hasOwn(row,'room')||row.room!==room)throw Error('Backup deletion unconfirmed');
+  return true;
+}
 function operations(name,runAtomic){
   if(!Object.hasOwn(dialects,name)||typeof runAtomic!=='function')throw Error('Invalid adapter');
   const provider=dialects[name],pg=provider==='postgres';
@@ -70,7 +79,13 @@ function operations(name,runAtomic){
       op.sql+=' RETURNING room,envelope,CAST(updated AS TEXT) AS updated';
       return last(op);
     },
-    deleteCompanionBackup:room=>last(backup.remove({room})),
+    async deleteCompanionBackup(room){
+      const op=backup.remove({room});op.sql+=' RETURNING room';
+      const result=await runAtomic([op]);
+      if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Backup deletion unconfirmed');
+      confirmCompanionBackupDeletion(result[0],room);
+      return result[0];
+    },
     savePreferences:value=>last(prefs.upsert(value)),
     loadPreferences:()=>last(stmt('SELECT scope,'+text('data')+' AS data FROM ytmr_ops_prefs_v1')),
     readRelaySession:id=>last(sessions.read({id})),
@@ -99,4 +114,4 @@ function operations(name,runAtomic){
       WHERE scope IN (${p(1)},'*') AND at_ms>${p(2,'bigint')} ORDER BY at_ms DESC,id DESC LIMIT 200`,scope,timestamp(cut)))
   });
 }
-module.exports={operations,dialects};
+module.exports={operations,dialects,confirmCompanionBackupDeletion};

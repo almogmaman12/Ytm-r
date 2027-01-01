@@ -22,6 +22,56 @@ function natural64(value) {
   return exact;
 }
 
+// Parse canonical JSON array boundaries without converting JSON numerals to
+// JavaScript Number. The caller can preserve retained history losslessly and
+// compare the exact latest snapshot returned by SQL without roundtrip rounding.
+function canonicalShareHistoryParts(input){
+  const text=canonicalJson(input);
+  if(text[0]!=='[')throw Error('Invalid snapshot history');
+  const out=[];
+  let start=1,depth=0,inString=false;
+  for(let i=1;i<text.length;i++){
+    const c=text[i];
+    if(inString){if(c==='\\')i++;else if(c==='"')inString=false;continue;}
+    if(c==='"'){inString=true;continue;}
+    if(c==='['||c==='{'){depth++;continue;}
+    if(c===']'||c==='}'){
+      if(depth>0){depth--;continue;}
+      if(i>start)out.push(text.slice(start,i));
+      break;
+    }
+    if(c===','&&depth===0){out.push(text.slice(start,i));start=i+1;}
+  }
+  return out;
+}
+// Parameter positions are the existing saveShareSnapshotIfCurrent bindings:
+// new history=4, exact expected config=7. Return whole-value equality evidence
+// and only the newest JSON element, not the entire retained snapshot history.
+function shareSnapshotReturning(provider){
+  if(!['postgres','d1','turso'].includes(provider))throw Error('Invalid snapshot provider');
+  const pg=provider==='postgres',history=pg?'history=$4::jsonb':'CAST(history AS TEXT) COLLATE BINARY=?4',
+    cfg=pg?'config=$7::jsonb':'CAST(config AS TEXT) COLLATE BINARY=?7',
+    version=pg?"config->>'configVersion'":"json_extract(config,'$.configVersion')",
+    latest=pg?'CAST(history->0 AS TEXT)':"history->'$[0]'";
+  return 'id,room,CAST(slot AS TEXT) AS slot,CAST(synced AS TEXT) AS synced,CAST(streak AS TEXT) AS streak,'+version+' AS config_version,'+
+    'CAST(CASE WHEN '+history+' THEN 1 ELSE 0 END AS TEXT) AS history_matches,'+
+    'CAST(CASE WHEN '+cfg+' THEN 1 ELSE 0 END AS TEXT) AS config_matches,'+latest+' AS latest';
+}
+function confirmShareSnapshotResult(rows,room,id,input){
+  if(Array.isArray(rows)&&rows.length===0)return false;
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  const keys=['id','room','slot','synced','streak','config_version','history_matches','config_matches','latest'];
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==keys.length||
+    !keys.every(k=>Object.hasOwn(row,k))||row.id!==id||row.room!==room||typeof row.slot!=='string'||!/^\d$/.test(row.slot)||
+    row.synced!==natural64(input.synced)||row.streak!=='0'||row.config_version!==input.configVersion||
+    row.history_matches!=='1'||row.config_matches!=='1')throw Error('Share synchronization unconfirmed');
+  try{
+    const expected=canonicalShareHistoryParts(input.history)[0]??null;
+    if(expected===null?row.latest!==null:typeof row.latest!=='string'||canonicalJson(row.latest)!==expected)throw Error();
+  }catch{throw Error('Share synchronization unconfirmed');}
+  return true;
+}
+
 // The transport must execute each batch in one atomic write transaction.
 // Production SQL routing and provider eligibility remain outside this adapter.
 function createAppOps(provider,runAtomic) {
@@ -78,8 +128,10 @@ function createAppOps(provider,runAtomic) {
   }
   async function insertDevice(device) {
     if (!validDevice(device)) throw Error('Invalid device');
-    await query(`INSERT INTO ytmr_devices_v1(id,data) VALUES (${param(1)},${param(2,'jsonb')})`,
+    const rows=await deviceMutationQuery(`INSERT INTO ytmr_devices_v1(id,data) VALUES (${param(1)},${param(2,'jsonb')}) RETURNING id,CASE WHEN data=${param(2,'jsonb')} THEN 'yes' ELSE 'no' END AS applied`,
       [deviceId(device.id),JSON.stringify(device)]);
+    if(confirmedDeviceMutation(rows,device.id,{applied:'yes'})!==true)throw Error('Device insert outcome unconfirmed');
+    return true;
   }
   async function revokeDevice(id,token=undefined) {
     token=deviceMutationScope(token);
@@ -205,8 +257,15 @@ function createAppOps(provider,runAtomic) {
     return r||null;
   }
   async function readShareForSync(room,id,version){
-    const [r]=await query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3),[scope(room),shareId(id),configVersion(version)]);
-    return r||null;
+    const result=await runAtomic([{sql:'SELECT '+shareProjection+' FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3),params:[scope(room),shareId(id),configVersion(version)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0)||!Array.isArray(result[0]))throw Error('Share synchronization unconfirmed');
+    const rows=result[0];
+    if(rows.length===0)return null;
+    const r=rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+    if(!r||typeof r!=='object'||Array.isArray(r)||!['id','room','slot','config','history'].every(k=>Object.hasOwn(r,k))||
+      r.id!==id||r.room!==room||!((typeof r.slot==='string'&&/^\d$/.test(r.slot))||(Number.isInteger(r.slot)&&r.slot>=0&&r.slot<=9))||
+      typeof r.config!=='string'||typeof r.history!=='string')throw Error('Share synchronization unconfirmed');
+    return r;
   }
   async function readShareByHash(hash){
     const [r]=await query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE secret_hash='+param(1)+' AND slot IS NOT NULL',[secretHash(hash)]);
@@ -273,15 +332,17 @@ function createAppOps(provider,runAtomic) {
   async function saveShareSnapshotIfCurrent(room,id,snapshot) {
     const version=pg?"config->>'configVersion'":"json_extract(config,'$.configVersion')";
     const history=json(snapshot.history);
-    if (!Array.isArray(JSON.parse(history))) throw Error('Invalid snapshot history');
-    // Compare the stored text returned by readShareSnapshot. This preserves
-    // lossless JSON and rejects normalization changes as conflicts.
-    const [row]=await query(`UPDATE ytmr_ai_shares_v1 SET history=${param(4,'jsonb')},synced=${param(5,'bigint')},streak=0
+    canonicalShareHistoryParts(history);
+    // The exact raw predecessor is the native readback, not normalized JS
+    // data. One guarded mutation returns compact proof of all retained data.
+    const collation=pg?'"C"':'BINARY';
+    const result=await runAtomic([{sql:`UPDATE ytmr_ai_shares_v1 SET history=${param(4,'jsonb')},synced=${param(5,'bigint')},streak=0
       WHERE room=${param(1)} AND id=${param(2)} AND slot IS NOT NULL AND ${version}=${param(3)}
-        AND CAST(history AS TEXT)=${param(6)} AND CAST(config AS TEXT)=${param(7)}
-      RETURNING id`,[scope(room),shareId(id),configVersion(snapshot.configVersion),history,
-      natural64(snapshot.synced),json(snapshot.expectedHistory),json(snapshot.expectedConfig)]);
-    return !!row;
+        AND CAST(history AS TEXT) COLLATE ${collation}=${param(6)} AND CAST(config AS TEXT) COLLATE ${collation}=${param(7)}
+      RETURNING ${shareSnapshotReturning(provider)}`,params:[scope(room),shareId(id),configVersion(snapshot.configVersion),history,
+      natural64(snapshot.synced),json(snapshot.expectedHistory),json(snapshot.expectedConfig)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share synchronization unconfirmed');
+    return confirmShareSnapshotResult(result[0],room,id,snapshot);
   }
   async function revokeShare(room,id) {
     const [row]=await query(`UPDATE ytmr_ai_shares_v1 SET slot=NULL,secret_hash=NULL,
@@ -315,4 +376,4 @@ function createAppOps(provider,runAtomic) {
   });
 }
 
-module.exports={createAppOps};
+module.exports={createAppOps,canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult};

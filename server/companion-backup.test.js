@@ -6,7 +6,7 @@ const {createCompanionBackup}=require('./companion-backup');
   const service=createCompanionBackup(async(sql,p=[])=>{
     if(sql.startsWith('CREATE'))return [];
     if(sql.startsWith('INSERT')){assert.match(sql,/RETURNING room,envelope,CAST\(updated AS TEXT\)/);const row={room:p[0],envelope:p[1],updated:String(p[2])};db.set(p[0],row);return [row];}
-    if(sql.startsWith('DELETE')){db.delete(p[0]);return [];}
+    if(sql.startsWith('DELETE')){assert.match(sql,/RETURNING room$/);return db.delete(p[0])?[{room:p[0]}]:[];}
     if(sql.startsWith('SELECT'))return db.has(p[0])?[db.get(p[0])]:[];
     throw Error('unexpected query');
   },()=>code,()=>true);
@@ -210,4 +210,76 @@ test('actual suppressed PostgreSQL backup write is not reported saved through ra
     assert.equal((await fetch(url,signedFixture(code,token,'get'))).status,404);
   }
   assert.deepEqual(await query('SELECT room FROM ytmr_companion_backup_v1'),[]);
+});
+
+test('named backup deletion requires a complete single result, exact room or known scoped absence',async()=>{
+  const room='a'.repeat(64),other='b'.repeat(64),valid={room};
+  for(const malformed of [undefined,null,{},[],Array(1),[[valid],[]],[undefined],[null],[{}],[Array(1)],[[null]],[[{}]],[[{room:other}]],[[valid,valid]],[[{room,envelope:'private'}]]]){
+    let calls=0;
+    const ops=operations('Neon',async()=>{calls++;return malformed;});
+    await assert.rejects(ops.deleteCompanionBackup(room),/deletion unconfirmed/);
+    assert.equal(calls,1,'no automatic mutation retry');
+  }
+  for(const rows of [[],[valid]]){
+    const ops=operations('Neon',async batch=>{assert.equal(batch.length,1);assert.match(batch[0].sql,/DELETE FROM "ytmr_companion_backup_v1".*RETURNING room$/);assert.deepEqual(batch[0].params,[room]);return [rows];});
+    assert.deepEqual(await ops.deleteCompanionBackup(room),rows);
+  }
+});
+
+for(const mode of ['raw','Neon','Supabase','Cloudflare D1','Turso'])test(mode+' backup deletion confirms exact scope and idempotent absence, no lost ACK replay',
+  {skip:!DatabaseSync&&['Cloudflare D1','Turso'].includes(mode)},async t=>{
+  const sqlite=['Cloudflare D1','Turso'].includes(mode),db=sqlite?new DatabaseSync(':memory:'):new PGlite();
+  t.after(()=>db.close());
+  const code='synthetic-backup-delete-key',otherToken='synthetic-foreign-backup-abcdefgh',otherCipher='Zm9yZWlnbg==',cipher='c3ludGhldGlj';
+  let calls=0,fault=null,outerFault=null;
+  const isDelete=sql=>/^DELETE FROM "?ytmr_companion_backup_v1"? WHERE/i.test(sql);
+  const native=async(sql,params=[])=>sqlite?db.prepare(sql).all(...params):(await db.query(sql,params)).rows;
+  const applyFault=rows=>{const f=fault;fault=null;return f?f(rows):rows;};
+  const raw=async(sql,params=[])=>{
+    const deleted=isDelete(sql);
+    if(deleted){calls++;assert.match(sql,/RETURNING room$/);}
+    const rows=await native(sql,params);
+    return deleted?applyFault(rows):rows;
+  };
+  const run=async batch=>{
+    const deletion=batch.some(x=>isDelete(x.sql));let rows;
+    if(deletion){calls++;assert.equal(batch.length,1);assert.match(batch[0].sql,/RETURNING room$/);}
+    if(sqlite){db.exec('BEGIN IMMEDIATE');try{rows=batch.map(({sql,params})=>db.prepare(sql).all(...params));db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}
+    else rows=await db.transaction(async tx=>{const out=[];for(const {sql,params} of batch)out.push((await tx.query(sql,params)).rows);return out;});
+    // All injected failures happen AFTER the real transaction commits.
+    if(deletion&&outerFault){const f=outerFault;outerFault=null;return f(rows);}
+    return deletion?[applyFault(rows[0])]:rows;
+  };
+  const ops=mode==='raw'?null:operations(mode,run);
+  const options=sqlite?{schemaInitializer:()=>run(migration(undefined,mode==='Cloudflare D1'?'d1':'turso'))}:{};
+  const service=createCompanionBackup(mode==='raw'?raw:sqlite?()=>{throw Error('Raw SQL reached SQLite');}:native,()=>code,()=>true,ops,options);
+  const url=await localService(t,service);
+  const send=(action,token,envelope=cipher,key=code)=>fetch(url,signedFixture(key,token,action,envelope));
+  assert.equal((await send('put',otherToken,otherCipher)).status,200);
+  let seq=0;const nextToken=()=>('synthetic-backup-delete-room-'+(++seq));
+  const verified=nextToken();assert.equal((await send('put',verified)).status,200);
+  const prior=calls;assert.equal((await send('delete',verified,cipher,'wrong-key')).status,401);assert.equal(calls,prior);
+  let reply=await send('delete',verified);assert.equal(reply.status,200);assert.deepEqual(await reply.json(),{deleted:true});assert.equal(calls,prior+1);
+  reply=await send('delete',verified);assert.equal(reply.status,200);assert.deepEqual(await reply.json(),{deleted:true});assert.equal(calls,prior+2,'explicit already-absent deletion has one known zero-row result');
+  const faults=[()=>undefined,()=>null,()=>{},()=>Array(1),()=>[{}],()=>[null],
+    rows=>[rows[0],rows[0]],rows=>[{...rows[0],room:'0'.repeat(64)}],rows=>[{...rows[0],envelope:'SECRET_PRIVATE'}]];
+  for(const fail of faults){
+    const token=nextToken();assert.equal((await send('put',token)).status,200);fault=fail;
+    const n=calls,denied=await send('delete',token);
+    assert.equal(denied.status,503);assert.deepEqual(await denied.json(),{error:'Backup deletion unconfirmed'});assert.equal(calls,n+1);
+    assert.equal((await send('get',token)).status,404,'real scoped deletion committed before malformed ACK');
+  }
+  if(ops){
+    const token=nextToken();assert.equal((await send('put',token)).status,200);outerFault=rows=>[...rows,[]];
+    const n=calls,denied=await send('delete',token);assert.equal(denied.status,503);assert.equal(calls,n+1);
+    assert.equal((await send('get',token)).status,404);
+  }
+  const lostToken=nextToken();assert.equal((await send('put',lostToken)).status,200);
+  const signed=signedFixture(code,lostToken,'delete');fault=()=>{throw Error('SECRET_PRIVATE provider response');};
+  const n=calls,lost=await fetch(url,signed);assert.equal(lost.status,503);assert.deepEqual(await lost.json(),{error:'Backup deletion unconfirmed'});assert.equal(calls,n+1);
+  assert.equal((await fetch(url,signed)).status,429,'same nonce not replayed after lost ACK');assert.equal(calls,n+1);
+  assert.equal((await send('get',lostToken)).status,404);
+  assert.equal((await send('delete',lostToken)).status,200,'new explicit authenticated request confirms absence');
+  assert.equal(calls,n+2);
+  const foreignBackup=await send('get',otherToken);assert.equal(foreignBackup.status,200);assert.equal((await foreignBackup.json()).envelope,otherCipher);
 });

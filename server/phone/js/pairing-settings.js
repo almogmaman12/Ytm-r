@@ -116,7 +116,15 @@ $('pairGo').onclick = () => {
   sock.onclose = (ev) => {
     $('pairGo').disabled = false;
     if (ok) return;
-    toast(ev.code === 4006 ? 'That code is wrong or has expired.' : ev.code === 4007 ? 'Too many phones are paired. Remove one first.' : 'Could not pair. Check the code and your connection.');
+    const consumed=ev.code===1013&&['registration unconfirmed','pairing unavailable'].includes(ev.reason)||ev.code===4007;
+    if(consumed){
+      // The server consumed this one-use code; do not invite another attempt
+      // with it. Avoid erasing a different code entered during the request.
+      if($('pairInput').value.toUpperCase().replace(/[^A-Z2-9]/g,'')===code)$('pairInput').value='';
+      toast(ev.code===4007?'Too many phones are paired. Remove one, then request a new pairing code.':'Pairing could not be confirmed. Ask the owner for a new pairing code.');
+      return;
+    }
+    toast(ev.code === 4006 ? 'That code is wrong or has expired.' : 'Could not pair. Check the code and your connection.');
   };
   sock.onerror = () => { try { sock.close(); } catch {} };
 };

@@ -90,7 +90,12 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
   async function insert(device) {
     if (!validDevice(device)) throw new Error('Invalid device');
     if(operations)return operations.insertDevice(device);
-    await query('INSERT INTO ytmr_devices_v1 (id,data) VALUES ($1,$2::jsonb)', [device.id, JSON.stringify(device)]);
+    const rows=await query("INSERT INTO ytmr_devices_v1 (id,data) VALUES ($1,$2::jsonb) RETURNING id,CASE WHEN data=$2::jsonb THEN 'yes' ELSE 'no' END AS applied",
+      [device.id,JSON.stringify(device)]);
+    // Confirm exact identity and payload inside the database without returning
+    // a token, credential hash, or any other personal device field.
+    if(confirmedDeviceMutation(rows,device.id,{applied:'yes'})!==true)throw Error('Device insert outcome unconfirmed');
+    return true;
   }
   async function remove(id,token=undefined) {
     if(typeof id!=='string'||!/^[0-9a-f]{16}$/.test(id))throw Error('Invalid device ID');

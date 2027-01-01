@@ -46,13 +46,24 @@ const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome'
 async function main(){
   const namedWrite=[],namedRead=[],namedRevoke=[];
   let sink=namedWrite;
-  const op=operations('Cloudflare D1',async batch=>{sink.push(...batch);return batch.map(()=>[]);});
-  await op.insertDevice(device);await op.setDeviceAccess(id,'calendar',true);await op.renameDevice(id,'Synthetic two',3);
-  await op.saveLayout(room,layout,'1234',true);await op.readLayoutLease(room);
-  sink=namedRead;await op.lookupDevice(id);await op.loadLayout(room);
-  namedRead.push({sql:'SELECT lease_until FROM ytmr_phone_layout_v1 WHERE room=?1',params:[room]});
-  sink=namedRevoke;await op.revokeDevice(id);await op.setDeviceAccess(id,'calendar',false);
-  namedRevoke.push({sql:'DELETE FROM ytmr_phone_layout_v1 WHERE room=?1',params:[room]});
+  // Capture the exact commands while executing them against a disposable
+  // local SQLite database, so strict RETURNING checks observe real rows.
+  // This is offline fixture generation, not a hosted provider proof.
+  const namedDb=new DatabaseSync(':memory:');
+  try{
+    for(const sql of ddl)namedDb.exec(sql);
+    const op=operations('Cloudflare D1',async batch=>{
+      sink.push(...batch);namedDb.exec('BEGIN IMMEDIATE');
+      try{const rows=batch.map(({sql,params})=>namedDb.prepare(sql).all(...params));namedDb.exec('COMMIT');return rows;}
+      catch(e){namedDb.exec('ROLLBACK');throw e;}
+    });
+    await op.insertDevice(device);await op.setDeviceAccess(id,'calendar',true);await op.renameDevice(id,'Synthetic two',3);
+    await op.saveLayout(room,layout,'1234',true);await op.readLayoutLease(room);
+    sink=namedRead;await op.lookupDevice(id);await op.loadLayout(room);
+    namedRead.push({sql:'SELECT lease_until FROM ytmr_phone_layout_v1 WHERE room=?1',params:[room]});
+    sink=namedRevoke;await op.revokeDevice(id);await op.setDeviceAccess(id,'calendar',false);
+    namedRevoke.push({sql:'DELETE FROM ytmr_phone_layout_v1 WHERE room=?1',params:[room]});
+  }finally{namedDb.close();}
   const staticData={purpose,schemaVersion,schemaGuard,emptyGuard,commands,reads,expected,expectedDigest,deleteRows,namedWrite,namedRead,namedRevoke,
     namedExpected:{device:{...device,calendar:true,name:'Synthetic two',lastSeen:3},layout,room,id}};
   fs.writeFileSync(path.join(__dirname,'schema.sql'),ddl.join(';')+';\n');
