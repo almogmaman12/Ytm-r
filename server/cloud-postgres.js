@@ -2,9 +2,10 @@
 const {Pool}=require('pg');
 const {connection}=require('./supabase-postgres');
 const crypto=require('node:crypto');
-const origins=new WeakMap(),beforeCallback=new WeakSet(),endpoints=new WeakMap(),poolResources=new WeakMap();
+const origins=new WeakMap(),beforeCallback=new WeakSet(),endpoints=new WeakMap(),poolResources=new WeakMap(),activeQueries=new WeakMap();
 const isEndpoint=value=>{const known=value&&endpoints.get(value);return !!known&&known.name===value.name&&known.transaction===value.transaction;};
 const endpointResourceDigest=value=>isEndpoint(value)?endpoints.get(value).resourceDigest??null:null;
+const ownsActiveQuery=(endpoint,q)=>isEndpoint(endpoint)&&activeQueries.get(q)===endpoint;
 const endpointLastCommittedAt=value=>isEndpoint(value)?endpoints.get(value).lastCommittedAt??null:null;
 const failedBeforeCallback=e=>!!e&&typeof e==='object'&&beforeCallback.has(e);
 function originOf(error){return error&&typeof error==='object'?origins.get(error):undefined;}
@@ -49,7 +50,8 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
         catch(e){markOrigin(e,name);throw e;}
       };
       entered=true;
-      const result=await fn(rows,c);
+      activeQueries.set(rows,api);
+      let result;try{result=await fn(rows,c);}finally{activeQueries.delete(rows);}
       await c.query('COMMIT');
       endpoints.get(api).lastCommittedAt=Date.now();
       // Sample only on an already active connection, outside the committed
@@ -287,4 +289,4 @@ async function copy(source,target,epoch,revision,allowCreate,stats={}){
   await target("UPDATE ytmr_writer_guard SET phase='standby',epoch=$1,revision=$2,digest=$3 WHERE id=1",[epoch,revision,digest]);
   return {digest,tables:tables.length,cursor:revision};
 }
-module.exports={originOf,failedBeforeCallback,poolFor,endpoint,isEndpoint,endpointResourceDigest,endpointLastCommittedAt,guard,schemaOf,install,copy,verify};
+module.exports={originOf,failedBeforeCallback,poolFor,endpoint,isEndpoint,endpointResourceDigest,endpointLastCommittedAt,ownsActiveQuery,guard,schemaOf,install,copy,verify};

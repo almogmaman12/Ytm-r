@@ -579,20 +579,22 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   async function writeNativeAlertReceipt(attempt){
     if(!require('./cloud-native-alert-receipt').isNativeAlertReceiptAttempt(attempt))throw Error('Native receipt unavailable');
-    return writeNativeReceipt(attempt);
+    return writeNativeReceipt(attempt,require('./cloud-native-alert-receipt').isExplicitNotificationRecovery(attempt));
   }
   async function writeNativeShareRevokeReceipt(attempt){
     if(!require('./cloud-native-share-revoke-receipt').isNativeShareRevokeReceiptAttempt(attempt))throw Error('Native receipt unavailable');
     // Explicit owner security recovery may use the bounded legacy primary
     // confirmation (including a no-op D1 witness UPDATE if metadata is
-    // absent). Alert/warning observations keep strict read-only behavior.
+    // absent). Alert/warning and overview observations stay strict; only
+    // the separately branded explicit notification verification may also
+    // use this bounded primary confirmation.
     return writeNativeReceipt(attempt,true);
   }
   async function writeNativeLayoutReceipt(attempt){
     if(!require('./cloud-native-layout-receipt').isNativeLayoutReceiptAttempt(attempt))throw Error('Native layout receipt unavailable');
     return writeNativeReceipt(attempt);
   }
-  async function writeNativeReceipt(attempt,explicitShareRecovery=false){
+  async function writeNativeReceipt(attempt,explicitOwnerRecovery=false){
     return serial(async()=>{
       const prior=state;
       if(background.stopped()||!coldVerified||!prior||(reason&&reason!=='replica_unavailable')||health[prior.source]!=='connected'||pressure(prior.source)==='critical')throw Error('Native receipt unavailable');
@@ -608,7 +610,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         if(current.ready?row.phase!=='frozen'||!matches(row,current):
            row.phase!=='active'||row.epoch!==current.epoch||BigInt(row.revision)<BigInt(current.cursor))
           throw Error('Native receipt authority unconfirmed');
-        const live=await (attempt.readOnly===true&&!explicitShareRecovery?witness.loadReadOnly():witness.load());
+        const live=await (attempt.readOnly===true&&!explicitOwnerRecovery?witness.loadReadOnly():witness.load());
         if(JSON.stringify(live)!==JSON.stringify(current))throw Error('Native receipt authority changed');
         return row;
       }
@@ -618,7 +620,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
           const row=await checkedOwner(q,prior),observed=await observeRoute('rawQuery',null,()=>attempt.read(q));
           if(attempt.readOnly===true){
-            if(!admitNew||await attempt.verifyOwner()!==true||JSON.stringify(await (explicitShareRecovery?witness.load():witness.loadReadOnly()))!==JSON.stringify(prior))throw Error('Native preference base unavailable');
+            if(!admitNew||await attempt.verifyOwner()!==true||JSON.stringify(await (explicitOwnerRecovery?witness.load():witness.loadReadOnly()))!==JSON.stringify(prior))throw Error('Native preference base unavailable');
             const confirmed=attempt.confirmed(observed,row.revision);
             if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
             return {confirmed,revision:row.revision};
@@ -634,7 +636,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           if(attempt.preflightConfirmed){
             const confirmed=attempt.preflightConfirmed(observed,row.revision);
             if(confirmed){
-              if(await attempt.verifyOwner()!==true||JSON.stringify(await (explicitShareRecovery?witness.load():witness.loadReadOnly()))!==JSON.stringify(prior)||await attempt.verifyOwner()!==true)throw Error('Native receipt authority changed');
+              if(await attempt.verifyOwner()!==true||JSON.stringify(await (explicitOwnerRecovery?witness.load():witness.loadReadOnly()))!==JSON.stringify(prior)||await attempt.verifyOwner()!==true)throw Error('Native receipt authority changed');
               return {confirmed,revision:row.revision};
             }
           }

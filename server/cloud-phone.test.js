@@ -543,6 +543,33 @@ assert.equal(hebrewScopedReads,0,'Static Hebrew drawing never inspects a private
 }
 assert.match(hebrewRoot.textContent,/הכנה לבעלות עצמאית.*צמד אומת לקריאה בלבד/);
 assert.match(hebrewRoot.textContent,/תצפיות על מסלולי הנתונים הקיימים.*ניסיונות פעולות מזוהות 1.*כתיבות ללא אישור ודאי 3.*אינה אישור עמידות של יומן הכתיבות/);
+// Real fixed native-receipt observation contract, rendered only as bounded
+// aggregate response counts. Never mistake them for occupancy or unique ACK.
+{
+  const native=require('./cloud-native-receipt-observation').createNativeReceiptObservation();
+  const proof={version:1,kind:'legacy-native-only',operationId:'fixture-private-id',receiptDigest:'ab'.repeat(32),verified:true,independentAcceptance:false,durableJournalAck:false};
+  native.returned('mark_read',{data:{nativeReceipt:proof}});
+  native.returned('mark_read',{data:{nativeReceipt:proof}}); // same receipt, two outbound frames
+  native.returned('cloud_warning',{outcome:'not_admitted_stale_predecessor',data:{nativeReceiptStale:{...proof,mutationDispatched:false}}});
+  native.returned('layout_capability',{outcome:'pending_confirmation'});
+  const observation=native.snapshot({mark_read:{enabled:true,configured:true,eligible:true},cloud_warning:{enabled:true,configured:true,eligible:false},
+    layout:{enabled:true,configured:false,eligible:false},ai_share_revoke:{enabled:false,configured:false,eligible:false}});
+  const root=new Element('div'),status=new Element('p');context.cloudDraw(root,status,{...report,nativeReceiptRuntimeObservation:observation});
+  assert.match(root.textContent,/Native write receipts · observations.*Shared receipt capacity bound 512 · occupancy not observed.*Mark alerts read Configured, local gate eligible.*Verified receipt responses 2/);
+  assert.match(root.textContent,/Cloud warnings Configured, local gate unavailable.*Capacity \/ stale \/ lease busy 0 \/ 1 \/ 0/);
+  assert.match(root.textContent,/Cloud layout Enabled, not configured.*Capability granted \/ unavailable 0 \/ 1.*AI share revocation Disabled/);
+  assert.match(root.textContent,/not unique operations or phone delivery.*not proof of a new durable receipt or independent journal ACK/);
+  assert.doesNotMatch(root.textContent,/fixture-private-id|abababab/);
+  const heRoot=new Element('div');hebrew.cloudDraw(heRoot,new Element('p'),{...report,nativeReceiptRuntimeObservation:observation});
+  assert.match(heRoot.textContent,/קבלות כתיבה מקומיות · תצפיות.*מגבלה משותפת לקבלות 512 · תפוסה לא נמדדה.*סימון התראות כנקראו.*תשובות עם קבלה מאומתת 2/);
+  for(const invalid of [{...observation,uniqueOperationsObserved:true},{...observation,durableJournalAck:true},{...observation,globalReceiptCapacity:999},
+    {...observation,operations:{...observation.operations,mark_read:{...observation.operations.mark_read,verifiedReceiptReturned:-1}}},
+    {...observation,operations:{...observation.operations,layout:{...observation.operations.layout,configured:false,eligible:true}}},
+    {...observation,operations:{...observation.operations,mark_read:{...observation.operations.mark_read,scope:'fixture-private-id'}}}]){
+    const bad=new Element('div');context.cloudDraw(bad,new Element('p'),{...report,nativeReceiptRuntimeObservation:invalid});
+    assert.doesNotMatch(bad.textContent,/Native write receipts · observations|fixture-private-id/);
+  }
+}
 const missingObservation=new Element('main'),invalidObservation=new Element('main');
 hebrew.missingObservation=missingObservation;hebrew.invalidObservation=invalidObservation;
 vm.runInContext("cloudDraw(missingObservation,hebrewStatus,{...report,legacyRouteObservation:undefined});",hebrew);

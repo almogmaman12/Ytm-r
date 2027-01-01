@@ -16,9 +16,11 @@ const PREFIX='native-alert-receipt-v1:',LIMIT=512,MAX_PREF=65536,MAX_ENVELOPE=20
 // The warning AAD has a distinct purpose/version even on the shared key.
 const warningName=id=>PREFIX+id;
 const warningAAD=id=>PREFIX+'cloud-warning-v1:'+id;
-const categories=['quota','provider','sync','routing','backup'];
-const validWarningIntent=x=>exact(x,['version','operationId','at','category','enabled','expectedDigest','expectedRevision','expectedEnabled'])&&x.version===1&&uuid(x.operationId)&&clock(x.at)&&x.at>0&&categories.includes(x.category)&&typeof x.enabled==='boolean'&&hex(x.expectedDigest)&&dec(x.expectedRevision)&&typeof x.expectedEnabled==='boolean'&&x.expectedEnabled!==x.enabled;
-const attempts=new WeakSet(),adapters=new WeakSet();
+const categories=['quota','provider','sync','routing','backup'],notificationCategories=['documents','calendar'];
+const validToggleIntent=(x,allowed)=>exact(x,['version','operationId','at','category','enabled','expectedDigest','expectedRevision','expectedEnabled'])&&x.version===1&&uuid(x.operationId)&&clock(x.at)&&x.at>0&&allowed.includes(x.category)&&typeof x.enabled==='boolean'&&hex(x.expectedDigest)&&dec(x.expectedRevision)&&typeof x.expectedEnabled==='boolean'&&x.expectedEnabled!==x.enabled;
+const validWarningIntent=x=>validToggleIntent(x,categories);
+const validNotificationIntent=x=>validToggleIntent(x,notificationCategories);
+const attempts=new WeakSet(),adapters=new WeakSet(),notificationRecovery=new WeakSet();
 const isAttempt=x=>attempts.has(x),isAdapter=x=>adapters.has(x);
 const receiptName=id=>PREFIX+id;
 const validIntent=x=>exact(x,['version','operationId','readAt'])&&x.version===1&&uuid(x.operationId)&&clock(x.readAt)&&x.readAt>0;
@@ -26,6 +28,7 @@ const rejected=()=>Error('Native alert receipt unconfirmed');
 const stale=()=>Object.assign(Error('Native warning predecessor changed'),{code:'NATIVE_WARNING_STALE_BASE'});
 const baseDigest=raw=>sha(raw===null?'absent':canonicalJson(raw));
 const warningEnabled=(raw,category)=>require('./system-ops').preferenceDocument(raw).cloud.get(category)!=='false';
+const notificationEnabled=(raw,category)=>require('./system-ops').preferenceDocument(raw).fields.get(category)!=='false';
 const full=()=>Object.assign(Error('Native alert receipt capacity reached'),{code:'NATIVE_ALERT_RECEIPT_CAPACITY'});
 function keyBytes(value){
  if(typeof value!=='string')return null;
@@ -77,21 +80,22 @@ function codec(secret,domain='ytmr-native-alert-receipt-v1'){
   }
  };
 }
-function warningEffect(raw,intent){
+function warningEffect(raw,intent,notification=false){
  const doc=require('./system-ops').preferenceDocument(raw);
  // Preserve every untouched raw field, including unknown fields and exact
  // numbers; only the explicit category changes. Match default legacy view.
  if(raw===null){doc.fields.set('push','false');doc.fields.set('documents','true');doc.fields.set('calendar','true');doc.fields.set('readAt','0');}
- doc.cloud.set(intent.category,JSON.stringify(intent.enabled));
+ if(notification)doc.fields.set(intent.category,JSON.stringify(intent.enabled));
+ else doc.cloud.set(intent.category,JSON.stringify(intent.enabled));
  const object=fields=>canonicalJson('{'+[...fields].map(([k,v])=>JSON.stringify(k)+':'+v).join(',')+'}');
- doc.fields.set('cloud',object(doc.cloud));
+ if(!notification)doc.fields.set('cloud',object(doc.cloud));
  const canonical=object(doc.fields);
- if(Buffer.byteLength(canonical)>MAX_PREF||parsePrefs(canonical).fields.get('cloud')!==object(doc.cloud))throw rejected();
+ if(Buffer.byteLength(canonical)>MAX_PREF||(notification?parsePrefs(canonical).fields.get(intent.category)!==JSON.stringify(intent.enabled):parsePrefs(canonical).fields.get('cloud')!==object(doc.cloud)))throw rejected();
  return {canonical};
 }
 const warningFields=['version','kind','scope','operationId','at','category','enabled','expectedDigest','expectedRevision','expectedEnabled','priorDigest','effectDigest','provider','epoch','baseRevision','effectRevision','createdAt'];
-function validWarningBody(b,scope,intent){
- return exact(b,warningFields)&&b.version===1&&b.kind==='legacy-native-cloud-warning'&&b.scope===scope&&b.operationId===intent.operationId&&
+function validWarningBody(b,scope,intent,notification=false){
+ return exact(b,warningFields)&&b.version===1&&b.kind===(notification?'legacy-native-notification-category':'legacy-native-cloud-warning')&&b.scope===scope&&b.operationId===intent.operationId&&
  b.at===intent.at&&b.category===intent.category&&b.enabled===intent.enabled&&b.expectedDigest===intent.expectedDigest&&b.expectedRevision===intent.expectedRevision&&b.expectedEnabled===intent.expectedEnabled&&b.baseRevision===b.expectedRevision&&b.at<=b.createdAt+30000&&(b.priorDigest===null||hex(b.priorDigest))&&hex(b.effectDigest)&&
  ['Neon','Supabase'].includes(b.provider)&&dec(b.epoch)&&b.epoch!=='0'&&dec(b.baseRevision)&&dec(b.effectRevision)&&
  BigInt(b.effectRevision)===BigInt(b.baseRevision)+2n&&clock(b.createdAt)&&b.createdAt>0;
@@ -108,10 +112,10 @@ function createNativeAlertReceipts({router,key,now=Date.now}={}){
  if(!require('./cloud-router').isNativeAlertReceiptSource(router)||!material||typeof now!=='function')return null;
  // An independent stable service key only; never derive from a rotating
  // database URL or change the existing backup encryption key.
- const alertCrypt=codec(material),warningCrypt=codec(material,'ytmr-native-cloud-warning-receipt-v1');
- async function applyKind(warning,scope,intent,{verifyOwner,onMutation=()=>{}}={}){
-  if(!hex(scope)||!(warning?validWarningIntent(intent):validIntent(intent))||typeof verifyOwner!=='function'||typeof onMutation!=='function')throw rejected();
-  const request=Object.freeze({...intent}),name=receiptName(request.operationId),aad=warning?warningAAD(request.operationId):name,crypt=warning?warningCrypt:alertCrypt;
+ const alertCrypt=codec(material),warningCrypt=codec(material,'ytmr-native-cloud-warning-receipt-v1'),notificationCrypt=codec(material,'ytmr-native-notification-category-receipt-v1');
+ async function applyKind(warning,scope,intent,{verifyOwner,onMutation=()=>{}}={},notification=false,ordinary=false,readOnly=false){
+  if(!hex(scope)||!(warning?(notification?validNotificationIntent(intent):validWarningIntent(intent)):validIntent(intent))||typeof verifyOwner!=='function'||typeof onMutation!=='function')throw rejected();
+  const request=Object.freeze({...intent}),name=receiptName(request.operationId),aad=notification?PREFIX+'notification-category-v1:'+request.operationId:warning?warningAAD(request.operationId):name,crypt=notification?notificationCrypt:warning?warningCrypt:alertCrypt;
   const read=async q=>{
    // Bounded receipt count and two exact indexed row lookups under the
    // actual owner guard. No receipt body from another scope is returned.
@@ -128,35 +132,56 @@ function createNativeAlertReceipts({router,key,now=Date.now}={}){
    return row;
   };
   const confirmed=(observed,revision,plan=null)=>{
+   if(ordinary){
+    if(observed.name!==null||!dec(revision)||plan&&(observed.preference===null||revision!==plan.body.effectRevision||sha(canonicalJson(observed.preference))!==plan.body.effectDigest))throw rejected();
+    if(observed.preference!==null)parsePrefs(observed.preference);
+    return Object.freeze({raw:observed.preference,nativeNotificationBase:Object.freeze({expectedDigest:baseDigest(observed.preference),expectedRevision:revision}),
+     nativeNotificationOrdinary:Object.freeze({version:1,scope,...request,currentEnabled:notificationEnabled(observed.preference,request.category),
+      currentDigest:baseDigest(observed.preference),currentRevision:revision,currentStateVerified:true,receiptAbsent:true,
+      nativeReceipt:false,independentAcceptance:false,durableJournalAck:false})});
+   }
    if(observed.name!==name||observed.scope!==scope)throw rejected();
    const envelope=canonicalJson(observed.receipt),body=crypt.open(envelope,aad);
-   if(!(warning?validWarningBody:validBody)(body,scope,request)||!dec(revision)||BigInt(revision)<BigInt(body.effectRevision)||
+   if(!(warning?validWarningBody(body,scope,request,notification):validBody(body,scope,request))||!dec(revision)||BigInt(revision)<BigInt(body.effectRevision)||
       revision===body.effectRevision&&sha(canonicalJson(observed.preference))!==body.effectDigest||
       plan&&(!exact(plan,['body','envelope','after','before'])||
       envelope!==plan.envelope||JSON.stringify(body)!==JSON.stringify(plan.body)))throw rejected();
    const prefs=parsePrefs(observed.preference);
    if(!warning&&prefs.readAt<body.appliedReadAt)throw rejected();
-   if(warning&&revision===body.effectRevision&&require('./system-ops').preferenceDocument(observed.preference).cloud.get(request.category)!==JSON.stringify(request.enabled))throw rejected();
-   return Object.freeze({raw:observed.preference,...(warning?{nativeWarningBase:Object.freeze({expectedDigest:baseDigest(observed.preference),expectedRevision:revision})}:{}),nativeReceipt:Object.freeze({version:1,kind:'legacy-native-only',
-     operationId:request.operationId,...(warning?{operation:'cloud-warning',scope,at:request.at,category:request.category,enabled:request.enabled,expectedDigest:request.expectedDigest,expectedRevision:request.expectedRevision,expectedEnabled:request.expectedEnabled}:{readAt:request.readAt,appliedReadAt:body.appliedReadAt}),
+   if(warning&&revision===body.effectRevision&&(notification?require('./system-ops').preferenceDocument(observed.preference).fields:require('./system-ops').preferenceDocument(observed.preference).cloud).get(request.category)!==JSON.stringify(request.enabled))throw rejected();
+   return Object.freeze({raw:observed.preference,...(warning?{[notification?'nativeNotificationBase':'nativeWarningBase']:Object.freeze({expectedDigest:baseDigest(observed.preference),expectedRevision:revision})}:{}),nativeReceipt:Object.freeze({version:1,kind:'legacy-native-only',
+     operationId:request.operationId,...(warning?{operation:notification?'notification-category':'cloud-warning',scope,at:request.at,category:request.category,enabled:request.enabled,expectedDigest:request.expectedDigest,expectedRevision:request.expectedRevision,expectedEnabled:request.expectedEnabled}:{readAt:request.readAt,appliedReadAt:body.appliedReadAt}),
      receiptDigest:sha(envelope),verified:true,independentAcceptance:false,durableJournalAck:false})});
   };
   const plan=(observed,fence)=>{
-   if(observed.name!==null)throw rejected();
+   if(observed.name!==null||readOnly)throw rejected();
    if(!warning&&BigInt(observed.receipt_count)>=BigInt(LIMIT))throw full();
    const at=now();
    if(!clock(at)||at===0||(warning?request.at:request.readAt)>at+30000||!exact(fence,['provider','epoch','revision'])||
       !['Neon','Supabase'].includes(fence.provider)||!dec(fence.epoch)||!dec(fence.revision)||
       BigInt(fence.revision)>9223372036854775805n)throw rejected();
    if(warning&&observed.preference!==null)parsePrefs(observed.preference);
-   if(warning&&(baseDigest(observed.preference)!==request.expectedDigest||fence.revision!==request.expectedRevision||warningEnabled(observed.preference,request.category)!==request.expectedEnabled))throw stale();
-   if(BigInt(observed.receipt_count)>=BigInt(LIMIT))throw full();
-   const next=warning?warningEffect(observed.preference,request):effect(observed.preference,request.readAt,at);
-   const body={version:1,kind:warning?'legacy-native-cloud-warning':'legacy-native-alert-mark-read',scope,operationId:request.operationId,...(warning?{at:request.at,category:request.category,enabled:request.enabled,expectedDigest:request.expectedDigest,expectedRevision:request.expectedRevision,expectedEnabled:request.expectedEnabled}:{readAt:request.readAt,appliedReadAt:next.applied}),priorDigest:observed.preference===null?null:sha(observed.preference),effectDigest:sha(next.canonical),
-    provider:fence.provider,epoch:fence.epoch,baseRevision:fence.revision,effectRevision:String(BigInt(fence.revision)+2n),createdAt:at};
-   return Object.freeze({body:Object.freeze(body),envelope:crypt.seal(body,aad),after:next.canonical,before:observed.preference});
+   if(warning&&(baseDigest(observed.preference)!==request.expectedDigest||fence.revision!==request.expectedRevision||(notification?notificationEnabled:warningEnabled)(observed.preference,request.category)!==request.expectedEnabled))throw stale();
+   if(ordinary?BigInt(observed.receipt_count)!==BigInt(LIMIT):BigInt(observed.receipt_count)>=BigInt(LIMIT))throw full();
+   const next=warning?warningEffect(observed.preference,request,notification):effect(observed.preference,request.readAt,at);
+   const body={version:1,kind:notification?'legacy-native-notification-category':warning?'legacy-native-cloud-warning':'legacy-native-alert-mark-read',scope,operationId:request.operationId,...(warning?{at:request.at,category:request.category,enabled:request.enabled,expectedDigest:request.expectedDigest,expectedRevision:request.expectedRevision,expectedEnabled:request.expectedEnabled}:{readAt:request.readAt,appliedReadAt:next.applied}),priorDigest:observed.preference===null?null:sha(observed.preference),effectDigest:sha(next.canonical),
+    provider:fence.provider,epoch:fence.epoch,baseRevision:fence.revision,effectRevision:String(BigInt(fence.revision)+(ordinary?1n:2n)),createdAt:at};
+   return Object.freeze({body:Object.freeze(body),envelope:ordinary?null:crypt.seal(body,aad),after:next.canonical,before:observed.preference});
   };
   const commit=async(q,p)=>{
+   if(readOnly)throw rejected();
+   if(ordinary){
+    // Deliberate ordinary action after definitive nonadmission. No receipt
+    // claim; exact current fresh predecessor and full cap checked twice.
+    const full="NOT EXISTS(SELECT 1 FROM ytmr_private_config_v1 WHERE name=$4) AND (SELECT count(*) FROM (SELECT name FROM ytmr_private_config_v1 WHERE name LIKE 'native-alert-receipt-v1:%' LIMIT "+LIMIT+") n)="+LIMIT;
+    const change=p.before===null?
+      "INSERT INTO ytmr_ops_prefs_v1(scope,data) SELECT $1,$2::jsonb WHERE $3::text IS NULL AND "+full+" AND NOT EXISTS(SELECT 1 FROM ytmr_ops_prefs_v1 WHERE scope=$1)":
+      "UPDATE ytmr_ops_prefs_v1 SET data=$2::jsonb WHERE scope=$1 AND CAST(data AS TEXT) COLLATE \"C\"=$3 AND "+full;
+    const rows=await q(change+" RETURNING scope,CAST(data AS TEXT) AS data",[scope,p.after,p.before,name]);
+    const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+    if(!exact(row,['scope','data'])||row.scope!==scope||typeof row.data!=='string'||canonicalJson(row.data)!==p.after)throw rejected();
+    return;
+   }
    // One explicitly mutating CTE, dispatched only inside the actual
    // legacy owner guard after setting the native writer epoch. The receipt
    // INSERT depends on the exact scoped changed row; no ON CONFLICT overwrite.
@@ -174,10 +199,10 @@ function createNativeAlertReceipts({router,key,now=Date.now}={}){
       typeof row.data!=='string'||canonicalJson(row.data)!==p.after||typeof row.receipt!=='string'||
       canonicalJson(row.receipt)!==p.envelope)throw rejected();
   };
-  const attempt=Object.freeze({read,confirmed,plan,commit,verifyOwner,onMutation});attempts.add(attempt);
+  const attempt=Object.freeze({read,confirmed,plan,commit,verifyOwner,onMutation,...(readOnly?{readOnly:true}:{})});attempts.add(attempt);if(readOnly&&notification&&ordinary)notificationRecovery.add(attempt);
   return router.writeNativeAlertReceipt(attempt);
  }
- async function warningBase(scope,verifyOwner){
+ async function warningBase(scope,verifyOwner,explicitNotification=false){
   if(!hex(scope)||typeof verifyOwner!=='function')throw rejected();
   const read=async q=>{
    const rows=await q("SELECT scope,CASE WHEN octet_length(data::text)<=$2::int THEN data::text END AS preference FROM ytmr_ops_prefs_v1 WHERE scope=$1",[scope,MAX_PREF]);
@@ -189,9 +214,9 @@ function createNativeAlertReceipts({router,key,now=Date.now}={}){
    if(!dec(revision))throw rejected();
    return Object.freeze({raw,expectedDigest:baseDigest(raw),expectedRevision:revision});
   };
-  const attempt=Object.freeze({readOnly:true,read,confirmed,verifyOwner});attempts.add(attempt);
+  const attempt=Object.freeze({readOnly:true,read,confirmed,verifyOwner});attempts.add(attempt);if(explicitNotification)notificationRecovery.add(attempt);
   return router.writeNativeAlertReceipt(attempt);
  }
- const api=Object.freeze({warningBase,apply:(...args)=>applyKind(false,...args),applyWarning:(...args)=>applyKind(true,...args),available:()=>router.nativeAlertReceiptAvailable()===true});adapters.add(api);return api;
+ const api=Object.freeze({warningBase,apply:(...args)=>applyKind(false,...args),applyWarning:(...args)=>applyKind(true,...args),applyNotification:(scope,intent,context)=>applyKind(true,scope,intent,context,true),ordinaryNotification:(scope,intent,context)=>applyKind(true,scope,intent,context,true,true),verifyOrdinaryNotification:(scope,intent,context)=>applyKind(true,scope,intent,context,true,true,true),notificationBase:(scope,verifyOwner)=>warningBase(scope,verifyOwner,true),available:()=>router.nativeAlertReceiptAvailable()===true});adapters.add(api);return api;
 }
-module.exports={createNativeAlertReceipts,isNativeAlertReceiptAttempt:isAttempt,isNativeAlertReceipts:isAdapter,validIntent,validWarningIntent,receiptName,warningName,LIMIT};
+module.exports={createNativeAlertReceipts,isNativeAlertReceiptAttempt:isAttempt,isNativeAlertReceipts:isAdapter,validIntent,validWarningIntent,validNotificationIntent,isExplicitNotificationRecovery:x=>notificationRecovery.has(x),receiptName,warningName,LIMIT};

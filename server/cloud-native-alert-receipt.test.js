@@ -18,6 +18,8 @@ const a=source.indexOf("else if(msg.cmd==='ops_mark_read_native'){"),b=source.in
 assert(a>0&&b>a);
 const wa=source.indexOf("else if(msg.cmd==='ops_cloud_warning_native'){"),wb=source.indexOf("else if(msg.cmd==='ops_mark_read_native'){",wa);
 assert(wa>0&&wb>wa);
+const na=source.indexOf("else if(['ops_notification_pref_native','ops_notification_pref_ordinary','ops_notification_pref_verify'].includes(msg.cmd)){"),nb=source.indexOf("else if(msg.cmd==='ops_notification_pref_base'){",na);assert(na>0&&nb>na);
+const notificationRun=new Function('deps','return async()=>{const {msg,nativeAlertReceipts,ops,calendarOwner,ws,room,databaseReady,token,request,send,require,isUnconfirmedMutation,roomKey,process}=deps;let data;if(false){} '+source.slice(na,nb)+'return {type:msg.cmd,request,data};}');
 const warningRun=new Function('deps',`return async()=>{const {msg,nativeAlertReceipts,ops,calendarOwner,ws,room,databaseReady,token,request,send,require,isUnconfirmedMutation,roomKey}=deps;let data;if(false){} ${source.slice(wa,wb)}return {type:msg.cmd,request,data};}`);
 const run=new Function('deps',`return async()=>{const {msg,nativeAlertReceipts,ops,calendarOwner,ws,room,databaseReady,token,request,send,require,isUnconfirmedMutation,roomKey}=deps;let data;if(false){} ${source.slice(a,b)}return {type:msg.cmd,request,data};}`);
 
@@ -65,6 +67,10 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
   nativeAlertReceipts,ops,calendarOwner:()=>authorized,ws,room,databaseReady:true,token:useToken,request:'req',send:(_ws,v)=>v,require,isUnconfirmedMutation,roomKey,...extra})();
  const warning=(intent,useToken=token,extra={})=>warningRun({msg:{cmd:'ops_cloud_warning_native',value:{request:'req',nativeReceiptIntent:intent}},
   nativeAlertReceipts,ops,calendarOwner:()=>authorized,ws,room,databaseReady:true,token:useToken,request:'req',send:(_ws,v)=>v,require,isUnconfirmedMutation,roomKey,...extra})();
+ const notification=(intent,useToken=token,extra={})=>notificationRun({msg:{cmd:'ops_notification_pref_native',value:{request:'req',nativeReceiptIntent:intent}},
+  nativeAlertReceipts,ops,calendarOwner:()=>authorized,ws,room,databaseReady:true,token:useToken,request:'req',send:(_ws,v)=>v,require,isUnconfirmedMutation,roomKey,process:{env:{YTMR_NATIVE_NOTIFICATION_RECEIPTS:'1'}},...extra})();
+ const ordinaryNotif=(intent,verify=false)=>notification(intent,token,{msg:{cmd:verify?'ops_notification_pref_verify':'ops_notification_pref_ordinary',value:{request:'req',nativeReceiptIntent:intent}}});
+ const notificationOp=async(category,enabled,useToken=token)=>{const base=await ops.nativeWarningBase(useToken,person);return {version:1,operationId:crypto.randomUUID(),at:at-10,category,enabled,expectedDigest:base.expectedDigest,expectedRevision:base.expectedRevision,expectedEnabled:base.prefs[category]!==false};};
  const warningOp=async(category,enabled,useToken=token)=>{const base=await ops.nativeWarningBase(useToken,person);return {version:1,operationId:crypto.randomUUID(),at:at-10,category,enabled,expectedDigest:base.expectedDigest,expectedRevision:base.expectedRevision,expectedEnabled:base.prefs.cloud?.[category]!==false};};
  const native=engines.Supabase,guard=async()=> (await native.query('SELECT epoch::text,revision::text,phase FROM ytmr_live.ytmr_writer_guard')).rows[0];
  const receipt=async id=>(await native.query('SELECT data::text AS data FROM ytmr_live.ytmr_private_config_v1 WHERE name=$1',[receiptName(id)])).rows[0]?.data;
@@ -83,6 +89,13 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  omitPrimaryAt=null;
  const verifiedBase=await ops.nativeWarningBase(token,person);assert.equal(verifiedBase.expectedRevision,beforeStrict.revision);
  assert.equal(witnessWrites,strictWrites);assert.equal(loads,strictLoads+5);
+ const explicitBefore=await guard(),explicitWrites=witnessWrites;
+ primaryMetadata=false;const explicitNotificationBase=await ops.nativeNotificationBase(token,person);
+ assert.equal(explicitNotificationBase.expectedRevision,explicitBefore.revision);assert.deepEqual(await guard(),explicitBefore);
+ assert.equal(witnessWrites,explicitWrites+2);primaryMetadata=true;
+ // Normalize the existing synthetic witness-write assertions to the
+ // observed pre-effect baseline after two explicit no-op confirmations.
+ witnessWrites=0;
  const prior=await guard();
  const deniedTx=tx;assert.equal((await invoke(first,token,{calendarOwner:()=>false})).outcome,'pending_confirmation');assert.equal(tx,deniedTx);
  const bad=op(at-100),badRow=await pref(badScope);
@@ -208,6 +221,29 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  assert(archive.ytmr_private_config_v1.some(row=>row.name===receiptName(first.operationId)&&typeof row.data.ciphertext==='string'));
  assert(archive.ytmr_private_config_v1.some(row=>row.name===warningName(w.operationId)&&canonicalJson(JSON.stringify(row.data))===canonicalJson(wCipher)));
  // Fill only synthetic receipts through the existing fenced route. Full
+ // Separate actual notification category owner route; does not change
+ // push, cloud warning, other category or unknown exact numeric fields.
+ const notif=await notificationOp('documents',true),notifBefore=await guard(),notifRaw=await pref(scope),notifCount=ct();
+ assert.equal((await notification(notif,token,{process:{env:{}}})).outcome,'pending_confirmation');
+ assert.equal((await notification(notif,token,{calendarOwner:()=>false})).outcome,'pending_confirmation');
+ assert.equal((await notification({...notif,category:'quota'})).outcome,'pending_confirmation');
+ assert.equal((await ordinaryNotif(notif)).outcome,'pending_confirmation');assert.equal(await receipt(notif.operationId),undefined);assert.deepEqual(await guard(),notifBefore);
+ const notifResult=await notification(notif);assert(notifResult.data,notifResult.error);
+ assert.equal(notifResult.data.prefs.documents,true);assert.equal(notifResult.data.nativeReceipt.operation,'notification-category');
+ assert.equal(notifResult.data.nativeReceipt.independentAcceptance,false);assert.equal(notifResult.data.nativeReceipt.durableJournalAck,false);
+ assert.equal(ops.categoryEnabled(scope,'documents'),true);assert.equal(ct(),notifCount+1);
+ assert.equal(BigInt((await guard()).revision),BigInt(notifBefore.revision)+2n);
+ const notifAfter=await pref(scope);assert(notifAfter.includes('9007199254740993123'));
+ const strip=x=>{const p=JSON.parse(x);delete p.documents;return p;};assert.deepEqual(strip(notifAfter),strip(notifRaw));
+ assert(await receipt(notif.operationId));assert.equal((await notification(notif)).data.nativeReceipt.receiptDigest,notifResult.data.nativeReceipt.receiptDigest);
+ assert.equal((await warning({...w,operationId:notif.operationId})).outcome,'pending_confirmation');
+ assert.equal((await notification({...notif,operationId:w.operationId})).outcome,'pending_confirmation');
+ const staleNotif=await notificationOp('documents',false);await ops.setPreference(token,{documents:false});
+ const staleProof=await notification(staleNotif);assert.equal(staleProof.outcome,'not_admitted_stale_predecessor');assert.equal(await receipt(staleNotif.operationId),undefined);
+ const back=await notificationOp('calendar',false);loseCommit=true;
+ assert.equal((await notification(back)).outcome,'pending_confirmation');assert.equal(ops.categoryEnabled(scope,'calendar'),false);
+ const nc=ct();const backProof=await notification(back);assert(backProof.data,backProof.error);assert.equal(backProof.data.prefs.calendar,false);assert.equal(ct(),nc);
+ assert.equal((await notification(notif)).data.prefs.documents,false); // historic receipt, current preference
  // capacity is detected under guard BEFORE changing witness or app state.
  const existing=(await native.query("SELECT count(*)::int AS n FROM ytmr_live.ytmr_private_config_v1 WHERE name LIKE 'native-alert-receipt-v1:%'")).rows[0].n;
  await r.query("INSERT INTO ytmr_private_config_v1(name,data) SELECT 'native-alert-receipt-v1:synthetic-'||i,'{}'::jsonb FROM generate_series(1,$1::int) i",[LIMIT-existing]);
@@ -222,14 +258,28 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  const wf=await warningOp('backup',true),wfReply=await warning(wf);
  assert.equal(wfReply.outcome,'not_admitted_capacity');assert.deepEqual(wfReply.data.nativeReceiptFull,{version:1,scope,operationId:wf.operationId,at:wf.at,category:wf.category,enabled:wf.enabled,expectedDigest:wf.expectedDigest,expectedRevision:wf.expectedRevision,expectedEnabled:wf.expectedEnabled,limit:LIMIT,mutationDispatched:false,independentAcceptance:false,durableJournalAck:false});
  assert.equal(ct(),mutationCount);assert.deepEqual(await guard(),cappedGuard);assert.equal(await pref(scope),cappedPref);assert.equal(witnessWrites,cappedWrites);
+ const nf=await notificationOp('documents',true),nfReply=await notification(nf);assert.equal(nfReply.outcome,'not_admitted_capacity');
+ assert.equal(nfReply.data.nativeReceiptFull.mutationDispatched,false);assert.equal(await receipt(nf.operationId),undefined);
+ assert((await notification(notif)).data.nativeReceipt.verified);
  assert((await warning(w)).data.nativeReceipt.verified);
  // Previously committed exact identity remains recoverable at capacity.
  assert((await invoke(first)).data.nativeReceipt.verified);
+ const deliberate=await notificationOp('documents',true),beforeOrd=await guard(),ord=await ordinaryNotif(deliberate);
+ assert(ord.data,ord.error);assert.equal(ord.data.prefs.documents,true);assert.equal(ord.data.nativeNotificationOrdinary.nativeReceipt,false);
+ assert.equal(ord.data.nativeNotificationOrdinary.currentStateVerified,true);assert.equal(await receipt(deliberate.operationId),undefined);
+ assert.equal(BigInt((await guard()).revision),BigInt(beforeOrd.revision)+1n);
+ const lostOrd=await notificationOp('calendar',true);loseCommit=true;assert.equal((await ordinaryNotif(lostOrd)).outcome,'pending_confirmation');
+ const lostOrdGuard=await guard();at+=61000;await r.tick(true);
+ primaryMetadata=false;const ordProof=await ordinaryNotif(lostOrd,true);primaryMetadata=true;
+ assert(ordProof.data,ordProof.error);assert.equal(ordProof.data.nativeNotificationOrdinary.currentEnabled,true);
+ assert.equal(ordProof.data.nativeNotificationOrdinary.nativeReceipt,false);assert.equal(await receipt(lostOrd.operationId),undefined);
+ assert.equal((await guard()).revision,lostOrdGuard.revision);
+
 });
 
 test('actual phone native mark-read persists one UUID, recovers matching receipt, never sends legacy while pending or on rollback',async()=>{
  const js=fs.readFileSync(require.resolve('./phone/js/system-center.js'),'utf8'),a=js.indexOf('let nativeAlertContext=null;'),b=js.indexOf('function opsAction(',a);
- assert(a>0&&b>a);assert.match(js.slice(b,b+5000),/confirmNativeAlertReply\(m\)/);
+ const end=js.indexOf('function opsEvents(',b);assert(a>0&&b>a&&end>b);assert.match(js.slice(b,end),/confirmNativeAlertReply\(m\)/);
  assert.match(js,/nativeAlertCapacityMessage\(\)/);
  assert.match(js,/Mark all read',\(\)=>requestNativeAlertMarkRead\(/);
  const storage=new Map(),calls=[],heldLocks=new Set();let t='fictional-native-owner',errors=0,blockedKey=null,lockAvailable=true;
@@ -336,4 +386,89 @@ test('actual phone warning toggle stable scoped UUID, historical receipt, exclus
  await reload.requestNativeWarning({backup:false},cap(),null);assert.notEqual(calls.pop()[1].nativeReceiptIntent.operationId,third.operationId);
  locks=false;await make().requestNativeWarning(null,null,null,{retry:true});assert.equal(calls.length,0);
  blocked=true;await make().requestNativeWarning({quota:true},null,null);assert.equal(calls.length,0);assert(errors>=4);
+});
+
+test('actual phone notification category toggle exact pending, explicit capacity ordinary and read-only recovery',async()=>{
+ const js=fs.readFileSync(require.resolve('./phone/js/system-center.js'),'utf8');
+ const lock=js.slice(js.indexOf('function nativeAlertLock('),js.indexOf('function nativeAlertStored('));
+ const a=js.indexOf('let nativeNotificationContext=null'),b=js.indexOf('function requestCoordinationInventory(',a);assert(a>0&&b>a);
+ const storage=new Map(),calls=[],notices=[];let token='fictional-notification-owner',held=false,errors=0,locks=true,blocked=false;
+ const make=()=>new Function('deps','const {getToken,getCode,crypto,cloudWarningScope,localStorage,navigator,opsMarkUnconfirmed,validOpsPrefs}=deps;let systemTab="overview",systemId="",opsPendingAction="",opsData={},ws={readyState:1,phoneAuthed:true};const phoneContextMatches=()=>true;'+lock+js.slice(a,b)+'nativeNotificationPendingMessage=record=>deps.note(record);function opsAction(c,v){deps.opsAction(c,v);if(c!=="notification_pref"){systemId="req";opsPendingAction=c;nativeNotificationRequestContext={owner:nativeNotificationOwner(),request:systemId,action:c};}}return {requestNativeNotification,confirmNativeNotificationReply:async m=>{const result=await confirmNativeNotificationReply({...m,request:systemId},nativeNotificationRequestContext);systemId="";opsPendingAction="";nativeNotificationRequestContext=null;return result;}};')({
+  getToken:()=>token,getCode:()=>true,crypto:crypto.webcrypto,cloudWarningScope:async t=>roomKey(t),
+  localStorage:{getItem:k=>{if(blocked)throw Error();return storage.get(k)??null;},setItem:(k,v)=>storage.set(k,v)},
+  navigator:locks?{locks:{request:async(name,opts,fn)=>{if(held)return fn(null);held=true;try{return await fn({name});}finally{held=false;}}}}:{},
+  opsAction:(...x)=>calls.push(x),opsMarkUnconfirmed:()=>errors++,validOpsPrefs:p=>!!p&&typeof p.documents==='boolean',note:r=>notices.push(r)});
+ const cap=()=>({version:1,mode:'native_only',scope:roomKey(token),expectedDigest:'12'.repeat(32),expectedRevision:'11'}),prefs={readAt:0,push:false,documents:true,calendar:true};
+ const first=make();await first.requestNativeNotification({documents:false},null);assert.equal(calls.pop()[0],'notification_pref');
+ await first.requestNativeNotification({documents:false},cap(),{ordinaryCapacity:true});assert.equal(calls.length,0);
+ await first.requestNativeNotification({documents:false},cap());const sent=calls.pop(),intent=sent[1].nativeReceiptIntent;
+ assert.equal(sent[0],'notification_pref_native');assert.equal(storage.size,2);assert(!JSON.stringify([...storage]).includes(token));
+ const reload=make();await reload.requestNativeNotification({calendar:false},null);assert.equal(calls.length,0);assert.equal(notices.at(-1).operationId,intent.operationId);
+ held=true;await reload.requestNativeNotification(null,null,{retry:true});held=false;assert.equal(calls.length,0);
+ await reload.requestNativeNotification(null,null,{retry:true});assert.deepEqual(calls.pop(),sent);
+ const full={...intent,scope:roomKey(token),limit:512,mutationDispatched:false,independentAcceptance:false,durableJournalAck:false};
+ assert.equal(await reload.confirmNativeNotificationReply({outcome:'not_admitted_capacity',data:{nativeReceiptFull:{...full,mutationDispatched:true}}}),false);
+ await reload.requestNativeNotification(null,null,{retry:true});assert.deepEqual(calls.pop(),sent);
+ assert.equal((await reload.confirmNativeNotificationReply({outcome:'not_admitted_capacity',data:{nativeReceiptFull:full}})).phase,'not_admitted_capacity');
+ await reload.requestNativeNotification({calendar:false},cap(),{ordinaryCapacity:true});assert.equal(calls.length,0);
+ await reload.requestNativeNotification({documents:false},cap(),{ordinaryCapacity:true});const ordinary=calls.pop(),ord=ordinary[1].nativeReceiptIntent;
+ assert.equal(ordinary[0],'notification_pref_ordinary');assert.notEqual(ord.operationId,intent.operationId);
+ const next=make();await next.requestNativeNotification({documents:false},cap(),{ordinaryCapacity:true});assert.equal(calls.length,0);
+ await next.requestNativeNotification(null,null,{retry:true});assert.deepEqual(calls.pop(),['notification_pref_verify',{nativeReceiptIntent:ord}]);
+ const nativeNotificationBase={expectedDigest:'34'.repeat(32),expectedRevision:'13'};
+ const proof={...ord,scope:roomKey(token),currentEnabled:true,currentDigest:nativeNotificationBase.expectedDigest,currentRevision:nativeNotificationBase.expectedRevision,currentStateVerified:true,receiptAbsent:true,nativeReceipt:false,independentAcceptance:false,durableJournalAck:false};
+ assert.equal(await next.confirmNativeNotificationReply({data:{nativeNotificationOrdinary:{...proof,nativeReceipt:true},prefs,nativeNotificationBase}}),false);
+ await next.requestNativeNotification(null,null,{retry:true});assert.equal(calls.pop()[0],'notification_pref_verify');
+ assert.equal((await next.confirmNativeNotificationReply({data:{nativeNotificationOrdinary:proof,prefs,nativeNotificationBase}})).phase,'ordinary_confirmed');
+ await next.requestNativeNotification({documents:false},cap());const fresh=calls.pop()[1].nativeReceiptIntent;assert.notEqual(fresh.operationId,ord.operationId);
+ const stale={...fresh,scope:roomKey(token),mutationDispatched:false,independentAcceptance:false,durableJournalAck:false};
+ assert.equal((await next.confirmNativeNotificationReply({outcome:'not_admitted_stale_predecessor',data:{nativeReceiptStale:stale}})).phase,'not_admitted_stale');
+ await next.requestNativeNotification({documents:false},null);assert.equal(calls.length,0);
+ blocked=true;await make().requestNativeNotification({documents:false},null);assert.equal(calls.length,0);assert(errors>0);
+});
+
+test('actual notification owner context rejects same-room code/socket changes across dispatch, base and confirmation awaits',async()=>{
+ const js=fs.readFileSync(require.resolve('./phone/js/system-center.js'),'utf8'),owner='same-fictional-owner';
+ const lock=js.slice(js.indexOf('function nativeAlertLock('),js.indexOf('function nativeAlertStored('));
+ const a=js.indexOf('let nativeNotificationContext=null'),b=js.indexOf('function requestCoordinationInventory(',a),
+  ca=js.indexOf('function opsAction('),cb=js.indexOf('function opsEvents(',ca);
+ const prefs={readAt:0,push:false,documents:true,calendar:true},grant={version:1,mode:'native_only',scope:roomKey(owner),expectedDigest:'12'.repeat(32),expectedRevision:'10'};
+ const storage=new Map(),frames=[],paint=[],errors=[];let code='old-code',socket=()=>({readyState:1,phoneAuthed:true,code}),hashWait=null,lockWait=null,seq=0;
+ const gate=()=>{let resume;const promise=new Promise(r=>{resume=r;});return {promise,resume};};
+ const setup=()=>new Function('deps','const {getToken,getCode,crypto,cloudWarningScope,localStorage,navigator,phoneContextMatches,rawCmd,reqId,$,setTimeout,clearTimeout,opsMarkUnconfirmed,opsDraw}=deps;let systemTab="overview",systemId="",opsPendingAction="",opsData={prefs:deps.prefs},ws=deps.socket,systemTimer=null,opsUnconfirmedView=null;function systemDisconnected(){systemId="";opsPendingAction="";opsData=null;}'+lock+js.slice(a,b)+js.slice(ca,cb)+'nativeNotificationPendingMessage=()=>{};return {requestNativeNotification,opsAction,opsReceive,view:()=>({systemId,opsPendingAction,opsData}),replaceOwner:(sock,data)=>{ws=sock;opsData=data;systemId="";opsPendingAction="";},replaceSocket:sock=>{ws=sock;}};')({
+  getToken:()=>owner,getCode:()=>code,crypto:crypto.webcrypto,cloudWarningScope:async t=>{if(hashWait){const w=hashWait;hashWait=null;await w.promise;}return roomKey(t);},
+  localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},
+  navigator:{locks:{request:async(_name,_opts,fn)=>{if(lockWait){const w=lockWait;lockWait=null;await w.promise;}return fn({held:true});}}},
+  phoneContextMatches:s=>s.code===code,rawCmd:(cmd,value)=>{frames.push({cmd,value});return true;},reqId:()=>String(++seq),
+  $:()=>({disabled:false,textContent:''}),setTimeout:()=>1,clearTimeout:()=>{},opsMarkUnconfirmed:()=>errors.push(code),opsDraw:()=>paint.push(code),prefs,socket:socket()
+ });
+ // Same room with changed owner code during the asynchronous scope hash
+ // must neither persist an intent nor dispatch nor display old errors.
+ const dispatch=setup(),dispatchGate=gate();hashWait=dispatchGate;
+ const pendingDispatch=dispatch.requestNativeNotification({documents:false},grant);
+ code='new-code';dispatch.replaceSocket(socket());dispatchGate.resume();await pendingDispatch;
+ assert.equal(frames.length,0);assert.equal(storage.size,0);assert.equal(errors.length,0);
+ // Keep base request occupied until hash completes. Replacing the exact
+ // owner context and issuing a new request cannot be overwritten.
+ const base=setup();base.opsAction('notification_pref_base');const oldReq=base.view().systemId;
+ const baseGate=gate();hashWait=baseGate;
+ const oldBase=base.opsReceive({type:'ops_notification_pref_base',request:oldReq,data:{prefs:{...prefs,documents:false},nativeNotificationReceipt:grant}});
+ assert.equal(base.view().systemId,oldReq);
+ code='third-code';const freshData={prefs:{...prefs,calendar:false}};base.replaceOwner(socket(),freshData);
+ base.opsAction('notification_pref_base');const newReq=base.view().systemId;assert.notEqual(newReq,oldReq);
+ baseGate.resume();await oldBase;
+ assert.equal(base.view().systemId,newReq);assert.equal(base.view().opsData,freshData);assert.equal(paint.length,0);assert.equal(errors.length,0);
+ // Also reject an original socket replacement with unchanged code while
+ // waiting on the confirmation lock; durable pending survives untouched.
+ const confirmation=setup();await confirmation.requestNativeNotification({documents:false},grant);
+ const sent=frames.at(-1),intent=sent.value.nativeReceiptIntent,request=sent.value.request,before=JSON.stringify([...storage]);
+ const receipt={...intent,scope:roomKey(owner),kind:'legacy-native-only',operation:'notification-category',receiptDigest:'ab'.repeat(32),verified:true,independentAcceptance:false,durableJournalAck:false};
+ const confirmGate=gate();lockWait=confirmGate;
+ const confirming=confirmation.opsReceive({type:'ops_notification_pref_native',request,data:{prefs:{...prefs,documents:false},nativeReceipt:receipt,nativeNotificationBase:{expectedDigest:'34'.repeat(32),expectedRevision:'12'}}});
+ confirmation.replaceSocket(socket());confirmGate.resume();await confirming;
+ assert.equal(JSON.stringify([...storage]),before);assert.equal(paint.length,0);assert.equal(errors.length,0);
+ // Newly authenticated owner may verify the same stored UUID, not replay
+ // or replace it due the former owner's stale acknowledgement.
+ const recovered=setup();await recovered.requestNativeNotification(null,null,{retry:true});
+ assert.equal(frames.at(-1).value.nativeReceiptIntent.operationId,intent.operationId);
 });
