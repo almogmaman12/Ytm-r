@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
 import {createMigrationChain} from './cloud-migration-chain.mjs';
@@ -13,13 +16,14 @@ import retirement from './cloud-witness-retirement.js';
 
 const token='synthetic-chain-owner-abcdefghijkl',device={id:'0123456789abcdef',hash:'c'.repeat(64),token,name:'Synthetic migration',created:1,lastSeen:2,paused:false,calendar:false,profile:'viewer'};
 const namespace='a'.repeat(64),sha=x=>createHash('sha256').update(x).digest('hex'),raw=x=>JSON.stringify(x),ptr=x=>({digest:sha(x),raw:x});
-function store(t,domain,initial){
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('CREATE TABLE singleton(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL)');
+function store(t,domain,initial,persistent=false){
+  const dir=persistent?mkdtempSync(join(tmpdir(),'ytmr-terminal-archive-')):null,file=dir?join(dir,'slot.sqlite'):':memory:';
+  let db=new DatabaseSync(file);t.after(()=>{db.close();if(dir)rmSync(dir,{recursive:true,force:true});});db.exec('CREATE TABLE singleton(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL)');
   db.prepare('INSERT INTO singleton VALUES(1,?)').run(initial);
   let calls=0,reads=0,offline=false,fail=new Set(),lose=new Set();
   const read=()=>db.prepare('SELECT body FROM singleton WHERE id=1').get()?.body;
   return {namespace,transport,failureDomain:domain,async read(){reads++;if(offline)throw Error('offline');return read();},async cas(a,b){if(offline)throw Error('offline');const n=++calls;if(fail.delete(n))throw Error('before commit');const changed=db.prepare('UPDATE singleton SET body=? WHERE id=1 AND body=?').run(b,a).changes===1;if(lose.delete(n))throw Error('lost ACK');return changed;},
-    get raw(){return read();},get calls(){return calls;},get reads(){return reads;},fail(n=calls+1){fail.add(n);},lose(n=calls+1){lose.add(n);},restore(x){db.prepare('UPDATE singleton SET body=? WHERE id=1').run(x);},remove(){db.exec('DELETE FROM singleton');},set offline(v){offline=v;}};
+    get raw(){return read();},get calls(){return calls;},get reads(){return reads;},reopen(){assert(dir);db.close();db=new DatabaseSync(file);},fail(n=calls+1){fail.add(n);},lose(n=calls+1){lose.add(n);},restore(x){db.prepare('UPDATE singleton SET body=? WHERE id=1').run(x);},remove(){db.exec('DELETE FROM singleton');},set offline(v){offline=v;}};
 }
 test('actual v1→v2 durable receipt, both independently retired PG floors and exact v3 genesis on the same row; deny wrong markers, competing proof and cold rollback',async t=>{
   const db={},pgs={};
@@ -115,17 +119,54 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   // runtime witness and never mutates any of the original stores.
   const {createCommittedLineageDiagnosticFixture}=await import('./cloud-committed-lineage-diagnostic-fixture.mjs');
   const {terminalReceiptObserverTransport:terminalTransport,terminalReceiptTransportUnavailable}=await import('./cloud-terminal-receipt-observer-fixture.mjs');
-  const archiveFixtures=Object.fromEntries(voters.map(v=>[v.domain,store(t,'terminal-'+v.domain,committedLegacy)]));
-  const archiveViews=Object.fromEntries(voters.map(v=>[v.domain,{namespace,transport:terminalTransport,failureDomain:v.domain,identity:sha('terminal-'+v.domain),productionEligible:false,read:archiveFixtures[v.domain].read}]));
   let terminalOffline=false;
   const terminalOriginal={namespace,transport:terminalTransport,failureDomain:'legacy-original',identity:sha('terminal-original'),productionEligible:false,async read(){
     try{return await L.read();}catch(e){if(terminalOffline&&e.message==='offline')throw Object.assign(Error('fixture unavailable'),{code:terminalReceiptTransportUnavailable});throw e;}}};
+  const {terminalArchiveTransport,terminalArchiveEmpty,createTerminalReceiptArchiveFixture}=await import('./cloud-terminal-receipt-archive-fixture.mjs');
+  const opts=v=>({namespace,domain:v.domain,identity:sha('terminal-'+v.domain),genesisDigest:sha(v3),legacyReceiptDigest:sha(committedLegacy)});
+  const archiveFixtures=Object.fromEntries(voters.map(v=>[v.domain,store(t,'terminal-'+v.domain,terminalArchiveEmpty(opts(v)),true)]));
+  const archiveStores=Object.fromEntries(voters.map(v=>[v.domain,{namespace,transport:terminalArchiveTransport,failureDomain:v.domain,identity:opts(v).identity,productionEligible:false,
+    async read(){try{return await archiveFixtures[v.domain].read();}catch(e){if(e.message==='offline')throw Object.assign(Error('fixture unavailable'),{code:terminalReceiptTransportUnavailable});throw e;}},
+    cas:archiveFixtures[v.domain].cas}]));
+  const makeArchive=()=>createTerminalReceiptArchiveFixture({mode:'fixture',namespace,genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,stores:archiveStores,original:terminalOriginal,verifyLineage:()=>lineageReader.readPinnedGenesisFixture()});
+  const archival=makeArchive();assert.equal((await archival.verify()).status,'protected');assert(Object.values(archiveFixtures).every(s=>s.calls===0));
+  archiveFixtures.Cloudflare.lose();assert.equal((await archival.replicate()).status,'terminal_receipt_archived_fixture');
+  assert(Object.values(archiveFixtures).every(s=>s.calls===1));
+  for(const s of Object.values(archiveFixtures))s.reopen();
+  assert.equal((await makeArchive().replicate()).status,'terminal_receipt_archived_fixture');assert(Object.values(archiveFixtures).every(s=>s.calls===1));
+  const validTursoSlot=archiveFixtures.Turso.raw;
+  // Timeout before any source proof must not dispatch native CAS or report
+  // a successful archival acknowledgment, even if an adapter ignores abort.
+  let delayedCalls=0;const deadlineStores=Object.fromEntries(voters.map(v=>[v.domain,{...archiveStores[v.domain],read:async()=>terminalArchiveEmpty(opts(v)),cas:async()=>{delayedCalls++;return true;}}]));
+  let releaseLineage;const stalledLineage=new Promise(resolve=>{releaseLineage=resolve;});
+  const deadlineArchive=createTerminalReceiptArchiveFixture({mode:'fixture',namespace,genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,stores:deadlineStores,original:terminalOriginal,
+    verifyLineage:()=>stalledLineage,timeoutMs:200});
+  const timeoutResult=await deadlineArchive.replicate();assert.equal(timeoutResult.status,'protected');assert.equal(timeoutResult.applicationAck,false);assert.equal(delayedCalls,0);
+  releaseLineage({genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker});await stalledLineage;await Promise.resolve();assert.equal(delayedCalls,0);
+  // An already-issued isolated native CAS can finish after a lost timeout;
+  // no success is returned and a cold verifier must observe exact bytes.
+  const lateSlots=Object.fromEntries(voters.map(v=>[v.domain,store(t,'late-'+v.domain,terminalArchiveEmpty(opts(v)),true)]));
+  let lateDispatched=0,releaseLate,doneLate;const lateGate=new Promise(resolve=>{releaseLate=resolve;}),lateDone=new Promise(resolve=>{doneLate=resolve;});
+  const lateStores=Object.fromEntries(voters.map(v=>[v.domain,{...archiveStores[v.domain],read:lateSlots[v.domain].read,
+    cas:async(a,b)=>{lateDispatched++;await lateGate;const value=await lateSlots[v.domain].cas(a,b);doneLate();return value;}}]));
+  const lateOptions={mode:'fixture',namespace,genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,stores:lateStores,original:terminalOriginal,verifyLineage:()=>lineageReader.readPinnedGenesisFixture(),timeoutMs:500};
+  assert.equal((await createTerminalReceiptArchiveFixture(lateOptions).replicate()).status,'protected');
+  assert.equal(lateDispatched,1);
+  releaseLate();await lateDone;for(const s of Object.values(lateSlots))s.reopen();
+  const lateEvidence=await createTerminalReceiptArchiveFixture(lateOptions).verify();assert.equal(lateEvidence.status,'protected');assert.equal(lateEvidence.verifiedCopies,1);assert.equal(lateEvidence.authorityGranted,false);assert.equal(lateDispatched,1);
+
+  assert.throws(()=>createTerminalReceiptArchiveFixture({mode:'fixture',namespace,genesisRaw:v3,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,stores:{...archiveStores,Turso:{...archiveStores.Turso,identity:archiveStores.Cloudflare.identity}},original:terminalOriginal,verifyLineage:()=>lineageReader.readPinnedGenesisFixture()}),/conflict/i);
   const makeDiagnostic=expectedAuthorityDigest=>createCommittedLineageDiagnosticFixture({mode:'fixture',namespace,legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,
-    genesisRaw:v3,expectedAuthorityDigest,original:terminalOriginal,archives:archiveViews,authorityStore:A,journalStore:J});
+    genesisRaw:v3,expectedAuthorityDigest,original:terminalOriginal,archives:makeArchive().archiveViews,authorityStore:A,journalStore:J});
   const storedCalls=()=>[A.calls,J.calls,L.calls,...Object.values(archiveFixtures).map(s=>s.calls)];
   const diagnostic=makeDiagnostic(sha(v3)),diagnosticCalls=storedCalls();
   assert.equal((await diagnostic.inspect()).receiptSource,'original');
   terminalOffline=true;L.offline=true;
+  assert.equal((await archival.replicate()).status,'protected','cannot replicate without the original and lineage');
+  archiveFixtures.Turso.offline=true;
+  const archived=await makeArchive().verify();assert.equal(archived.status,'terminal_receipt_archived_fixture');assert.equal(archived.verifiedCopies,2);assert.equal(archived.authorityGranted,false);
+  archiveFixtures.Supabase.offline=true;assert.equal((await makeArchive().verify()).status,'protected');
+  archiveFixtures.Supabase.offline=false;archiveFixtures.Turso.offline=false;
   const advisory=await diagnostic.inspect();assert.deepEqual(advisory,{status:'committed_lineage_matches_fixture_pin',reason:null,receiptSource:'archive',productionEligible:false,authorityGranted:false,applicationAck:false});
   assert.equal(typeof diagnostic.read,'undefined');assert.equal(typeof diagnostic.cas,'undefined');
   await assert.rejects(lineageReader.runtimeReadOnlyWitness().read(),/offline/);
@@ -136,7 +177,15 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   assert.deepEqual(storedCalls(),diagnosticCalls);
   J.restore(pending);assert.equal((await makeDiagnostic(sha(v3)).inspect()).status,'protected');J.restore(committed);
   A.restore(retired);assert.equal((await makeDiagnostic(sha(v3)).inspect()).status,'protected');A.restore(v3);
-  archiveFixtures.Turso.restore(pendingLegacy);assert.equal((await makeDiagnostic(sha(v3)).inspect()).status,'protected');archiveFixtures.Turso.restore(committedLegacy);
+  archiveFixtures.Turso.restore(raw({...JSON.parse(validTursoSlot),receipt:pendingLegacy}));assert.equal((await makeDiagnostic(sha(v3)).inspect()).status,'protected');archiveFixtures.Turso.restore(validTursoSlot);
+  // A warm verifier detects rollback to empty, even if two copies remain.
+  const warmed=makeArchive();assert.equal((await warmed.verify()).status,'terminal_receipt_archived_fixture');
+  archiveFixtures.Turso.restore(terminalArchiveEmpty(opts(voters[2])));assert.equal((await warmed.verify()).reason,'archive_conflict');archiveFixtures.Turso.restore(validTursoSlot);
+  assert.equal((await warmed.verify()).status,'protected');assert.equal((await makeArchive().verify()).status,'terminal_receipt_archived_fixture');
+  // An explicitly unpopulated cold archive is not a corrupt original or proof.
+  archiveFixtures.Turso.restore(terminalArchiveEmpty(opts(voters[2])));
+  assert.equal((await makeDiagnostic(sha(v3)).inspect()).receiptSource,'archive');
+  archiveFixtures.Turso.restore(validTursoSlot);
   assert.equal((await makeDiagnostic('0'.repeat(64)).inspect()).status,'protected');
   assert.deepEqual(storedCalls(),diagnosticCalls);
   terminalOffline=false;L.offline=false;

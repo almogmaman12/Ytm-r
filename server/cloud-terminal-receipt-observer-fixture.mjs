@@ -5,6 +5,7 @@ import migration from './cloud-witness-migration.js';
 import {validateAuthorityRecord} from './cloud-witness-journal.mjs';
 export const terminalReceiptObserverTransport='isolated-terminal-receipt-read-only-v1';
 export const terminalReceiptTransportUnavailable='TERMINAL_RECEIPT_TRANSPORT_UNAVAILABLE';
+export const terminalReceiptArchiveEmpty='TERMINAL_RECEIPT_ARCHIVE_EMPTY';
 const domains=['Cloudflare','Supabase','Turso'];
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const sha=x=>createHash('sha256').update(x).digest('hex');
@@ -50,7 +51,7 @@ export function createTerminalReceiptObserverFixture({mode,namespace,legacyRecei
    if(performance.now()-started>=timeoutMs)throw Error('observer deadline');
    let raw;
    try{raw=await Promise.race([Promise.resolve().then(()=>readers[domain]({signal:controller.signal})),deadline]);}
-   catch(e){if(performance.now()-started<timeoutMs&&e?.code===terminalReceiptTransportUnavailable)return null;throw e;}
+   catch(e){if(performance.now()-started<timeoutMs&&(e?.code===terminalReceiptTransportUnavailable||domain!=='legacy-original'&&e?.code===terminalReceiptArchiveEmpty))return null;throw e;}
    if(performance.now()-started>=timeoutMs)throw Error('observer deadline');
    return validate(raw);
   }
