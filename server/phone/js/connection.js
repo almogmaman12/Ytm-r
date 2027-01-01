@@ -194,6 +194,11 @@ function connect() {
     if(!phoneContextMatches(sock)){protectedPlaybackClear();listeningInvalidate(true);collectionInvalidateLibrary();collectionClearSearch();try{sock.close();}catch{}return;}
     lastRx = Date.now();
     let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if(m.type==='pong'){
+      sock.quietUntil=document.hidden&&sock.phoneAuthed&&!sock.relayDegraded&&
+        Number.isSafeInteger(m.quietMs)&&m.quietMs>0&&m.quietMs<=2700000?Date.now()+m.quietMs:0;
+      return;
+    }
     if(m.type==='device_paused'&&m.paused===true){phoneSetPaused(true);return;}
     if(phonePaused&&m.type!=='authed'&&m.type!=='pc_status'&&m.type!=='state'&&m.type!=='ytqueue')return;
     if(m.type==='direct_answer'||m.type==='direct_close')directSignal(m,sock);
@@ -295,14 +300,24 @@ function reconnectNow() { drop(); retry = 1000; connect(); }
 // Detect a connection that looks open but is dead (switching Wi-Fi/mobile data, sleeping phone).
 setInterval(() => {
   if (!ws || ws.readyState !== 1) return;
+  if(ws.quietUntil){
+    const remaining=ws.quietUntil-Date.now();
+    if(document.hidden&&remaining>0&&remaining<=2700000)return;
+    ws.quietUntil=0;
+    // A long silence was negotiated. Test the socket before replacing it.
+    if(!document.hidden)probe();
+    else try{ws.send(JSON.stringify({type:'ping',background:true}));}catch{}
+    return;
+  }
   if (Date.now() - lastRx > 45000) { reconnectNow(); return; }
-  ws.send(JSON.stringify({ type: 'ping' }));
+  ws.send(JSON.stringify(document.hidden&&ws.phoneAuthed&&!ws.relayDegraded?{type:'ping',background:true}:{type:'ping'}));
 }, 15000);
 function probe() {
   if(document.hidden||!token||needCode||navigator.onLine===false||phonePaused)return;
   if(!ws||ws.readyState>1){retry=1000;connect();return;}
   if(ws.readyState!==1||!ws.phoneAuthed||phoneProbeTimer)return;
   const sock=ws,t0=Date.now();
+  sock.quietUntil=0;
   try{sock.send(JSON.stringify({type:'ping'}));}catch{reconnectNow();return;}
   phoneProbeTimer=setTimeout(()=>{phoneProbeTimer=null;if(ws===sock&&lastRx<t0&&!document.hidden)reconnectNow();},3000);
 }

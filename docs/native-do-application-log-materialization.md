@@ -51,19 +51,21 @@ legacy app effect. The intended staged materializer executes one exact alert-mar
 under the existing legacy PG guard, stable UUID and its independently staged
 encrypted receipt domain. The native application effect and exact encrypted
 receipt enter the same PG transaction, and result must be appended/read back
-from the DO using the same slot. No user-visible ACK is enabled. The proposed local
-Workerd+PGlite experiment uses an isolated synthetic post-retirement ACTIVE DO
-authority alongside a separate legacy PG router to test ordering and lost-ACK
-recovery. That synthetic arrangement is **not a valid production v3 cutover**. The combined test is not verified:
-its initial local startup had a CommonJS module-resolution error; a later
-run was stopped by sandbox review because Miniflare defaults to fetching
-synthetic Request.cf data from workers.cloudflare.com/cf.json. The test now
-sets explicit cf:false, but has not been rerun and is not registered in CI
-until reviewed and authorized. No hosted provider experiment is implied.
+from the DO using the same slot. No user-visible ACK is enabled. The offline Workerd and PGlite test now passes with cf:false and
+blocked outbound requests. It exercises lost acknowledgments, restart and
+a subsequent independently signed named savePreferences transaction in a
+separate synthetic schema. The alert grant cannot authorize the named slot
+and named admissions cannot materialize legacy alerts. The named native
+receipt column contains a keyed commitment over the signed slot, intent,
+operation and revision. No application data is stored in that column.
+The serialized intent and result use their own AES-GCM domain. An expired
+grant, oversized slot or missing RETURNING rows withholds the response.
+See DOT-HANDOFF.md for coverage and remaining limitations.
+
 Actual v3 native materialization/commit-fence adapters, all four hosted
 qualifications, and a durable external pin/grant issuer are still required.
 
-A single fixed slot is supported by this client. Current DO authority and
+Each client instance binds one fixed slot. Current DO authority and
 global log head must match the slot; historical reads after later slots or
 authority transitions are not yet available through this path. A pending
 accepted operation blocks automatic transfer. No safe forced transfer,

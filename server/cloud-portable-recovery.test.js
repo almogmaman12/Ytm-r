@@ -205,3 +205,32 @@ test('SQLite recovery denies case-insensitive inbound CASCADE into unrelated tab
   await assert.rejects(wrapped.target.run([statements('turso',activity).remove({id:'referenced'})]),/Invalid recovery operation/);
   assert.equal(dst.db.prepare('SELECT count(*) AS n FROM unrelated_user_data').get().n,1);
 });
+
+test('encrypted pinned journal restores D1 changes on Turso without replaying SQL or electing a writer',async t=>{
+  const {createJournalRecovery}=require('./cloud-native-journal-recovery');
+  const {createSqliteRecoveryTarget}=require('./cloud-portable-recovery');
+  const source=sqlite(t,'d1'),dest=sqlite(t,'turso');
+  const authorize=()=>true;
+  const {target}=createSqliteRecoveryTarget({provider:'turso',runAtomic:dest.run,authorize});
+  const journal=createJournalRecovery(require('node:crypto').randomBytes(32));
+  await source.put(activity,row('removed'));
+  const base=await inventory(source.target);
+  const from={namespace:'1'.repeat(64),generation:'2'.repeat(64),authorityDigest:'3'.repeat(64),
+    headDigest:'4'.repeat(64),epoch:'8',index:'9007199254740993',revision:'9',digest:base.digest};
+  await source.remove(activity,{id:'removed'});
+  await source.put(activity,row('private-event'));
+  const after=await inventory(source.target);
+  const latest={...from,headDigest:'5'.repeat(64),index:'9007199254740995',revision:'10',digest:after.digest};
+  const entry=journal.seal({before:base,after,from,to:latest});
+  assert(!JSON.stringify(entry).includes('private-event'));
+  const opts={base,from,latest,entries:[entry],verifyLatest:p=>p.digest===latest.digest,budget:()=>true,target,authorizeTarget:authorize};
+  for(const override of [{entries:[]},{entries:[entry,entry]},{verifyLatest:()=>false},
+    {entries:[{...entry,ciphertext:'AAAA'+entry.ciphertext.slice(4)}]},
+    {latest:{...latest,headDigest:from.headDigest}}])await assert.rejects(journal.restore({...opts,...override}));
+  const end={...latest,headDigest:'6'.repeat(64),index:'9007199254740997',revision:'11'};
+  const last=journal.seal({before:after,after,from:latest,to:end});
+  await assert.rejects(journal.restore({...opts,latest:end,entries:[last,entry]}));
+  const restored=await journal.restore({...opts,latest:end,entries:[entry,last]});
+  assert.equal(restored.eligible,false);
+  assert.equal((await inventory(dest.target)).digest,latest.digest);
+});

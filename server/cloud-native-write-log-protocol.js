@@ -70,13 +70,28 @@ function doBindingOf(input){
     !pos(input.ownerEpoch)||input.generation===nativeWriteLogNamespace(input.deploymentDigest))throw unavailable();
  return freeze(Object.fromEntries(doBindingFields.map(k=>[k,input[k]])));
 }
-function nativeWriteLogDoBinding(binding,key){
+// Named batches use a separate grant and encryption domain. The Worker
+// sees only a keyed commitment. Never execute SQL from decrypted history.
+function batchOperation(input){
+ if(!exact(input,['name','ordinal','baseRevision','statementDigest','parameters'])||
+    !/^[a-zA-Z]{1,64}$/.test(input.name)||typeof input.name!=='string'||!dec(input.baseRevision)||BigInt(input.baseRevision)>=MAX||
+    !Number.isInteger(input.ordinal)||input.ordinal<0||input.ordinal>=(input.name==='createShare'?20:1)||
+    !hex(input.statementDigest)||!Array.isArray(input.parameters)||!input.parameters.length||input.parameters.length>100)throw unavailable();
+ const parameters=Array.from(input.parameters,row=>{
+  if(!Array.isArray(row)||row.length>100)throw unavailable();
+  return Array.from(row,x=>{if(!(x===null||typeof x==='string'||Number.isSafeInteger(x)))throw unavailable();return x;});
+ });
+ const v={name:input.name,ordinal:input.ordinal,baseRevision:input.baseRevision,statementDigest:input.statementDigest,parameters};
+ if(Buffer.byteLength(JSON.stringify(v))>MAX_BODY-1024)throw unavailable();
+ return freeze(v);
+}
+function nativeWriteLogDoBinding(binding,key,namedBatch=null){
  const b=bindingOf(binding),secret=keyBytes(key);
  if(!secret||b.journalDomain!=='Cloudflare DO'||nativeWriteLogKeyDigest(key)!==b.journalKeyDigest)throw unavailable();
  const salt=Buffer.from(b.deploymentDigest,'hex');
  const h=label=>crypto.hkdfSync('sha256',secret,salt,label,32);
  const handle=crypto.createHmac('sha256',h('ytmr-native-do-operation-handle-v1')).update(b.operationId).digest('hex');
- const commitment=crypto.createHmac('sha256',h('ytmr-native-do-operation-binding-v1')).update(JSON.stringify(b)).digest('hex');
+ const commitment=crypto.createHmac('sha256',h('ytmr-native-do-operation-binding-v1')).update(JSON.stringify(namedBatch===null?b:['named-batch-v1',b,batchOperation(namedBatch)])).digest('hex');
  return doBindingOf({...Object.fromEntries(doBindingFields.slice(0,10).map(k=>[k,b[k]])),operationHandle:handle,operationCommitment:commitment});
 }
 // No arbitrary previous JSON can cross the DO privacy boundary. An
@@ -107,11 +122,13 @@ function nativeWriteLogGrantSubject(binding,retainedHead){
  if(b.journalDomain==='Cloudflare DO'||BigInt(h.index)>MAX-2n)throw unavailable();
  return sha(JSON.stringify({kind:'native-alert-write-slot-grant-v1',binding:b,namespace,retainedHead:{index:h.index,authorityDigest:h.authorityDigest,headDigest:h.headDigest}}));
 }
-function createNativeWriteLogSlot({binding,retainedHead,key,verificationKey,verificationKeyDigest,grantProof,now=Date.now}={}){
+function createNativeWriteLogSlot({binding,retainedHead,key,verificationKey,verificationKeyDigest,grantProof,namedBatch=null,now=Date.now}={}){
  const b=bindingOf(binding),floor=headOf(retainedHead),namespace=nativeWriteLogNamespace(b.deploymentDigest),secret=keyBytes(key);
  if(!secret||nativeWriteLogKeyDigest(key)!==b.journalKeyDigest||typeof now!=='function'||BigInt(floor.index)>MAX-2n)throw unavailable();
- const verifier=publicKey(verificationKey,verificationKeyDigest),opaqueBinding=b.journalDomain==='Cloudflare DO'?nativeWriteLogDoBinding(b,key):null;
- const grantKind=opaqueBinding?'native-alert-write-slot-grant-do-v1':'native-alert-write-slot-grant-v1';
+ const batch=namedBatch===null?null:batchOperation(namedBatch);
+ if(batch&&b.journalDomain!=='Cloudflare DO')throw unavailable();
+ const verifier=publicKey(verificationKey,verificationKeyDigest),opaqueBinding=b.journalDomain==='Cloudflare DO'?nativeWriteLogDoBinding(b,key,batch):null;
+ const grantKind=batch?'native-named-batch-grant-do-v1':opaqueBinding?'native-alert-write-slot-grant-do-v1':'native-alert-write-slot-grant-v1';
  const subject=opaqueBinding?nativeWriteLogDoGrantSubject(opaqueBinding,floor):nativeWriteLogGrantSubject(b,floor);
  if(!exact(grantProof,['body','signature'])||typeof grantProof.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(grantProof.signature))throw unavailable();
  const signed=canonical(grantProof.body,4096),sig=Buffer.from(grantProof.signature,'base64url');
@@ -144,9 +161,9 @@ function createNativeWriteLogSlot({binding,retainedHead,key,verificationKey,veri
   // latest-pin verification is additionally mandatory at the transport.
   return sha(JSON.stringify(envelope));
  }
- const material=crypto.hkdfSync('sha256',secret,'ytmr-native-independent-app-write-log-v1','typed-alert-intent-result',32);
+ const material=crypto.hkdfSync('sha256',secret,'ytmr-native-independent-app-write-log-v1',batch?'named-batch-intent-result-v1':'typed-alert-intent-result',32);
  const indices=freeze({intent:String(BigInt(floor.index)+1n),result:String(BigInt(floor.index)+2n)});
- const operation=freeze({version:1,type:'alert-mark-read',scope:b.scope,operationId:b.operationId,readAt:b.readAt,acceptedAt:b.acceptedAt});
+ const operation=batch?freeze({version:1,type:'named-batch',scope:b.scope,operationId:b.operationId,batch}):freeze({version:1,type:'alert-mark-read',scope:b.scope,operationId:b.operationId,readAt:b.readAt,acceptedAt:b.acceptedAt});
  const operationDigest=sha(JSON.stringify(operation));
  const nativeMaterial=crypto.hkdfSync('sha256',secret,'ytmr-native-alert-independent-receipt-v1','legacy-native-receipts',32);
  // AAD binds exact immutable slot head, namespace, generation and authority.
@@ -175,7 +192,21 @@ function createNativeWriteLogSlot({binding,retainedHead,key,verificationKey,veri
   const body=open(head,'intent',floor.headDigest);
   if(JSON.stringify(body)!==JSON.stringify(intentBody))throw conflict();return freeze(body);
  }
+ function batchReceipt(intentHead){
+  if(!batch)throw unavailable();
+  intent(intentHead);
+  const revision=String(BigInt(batch.baseRevision)+1n);
+  const handle=opaqueBinding.operationHandle;
+  const receiptKey=crypto.hkdfSync('sha256',secret,'ytmr-native-named-batch-v1','receipt',32);
+  const mac=crypto.createHmac('sha256',receiptKey).update(JSON.stringify([subject,intentHead.headDigest,operationDigest,revision])).digest('base64');
+  return freeze({handle,ciphertext:mac,revision});
+ }
  function nativeResult(result,intentHead){
+  if(batch){
+   const expected=batchReceipt(intentHead);
+   if(!exact(result,['handle','ciphertext','revision'])||Object.keys(expected).some(k=>result[k]!==expected[k]))throw conflict();
+   return expected;
+  }
   if(!exact(result,['receipt','evidence']))throw conflict();
   const r=result.receipt,e=result.evidence;
   if(!exact(r,nativeReceiptFields)||r.version!==1||r.kind!=='legacy-native-only'||r.operationId!==b.operationId||r.readAt!==b.readAt||
@@ -219,7 +250,7 @@ function createNativeWriteLogSlot({binding,retainedHead,key,verificationKey,veri
   return builtResult=seal(body,indices.result,intentHead.headDigest);
  }
  const api=Object.freeze({binding:b,opaqueBinding,namespace,floor,indices,operation,operationDigest,grantSubjectDigest:subject,grantProof:freeze({...grantProof}),verificationKeyDigest,current,containsTimestamp,latestPinSubject,verifyLatestPin,
-   validateHead:opaqueBinding?h=>nativeWriteLogDoHead(namespace,b.generation,h):headOf,decodeIntent:intent,decodeResult:result,buildIntent,buildResult,productionEligible:false,authorityGranted:false,applicationAck:false});
+   ...(batch?{batchReceipt}:{}),validateHead:opaqueBinding?h=>nativeWriteLogDoHead(namespace,b.generation,h):headOf,decodeIntent:intent,decodeResult:result,buildIntent,buildResult,productionEligible:false,authorityGranted:false,applicationAck:false});
  slots.add(api);return api;
 }
 module.exports={createNativeWriteLogSlot,isNativeWriteLogSlot,nativeWriteLogNamespace,nativeWriteLogGrantSubject,nativeWriteLogKeyDigest,nativeWriteLogDoBinding,nativeWriteLogDoGrantSubject,nativeWriteLogDoHead};

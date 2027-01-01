@@ -34,3 +34,29 @@ test('observations are bounded and never synthesize transfer cost or unlock elec
  }});
  assert.equal(result.recommended,'Supabase');assert.equal(result.candidates.find(p=>p.name==='Neon').reason,'transfer_cost_unverified');
 });
+test('sealed checkpoint cost requires both committed directions and both verified entitlements',()=>{
+ const {checkpointCost}=require('./cloud-selection-observations');
+ const copy={source:'Neon',target:'Supabase',transactionBytes:{Neon:100,Supabase:250},observedAt:base};
+ const c={complete:true,electionReady:true,limitBasis:'provider',transferLimitBytes:1000};
+ const capacity={Neon:c,Supabase:{...c,transferLimitBytes:2500}};
+ assert.deepEqual(checkpointCost(copy,capacity),{fraction:.2,observedAt:base});
+ for(const change of [{complete:false},{electionReady:false},{limitBasis:'published_reference'},{transferLimitBytes:0}]){
+   assert.equal(checkpointCost(copy,{...capacity,Neon:{...c,...change}}),null);
+ }
+ assert.equal(checkpointCost({...copy,transactionBytes:{Neon:10}},capacity),null);
+});
+test('PG traffic excludes other pool users and failed commits, observation cannot break a commit',async()=>{
+ const {endpoint}=require('./cloud-postgres');
+ const stream={bytesRead:400,bytesWritten:500};
+ let fail=false;
+ const client={connection:{stream},release(){},async query(sql){
+   if(fail&&sql==='COMMIT')throw Error('lost commit');
+   stream.bytesRead+=20;stream.bytesWritten+=10;return {rows:[]};
+ }};
+ const db=endpoint('Neon',{connect:async()=>client},()=>{});
+ const counts=[];
+ const work=q=>q('SELECT 1');
+ await db.transaction(work,v=>{counts.push(v);throw Error('diagnostic');});
+ fail=true;await assert.rejects(db.transaction(work,v=>counts.push(v)),/lost commit/);
+ assert.deepEqual(counts,[90]);
+});

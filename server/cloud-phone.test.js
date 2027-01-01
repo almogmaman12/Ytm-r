@@ -975,6 +975,9 @@ for(const invalid of [undefined,-1,'4096',Number.MAX_SAFE_INTEGER+1]){
   assert.match(results.textContent,/Verified sync payload Supabase → Neon/);
   assert.doesNotMatch(results.textContent,/Source lookup key JSON/);
 }
+refresh.onclick();receive({...report,selection:{...selection,syncPayload:{...selection.syncPayload,transactionBytes:{Neon:8192,Supabase:4096}},
+  syncCost:{fraction:.025,observedAt:selection.syncPayload.observedAt}}});
+assert.match(results.textContent,/Neon · PostgreSQL RX . TX 8.0 KB.*Supabase · PostgreSQL RX . TX 4.0 KB.*Transfer cost 2.5%/);
 refresh.onclick();receive({...report,selection:{...selection,syncPayload:{...selection.syncPayload,cursor:'1'}}});
 assert.doesNotMatch(results.textContent,/Copied row JSON 1.0 KB/);
 assert.match(results.textContent,/Verified sync payload not available/);

@@ -172,4 +172,47 @@ test('actual local DO append-before-native ordering, exact durable result, lost 
  await mf.dispose();mf=start();assert.equal(await attach(),objectId);
  const done=await run(make({useSlot:createNativeWriteLogSlot(slotOptions)}));
  assert.equal(done.status,'historical_do_result_verified');assert.equal(done.applicationAck,false);assert.equal(done.independentAuthorityActivated,false);assert.equal(done.independentDurableLogConfirmed,false);assert.equal(nativeCtes,priorNative);assert.equal(witnessWrites,priorWrites);
+
+ // A second, independently signed named slot follows the legacy alert.
+ const {createNativeProvider,nativeProviderMigration}=require('../cloud-native-provider');
+ const {createNativeNamedJournal}=require('../cloud-native-named-journal');
+ const {GUARD}=require('../cloud-sqlite-fence');
+ const pg=engines.Supabase;
+ const lease={namespace,provider:'Supabase',resourceDigest:binding.ownerResourceDigest,epoch:'72',revision:'0'};
+ await pg.exec('CREATE SCHEMA isolated_named; SET search_path TO isolated_named');
+ for(const {sql} of [...postgresRecoveryMigration(),...nativeProviderMigration('Supabase')])await pg.exec(sql);
+ await pg.query('INSERT INTO ytmr_native_owner_binding VALUES(1,$1,$2,$3)',[namespace,lease.provider,lease.resourceDigest]);
+ await pg.exec("UPDATE "+GUARD+" SET phase='active',epoch=72");
+ const provider=createNativeProvider({provider:'Supabase',transaction:fn=>pg.transaction(tx=>fn(async(sql,args)=>(await tx.query(sql,args)).rows))});
+ const namedBinding={...binding,operationId:crypto.randomUUID()};
+ const prior=externalLatest;
+ let namedSlot;
+ const journal=createNativeNamedJournal({
+  providers:{Supabase:provider},serialize:fn=>fn(),select:()=>lease,authorize:()=>true,
+  openLog:({namedBatch})=>{
+   if(!namedSlot){
+    const opaque=nativeWriteLogDoBinding(namedBinding,stableKey,namedBatch);
+    const grantProof=appSigner.sign({version:1,kind:'native-named-batch-grant-do-v1',subjectDigest:nativeWriteLogDoGrantSubject(opaque,prior),issuedAt:now-1,expiresAt:now+240000});
+    const options={...slotOptions,binding:namedBinding,retainedHead:prior,namedBatch,grantProof};
+    assert.throws(()=>createNativeWriteLogSlot({...options,namedBatch:null}));
+    assert.throws(()=>createNativeWriteLogSlot({...options,namedBatch:{...namedBatch,name:'revokeDevice'}}));
+    namedSlot=createNativeWriteLogSlot(options);
+   }
+   return make({useSlot:namedSlot,extra:{readLatestPinProof:async({observedHead})=>{
+    if(BigInt(observedHead.index)>BigInt(externalLatest.index))externalLatest=observedHead;
+    return {head:externalLatest,proof:appSigner.sign({version:1,kind:'native-write-log-latest-pin-v1',subjectDigest:namedSlot.latestPinSubject(externalLatest),issuedAt:Date.now()-1,expiresAt:Date.now()+30000})};
+   }}});
+  }
+ });
+ const submit=()=>journal.invoke('savePreferences',[{scope,data:'{"named":true}'}],{scope,operationIds:[namedBinding.operationId]});
+ // The fixture custodian learns a new head on the following observation.
+ await submit();
+ lease.revision="1";
+ const stored=await make({useSlot:namedSlot}).readSlot();
+ assert.equal(stored.state,"result");
+ assert(!stored.intentHead.raw.includes(scope));
+ assert.deepEqual(externalLatest,stored.resultHead);
+ await assert.rejects(submit(),/unconfirmed/);
+ assert.equal((await pg.query('SELECT count(*) AS n FROM ytmr_native_operation_receipts')).rows[0].n,1);
+ assert.equal((await pg.query('SELECT data FROM ytmr_ops_prefs_v1')).rows[0].data.named,true);
 });

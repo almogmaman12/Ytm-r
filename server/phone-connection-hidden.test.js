@@ -210,3 +210,27 @@ test('actual protected auth, socket drop, and owner change purge existing visibl
  assert.equal(c.last,null);
  assert(!seen.includes('late old private track'));assert(!seen.includes('late after access code change'));
 });
+
+test('hidden phone negotiates quiet pings, keeps the socket and probes immediately on return',()=>{
+ const f=fixture();f.fn('connect')();const socket=f.sockets[0];
+ socket.readyState=1;socket.phoneAuthed=true;f.c.document.hidden=true;
+ const tick=f.intervals.find(x=>x.ms===15000).fn;
+ tick();assert.deepEqual(JSON.parse(socket.sent[0]),{type:'ping',background:true});
+ socket.onmessage({data:JSON.stringify({type:'pong',quietMs:2700000})});
+ f.c.lastRx=Date.now()-60000;tick();tick();
+ assert.equal(socket.sent.length,1);assert(!socket.closed);
+ f.c.document.hidden=false;f.events.document.visibilitychange();
+ assert.equal(socket.quietUntil,0);
+ assert.deepEqual(JSON.parse(socket.sent[1]),{type:'ping'});
+ assert(!socket.closed);assert.equal(f.requests.length,0);
+});
+test('malformed and protected connection quiet hints cannot suppress heartbeat',()=>{
+ for(const [quietMs,protectedMode] of [[2700001,false],['60000',false],[60000,true]]){
+  const f=fixture();f.fn('connect')();const socket=f.sockets[0];
+  socket.readyState=1;socket.phoneAuthed=true;socket.relayDegraded=protectedMode;f.c.document.hidden=true;
+  socket.onmessage({data:JSON.stringify({type:'pong',quietMs})});
+  f.intervals.find(x=>x.ms===15000).fn();
+  assert.equal(socket.sent.length,1);
+  if(protectedMode)assert.deepEqual(JSON.parse(socket.sent[0]),{type:'ping'});
+ }
+});

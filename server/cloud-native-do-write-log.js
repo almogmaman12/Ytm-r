@@ -11,7 +11,7 @@ const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const unavailable=()=>Error('Native DO application log unavailable');
 const conflict=()=>Object.assign(Error('Native DO application log conflict'),{code:'NATIVE_WRITE_LOG_CONFLICT'});
 const logs=new WeakSet(),admissions=new WeakMap();
-const isNativeDoWriteLog=x=>logs.has(x),nativeDoWriteLogAdmission=x=>admissions.get(x)??null;
+const isNativeDoWriteLog=x=>logs.has(x),nativeDoWriteLogAdmission=x=>admissions.get(x)?.slot.operation.type==='alert-mark-read'?admissions.get(x):null;
 const authorityFields=['namespace','generation','deploymentDigest','objectId','genesisDigest','endpointDigest','verifierDigest','floorVerifierDigest','budgetDigest'];
 const json=(x,fields)=>JSON.stringify(Object.fromEntries(fields.map(k=>[k,x[k]])));
 function nativeDoAppendSubject(slot,authorityHeadDigest,expectedHead,record){
@@ -144,7 +144,7 @@ function createNativeDoWriteLog({slot,endpointUrl,authorityPin,appPin,readKey,ap
   return Object.freeze({...actual.observed,admission:admission(actual)});
  });}
  async function finalize(admitted,native){return serial(async()=>{
-  const a=nativeDoWriteLogAdmission(admitted);
+  const a=admissions.get(admitted);
   if(!a||a.log!==api||a.slot!==slot||!slot.current())throw unavailable();
   let actual=await read();
   if(!actual.pinned||!equal(actual.observed.intentHead,a.intentHead))throw unavailable();
@@ -157,7 +157,7 @@ function createNativeDoWriteLog({slot,endpointUrl,authorityPin,appPin,readKey,ap
   if(!actual.pinned||actual.observed.state!=='result'||!equal(actual.observed.resultHead,result))throw unavailable();
   return actual.observed;
  });}
- const api=Object.freeze({slot,readSlot,admit,finalize,mode:'staged_native_do_app_log',productionEligible:false,authorityGranted:false,applicationAck:false,independentAuthorityActivated:false});
+ const api=Object.freeze({slot,authorityNamespace:ap.namespace,readSlot,admit,finalize,mode:'staged_native_do_app_log',productionEligible:false,authorityGranted:false,applicationAck:false,independentAuthorityActivated:false});
  logs.add(api);return api;
 }
 module.exports={createNativeDoWriteLog,isNativeDoWriteLog,nativeDoWriteLogAdmission,nativeDoAppendSubject};

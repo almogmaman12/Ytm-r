@@ -8,6 +8,12 @@ The scheduler's quiet period does not guarantee the hosting service sleeps. An e
 - The existing heartbeat periodically reports saturated, fixed-cardinality inbound traffic counts in memory: HTTP route categories, upgrades, recognized authenticated connection roles, and frame classes. No raw route, identifier, message, credential, document or address is logged. No new endpoint, database operation, timer, persistent storage, or outbound request is created.
 - Active sessions, existing authorization checks, and database recovery rules are unchanged. Companion and extension traffic has not been suppressed. This is not a guarantee of nighttime sleep or a replacement for the existing scheduler.
 
+## Negotiated heartbeat pause for a lone hidden phone
+
+During a confirmed scheduler sleep window with resource saving enabled, a hidden authenticated phone can request a pause on its ordinary ping. The relay returns a bounded duration only for a lone phone without a connected PC, helper, Companion or known pending room work. The relay checks the room again on each protocol heartbeat. A peer joining or a foreground ping restores ordinary probes. The phone keeps its socket and probes on foreground return. Legacy clients and protected playback retain their existing behavior.
+
+The scheduler report must be less than 15 minutes old. No extra Worker request is made for negotiation. Pauses expire after at most 45 minutes or at scheduled prewake, whichever comes first. With the default enabled schedule, scheduler probes stop at 01:00 and resume from 09:55 Asia/Jerusalem, subject to existing budget controls. Connected desktop clients still need an independent, verified wake path before standby can be enabled for them.
+
 ## Verification
 
 Run `npm test` in `server/`, including the new phone transition and traffic counter tests. Real WebSocket regression tests exercise the existing protected-playback implementation locally. The isolated tests do not qualify a hosted deployment or demonstrate power savings.

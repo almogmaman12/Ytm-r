@@ -317,4 +317,4 @@ async function mirror({source,sourceInventory,target,proof,confirm,budget=()=>tr
   }else await commit([],'verified');
   return {...stats,...plan,eligible:false};
 }
-module.exports={unknownShadowTable,inventory,mirror,inspect,provision,sqliteShadowGuard,guardedShadowTarget};
+module.exports={unknownShadowTable,validateCaptured,inventory,mirror,inspect,provision,sqliteShadowGuard,guardedShadowTarget};

@@ -33,4 +33,19 @@ function createSelectionObservations(){
   function clear(){samples=[];context=null;}
   return Object.freeze({record,read,clear});
 }
-module.exports={createSelectionObservations};
+// Conservative scoring penalty for repeating the most recent sealed sync.
+// Charge both PG directions against each provider's own transfer entitlement.
+// This measures application protocol traffic, not an account billing total.
+function checkpointCost(copy,capacity){
+  if(!copy||!NAMES.includes(copy.source)||!NAMES.includes(copy.target)||copy.source===copy.target||
+      !validTime(copy.observedAt))return null;
+  let fraction=0;
+  for(const name of NAMES){
+    const c=capacity?.[name],bytes=copy.transactionBytes?.[name];
+    if(c?.electionReady!==true||c.complete!==true||c.limitBasis!=='provider'||
+        !validTime(c.transferLimitBytes)||!validTime(bytes))return null;
+    fraction+=bytes/c.transferLimitBytes;
+  }
+  return {fraction:Math.min(1,fraction),observedAt:copy.observedAt};
+}
+module.exports={createSelectionObservations,checkpointCost};

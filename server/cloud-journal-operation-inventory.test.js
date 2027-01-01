@@ -6,6 +6,7 @@
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const {methods}=require('./cloud-named-dispatch');
+const {mutations}=require('./cloud-native-named-journal');
 const {operations}=require('./cloud-operations');
 const {schemas}=require('./cloud-portable');
 const groups={
@@ -48,6 +49,7 @@ const tableFamilies={
 };
 test('explicit review inventory covers the full named API on all four dialects',()=>{
   const declared=Object.values(groups).flat();
+  assert.deepEqual([...mutations].sort(),declared.filter(n=>!groups.scopedRead.includes(n)).sort());
   assert.equal(new Set(declared).size,declared.length,'operation classified more than once');
   assert.deepEqual(declared.sort(),[...methods].sort());
   for(const provider of ['Neon','Supabase','Cloudflare D1','Turso']){

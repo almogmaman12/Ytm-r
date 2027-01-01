@@ -230,7 +230,11 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     // Alpha billing meter lacks a documented completeness watermark. Its
     // observations are useful in the UI and to protect against high usage,
     // but they must not authorize an elective ownership change.
-    return {complete,electionReady:complete&&!referenceUsed&&!provisional,
+    const electionReady=complete&&!referenceUsed&&!provisional;
+    const transferKey=name==='neon'?'transfer':name==='supabase'?'egress':null;
+    const allowance=electionReady&&transferKey?Math.floor(samples[name+'.'+transferKey].limit*1e6):null;
+    return {complete,electionReady,
+      ...(Number.isSafeInteger(allowance)&&allowance>0?{transferLimitBytes:allowance}:{}),
       quality:provisional?'hourly_provisional':complete&&!referenceUsed?'verified':'incomplete',
       remainingFraction:ratios.length?Math.min(...ratios):null,missing,missingReasons,unverifiedLimits,
       limitBasis:ratios.length?(referenceUsed?'published_reference':'provider'):'unknown',observedAt,

@@ -23,17 +23,22 @@ ranking. Restart conservatively resets the candidate dwell.
 
 * The phone shows an advisory explanation, not a promise to switch.
   The production factory enables the intelligent elective gate for the
-  existing Neon/Supabase pair, but does not supply verified normalized
-  transfer cost. Missing comparison factors still block discretionary
+  existing Neon/Supabase pair. Missing comparison factors still block discretionary
   transfers. Phone ranking remains read-only; the separate owner-requested
   promotion gate is not changed.
 * D1 and Turso cannot be certified by a shadow copy, provider health, or
   a local adapter test. A live single-provider owner still requires the
   independent authority and durable journal to be qualified.
-* Comparable transfer cost is not supplied by the live monitor. Paired
-  health checks may supply bounded same-context latency and stability
-  observations; aggregate storage request latency and logical copy
-  payloads cannot establish complete comparable workload/transfer costs.
+* The router samples PostgreSQL connection byte counters around each
+  checkpoint transaction, including BEGIN and COMMIT. Only after both
+  commits and the witness seal does it estimate the penalty of repeating
+  that sync. It sums each endpoint’s received and sent bytes divided by
+  its own verified transfer allowance, capped at one. This excludes setup,
+  external billing overhead and witness traffic. Missing counters, stale
+  seals and provisional entitlements block this comparison. The phone
+  shows the measured traffic separately from logical payload. Health
+  timestamps come from each live PostgreSQL endpoint independently of
+  the snapshot probe batch and expire after two hours.
 * Phone policy changes need a verified owner-authorized global routing
   preference and durable versioned configuration; ordinary room-scoped
   preferences and localStorage cannot grant global database ownership.

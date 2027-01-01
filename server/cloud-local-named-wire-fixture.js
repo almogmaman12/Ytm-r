@@ -4,9 +4,9 @@
 // provider, quota, live fencing or authorization is implied.
 const assert=require('node:assert/strict');
 const atomic=require('./cloud-atomic');
-function localWireAtomic(provider,db,{failAt=()=>undefined}={}){
+function localWireTransport(provider,db,{failAt=()=>undefined}={}){
   assert(['d1','turso'].includes(provider)&&typeof failAt==='function');
-  if(provider==='d1')return atomic.d1({withSession(mode){
+  if(provider==='d1')return {withSession(mode){
     assert.equal(mode,'first-primary');
     return {prepare(sql){return {sql,params:[],bind(...params){return {sql,params};}};},async batch(commands){
       db.exec('BEGIN IMMEDIATE');
@@ -15,8 +15,8 @@ function localWireAtomic(provider,db,{failAt=()=>undefined}={}){
         db.exec('COMMIT');return result;
       }catch{db.exec('ROLLBACK');throw Error('D1 transaction rolled back');}
     }};
-  }});
-  return atomic.turso(async ({steps})=>{
+  }};
+  return async ({steps})=>{
     const step_results=[],step_errors=[];
     function passed(condition){
       if(!condition)return true;
@@ -35,6 +35,9 @@ function localWireAtomic(provider,db,{failAt=()=>undefined}={}){
       }catch(e){step_results.push(null);step_errors.push({message:e.message});}
     }
     return {step_results,step_errors};
-  });
+  };
 }
-module.exports={localWireAtomic};
+function localWireAtomic(provider,db,options){
+  return atomic[provider](localWireTransport(provider,db,options));
+}
+module.exports={localWireAtomic,localWireTransport};

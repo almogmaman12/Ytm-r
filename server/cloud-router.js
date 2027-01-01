@@ -2,7 +2,7 @@
 const {ledger,transition,NEXT}=require('./cloud-ledger');
 const {createBackgroundTimers}=require('./cloud-background-timers');
 const {evaluateSelection,PROVIDERS}=require('./cloud-selection-policy');
-const {createSelectionObservations}=require('./cloud-selection-observations');
+const {createSelectionObservations,checkpointCost}=require('./cloud-selection-observations');
 const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback,endpointResourceDigest}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
@@ -124,7 +124,10 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     loadReadOnly:()=>typeof authority.loadReadOnly==='function'?witnessed('loadReadOnly'):
       Promise.reject(Object.assign(Error('Primary witness read unconfirmed'),{code:'WITNESS_PRIMARY_UNCONFIRMED'})),
     cas:(a,b)=>witnessed('cas',a,b)};
-  const health={Neon:'pending',Supabase:'pending'};
+  const health={Neon:'pending',Supabase:'pending'},healthAt={Neon:null,Supabase:null};
+  function recordHealth(name,status){
+    health[name]=status;healthAt[name]=now();
+  }
   const initialized=new Set();
   let standbyAudit;
   function serial(fn){
@@ -277,6 +280,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         if(extra){if(extra.latency)observations[name].latency=extra.latency;if(extra.stability)observations[name].stability=extra.stability;observations[name].transferCost=extra.transferCost;}
       }catch{/* optional evidence unavailable */}
     }
+    // Logical payload metrics from a completed, independently sealed copy.
+    // They are advisory, never a wire/billing upper bound or an election grant.
+    const copy=lastVerifiedCopy;
+    const freshCopy=copy&&copy.source===state?.source&&copy.target===NEXT[state?.source]&&copy.epoch===state?.epoch&&copy.cursor===state?.cursor&&copy.observedAt===state?.verifiedAt&&
+      ready&&at>=copy.observedAt&&at-copy.observedAt<2*3600000?structuredClone(copy):null;
+    const syncCost=freshCopy&&!selectionEvidence&&intelligentSelection?checkpointCost(freshCopy,capacity):null;
+    if(syncCost)observations[freshCopy.target].transferCost=syncCost;
     const assessment=evaluateSelection({now:at,current:state?.source,authorityVerified:coldVerified&&
       witnessStatus==='verified'&&databaseStatus==='verified',checkpointVerified:ready,
       lastTransferAt:lastOwnershipTransfer()||healthySince||null,providers:observations,requireAllFactors:intelligentSelection});
@@ -294,11 +304,6 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       row.reportedRemainingFraction=c.complete===true&&Number.isFinite(c.remainingFraction)&&
         c.remainingFraction>=0&&c.remainingFraction<=1?c.remainingFraction:null;
     }
-    // Logical payload metrics from a completed, independently sealed copy.
-    // They are advisory, never a wire/billing upper bound or an election grant.
-    const copy=lastVerifiedCopy;
-    const freshCopy=copy&&copy.source===state?.source&&copy.target===NEXT[state?.source]&&copy.epoch===state?.epoch&&copy.cursor===state?.cursor&&
-      ready&&at>=copy.observedAt&&at-copy.observedAt<2*3600000?{...copy}:null;
     // This is the last actual elective gate observation, not another
     // evaluation of live reserves or a future execution promise. Never
     // attach a result observed for another generation or process lifetime.
@@ -306,14 +311,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     const lastCheck=observed&&observed.epoch===state?.epoch&&observed.cursor===state?.cursor&&
       observed.source===state?.source&&at>=observed.at&&at-observed.at<2*3600000
       ?{at:observed.at,target:observed.target,stage:observed.stage,reason:observed.reason}:null;
-    return {...assessment,activePolicy:intelligentSelection?'intelligent':'legacy',syncPayload:freshCopy,
+    return {...assessment,activePolicy:intelligentSelection?'intelligent':'legacy',syncPayload:freshCopy,syncCost,
       lastElectiveCheck:lastCheck,emergencyPolicy:'guarded_postgres_pair'};
   }
   // Elective selection is only an additional gate on the existing
   // independently verified PostgreSQL transition. No new owner authority.
   // Missing any required comparison factor blocks discretionary transfer.
-  // Production intentionally retains a healthy incumbent while the existing
-  // logical payload measurements cannot establish normalized transfer cost.
+  // Missing transaction counters or exact quota entitlements block scoring.
   function electiveTarget(observe=false){
     // Record only the outcome of existing checks. In particular do not
     // invoke reserve callbacks from status(), or invoke one twice here.
@@ -346,7 +350,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     // This callback observes cached, verified quota evidence only. Unknown is not a quota clearance.
     let targetQuotaExhausted=null;
     try{if(target&&stores[target.toLowerCase()]?.providerExhausted?.()===true)targetQuotaExhausted=true;}catch{/* no verified quota evidence */}
-    return {witness:witnessStatus,database:databaseStatus,phase,failure,migrationPreparation:migration?{...migration.status(state),gate:migrationPreparationGate()}:undefined,manualPromotion:manualPromotionStatus(),selection:selectionStatus(ready),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},history:state?.history||[],
+    return {witness:witnessStatus,database:databaseStatus,phase,failure,migrationPreparation:migration?{...migration.status(state),gate:migrationPreparationGate()}:undefined,manualPromotion:manualPromotionStatus(),selection:selectionStatus(ready),quotaHold:quotaHold()!==undefined,primary:state?.source,health:{...health},healthAt:{...healthAt},history:state?.history||[],
       replication:{source:state?.source,target,ready,reason,targetQuotaExhausted,
         state:syncing?'syncing':reason||witnessStatus==='uncertain'||databaseStatus==='uncertain'?'blocked':ready?'ready':'dirty',
         epoch:state?.epoch,cursor:state?.cursor,verifiedAt:state?.verifiedAt,tables:state?.tables,
@@ -354,6 +358,8 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   async function init(){
     coldVerified=false;databaseStatus='pending';phase='verifying_authority';
+    lastVerifiedCopy=null;lastElectiveCheck=null;lastHealth=0;
+    for(const name of Object.keys(health)){health[name]='pending';healthAt[name]=null;}
     selectionObservations.clear();electiveCandidate=null;electiveContext=null;electiveSince=0;healthySince=0;
     try{
       state=await witness.init();
@@ -384,7 +390,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         return row.revision;
       }));
       observeRevision(sourceRevision);
-      health[prior.source]=health[peer]='connected';
+      recordHealth(prior.source,'connected');recordHealth(peer,'connected');
       coldVerified=true;databaseStatus='verified';phase='ready';failure=null;
     }catch(e){databaseStatus='uncertain';phase='degraded';rememberFailure(e,'startup');throw e;}
     if(!state.ready)pendingSince=now();
@@ -549,9 +555,9 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           }
           const observed=read?row:await guard(q);
           checkFloor(observed);committedRevision=observed.revision;
-          health[name]='connected';
           return batch?results:results[0];
         });
+        recordHealth(name,'connected');
         observeRevision(committedRevision);
         databaseStatus='verified';
         return rows;
@@ -565,7 +571,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         // verification or witness error cannot initiate a switch.
         if(await probe(name)){reason='verification_failed';throw e;}
         try{await switchTo(NEXT[name],'source_unavailable');}
-        catch(error){health[NEXT[name]]='unavailable';reason='source_unavailable';throw error;}
+        catch(error){recordHealth(NEXT[name],'unavailable');reason='source_unavailable';throw error;}
       }
     }
   }
@@ -676,7 +682,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         observeRevision(outcome.revision);
         if(outcome.confirmed){
           if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
-          health[name]='connected';databaseStatus='verified';return outcome.confirmed;
+          recordHealth(name,'connected');databaseStatus='verified';return outcome.confirmed;
         }
         // Read exact committed receipt and current own row in a new guarded
         // transaction; no alternate provider, retry, or inferred ACK.
@@ -691,7 +697,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           const confirmed=attempt.confirmed(await observeRoute('rawQuery',null,()=>attempt.read(q)),row.revision,outcome.plan);
           return {confirmed,revision:row.revision};
         });
-        observeRevision(readback.revision);health[name]='connected';databaseStatus='verified';
+        observeRevision(readback.revision);recordHealth(name,'connected');databaseStatus='verified';
         if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
         return readback.confirmed;
       }catch(e){
@@ -710,13 +716,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       const started=performance.now();
       await db[name].transaction(async q=>{await q('SELECT 1');});
       if(observe)observe[name]={ok:true,ms:performance.now()-started};
-      health[name]='connected';return true;
-    }catch(e){if(observe)observe[name]={ok:false,ms:null};recordFailure(e);health[name]='unavailable';return false;}
+      recordHealth(name,'connected');return true;
+    }catch(e){if(observe)observe[name]={ok:false,ms:null};recordFailure(e);recordHealth(name,'unavailable');return false;}
   }
   async function synchronize(){
     const old=state,source=old.source,target=NEXT[source];
     await prepare(target);
-    const stats={};
+    const stats={},transactionBytes={};
     const proof=await atProvider(source,'checkpoint_source',()=>db[source].transaction(async q=>{
       let r=await guard(q),activation=false;
       if(r.epoch===old.epoch-1){activation=true;await activate(q,r,old);r=await guard(q);}
@@ -727,7 +733,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         const other=await guard(t);
         if(other.epoch>old.epoch||!['standby','frozen'].includes(other.phase)||other.phase==='frozen'&&other.epoch===old.epoch)throw Error('Target is not fenced');
         return copy(q,t,old.epoch,r.revision,target==='Supabase',stats);
-      }));}catch(e){
+      },bytes=>{transactionBytes[target]=bytes;}));}catch(e){
         // A failed target connection/BEGIN hasn't reached the copy callback.
         // Never retain after target copy/commit or local source activation.
         preMutationCheckpointFailures.delete(e);
@@ -737,11 +743,11 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       }
       await q("UPDATE ytmr_writer_guard SET phase='frozen',digest=$1 WHERE id=1",[evidence.digest]);
       return evidence;
-    }));
+    },bytes=>{transactionBytes[source]=bytes;}));
     // Both PostgreSQL commits must be acknowledged before readiness is published.
     state=await witness.cas(old,{...old,...proof,ready:true,verifiedAt:now()});
     if([stats.rowPayloadBytes,stats.deleteKeyPayloadBytes,stats.manifestPayloadBytes,stats.sourceLookupKeyPayloadBytes].every(n=>Number.isSafeInteger(n)&&n>=0)){
-      lastVerifiedCopy={source,target,epoch:state.epoch,cursor:state.cursor,observedAt:state.verifiedAt,
+      lastVerifiedCopy={source,target,transactionBytes,epoch:state.epoch,cursor:state.cursor,observedAt:state.verifiedAt,
         rowPayloadBytes:stats.rowPayloadBytes,deleteKeyPayloadBytes:stats.deleteKeyPayloadBytes,manifestPayloadBytes:stats.manifestPayloadBytes,sourceLookupKeyPayloadBytes:stats.sourceLookupKeyPayloadBytes,
         quality:'logical_payload_only'};
     }else lastVerifiedCopy=null;
@@ -772,7 +778,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       return row.revision;
     }));
     observeRevision(revision);
-    health[previous.source]='connected';health[NEXT[previous.source]]='unavailable';
+    recordHealth(previous.source,'connected');recordHealth(NEXT[previous.source],'unavailable');
     healthySince=0;reason='replica_unavailable';lastHealth=now();
     failure={provider:NEXT[previous.source],stage:'checkpoint_deferred',code};
     return true;
@@ -817,7 +823,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
             if(preMutationCheckpointFailures.delete(e)&&await retainWarmOwner(previous,codeOf(e)))return;
             throw e;
           }
-          health[name]=health[other]='connected';lastHealth=now();
+          recordHealth(name,'connected');recordHealth(other,'connected');lastHealth=now();
           healthySince||=now();
           if(!await prepareMigration())return;
         }
@@ -979,7 +985,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
             if(e.message==='Verification failed')reason='verification_failed';
             throw e;
           }
-          health[name]='unavailable';
+          recordHealth(name,'unavailable');
         }
       }
       return null;

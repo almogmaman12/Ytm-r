@@ -220,3 +220,54 @@ test('clock rollback safety is preserved through report sanitization without a f
     assert.equal(requests,1);
   }
 });
+
+test('hidden heartbeat suppression is bounded by fresh confirmed sleep and prewake, without new Worker requests',async()=>{
+  let at=Date.parse('2026-12-25T03:00:00Z'),calls=0;
+  const report={settings:defaults,state:'sleep',nextWakeAt:at+3600000};
+  const c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async()=>{
+    calls++;return Response.json(report);
+  },()=>at,()=>at);
+  assert.equal(c.quietHeartbeatMs(),0);
+  await c.status();
+  assert.equal(c.quietHeartbeatMs(),2700000);
+  at+=900000;assert.equal(c.quietHeartbeatMs(),0);
+  assert.equal(calls,1);
+  report.nextWakeAt=at+30000;
+  await c.status(true);assert.equal(c.quietHeartbeatMs(),30000);
+  at+=30000;assert.equal(c.quietHeartbeatMs(),0);
+  report.nextWakeAt=at+60000;
+  for(const state of ['active','workspace_paused','disabled','budget_reserved','unknown']){
+    report.state=state;await c.status(true);assert.equal(c.quietHeartbeatMs(),0);
+  }
+  report.state='sleep';
+  for(const change of [{enabled:false},{alwaysAwake:true},{resourceSaving:false},{overrideUntil:at+60000}]){
+    report.settings={...defaults,...change};await c.status(true);assert.equal(c.quietHeartbeatMs(),0);
+  }
+});
+
+test('relay silences only a consenting lone phone and restores probes when a peer joins',async t=>{
+  const {once}=require('node:events'),WebSocket=require('ws');
+  const scheduler=require('./relay-scheduler-client');
+  t.mock.method(scheduler,'client',()=>({...client({}),quietHeartbeatMs:()=>1200000}));
+  const {server,wss}=require('./server');
+  t.after(()=>{for(const socket of wss.clients)socket.terminate();wss.close();server.close();});
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const open=async role=>{
+    const s=new WebSocket('ws://127.0.0.1:'+server.address().port+'/ws?role='+role+'&token=abcdefghijklmnopqrstuvwxyz');
+    await once(s,'open');return s;
+  };
+  const ping=(s,background)=>new Promise(resolve=>{
+    const receive=raw=>{const m=JSON.parse(raw);if(m.type==='pong'){s.off('message',receive);resolve(m);}};
+    s.on('message',receive);s.send(JSON.stringify({type:'ping',background}));
+  });
+  const phone=await open('phone');
+  assert.equal((await ping(phone,true)).quietMs,1200000);
+  const peer=[...wss.clients][0];
+  assert.equal(peer.quietHeartbeat(),true);
+  await ping(phone,false);assert.equal(peer.quietHeartbeat,null);
+  await ping(phone,true);
+  const pc=await open('pc');
+  assert.equal((await ping(pc,true)).quietMs,undefined);
+  assert.equal(peer.quietHeartbeat(),false);
+  assert.equal((await ping(phone,true)).quietMs,undefined);
+});

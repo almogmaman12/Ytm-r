@@ -39,11 +39,17 @@ function poolFor(name,env){
 function endpoint(name,pool,observe,store,{existing=false}={}){
   let nextSize=0;
   const schema=name==='Neon'?'public':'ytmr_live';
-  async function transaction(fn){
+  async function transaction(fn,observeTraffic){
     const start=Date.now();
     let c,failed=false,entered=false;
     try{
       c=await pool.connect();
+      // Sample the checked-out connection only, including BEGIN and COMMIT.
+      // Never let optional telemetry affect a database outcome.
+      let stream,read,written;
+      if(typeof observeTraffic==='function')try{
+        stream=c.connection?.stream;read=stream?.bytesRead;written=stream?.bytesWritten;
+      }catch{stream=null;}
       await c.query("BEGIN; SET LOCAL search_path="+schema+"; SET LOCAL timezone='UTC'; SET LOCAL lock_timeout='6s'; SET LOCAL statement_timeout='12s'; SET LOCAL idle_in_transaction_session_timeout='25s'");
       const rows=async(sql,p)=>{
         try{return (await c.query(sql,p)).rows;}
@@ -54,6 +60,11 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
       let result;try{result=await fn(rows,c);}finally{activeQueries.delete(rows);}
       await c.query('COMMIT');
       endpoints.get(api).lastCommittedAt=Date.now();
+      if(stream)try{
+        const endRead=stream.bytesRead,endWritten=stream.bytesWritten;
+        if(c.connection.stream===stream&&[read,written,endRead,endWritten].every(n=>Number.isSafeInteger(n)&&n>=0)&&
+            endRead>read&&endWritten>written)observeTraffic(endRead-read+endWritten-written);
+      }catch{/* absent counters leave elective comparison unavailable */}
       // Sample only on an already active connection, outside the committed
       // transaction. Diagnostics must never turn a success into a retry.
       if(store&&Date.now()>=nextSize){

@@ -893,8 +893,26 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
     relayTraffic.frame(role,ws.joined===true&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)),msg?.type);
     if (!msg || typeof msg !== 'object') return;
 
-    // Lets either side notice a dead connection quickly.
-    if (msg.type === 'ping') return send(ws, { type: 'pong' });
+    // Never park a PC, Companion, helper or protected playback connection.
+    // Any new application frame cancels this socket's voluntary quiet period.
+    ws.quietHeartbeat=null;
+    if (msg.type === 'ping') {
+      const idlePhone=()=>role==='phone'&&authed&&ws.joined&&!ws.pauseNotified&&
+        (!viaDevice||deviceActive(viaDevice))&&room.phones.has(ws)&&room.phones.size===1&&
+        !room.pc&&!room.agent&&!room.native&&!room.nativePending&&!room.tabsPending&&
+        !room.settingsPending&&!room.filesPending&&!room.aiSyncPending&&!room.passwordVaultPending?.size&&
+        !remoteReceipts.size&&!phoneLayoutBusy&&!listeningBusy&&!guestAuthInFlight;
+      if(msg.background===true&&idlePhone()){
+        const quietMs=relayScheduler.quietHeartbeatMs();
+        if(quietMs>0){
+          const until=performance.now()+quietMs;
+          ws.quietHeartbeat=()=>performance.now()<until&&idlePhone();
+          ws.isAlive=true;
+          return send(ws,{type:'pong',quietMs});
+        }
+      }
+      return send(ws,{type:'pong'});
+    }
 
     if (!authed) {
       // The only thing an unverified connection may do is answer the code challenge.
@@ -2065,6 +2083,8 @@ const heartbeat = setInterval(() => {
   // Only on the existing completed aggregate window; no extra network I/O.
   if(traffic){const versions=sampleClientVersions(rooms.values(),Date.now());if(versions)console.log('Relay client versions:',JSON.stringify(versions));}
   wss.clients.forEach((ws) => {
+    if(ws.quietHeartbeat?.())return;
+    ws.quietHeartbeat=null;
     if (!ws.isAlive) return ws.terminate();
     ws.isAlive = false;
     try { ws.pingAt=Date.now();ws.ping(); } catch { /* socket is going away */ }

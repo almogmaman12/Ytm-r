@@ -1656,7 +1656,13 @@ function cloudDraw(root,status,data){
       if(Number.isSafeInteger(payload.sourceLookupKeyPayloadBytes)&&payload.sourceLookupKeyPayloadBytes>=0)row(panel,'Source lookup key JSON',sysBytes(payload.sourceLookupKeyPayloadBytes));
       row(panel,'Comparison manifest JSON',sysBytes(payload.manifestPayloadBytes));
       row(panel,'Sample time',timestamp(payload.observedAt));
-      note(panel,'Logical data only. Protocol overhead and billable transfer are not measured.');
+      const bytes=payload.transactionBytes;
+      if(['Neon','Supabase'].every(k=>Number.isSafeInteger(bytes?.[k])&&bytes[k]>0)){
+        for(const k of ['Neon','Supabase'])row(panel,k+' · PostgreSQL RX + TX',sysBytes(bytes[k]));
+        const cost=selection.syncCost;
+        if(cost?.observedAt===payload.observedAt&&hasNumber(cost.fraction)&&cost.fraction>0&&cost.fraction<=1)
+          row(panel,'Transfer cost',new Intl.NumberFormat(locale,{style:'percent',maximumSignificantDigits:3}).format(cost.fraction));
+      }else note(panel,'Logical data only. Protocol overhead and billable transfer are not measured.');
     }else note(panel,'Verified sync payload not available.');
     note(panel,'Logical payload alone cannot verify elective transfer cost.');
     if(selection.activePolicy==='legacy')note(panel,'The existing automatic failover policy remains active.');
@@ -2553,7 +2559,8 @@ function cloudDraw(root,status,data){
     if(meta.children.length)summary.append(meta);
     row(body,'Role',label(provider.role));
     row(body,'Provider health',label(provider.status));
-    if(hasDate(data.checkedAt))row(body,'Health probe batch time',timestamp(data.checkedAt));
+    if(hasDate(provider.healthObservedAt)&&provider.healthObservedAt<=now)row(body,'Last checked',timestamp(provider.healthObservedAt));
+    else if(!Object.hasOwn(provider,'healthObservedAt')&&hasDate(data.checkedAt))row(body,'Health probe batch time',timestamp(data.checkedAt));
     note(body,'Provider health does not establish transaction or failover capability.');
 
     if(provider.deferred)note(body,'Optional checks paused to conserve quota.');

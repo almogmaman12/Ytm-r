@@ -148,6 +148,16 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now,elapsedN
       await orderedCall('activity');
     })().catch(()=>{}).finally(()=>{activityFlight=null;});
   }
-  return {configured,status,configure,configureBudget,activity};
+  // A cached, confirmed quiet period can suppress nonessential pings.
+  // Never fetch the Worker just to decide whether to send a heartbeat.
+  function quietHeartbeatMs(){
+    const at=now(),report=cachedAt(at);
+    if(report?.state!=='sleep'||!report.settings.enabled||report.settings.alwaysAwake||
+       !report.settings.resourceSaving||report.workspacePaused||report.settings.overrideUntil>at||
+       !within(at,checkedAt,900000)||!within(elapsedNow(),checkedElapsed,900000)||
+       !Number.isSafeInteger(report.nextWakeAt)||report.nextWakeAt<=at)return 0;
+    return Math.min(2700000,report.nextWakeAt-at);
+  }
+  return {configured,status,configure,configureBudget,activity,quietHeartbeatMs};
 }
 module.exports={client,cleanSettings,endpoint};

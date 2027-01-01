@@ -1,6 +1,6 @@
 // Native application journal storage and validation for the SAME independent
 // authority DO. No AES key, decryption, signer, generic operation or SQL API.
-// Only exact externally attested encrypted mark-read intent/result slots.
+// Only exact externally attested encrypted alert or named batch intent/result slots.
 import {createHash,createHmac,hkdfSync,timingSafeEqual,createPublicKey,verify} from 'node:crypto';
 import protocol from '../cloud-native-write-log-protocol.js';
 export const APP_PATH='/v1/native-independent-application-log';
@@ -43,6 +43,11 @@ const label=(role,kind)=>'ytmr-native-app-log-'+role+'-'+kind+'-v1';
 function keyed(config,p,role,kind){const root=role==='read'?config.readKey:config.appendKey;return Buffer.from(hkdfSync('sha256',Buffer.from(root,'hex'),Buffer.from(p.namespace,'hex'),label(role,kind)+'\n'+config.pin.authorityPinDigest+'\n'+config.digest,32));}
 export function appMac(config,p,role,kind,nonce,stamp,raw){return createHmac('sha256',keyed(config,p,role,kind)).update([label(role,kind),config.pin.authorityPinDigest,config.digest,'POST',APP_PATH,nonce,stamp,hash(raw)].join('\n')).digest('hex');}
 export function appAuthenticated(config,p,role,nonce,stamp,raw,sig){return ['read','append'].includes(role)&&hex(sig)&&timingSafeEqual(Buffer.from(sig,'hex'),Buffer.from(appMac(config,p,role,'request',nonce,stamp,raw),'hex'));}
+function grantSignature(envelope,subject,key,at,options){
+ const kind=canonical(envelope?.body,4096).kind;
+ if(!['native-alert-write-slot-grant-do-v1','native-named-batch-grant-do-v1'].includes(kind))throw fail();
+ return signature(envelope,kind,subject,key,at,options);
+}
 function signature(envelope,kind,subject,key,at,{fresh=true}={}){
  if(!exact(envelope,['body','signature'])||typeof envelope.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(envelope.signature))throw fail();
  const v=canonical(envelope.body,MAX_PROOF),sig=Buffer.from(envelope.signature,'base64url');
@@ -65,7 +70,7 @@ export function validateApplicationRequest(raw,p,c,role,at,checkAuthorityFloor){
  if(b.deploymentDigest!==p.deploymentDigest||b.generation!==p.generation||b.journalDomain!=='Cloudflare DO'||b.journalResourceDigest!==c.pin.journalResourceDigest||b.journalKeyDigest!==c.pin.journalKeyDigest||c.pin.ownerResources[b.ownerProvider]!==b.ownerResourceDigest)throw fail();
  const distance=BigInt(latest.index)-BigInt(floor.index);
  if(distance<0n||distance>2n||distance===0n&&!same(latest,floor)||distance>0n&&latest.authorityDigest!==b.authorityDigest)throw fail();
- signature(x.grantProof,'native-alert-write-slot-grant-do-v1',grant,c.verifier,at,{fresh:x.op==='append'});
+ grantSignature(x.grantProof,grant,c.verifier,at,{fresh:x.op==='append'});
  signature(x.latestPinProof,'native-write-log-latest-pin-v1',latestSubject(grant,c,latest),c.verifier,at);
  if(x.op==='append'){
   const expected=head(x.expectedHead,c.pin.namespace,c.pin.generation),record=entry(x.record,c.pin,b,expected);
@@ -93,7 +98,7 @@ function verifyStored(sql,c,item,at){
  entry(item.h,c.pin,{authorityDigest:item.h.authorityDigest},prior.h);
  if(item.r.phase==='result'&&(prior.r.phase!=='intent'||prior.r.operation_handle!==item.r.operation_handle||prior.r.grant_subject!==item.r.grant_subject||prior.r.binding_digest!==item.r.binding_digest))throw fail();
  if(item.r.phase==='intent'&&prior.r.phase==='intent')throw fail();
- signature(canonical(item.r.grant_proof,8192),'native-alert-write-slot-grant-do-v1',item.r.grant_subject,c.verifier,at,{fresh:false});
+ grantSignature(canonical(item.r.grant_proof,8192),item.r.grant_subject,c.verifier,at,{fresh:false});
  signature(canonical(item.r.latest_proof,8192),'native-write-log-latest-pin-v1',latestSubject(item.r.grant_subject,c,prior.h),c.verifier,at,{fresh:false});
  signature(canonical(item.r.append_proof,8192),'native-app-log-append-proof-v1',appAppendSubject(item.r.grant_subject,item.r.authority_head_digest,prior.h,item.h),c.verifier,at,{fresh:false});
  return item;

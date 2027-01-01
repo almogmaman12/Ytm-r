@@ -660,13 +660,27 @@ function createManager({notify=()=>{},databaseRouter,primary,query,nativeLayoutR
     if(background.stopped())throw Error('Cloud background work stopped');
     const health=databaseRouter?null:await serviceHealth.probe();
     if(background.stopped())throw Error('Cloud background work stopped');
-    const routing=databaseRouter?.status();
+    const snapshot=databaseRouter?.status();
+    // A backup API probe and a live PostgreSQL transaction may use different
+    // endpoints. Keep each observation's own clock and age out both success
+    // and failure without issuing another probe or changing the real router.
+    const observed=now();
+    const fresh=at=>Number.isSafeInteger(at)&&at>0&&at<=observed&&observed-at<2*3600000;
+    const routing=snapshot&&{...snapshot,health:{...snapshot.health}};
+    if(routing?.healthAt)for(const key of Object.keys(routing.health)){
+      if(!fresh(routing.healthAt[key]))routing.health[key]='pending';
+    }
     const providers=Object.entries(stores).map(([name,s])=>{
       const info=s.info(name==='neon'?health?.neon.status:checks.providers[name]);
       if(routing&&['neon','supabase'].includes(name)){
         info.role=info.name===routing.primary?'Primary database':'PostgreSQL replica';
         if(name==='supabase')info.role+=' · Encrypted snapshots';
-        if(routing.health[info.name]!=='pending')info.status=routing.health[info.name];
+        info.healthObservedAt=fresh(routing.healthAt?.[info.name])?routing.healthAt[info.name]:null;
+        info.status=routing.health[info.name]||'pending';
+      }else if(name!=='neon'){
+        info.healthObservedAt=fresh(checks.at)&&!['pending','not_configured'].includes(checks.providers[name])&&
+          checks.providers[name]?checks.at:null;
+        if(!info.healthObservedAt&&['verified','connected'].includes(info.status))info.status='pending';
       }
       if(name==='d1'&&routing)info.role='Writer election · Layout replica';
       return usage.describe(name,info);

@@ -345,3 +345,18 @@ test('manager seal notification registers only when configured, coalesces and ca
   enabled.manager.stopBackground();enabled.manager.stopBackground();assert.equal(unsubscribed,1);assert.equal(enabled.active.size,0);
   queued.fn();assert.equal(receiver(current),false);await flush();assert.equal(io,0);
 });
+test('cloud health ages independently from backup probes and never grants stale standby eligibility',async()=>{
+  let at=1700000000000;
+  const now=()=>at,stores=storage({DATABASE_URL:'configured',SUPABASE_BACKUP_DATABASE_URL:'configured'},null,now);
+  const snapshot={primary:'Neon',health:{Neon:'connected',Supabase:'connected'},healthAt:{Neon:at,Supabase:at-7200000},
+    database:'verified',witness:'verified',replication:{ready:true,target:'Supabase'}};
+  const databaseRouter={uncertain:()=>false,status:()=>snapshot};
+  const m=createManager({env:{},stores,now,databaseRouter,probes:{probe:async()=>({at,providers:{supabase:'connected'}})}});
+  const report=await m.report();
+  const peer=report.providers.find(p=>p.name==='Supabase');
+  assert.equal(peer.status,'pending');assert.equal(peer.healthObservedAt,null);
+  assert.equal(report.providers.find(p=>p.name==='Neon').healthObservedAt,at);
+  assert.equal(report.resilience.adapters.find(p=>p.name==='Supabase').eligible,false);
+  assert.equal(snapshot.health.Supabase,'connected');
+  at--;assert.equal((await m.report()).health.Neon,'pending');
+});
