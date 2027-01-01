@@ -111,3 +111,35 @@ test('bounded result list ignores unverified snapshots, deduplicates and strips 
  f.run("this.matches=recoveryLibraryMatches('x',[{items:Array.from({length:200},(_,i)=>({title:'x'+i}))}],()=>true)");
  assert.equal(f.ctx.matches.length,80);
 });
+
+test('protected saved library shelves and rows strip thumbs, identifiers and contributor fields before rendering',()=>{
+ const f=fixture(),rows=[];
+ const list=f.$('libList');list.classList={toggle(){}};list.append=row=>rows.push(row);
+ f.ctx.phoneLibraryGrid=false;f.ctx.phonePinnedOrder=xs=>xs;f.ctx.phoneLibraryRow=r=>({title:r.title,thumb:r.thumb,live:true});
+ f.ctx.trackRow=(r,button,onTap)=>({keys:Object.keys(r),title:r.title,subtitle:r.subtitle,button,onTap});
+ f.ctx.document={createElement:()=>({setAttribute(){}})};
+ f.run(src.slice(src.indexOf('function drawLibrary('),src.indexOf("document.querySelectorAll('#libTabs")));
+ f.run("ws.relayDegraded=false;renderLibrary({section:'home',items:[{title:'Fictional',subtitle:'Artist',thumb:'https://example.invalid/private',videoId:'secret',by:'name',explicit:true}],shelves:[{title:'Shelf',items:[{title:'Shelf track',subtitle:'Artist',thumb:'https://example.invalid/private',playlistId:'secret',by:'name'}]}]});ws.relayDegraded=true;");
+ rows.length=0;f.run('collectionEnterProtected()');
+ assert.equal(rows.length,2);assert.deepEqual(rows[1],{keys:['title','subtitle'],title:'Shelf track',subtitle:'Artist',button:null,onTap:null});
+ f.run("ws.relayDegraded=false;collectionLeaveProtected();renderLibrary({section:'home',items:[{title:'Fictional',subtitle:'Artist',thumb:'https://example.invalid/private',videoId:'secret',by:'name'}]});ws.relayDegraded=true;");
+ rows.length=0;f.run('collectionEnterProtected()');
+ assert.deepEqual(rows,[{keys:['title','subtitle'],title:'Fictional',subtitle:'Artist',button:null,onTap:null}]);
+ assert.equal(f.calls.length,0);
+});
+test('recent card redraw during recovery does not read cached history, create artwork or attach playback actions',()=>{
+ const f=fixture(),settings=fs.readFileSync(__dirname+'/phone/js/phone-settings.js','utf8');
+ const recent=settings.slice(settings.indexOf('function phoneDrawRecent('),settings.indexOf('function phonePinnedOrder('));
+ f.ctx.document={createElement:()=>{throw Error('Protected view must not create recent artwork');}};
+ f.ctx.cssUrl=()=>{throw Error('Protected view must not construct image URL');};
+ f.run(recent);
+ f.$('libRecentItems').append({old:true});f.$('libRecent').hidden=false;
+ f.run("phoneDrawRecent('history',{items:[{kind:'song',title:'Fictional',videoId:'secret',thumb:'https://example.invalid/private'}]})");
+ assert.deepEqual(f.$('libRecentItems').rows,[]);assert.equal(f.$('libRecent').hidden,true);assert.equal(f.calls.length,0);
+ let artUrls=0;
+ f.ctx.document={createElement:()=>({style:{},append(...children){this.children=children;}})};
+ f.ctx.cssUrl=()=>{artUrls++;return 'mock';};
+ f.run("ws.relayDegraded=false;phoneDrawRecent('history',{items:[{kind:'song',title:'Normal',videoId:'normal',thumb:'https://example.invalid/normal'}]})");
+ assert.equal(f.$('libRecent').hidden,false);assert.equal(f.$('libRecentItems').rows.length,1);assert.equal(artUrls,1);
+ assert.equal(typeof f.$('libRecentItems').rows[0].onclick,'function');assert.equal(f.$('libRecentItems').rows[0].disabled,false);
+});

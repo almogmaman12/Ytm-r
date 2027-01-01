@@ -509,6 +509,11 @@ function renderLibrary(m) {
 function drawLibrary(m) {
   if(collectionProtected()?!authorizedRecoveryLibrary(m):!collectionCacheIdentity()||libraryAuthorization.get(m)!==collectionCacheIdentity()||!Number.isFinite(m.at)||m.at>Date.now()||Date.now()-m.at>=LIB_RECOVERY_TTL)return;
   phoneLibSnapshot=m;phoneDrawRecent(m.section,m);
+  // A saved-only protected view never loads external artwork or attaches
+  // any track/navigation action. Keep the original snapshot in its existing
+  // scoped cache so normal recovery can restore the ordinary rows.
+  const protectedRow=r=>trackRow({title:typeof r?.title==='string'?r.title.slice(0,160):'',
+    subtitle:typeof r?.subtitle==='string'?r.subtitle.slice(0,160):''},null,null);
   const list = $('libList');$('libCount').textContent=!m.error&&m.items?.length?m.items.length+' items':'';list.classList.toggle('grid-library',phoneLibraryGrid);
   list.textContent = '';
   if (m.error) { $('libMsg').textContent = "Couldn't load your library: " + m.error; return; }
@@ -521,11 +526,11 @@ function drawLibrary(m) {
       li.setAttribute('role', 'presentation');
       li.textContent = sh.title;
       list.append(li);
-      for (const r of phonePinnedOrder(sh.items)) list.append(collectionProtected()?trackRow(r,null,null):phoneLibraryRow(r));
+      for (const r of phonePinnedOrder(sh.items)) list.append(collectionProtected()?protectedRow(r):phoneLibraryRow(r));
     }
     return;
   }
-  for (const r of phonePinnedOrder(m.items)) list.append(collectionProtected()?trackRow(r,null,null):phoneLibraryRow(r));
+  for (const r of phonePinnedOrder(m.items)) list.append(collectionProtected()?protectedRow(r):phoneLibraryRow(r));
 }
 document.querySelectorAll('#libTabs .chip').forEach((b) => {
   b.onclick = () => {

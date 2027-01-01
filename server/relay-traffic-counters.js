@@ -57,7 +57,7 @@ function createTrafficCounters(now=Date.now){
     ws:Object.fromEntries(ROLES.map(r=>[r,zero(CLASSES)])),
     authenticatedTraffic:Object.fromEntries(ROLES.slice(0,-1).map(r=>[r,zero(PASSIVE)])),
     sessionSamples:{count:0,peak:zero(SESSIONS),latest:zero(SESSIONS)}});
-  let c=fresh(),start=now(),seen=false,saturated=false;
+  let c=fresh(),start=now(),seen=false,saturated=false,lastObservation=null;
   function inc(target,key){
     seen=true;if(target[key]>=MAX){saturated=true;return;}target[key]++;
   }
@@ -82,11 +82,27 @@ function createTrafficCounters(now=Date.now){
     if(SESSIONS.some(k=>vals[k]>0))seen=true;
   }
   function report(){
-    const at=now();if(at<start){c=fresh();start=at;seen=false;saturated=false;return null;}
+    const at=now();if(at<start){c=fresh();start=at;seen=false;saturated=false;lastObservation=null;return null;}
     if(at-start<WINDOW_MS)return null;
     const result=seen?{windowSeconds:Math.min(86400,Math.floor((at-start)/1000)),saturated,...c}:null;
+    // Retain only the latest completed nonempty window, with fixed boolean
+    // evidence. No phone, session/user counts, raw payload, or private paths.
+    lastObservation=result?{format:'relay_traffic_window_v1',endedAt:at,windowSeconds:result.windowSeconds,
+      livenessSeen:result.http.liveness>0,roles:Object.fromEntries(['pc','agent','native'].map(role=>[role,{
+        heartbeat:result.authenticatedTraffic[role].heartbeat>0,
+        periodic:result.authenticatedTraffic[role].periodic_snapshot>0,
+        other:result.authenticatedTraffic[role].other_or_possible_work>0
+      }]))}:null;
+    // A report caused solely by omitted phone/private/unknown categories
+    // must not reveal their existence through an all-false observation.
+    if(lastObservation&&!lastObservation.livenessSeen&&!Object.values(lastObservation.roles).some(role=>Object.values(role).some(Boolean)))lastObservation=null;
     c=fresh();start=at;seen=false;saturated=false;return result;
   }
-  return Object.freeze({http,upgrade,frame,observeSessions,report});
+  function observation(){
+    const at=now();
+    if(!lastObservation||!Number.isSafeInteger(at)||at<lastObservation.endedAt||at-lastObservation.endedAt>900000){lastObservation=null;return null;}
+    return {...lastObservation,roles:Object.fromEntries(Object.entries(lastObservation.roles).map(([role,value])=>[role,{...value}]))};
+  }
+  return Object.freeze({http,upgrade,frame,observeSessions,report,observation});
 }
 module.exports={createTrafficCounters,httpClass,messageClass,passiveClass,sampleRoomSessions,MAX,WINDOW_MS};

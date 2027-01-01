@@ -75,3 +75,34 @@ test('observed sample peaks do not assert inactivity, and malformed or oversized
  assert.equal((source.match(/relayTraffic\.observeSessions\(/g)||[]).length,1,'one observation in existing heartbeat');
  assert.match(source,/Passive evidence of open sessions and known work; never an idle\/sleep gate/);
 });
+test('owner observation is minimal detached recent completed evidence, never idle proof',()=>{
+ let t=12345;const c=createTrafficCounters(()=>t);
+ assert.equal(c.observation(),null);
+ c.http('/livez');c.http('/ai/v1/PRIVATE');
+ c.frame('pc',true,'pong');c.frame('agent',true,'caps');c.frame('native',true,'document_changed');
+ c.frame('phone',true,'cmd');c.frame('native',false,'ping');
+ assert.equal(c.observation(),null,'partial window is not exposed');
+ t+=WINDOW_MS;const report=c.report();assert.equal(report.http.document,1);
+ const data=c.observation();
+ assert.deepEqual(data,{format:'relay_traffic_window_v1',endedAt:t,windowSeconds:600,livenessSeen:true,
+   roles:{pc:{heartbeat:true,periodic:false,other:false},agent:{heartbeat:false,periodic:true,other:false},native:{heartbeat:false,periodic:false,other:true}}});
+ const text=JSON.stringify(data);assert.doesNotMatch(text,/phone|PRIVATE|document|pending|idle|playing|session|room/i);
+ data.roles.pc.heartbeat=false;assert.equal(c.observation().roles.pc.heartbeat,true);
+ t+=WINDOW_MS;assert.equal(c.report(),null);assert.equal(c.observation(),null,'completed empty window invalidates prior evidence');
+ c.frame('pc',true,'ping');t+=WINDOW_MS;c.report();assert(c.observation());
+ t+=900001;assert.equal(c.observation(),null,'stale evidence withheld');
+ c.frame('pc',true,'ping');c.report();assert(c.observation());t-=1;
+ assert.equal(c.observation(),null,'clock rollback invalidates previous evidence');
+});
+test('traffic observation remains restricted to full authenticated direct owner report',()=>{
+ const source=fs.readFileSync(__dirname+'/server.js','utf8');
+ assert.equal((source.match(/relayTraffic\.observation\(\)/g)||[]).length,1);
+ assert(source.includes('...(calendarOwner()&&room.phones.has(ws)?{relayTrafficObservation:relayTraffic.observation()}:{}),'));
+});
+test('omitted categories alone do not reveal an observation, including sampled sessions',()=>{
+ const {sampleRoomSessions}=require('./relay-traffic-counters');let t=0;const c=createTrafficCounters(()=>t);
+ c.frame('phone',true,'cmd');t+=WINDOW_MS;assert(c.report());assert.equal(c.observation(),null);
+ c.http('/ai/v1/PRIVATE');c.frame('native',false,'ping');c.observeSessions({...sampleRoomSessions([]),phone:1,knownPendingRooms:1});
+ t+=WINDOW_MS;assert(c.report());assert.equal(c.observation(),null);
+ c.http('/livez');t+=WINDOW_MS;c.report();assert(c.observation()?.livenessSeen);
+});

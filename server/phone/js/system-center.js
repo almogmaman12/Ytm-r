@@ -1658,6 +1658,26 @@ function cloudDraw(root,status,data){
   const stateLabel=scheduler?.configured===true&&!scheduler.unavailable&&scheduler.settings?stateNames[scheduler.state]||stateNames.unknown:stateNames.unknown;
   const schedulerSection=section(schedText('Smart Relay Scheduler','לוח זמני שרת חכם'),'scheduler',schedText(...stateLabel));
   const schedDate=value=>Number.isFinite(value)&&value>0?new Intl.DateTimeFormat(phoneLocale==='he'?'he-IL':'en-GB',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'short'}).format(new Date(value)):schedText('Unknown','לא ידוע');
+  // The Worker reports suppression notices and actual keep-alive responses.
+  // This separately displays the relay's recent passive traffic observation.
+  // Nothing here proves that a client is idle or safe to disconnect.
+  const traffic=data.relayTrafficObservation;
+  const roles=[['pc','Music browser','דפדפן מוזיקה'],['agent','Browser helper','תוסף הדפדפן'],['native','Windows Companion','Windows Companion']];
+  const validTraffic=x=>x&&['heartbeat','periodic','other'].every(k=>typeof x[k]==='boolean');
+  if(traffic?.format==='relay_traffic_window_v1'&&Number.isSafeInteger(traffic.endedAt)&&traffic.endedAt>0&&traffic.endedAt<=Date.now()&&Date.now()-traffic.endedAt<=900000&&Number.isSafeInteger(traffic.windowSeconds)&&traffic.windowSeconds>=600&&traffic.windowSeconds<=86400&&typeof traffic.livenessSeen==='boolean'&&roles.every(([key])=>validTraffic(traffic.roles?.[key]))){
+    const panel=details(schedulerSection,'traffic-observation',schedText('Recent relay traffic','תעבורה אחרונה בשרת'),schedText('Observed only','תצפית בלבד'),false);
+    row(panel,schedText('Observation ended','התצפית הסתיימה'),schedDate(traffic.endedAt));
+    row(panel,schedText('Observation duration (seconds)','משך התצפית (שניות)'),integerCount(traffic.windowSeconds));
+    row(panel,schedText('Liveness requests','בקשות זמינות'),traffic.livenessSeen?schedText('Observed','נצפו'):schedText('Not observed','לא נצפו'));
+    for(const [key,en,he] of roles){
+      const r=traffic.roles[key],observed=[];
+      if(r.heartbeat)observed.push(schedText('Heartbeats','אותות חיבור'));
+      if(r.periodic)observed.push(schedText('Periodic snapshots','עדכוני מצב תקופתיים'));
+      if(r.other)observed.push(schedText('Other or possible active work','תעבורה אחרת או פעילות אפשרית'));
+      row(panel,schedText(en,he),observed.length?observed.join(' · '):schedText('Not observed','לא נצפו'));
+    }
+    note(panel,schedText('Relay-wide observation, not proof of sleep or user inactivity. Liveness requests can come from any caller. Never disconnect a client based on this report.','תצפית כלל השרת, לא הוכחה לשינה או להיעדר פעילות משתמש. בקשות זמינות יכולות להגיע מכל פונה. אין לנתק מכשיר על סמך דוח זה.'));
+  }
   if(!scheduler?.configured){
     note(schedulerSection,schedText('The external scheduler is not deployed or verified. Automatic keep-alive is disabled; normal app use still wakes the relay.','מתזמן הענן עדיין לא נפרס או אומת. שמירה אוטומטית על זמינות כבויה; שימוש רגיל עדיין מעיר את השרת.'));
   }else if(scheduler.unavailable||!scheduler.settings){
@@ -1687,7 +1707,7 @@ function cloudDraw(root,status,data){
     row(schedulerSection,schedText('Planned next sleep','שינה מתוכננת הבאה'),schedDate(scheduler.nextSleepAt));
     row(schedulerSection,schedText('Next scheduler check','בדיקת המתזמן הבאה'),schedDate(scheduler.nextCheckAt));
     row(schedulerSection,schedText('Last successful keep-alive','שמירת חיבור אחרונה'),schedDate(scheduler.lastKeepAliveAt));
-    row(schedulerSection,schedText('Last genuine activity','פעילות אמיתית אחרונה'),schedDate(scheduler.lastActivityAt));
+    row(schedulerSection,schedText('Last authenticated activity notice','עדכון אחרון על תעבורה מאומתת'),schedDate(scheduler.lastActivityAt));
     row(schedulerSection,schedText('Estimated scheduled hours this month','שעות מתוזמנות משוערות בחודש'),Number.isFinite(scheduler.estimatedHoursMonthly)?scheduler.estimatedHoursMonthly.toFixed(1)+' h':schedText('Unknown','לא ידוע'));
     if(scheduler.budget){const b=scheduler.budget;row(schedulerSection,schedText('Conservative keep-alive budget used','תקציב שמירת חיבור שמרני שנוצל'),b.estimatedAttemptHours.toFixed(2)+' / '+b.limitHours+' h');row(schedulerSection,schedText('Budget resets','איפוס תקציב'),schedDate(b.resetAt));
       if(b.reserved||scheduler.workspacePaused)note(schedulerSection,schedText('Automatic keep-alive is paused to protect the shared quota. Normal app use can still wake the relay.','שמירת הזמינות האוטומטית מושהית להגנה על המכסה המשותפת. שימוש רגיל עדיין יכול להעיר את השרת.'));

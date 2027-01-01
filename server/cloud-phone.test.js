@@ -601,10 +601,21 @@ assert.equal(descendants(results).filter(node=>node.tag==='details'&&node.scroll
 // Verified scheduler settings are actionable only in a full owner report.
 context.systemSelect('cloud');
 const scheduler={configured:true,state:'active',budget:{estimatedAttemptHours:10,limitHours:30,resetAt:Date.now()+86400000,source:'operator_adaptive',observedWorkspaceUsedHours:45,observedWorkspaceLimitHours:750,observedAt:Date.now()-3000,observationFresh:true,otherReserveHours:24,otherReserveBasis:'worst_case',plannedRemainingAttemptHours:465,remainingAttemptBudgetHours:20,estimatedShortfallHours:445,estimatedExhaustAt:Date.now()+3600000},settings:{enabled:true,alwaysAwake:false,resourceSaving:true,overrideUntil:Date.now()+60000,days:Array.from({length:7},()=>({enabled:true,start:'10:00',end:'01:00'}))},estimatedHoursMonthly:465,history:[]};
-receive({...report,scheduler});
+const relayTrafficObservation={format:'relay_traffic_window_v1',endedAt:Date.now()-1000,windowSeconds:600,livenessSeen:false,
+  roles:{pc:{heartbeat:true,periodic:true,other:false},agent:{heartbeat:true,periodic:false,other:true},native:{heartbeat:false,periodic:false,other:false}}};
+receive({...report,scheduler,relayTrafficObservation});
+assert.match(results.textContent,/Recent relay traffic Observed only.*Observation duration \(seconds\) 600.*Liveness requests Not observed.*Music browser Heartbeats · Periodic snapshots.*Browser helper Heartbeats · Other or possible active work.*Windows Companion Not observed.*not proof of sleep or user inactivity/);
+assert.match(results.textContent,/Last authenticated activity notice/);
+assert.doesNotMatch(results.textContent,/Last genuine activity/);
 assert.match(results.textContent,/Scheduled sleep stops scheduler requests, not the relay itself.*heartbeats may keep Render awake/);
 hebrew.scheduler=scheduler;hebrewRoot.textContent='';
-vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,{...report,scheduler});',hebrew);
+hebrew.relayTrafficObservation=relayTrafficObservation;
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,{...report,scheduler,relayTrafficObservation});',hebrew);
+assert.match(hebrewRoot.textContent,/תעבורה אחרונה בשרת תצפית בלבד.*בקשות זמינות לא נצפו.*דפדפן מוזיקה אותות חיבור · עדכוני מצב תקופתיים.*לא הוכחה לשינה/);
+for(const invalidTraffic of [null,{...relayTrafficObservation,endedAt:Date.now()-900001},{...relayTrafficObservation,endedAt:Date.now()+900001},{...relayTrafficObservation,windowSeconds:1},{...relayTrafficObservation,roles:{...relayTrafficObservation.roles,pc:{heartbeat:'true',periodic:false,other:false}}}]){
+  const invalid=new Element('div');context.cloudDraw(invalid,new Element('div'),{...report,scheduler,relayTrafficObservation:invalidTraffic});
+  assert.doesNotMatch(invalid.textContent,/Recent relay traffic/);
+}
 assert.match(hebrewRoot.textContent,/שינה מתוזמנת מפסיקה את בקשות המתזמן.*להשאיר את Render ער/);
 assert.match(results.textContent,/Daily active schedule Active from 10:00 Active to 01:00 Next day.*Daily scheduled sleep Sleep from 01:00 Sleep to 10:00/);
 assert.match(hebrewRoot.textContent,/לוח פעילות יומי פעיל משעה 10:00 פעיל עד שעה 01:00 ביום הבא.*חלון שינה מתוזמן יומי שינה משעה 01:00 שינה עד שעה 10:00/);

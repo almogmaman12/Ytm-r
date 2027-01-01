@@ -121,9 +121,10 @@ phoneLayout();
 let phonePins=new Set();try{const a=JSON.parse(phoneRead('pins','[]'));if(Array.isArray(a))phonePins=new Set(a.filter(x=>typeof x==='string').slice(0,80));}catch{}
 function phoneDrawRecent(section,m){
   const wrap=$('libRecent'),list=$('libRecentItems');list.textContent='';wrap.hidden=true;
-  if(section!=='home'&&section!=='history')return;
+  // The cached library itself offers a text-only recovery view. Do not
+  // construct image URLs or playback handlers for protected recent cards.
+  if(collectionProtected()||section!=='home'&&section!=='history')return;
   const source=section==='history'?m:storedLib('history');
-  if(collectionProtected()&&!authorizedRecoveryLibrary(source))return;
   const tracks=(source?.items||[]).filter(r=>r.kind==='song'&&r.videoId).slice(0,12);if(!tracks.length)return;
   wrap.hidden=false;
   for(const r of tracks){const b=document.createElement('button'),art=document.createElement('div'),title=document.createElement('strong'),sub=document.createElement('small');b.className='recent-card';b.type='button';art.className='th';if(r.thumb)art.style.backgroundImage=cssUrl(r.thumb);title.textContent=r.title;sub.textContent=r.subtitle||'';b.append(art,title,sub);b.disabled=collectionProtected();b.onclick=()=>{buzz();if(cmd('play_video',r.videoId)){toast('Starting '+r.title);setView('playing');}};list.append(b);}
