@@ -51,6 +51,9 @@ function createCloudProbes(env=process.env,fetchImpl=globalThis.fetch,stores={})
   turso:[env.TURSO_DATABASE_URL,async()=>{const r=await request(endpoint(env.TURSO_DATABASE_URL,'.turso.io',true)+'/v2/pipeline',env.TURSO_AUTH_TOKEN,{requests:[{type:'execute',stmt:{sql:'SELECT 1'}},{type:'close'}]});return r.results?.[0]?.type==='ok';}]
  };
  const cooldowns=new Map();
+ // Wall-clock rollback is not freshness evidence. Retain the previous
+ // request floor and pause optional checks until that clock is reached.
+ let latestClock=-Infinity;
  async function probeProvider(name,[configured,check]){
   if(!configured)return 'not_configured';
   const store=stores[name];
@@ -66,19 +69,33 @@ function createCloudProbes(env=process.env,fetchImpl=globalThis.fetch,stores={})
   }catch(e){
    if(e.status===429){
     const delay=Number.isFinite(e.retryDelay)?Math.max(PROBE_INTERVAL,e.retryDelay):2*PROBE_INTERVAL;
-    cooldowns.set(name,Date.now()+delay);
+    cooldowns.set(name,Math.max(Date.now(),latestClock)+delay);
     return 'pending';
    }
    // The meter can reject an optional check if its budget changed recently.
    return started?'unavailable':'pending';
   }
  }
- let cache=null,flight=null;
+ let cache=null,cacheAt=-Infinity,flight=null,flightRewound=false;
+ const unknown=()=>({at:null,providers:Object.fromEntries(Object.entries(providers).map(([name,[configured]])=>[name,configured?'pending':'not_configured']))});
  async function probe(){
-  if(cache&&Date.now()-cache.at<PROBE_INTERVAL)return cache;
+  const at=Date.now();
+  if(at<latestClock){if(flight)flightRewound=true;return unknown();}
+  latestClock=at;
+  if(cache&&at-cacheAt<PROBE_INTERVAL)return cache;
   if(flight)return flight;
+  flightRewound=false;
   flight=Promise.all(Object.entries(providers).map(async([name,provider])=>[name,await probeProvider(name,provider)]))
-   .then(entries=>cache={at:Date.now(),providers:Object.fromEntries(entries)})
+   .then(entries=>{
+    const ended=Date.now();
+    if(flightRewound||ended<latestClock){
+     // A response crossing a clock rewind has no trustworthy observation
+     // timestamp. Do not retry the already spent request at catch-up.
+     latestClock=cacheAt=Math.max(latestClock,ended);return cache=unknown();
+    }
+    latestClock=cacheAt=ended;
+    return cache={at:ended,providers:Object.fromEntries(entries)};
+   })
    .finally(()=>flight=null);
   return flight;
  }

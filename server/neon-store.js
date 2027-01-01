@@ -113,6 +113,29 @@ const validDevice = d => !!d && /^[0-9a-f]{16}$/.test(d.id) &&
   /^[0-9a-f]{64}$/.test(d.hash) && typeof d.token === 'string' &&
   /^[A-Za-z0-9_-]{20,200}$/.test(d.token) && Number.isFinite(d.created) && Number.isFinite(d.lastSeen);
 const cleanDevices = rows => (Array.isArray(rows) ? rows : []).filter(validDevice);
+ // Validate native primary-key identity before admitting any persisted
+ // paired credential. A malformed result is not authoritative absence.
+ function confirmDeviceReadRows(rows,requested=undefined){
+   if(requested!==undefined&&(typeof requested!=='string'||!/^[0-9a-f]{16}$/.test(requested)))throw Error('Invalid device ID');
+   if(!Array.isArray(rows)||(requested!==undefined&&rows.length>1))throw Error('Device read unconfirmed');
+   const seen=new Set(),out=[];
+   for(let i=0;i<rows.length;i++){
+     const row=Object.hasOwn(rows,i)?rows[i]:null;
+     if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==2||!Object.hasOwn(row,'id')||!Object.hasOwn(row,'data')||
+       typeof row.id!=='string'||!/^[0-9a-f]{16}$/.test(row.id)||(requested!==undefined&&row.id!==requested)||seen.has(row.id)||typeof row.data!=='string')
+       throw Error('Device read unconfirmed');
+     let d;
+     try{d=JSON.parse(require('./cloud-portable').canonicalJson(row.data));}catch{throw Error('Device read unconfirmed');}
+     if(!d||typeof d!=='object'||Array.isArray(d)||!['id','hash','token','created','lastSeen'].every(k=>Object.hasOwn(d,k))||
+       d.id!==row.id||typeof d.hash!=='string'||!validDevice(d)||
+       (Object.hasOwn(d,'paused')&&typeof d.paused!=='boolean')||
+       (Object.hasOwn(d,'calendar')&&typeof d.calendar!=='boolean'))throw Error('Device read unconfirmed');
+     // Valid legacy omissions keep their existing defaults. Future profile
+     // strings still use profileOf's conservative viewer fallback.
+     seen.add(row.id);out.push(d);
+   }
+   return requested===undefined?out:(out.length===1?out[0]:null);
+ }
 function deviceMutationScope(token){
   if(token===undefined)return token;
   if(typeof token!=='string'||!/^[A-Za-z0-9_-]{20,200}$/.test(token))throw Error('Invalid device scope');
@@ -137,8 +160,8 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
     // back a revoked device from an old disk file.
     const plan=deviceImportStatements('postgres',cleanDevices(existing));
     confirmDeviceImportResults([await query(plan[0].sql,plan[0].params)],'postgres');
-    const rows = await query('SELECT data::text AS data FROM ytmr_devices_v1');
-    return cleanDevices(rows.map(row => JSON.parse(row.data)));
+    const rows = await query('SELECT id,data::text AS data FROM ytmr_devices_v1');
+    return confirmDeviceReadRows(rows);
   }
   async function initExisting(){
     // The migration has already carried the full canonical data model. A
@@ -148,9 +171,8 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
   }
   async function lookup(id){
     if(operations)return operations.lookupDevice(id);
-    const [row]=await query('SELECT data::text AS data FROM ytmr_devices_v1 WHERE id=$1',[id]);
-    const d=row&&JSON.parse(row.data);
-    return validDevice(d)&&d.id===id?d:null;
+    if(typeof id!=='string'||!/^[0-9a-f]{16}$/.test(id))throw Error('Invalid device ID');
+    return confirmDeviceReadRows(await query('SELECT id,data::text AS data FROM ytmr_devices_v1 WHERE id=$1',[id]),id);
   }
   async function insert(device) {
     if (!validDevice(device)) throw new Error('Invalid device');
@@ -203,4 +225,4 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
   }
   return { init, initExisting, lookup, insert, remove, rename, setAccess,setProfile };
 }
-module.exports = { deviceImportStatements, confirmDeviceImportResults, neonQuery, createDeviceStore, validDevice, cleanDevices, deviceMutationScope, confirmedDeviceMutation };
+module.exports = { deviceImportStatements, confirmDeviceImportResults, neonQuery, createDeviceStore, validDevice, cleanDevices, deviceMutationScope, confirmedDeviceMutation, confirmDeviceReadRows };

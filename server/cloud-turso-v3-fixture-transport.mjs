@@ -72,7 +72,7 @@ export function createTursoV3FixtureTransport({scope,sendBatch,readAuthority,res
     const before=ctx.batches;
     try{
       const rows=await driver([assertion(pinned),...batch]);time();
-      if(rows[0]?.length!==1||Number(rows[0][0].valid)!==1||rows.slice(1).reduce((n,x)=>n+x.length,0)>MAX_ROWS||Buffer.byteLength(JSON.stringify(rows))>MAX_RESULT)throw failure();
+      if(!atomic.resultRows(rows[0])||rows[0].length!==1||!exact(rows[0][0],['valid'])||rows[0][0].valid!==1||rows.slice(1).reduce((n,x)=>n+x.length,0)>MAX_ROWS||Buffer.byteLength(JSON.stringify(rows))>MAX_RESULT)throw failure();
       return rows.slice(1);
     }catch(e){if(ctx.batches!==before)ctx.unknown=true;throw failure();}
   };

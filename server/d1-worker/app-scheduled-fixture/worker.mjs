@@ -614,7 +614,7 @@ const FIXTURE={
   ],
   "namedRead": [
     {
-      "sql": "SELECT CAST(data AS TEXT) AS data FROM ytmr_devices_v1 WHERE id=?1",
+      "sql": "SELECT id,CAST(data AS TEXT) AS data FROM ytmr_devices_v1 WHERE id=?1",
       "params": [
         "0123456789abcdef"
       ]

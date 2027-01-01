@@ -1,7 +1,7 @@
 'use strict';
 
 const { encodeValue, canonicalJson } = require('./cloud-portable');
-const { cleanDevices, validDevice, deviceMutationScope, confirmedDeviceMutation, deviceImportStatements, confirmDeviceImportResults } = require('./neon-store');
+const { cleanDevices, validDevice, deviceMutationScope, confirmedDeviceMutation, deviceImportStatements, confirmDeviceImportResults, confirmDeviceReadRows } = require('./neon-store');
 const { cleanLayout, LEGACY_LAYOUT_VERSION_MAX, validLayoutExpectedVersion, confirmLayoutSave, layoutMutationUnconfirmed, confirmLayoutRead } = require('./phone-layout');
 
 function identifier(value, pattern, description) {
@@ -264,16 +264,16 @@ function createAppOps(provider,runAtomic) {
     const plan=deviceImportStatements(provider,cleanDevices(existing));
     confirmDeviceImportResults(await runAtomic(plan),provider);
   }
+  async function readDevices(sql,params,id){
+    const result=await runAtomic([{sql,params}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Device read unconfirmed');
+    return confirmDeviceReadRows(result[0],id);
+  }
   async function listDevices() {
-    const rows=await query('SELECT CAST(data AS TEXT) AS data FROM ytmr_devices_v1',[]);
-    return cleanDevices(rows.map(row=>JSON.parse(row.data)));
+    return readDevices('SELECT id,CAST(data AS TEXT) AS data FROM ytmr_devices_v1',[]);
   }
   async function lookupDevice(id) {
-    const [row]=await query('SELECT CAST(data AS TEXT) AS data FROM ytmr_devices_v1 WHERE id='+param(1),[deviceId(id)]);
-    if(!row)return null;
-    const device=JSON.parse(row.data);
-    if(!validDevice(device)||device.id!==id)throw Error('Invalid stored device');
-    return device;
+    return readDevices('SELECT id,CAST(data AS TEXT) AS data FROM ytmr_devices_v1 WHERE id='+param(1),[deviceId(id)],id);
   }
   async function insertDevice(device) {
     if (!validDevice(device)) throw Error('Invalid device');

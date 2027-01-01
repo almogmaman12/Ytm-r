@@ -17,6 +17,8 @@ const int=x=>typeof x==='string'&&/^(0|[1-9]\d{0,18})$/.test(x)&&BigInt(x)<=9223
 const exact=(x,k)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(a=>Object.hasOwn(x,a));
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b),hash=x=>createHash('sha256').update(x).digest('hex');
 const op=(sql,params=[])=>({sql,params});
+const one=(rows,keys)=>atomic.resultRows(rows)&&rows.length===1&&exact(rows[0],keys);
+const asserted=rows=>one(rows,['valid'])&&rows[0].valid===1;
 const cpValid=p=>exact(p,['revision','digest','schema','tables'])&&int(p.revision)&&hex(p.digest)&&p.schema===schemaVersion&&p.tables===names.length;
 // A caller-retained isolated test artifact, not authenticated durable history.
 // Exact scope/claim/revision only; a later revision must obtain new evidence.
@@ -58,12 +60,12 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
     if(generationBound&&batch.length>98)throw Error('Generation-bound batch limit');
     const bound=generationBound?[op("SELECT CASE WHEN EXISTS(SELECT 1 FROM "+GENERATION+" WHERE id=1 AND namespace=?1 AND generation=?2"+(dialect==='turso'?" AND database_digest=?3":"")+") THEN 1 ELSE json_extract('generation mismatch','$') END AS valid",[namespace,fixtureGeneration,...(dialect==='turso'?[fixtureDatabaseDigest]:[])]),...batch]:batch;
     const out=await runAtomic(atomic.checked(bound));
-    if(!atomic.batchResults(out,bound.length)||generationBound&&(out[0].length!==1||Number(out[0][0].valid)!==1))throw Error('Atomic outcome unconfirmed');
+    if(!atomic.batchResults(out,bound.length)||generationBound&&!asserted(out[0]))throw Error('Atomic outcome unconfirmed');
     return generationBound?out.slice(1):out;
   };
   const guardQueries=[op('SELECT CAST(epoch AS TEXT) AS epoch,CAST(revision AS TEXT) AS revision,phase,digest FROM '+GUARD+' WHERE id=1'),op('SELECT CAST(count(*) AS TEXT) AS n FROM '+TICKET),op('SELECT raw FROM '+RECEIPT+' WHERE id=1'),op('SELECT namespace,provider FROM '+ID+' WHERE id=1')];
   function guard([g,t,r,i]){
-    if(g?.length!==1||t?.length!==1||t[0].n!=='0'||!Array.isArray(r)||r.length>1||i?.length!==1||i[0].namespace!==namespace||i[0].provider!==provider)throw Error('Fixture identity or fence mismatch');
+    if(!one(g,['epoch','revision','phase','digest'])||!one(t,['n'])||t[0].n!=='0'||!atomic.resultRows(r)||r.length>1||r.length===1&&(!exact(r[0],['raw'])||typeof r[0].raw!=='string')||!one(i,['namespace','provider'])||i[0].namespace!==namespace||i[0].provider!==provider)throw Error('Fixture identity or fence mismatch');
     const v=g[0];if(!int(v.epoch)||v.epoch==='0'||!int(v.revision)||!['standby','active','frozen'].includes(v.phase)||!(v.digest===''||hex(v.digest))||v.phase==='active'&&v.digest!==''||v.phase==='frozen'&&!hex(v.digest))throw Error('Invalid guard');
     const value=r.length?JSON.parse(r[0].raw):null;
     if(r.length&&(!exact(value,['namespace','migrationId','epoch','transferId','target','priorEpoch','checkpointDigest','revision'])||JSON.stringify(value)!==r[0].raw||value.namespace!==namespace||value.target!==provider||!hex(value.migrationId)||!hex(value.transferId)||!hex(value.checkpointDigest)||!int(value.epoch)||!int(value.priorEpoch)||BigInt(value.priorEpoch)+1n!==BigInt(value.epoch)||!int(value.revision)||BigInt(value.epoch)>BigInt(v.epoch)||BigInt(value.revision)>BigInt(v.revision)))throw Error('Invalid receipt');
@@ -131,7 +133,7 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
     const result=await run([
       op("UPDATE "+GUARD+" SET epoch=CAST(?1 AS INTEGER),phase='active',digest='' WHERE id=1 AND epoch=CAST(?2 AS INTEGER) AND revision=CAST(?3 AS INTEGER) AND phase=?4 AND digest=?5 AND NOT EXISTS(SELECT 1 FROM "+TICKET+") AND EXISTS(SELECT 1 FROM "+ID+" WHERE id=1 AND namespace=?6 AND provider=?7) AND (SELECT raw FROM "+RECEIPT+" WHERE id=1) IS ?8 RETURNING CAST(epoch AS TEXT) AS epoch",[c.epoch,g.epoch,g.revision,g.phase,g.digest,namespace,provider,g.receipt?JSON.stringify(g.receipt):null]),
       op("INSERT INTO "+RECEIPT+"(id,raw) VALUES(1,CASE WHEN changes()=1 THEN ?1 ELSE NULL END) ON CONFLICT(id) DO UPDATE SET raw=excluded.raw RETURNING raw",[JSON.stringify(receipt(c))])]);
-    if(result[0].length!==1||result[0][0].epoch!==c.epoch||result[1].length!==1||result[1][0].raw!==JSON.stringify(receipt(c)))throw Error('Activation unconfirmed');
+    if(!one(result[0],['epoch'])||result[0][0].epoch!==c.epoch||!one(result[1],['raw'])||result[1][0].raw!==JSON.stringify(receipt(c)))throw Error('Activation unconfirmed');
     active(await inspect(),c);await authority(c,'pending');return true;
   }
   async function freeze(c){
@@ -139,7 +141,7 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
     if(g.phase==='frozen'){if(g.epoch!==c.epoch||!eq(g.receipt,receipt(c))||g.digest!==p.digest)throw Error('Frozen proof mismatch');await authority(c,'active');return true;}
     active(g,c);await authority(c,'active');
     const [rows]=await run([op("UPDATE "+GUARD+" SET phase='frozen',digest=?1 WHERE id=1 AND epoch=CAST(?2 AS INTEGER) AND revision=CAST(?3 AS INTEGER) AND digest=?4 AND phase='active' AND NOT EXISTS(SELECT 1 FROM "+TICKET+") AND EXISTS(SELECT 1 FROM "+ID+" WHERE id=1 AND namespace=?5 AND provider=?6) AND "+receiptMatch+"?7) RETURNING phase",[p.digest,g.epoch,g.revision,g.digest,namespace,provider,JSON.stringify(g.receipt)])]);
-    if(rows.length!==1||rows[0].phase!=='frozen')throw Error('Freeze unconfirmed');
+    if(!one(rows,['phase'])||rows[0].phase!=='frozen')throw Error('Freeze unconfirmed');
     const final=await capture();if(!sameGuard(final.g,p,c.epoch)||final.g.phase!=='frozen'||!eq(final.g.receipt,receipt(c))||!eq(final.p,p))throw Error('Freeze proof mismatch');
     await authority(c,'active');return true;
   }
@@ -156,7 +158,7 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
       // GuardedBatch opens and closes its own ticket. Our additional exact
       // identity/receipt assertion precedes ticket creation in the SAME batch.
       if(batch.length>(generationBound?94:96))throw Error('Mutation batch limit'); // 3 ticket statements plus one exact receipt assertion
-      const wrapped=async b=>{const rows=await run([assertActive(c),...b]);if(rows[0].length!==1||Number(rows[0][0].valid)!==1)throw Error('Receipt assertion unconfirmed');return rows.slice(1);};
+      const wrapped=async b=>{const rows=await run([assertActive(c),...b]);if(!asserted(rows[0]))throw Error('Receipt assertion unconfirmed');return rows.slice(1);};
       const result=await guardedBatch({epoch:c.epoch,runAtomic:wrapped})(batch);
       active(await inspect(),c);await authority(c,'active');return result;
     });

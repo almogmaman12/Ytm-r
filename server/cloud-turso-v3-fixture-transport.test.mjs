@@ -101,3 +101,41 @@ test('trusted reservation and authority callbacks have bounded waits and do not 
   await assert.rejects(b.activate(f.claim));assert.equal(authoritySignal.aborted,true);assert.equal(f.h.count(),initial);
 });
 
+
+ test('Turso exact native phase receipts reject malformed wire proof after actual commit and quarantine replay',async t=>{
+  const cases=[
+    {phase:'activate',match:sql=>sql.includes('sqlite_schema')&&sql.includes('isolated Turso scope mismatch'),fault:'text'},
+    {phase:'activate',match:sql=>sql.includes('generation mismatch'),fault:'extra'},
+    {phase:'activate',match:sql=>sql.startsWith('UPDATE '+GUARD)&&sql.includes("phase='active'"),fault:'extra'},
+    {phase:'activate',match:sql=>sql.startsWith('INSERT INTO ytmr_v3_fixture_receipt'),fault:'inherited'},
+    {phase:'invoke',match:sql=>sql.includes('invalid fixture guard'),fault:'text'},
+    {phase:'freeze',match:sql=>sql.startsWith('UPDATE '+GUARD)&&sql.includes("phase='frozen'"),fault:'extra'}
+  ];
+  for(const c of cases){
+    const f=await fixture(t);let armed=false,changed=false;
+    const sendBatch=async(payload,options)=>{
+      const result=await f.h.sendBatch(payload,options),sql=payload.steps.map(x=>x.stmt.sql);
+      const target=sql.findIndex(c.match);
+      const effect=sql.some(s=>s.startsWith(c.phase==='invoke'?'INSERT INTO '+TICKET:'UPDATE '+GUARD));
+      if(armed&&!changed&&effect&&target>=0){
+        const r=result.step_results[target];assert.equal(r.rows.length,1);assert.equal(r.cols.length,1);
+        if(c.fault==='text')r.rows[0][0]={type:'text',value:'1'};
+        if(c.fault==='extra'){r.cols.push({name:'unexpected'});r.rows[0].push({type:'text',value:'synthetic'});}
+        if(c.fault==='inherited')r.rows=Object.setPrototypeOf(Array(1),Object.assign(Object.create(Array.prototype),{0:r.rows[0]}));
+        changed=true;
+      }
+      return result;
+    };
+    const a=f.make({sendBatch});
+    if(c.phase!=='activate'){assert.equal(await a.activate(f.claim),true);f.phase('active');}
+    armed=true;
+    const attempt=()=>c.phase==='activate'?a.activate(f.claim):c.phase==='invoke'?a.invoke(f.claim,'insertDevice',[DEVICE]):a.freeze(f.claim);
+    await assert.rejects(attempt(),/outcome unconfirmed/);assert.equal(changed,true);
+    const native=f.db.prepare('SELECT phase,revision FROM '+GUARD).get();
+    assert.equal(native.phase,c.phase==='freeze'?'frozen':'active');
+    assert.equal(native.revision,c.phase==='invoke'?11:10);
+    assert.equal(f.db.prepare('SELECT count(*) AS n FROM '+TICKET).get().n,0);
+    assert.equal(a.status().state,'uncertain');
+    const before=f.h.count();await assert.rejects(attempt());await assert.rejects(a.inspect());await assert.rejects(f.make().inspect());assert.equal(f.h.count(),before);
+  }
+});

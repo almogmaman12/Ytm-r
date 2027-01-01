@@ -233,6 +233,7 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   await assert.rejects(assembled.withServices(()=>assert.fail('unverified registry exposed')),/unavailable/);
   assert.equal((await assembled.tick()).reason,'cooldown');at+=1000;
   assert.equal((await assembled.tick()).reason,'selected_verified_candidate');assert.equal(JSON.parse(A.raw).phase,'pending');
+  const pendingActiveRaw=A.raw; // exact synthetic pre-activation fixture state
   await assert.rejects(assembled.withServices(()=>assert.fail('pending registry exposed')),/unavailable/);
   lost='activate';assert.equal((await assembled.tick()).status,'active_fixture_verified');assert.equal(JSON.parse(A.raw).phase,'active');
   // A later active fixture generation is only reportable against a separate
@@ -248,10 +249,88 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
   assert.equal((await reopenedPin.pin()).status,'blocked','later evidence cannot authorize a new genesis pin');
   await assert.rejects(lineageReader.readPinnedGenesisFromCommittedFixture(),/retained/);
   await assert.rejects(lineageReader.readPinnedGenesisFromCommittedFixture({expectedAuthorityDigest:'0'.repeat(64)}),/retained/);
+  // Startup did write a relay boot and maintenance operations, so the
+  // migration checkpoint is no longer the current native data floor.
+  // Observe the exact current checkpoint while original authority is
+  // still available, then retain it separately BEFORE any outage read.
+  const activeState=JSON.parse(activeRaw),activeClaim={namespace,migrationId:activeState.legacy.migrationId,epoch:activeState.epoch,
+    transferId:activeState.transfer.id,target:activeState.owner,priorEpoch:activeState.transfer.priorEpoch,checkpoint:activeState.transfer.checkpoint};
+  const observedActiveFloor=await supabase.captureActiveFloorFixture(activeClaim,'fixture');
+  assert.equal(observedActiveFloor.status,'active_native_floor_observed_fixture');
+  assert.equal(observedActiveFloor.productionEligible,false);assert.equal(observedActiveFloor.authorityGranted,false);assert.equal(observedActiveFloor.applicationAck,false);
+  const activeNativeFloor=structuredClone(observedActiveFloor.floor);assert.notEqual(activeNativeFloor.revision,cp.revision);
   terminalOffline=true;L.offline=true;
+  assert.equal((await supabase.captureActiveFloorFixture(activeClaim,'fixture')).status,'protected');
   assert.equal((await reopenedPin.verify()).status,'blocked','original terminal receipt still required');
   assert.equal((await diagnostic.inspect()).status,'protected');
   assert.equal((await activeDiagnostic.inspect()).status,'committed_lineage_matches_fixture_pin');
+  // Separately retained exact active authority AND native full canonical
+  // floor, observed before/after independently verified terminal lineage.
+  // The original receipt and both legacy PostgreSQL endpoints are offline.
+  // This is a read-only continuity observation, never a writer or ACK.
+  const {createRetiredNativeOwnerDiagnosticFixture}=await import('./cloud-retired-native-owner-diagnostic-fixture.mjs');
+  const makeNativeDiagnostic=(extra={})=>createRetiredNativeOwnerDiagnosticFixture({mode:'fixture',namespace,
+    legacyReceiptDigest:sha(committedLegacy),bootstrapMarker:marker,genesisRaw:v3,expectedAuthorityRaw:activeRaw,expectedAuthorityDigest:sha(activeRaw),
+    expectedNativeFloor:activeNativeFloor,native:supabase,original:terminalOriginal,archives:makeArchive().archiveViews,authorityStore:A,journalStore:J,...extra});
+  const nativeBeforeDiagnostic=await supabase.inspect(),readOnlyDiagnostic=makeNativeDiagnostic();
+  assert.deepEqual(await readOnlyDiagnostic.inspect(),{status:'retired_native_owner_matches_fixture_pins',reason:null,owner:'Supabase',
+    epoch:JSON.parse(activeRaw).epoch,revision:activeNativeFloor.revision,receiptSource:'archive',productionEligible:false,authorityGranted:false,applicationAck:false});
+  assert.equal(typeof readOnlyDiagnostic.read,'undefined');assert.equal(typeof readOnlyDiagnostic.cas,'undefined');
+  assert.equal(typeof readOnlyDiagnostic.invoke,'undefined');assert.equal(typeof readOnlyDiagnostic.begin,'undefined');
+  // Even an exact retained active claim and a verified archived lineage/
+  // native floor do not become writable authority. Attempt a real scoped
+  // named mutation against the actual active local PG adapter while the
+  // original terminal is unavailable. It must roll back before any effect.
+  const exactScopedPreference={scope:sha('isolated-no-write-scope'),data:'{"readAt":1}'};
+  await assert.rejects(supabase.invoke(activeClaim,'savePreferences',[exactScopedPreference]),/offline/);
+  // Legacy typed effect names/cursor models are not V3 native operations.
+  // A decision from the old typed registry cannot be passed through the
+  // generic named dispatcher or interpreted as a new V3 materialization.
+  await assert.rejects(supabase.invoke(activeClaim,'alert-mark-read',[exactScopedPreference]),/Unknown named operation/);
+  await assert.rejects(supabase.verifyActiveDataFloor(activeClaim,activeNativeFloor),/offline/);
+  assert.deepEqual(await supabase.inspect(),nativeBeforeDiagnostic);
+  assert.equal(await supabase.observeRetiredActiveFloorFixture(activeClaim,activeNativeFloor,'fixture'),true);
+  assert.equal((await readOnlyDiagnostic.inspect()).status,'retired_native_owner_matches_fixture_pins');
+
+  assert.throws(()=>makeNativeDiagnostic({expectedAuthorityDigest:'0'.repeat(64)}));
+  assert.equal((await makeNativeDiagnostic({expectedNativeFloor:cp}).inspect()).status,'protected');
+  // Restore a separate cold local native database to the exact original
+  // activation state (including its authentic receipt), without touching
+  // the active fixture. It must be rejected against the retained newer
+  // native floor even though current authority and archives are intact.
+  let oldAuthority=JSON.parse(pendingActiveRaw);
+  const restoredOldNative=await pgV3Fixture({namespace,provider:'Supabase',priorEpoch:'8',revision:cp.revision,
+    seed:{ytmr_devices_v1:[{id:device.id,data:JSON.stringify(device)}]},readAuthority:async()=>oldAuthority});
+  try{
+    assert.equal(await restoredOldNative.activate(activeClaim),true);oldAuthority=activeState;
+    assert.equal((await restoredOldNative.inspect()).revision,cp.revision);
+    assert.equal(await restoredOldNative.observeRetiredActiveFloorFixture(activeClaim,cp,'fixture'),true);
+    assert.equal((await makeNativeDiagnostic({native:restoredOldNative}).inspect()).status,'protected');
+  }finally{await restoredOldNative.close();}
+
+  assert.equal((await makeNativeDiagnostic({expectedNativeFloor:{...activeNativeFloor,digest:'0'.repeat(64)}}).inspect()).status,'protected');
+  assert.equal((await makeNativeDiagnostic({native:{...supabase,observeRetiredActiveFloorFixture:async()=>{throw Error('native unavailable');}}}).inspect()).status,'protected');
+  // Whole Cloudflare loss leaves two exact logical archives, not two
+  // independent corporate suppliers. Loss of either additional archive
+  // blocks even this diagnostic, despite the current native checkpoint.
+  archiveFixtures.Cloudflare.offline=true;
+  assert.equal((await makeNativeDiagnostic().inspect()).status,'retired_native_owner_matches_fixture_pins');
+  archiveFixtures.Turso.offline=true;archiveFixtures.Supabase.offline=true;
+  assert.equal((await makeNativeDiagnostic().inspect()).status,'protected');
+  archiveFixtures.Cloudflare.offline=false;archiveFixtures.Turso.offline=false;archiveFixtures.Supabase.offline=false;
+  // A valid first native observation is not enough if lineage disappears
+  // immediately afterwards. Never retain an earlier observation as grant.
+  const withdrawn=makeNativeDiagnostic({native:{...supabase,observeRetiredActiveFloorFixture:async(...args)=>{
+    const result=await supabase.observeRetiredActiveFloorFixture(...args);archiveFixtures.Turso.offline=true;archiveFixtures.Cloudflare.offline=true;return result;
+  }}});
+  assert.equal((await withdrawn.inspect()).status,'protected');
+  archiveFixtures.Turso.offline=false;archiveFixtures.Cloudflare.offline=false;
+  assert.deepEqual(await supabase.inspect(),nativeBeforeDiagnostic);
+  A.restore(v3);J.restore(committed);assert.equal((await makeNativeDiagnostic().inspect()).status,'protected');A.restore(activeRaw);J.restore(activeJournal);
+  assert.equal((await makeNativeDiagnostic().inspect()).status,'retired_native_owner_matches_fixture_pins');
+  // The original lineage-gated runtime remains unavailable; the new
+  // diagnostic is not wired into an authority or native operation path.
+  await assert.rejects(nativeWitness.read(),/offline/);
   A.restore(v3);J.restore(committed);assert.equal((await makeDiagnostic(sha(activeRaw)).inspect()).status,'protected');A.restore(activeRaw);J.restore(activeJournal);
   assert.deepEqual(storedCalls(),activeCalls);assert.equal(oldReads,beforeDiagnosticOld);
   terminalOffline=false;L.offline=false;
@@ -300,6 +379,13 @@ test('actual v1→v2 durable receipt, both independently retired PG floors and e
     await s.cloudCalendar.subscribe(oldEndpoint,room,oldHostKey,null);
   });
   const beforeRead=(await supabase.inspect()).revision;
+  // The exact old active authority pin still describes lineage, but it
+  // doesn't establish the current native full checkpoint after new writes.
+  // No data-derived revision can replace the independently retained floor.
+  assert.notEqual(beforeRead,activeNativeFloor.revision);
+  terminalOffline=true;L.offline=true;
+  assert.equal((await makeNativeDiagnostic().inspect()).status,'protected');
+  terminalOffline=false;L.offline=false;
   const currentHost=await assembled.hostBootstrap(hostKey);
   assert.deepEqual(currentHost.snapshot.calendar,[[room,cache]]);
   assert.deepEqual(currentHost.snapshot.subscriptions,[{url:endpoint,roomKey:room,sent:{},keys:null}]);

@@ -164,6 +164,35 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
     activate,freeze,invoke,
     // Explicit diagnostic only: compare a retained full inventory at the exact active revision. This is NOT a per-operation grant or a durable history floor.
     verifyActiveDataFloor:(c,p)=>{if(!cpValid(p))return Promise.resolve(false);const expected={revision:p.revision,digest:p.digest,schema:p.schema,tables:p.tables};return run(async tx=>{const g=await guard(tx);await authority(c,'active');active(g,c);const actual=await capture(tx,g);await authority(c,'active');return eq(actual,expected);});},
+    // Pre-outage fixture observation while the existing authority path
+    // is still available. A test may retain this opaque checkpoint before
+    // losing the original receipt; it is not independent journal durability
+    // or an authorization to derive a new floor after an outage.
+    captureActiveFloorFixture:async(c,mode)=>{
+      const result=(status,floor=null)=>Object.freeze({status,floor,productionEligible:false,authorityGranted:false,applicationAck:false});
+      try{
+        const claim=structuredClone(c);
+        if(mode!=='fixture'||!validClaim(claim,namespace,provider))return result('protected');
+        return await run(async tx=>{const g=await guard(tx);await authority(claim,'active');active(g,claim);
+          const floor=await capture(tx,g);await authority(claim,'active');
+          return eq(await guard(tx),g)?result('active_native_floor_observed_fixture',Object.freeze(floor)):result('protected');
+        });
+      }catch{return result('protected');}
+    },
+    // Inert metadata-only native observation for the separately verified
+    // retired-lineage diagnostic. No authority callback here: its original
+    // terminal receipt may be unavailable, while independently pinned
+    // archived lineage is observed elsewhere. This does NOT replace the
+    // active writer's authority checks or expose any data/operation grant.
+    observeRetiredActiveFloorFixture:async(c,p,mode)=>{
+      try{
+        const claim=structuredClone(c),expected=structuredClone(p);
+        if(mode!=='fixture'||!validClaim(claim,namespace,provider)||!cpValid(expected))return false;
+        return await run(async tx=>{const g=await guard(tx);active(g,claim);
+          return g.revision===expected.revision&&eq(await capture(tx,g),expected)&&eq(await guard(tx),g);
+        });
+      }catch{return false;}
+    },
     readPinnedPreferencesFixture:async(c,pin)=>{
       const claim=structuredClone(c),raw=structuredClone(pin);
       if(!validClaim(claim,namespace,provider))throw Error('Invalid claim');

@@ -56,3 +56,67 @@ test('optional rate-limit cooldown honors retry-after without reporting a provid
  assert.equal((await probes.probe()).providers.redis,'connected');
  assert.equal(attempts,2);
 });
+
+test('clock rewind masks completed cache without spending another optional request',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,0,1)});
+ const start=Date.now(),minute=60000;
+ let attempts=0,meters=0;
+ const probes=createCloudProbes({UPSTASH_REDIS_REST_URL:'https://test.upstash.io'},async()=>{
+  attempts++;return {ok:true,status:200,json:async()=>({result:'PONG'})};
+ },{redis:{meter:fn=>{meters++;return fn();}}});
+ const report=await probes.probe();
+ assert.equal(report.providers.redis,'connected');
+ t.mock.timers.setTime(start+20*minute);
+ assert.equal(await probes.probe(),report);
+ t.mock.timers.setTime(start+10*minute);
+ const unknown=await probes.probe();
+ assert.equal(unknown.at,null);
+ assert.deepEqual(unknown.providers,{supabase:'not_configured',d1:'not_configured',kv:'not_configured',redis:'pending',turso:'not_configured'});
+ assert.equal(attempts,1);assert.equal(meters,1);
+ t.mock.timers.setTime(start+20*minute);
+ assert.equal(await probes.probe(),report);
+ assert.equal(attempts,1);
+ t.mock.timers.setTime(start+30*minute);
+ assert.equal((await probes.probe()).providers.redis,'connected');
+ assert.equal(attempts,2);assert.equal(meters,2);
+});
+
+test('clock rewind during one shared in-flight check never exposes false freshness or immediate retry',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,0,1)});
+ const start=Date.now(),minute=60000;
+ let attempts=0,release;
+ const probes=createCloudProbes({UPSTASH_REDIS_REST_URL:'https://test.upstash.io'},()=>{
+  attempts++;return new Promise(resolve=>{release=()=>resolve({ok:true,status:200,json:async()=>({result:'PONG'})});});
+ });
+ const first=probes.probe();const joined=probes.probe();
+ assert.equal(attempts,1);
+ t.mock.timers.setTime(start-minute);
+ assert.equal((await probes.probe()).providers.redis,'pending');
+ release();const report=await first;
+ assert.equal(report,await joined);assert.equal(report.at,null);assert.equal(report.providers.redis,'pending');
+ t.mock.timers.setTime(start+29*minute);
+ assert.equal(await probes.probe(),report);assert.equal(attempts,1);
+ t.mock.timers.setTime(start+30*minute);
+ const resumed=probes.probe();assert.equal(attempts,2);release();
+ assert.equal((await resumed).providers.redis,'connected');
+});
+
+test('an observed in-flight rewind stays unverified even after catch-up before completion',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,0,1)});
+ const start=Date.now(),minute=60000;
+ let attempts=0,release;
+ const probes=createCloudProbes({UPSTASH_REDIS_REST_URL:'https://test.upstash.io'},()=>{
+  attempts++;return new Promise(resolve=>{release=()=>resolve({ok:true,status:200,json:async()=>({result:'PONG'})});});
+ });
+ const first=probes.probe();
+ t.mock.timers.setTime(start-minute);
+ assert.equal((await probes.probe()).at,null);
+ t.mock.timers.setTime(start+5*minute);
+ const joined=probes.probe();release();const report=await first;
+ assert.equal(report,await joined);assert.equal(report.at,null);assert.equal(report.providers.redis,'pending');
+ t.mock.timers.setTime(start+34*minute);
+ assert.equal(await probes.probe(),report);assert.equal(attempts,1);
+ t.mock.timers.setTime(start+35*minute);
+ const resumed=probes.probe();assert.equal(attempts,2);release();
+ assert.equal((await resumed).providers.redis,'connected');
+});
