@@ -9,6 +9,7 @@ on:
         options:
           - discover-blank
           - diagnose-blank
+          - diagnose-native-review
           - upload
 permissions:
   contents: read
@@ -34,6 +35,20 @@ jobs:
       - name: Install pinned compiler
         working-directory: server/relay-scheduler-worker
         run: npm ci --ignore-scripts
+      - name: Native review only (no provider secret)
+        if: inputs.phase == 'diagnose-native-review'
+        env:
+          PHASE: diagnose-native-review
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_SCOPE_APPROVAL: ${{ secrets.YTMR_SCOPE_APPROVAL }}
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-fixed-scope-$GITHUB_RUN_ID"
+          mkdir -m 700 -- "$dir"
+          trap 'rm -rf -- "$dir"' EXIT
+          node server/relay-scheduler-worker/d1-fixed-first-scope-cli.mjs "$dir"
       - name: Discover or diagnose only exact approved blank Worker (read-only)
         if: inputs.phase == 'discover-blank' || inputs.phase == 'diagnose-blank'
         env:

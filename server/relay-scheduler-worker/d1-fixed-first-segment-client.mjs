@@ -2,7 +2,7 @@
 // approval cannot authorize any segment. The actual reviewed Worker/DDL and
 // native phase CAS remain unchanged. No arbitrary operation or argument.
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
-import {isVerifiedFixedFirstSegmentReview} from './d1-isolated-review-binding.mjs';
+import {isVerifiedFixedFirstSegmentReview,nativeGitHubTokenHeaderSafe} from './d1-isolated-review-binding.mjs';
 import {d1V3RequestCanonical,d1V3ResponseCanonical} from '../cloud-d1-v3-fixture-worker.mjs';
 import {createFirstHostedPlan,firstHostedGroupPath,firstHostedGroupSteps,firstHostedGroupCaps} from '../cloud-d1-fixed-hosted-first-worker.mjs';
 import {observeFixedSegmentQuota,validateSegmentReserve} from './d1-fixed-first-segment-quota.mjs';
@@ -51,7 +51,7 @@ export function prepareFixedFirstSegmentAttempt({artifact,approval,state=null,re
 // by the trusted action, and the action's id+digest must match official GET.
 // No generic artifact URL, secret in marker, arbitrary upload or fallback.
 export async function verifyDurableSegmentMarker({approval,marker,artifactId,artifactDigest,token,fetchImpl}={}){
- ensure(isVerifiedFixedFirstSegmentReview(approval)&&/^[1-9][0-9]{0,18}$/.test(String(artifactId))&&hex(artifactDigest)&&typeof token==='string'&&token.length>=20&&token.length<=512&&!/\s/.test(token)&&typeof fetchImpl==='function');
+ ensure(isVerifiedFixedFirstSegmentReview(approval)&&/^[1-9][0-9]{0,18}$/.test(String(artifactId))&&hex(artifactDigest)&&nativeGitHubTokenHeaderSafe(token)&&typeof fetchImpl==='function');
  const url='https://api.github.com/repos/almogmaman12/Ytm-r/actions/artifacts/'+artifactId;
  const r=await fetchImpl(url,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'},signal:AbortSignal.timeout(7000)});
  ensure(r?.ok&&!r.redirected&&r.body);const reader=r.body.getReader(),chunks=[];let n=0;
