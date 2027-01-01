@@ -523,9 +523,9 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     }));
     // Both PostgreSQL commits must be acknowledged before readiness is published.
     state=await witness.cas(old,{...old,...proof,ready:true,verifiedAt:now()});
-    if([stats.rowPayloadBytes,stats.deleteKeyPayloadBytes,stats.manifestPayloadBytes].every(n=>Number.isSafeInteger(n)&&n>=0)){
+    if([stats.rowPayloadBytes,stats.deleteKeyPayloadBytes,stats.manifestPayloadBytes,stats.sourceLookupKeyPayloadBytes].every(n=>Number.isSafeInteger(n)&&n>=0)){
       lastVerifiedCopy={source,target,epoch:state.epoch,cursor:state.cursor,observedAt:state.verifiedAt,
-        rowPayloadBytes:stats.rowPayloadBytes,deleteKeyPayloadBytes:stats.deleteKeyPayloadBytes,manifestPayloadBytes:stats.manifestPayloadBytes,
+        rowPayloadBytes:stats.rowPayloadBytes,deleteKeyPayloadBytes:stats.deleteKeyPayloadBytes,manifestPayloadBytes:stats.manifestPayloadBytes,sourceLookupKeyPayloadBytes:stats.sourceLookupKeyPayloadBytes,
         quality:'logical_payload_only'};
     }else lastVerifiedCopy=null;
     observeRevision(proof.cursor);

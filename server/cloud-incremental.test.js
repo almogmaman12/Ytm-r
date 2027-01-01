@@ -33,13 +33,20 @@ test('guarded incremental synchronization preserves unchanged rows and exact key
       SELECT 'room', 9223372036854774000::bigint + n, n::text, '{"counter":9223372036854775807}'::jsonb
       FROM generate_series(1,1600) n`);
   });
-  let changedWrites = [], lastStats;
+  let changedWrites = [], lastStats, splitOnce=false, sourceLookupCalls=0;
   async function sync() {
-    const measured={rowPayloadBytes:0,deleteKeyPayloadBytes:0,manifestPayloadBytes:0};
+    const measured={rowPayloadBytes:0,deleteKeyPayloadBytes:0,manifestPayloadBytes:0,sourceLookupKeyPayloadBytes:0};
     const record=async(q,sql,params)=>{
       const result=await q(sql,params);
       if(sql.includes('SELECT key,digest FROM')&&typeof result[0]?.payload==='string')
         measured.manifestPayloadBytes+=Buffer.byteLength(result[0].payload,'utf8');
+      if(sql.includes('SELECT row_to_json(r)::text AS row')&&sql.includes(' JOIN ')){
+        sourceLookupCalls++;
+        measured.sourceLookupKeyPayloadBytes+=Buffer.byteLength(params[0],'utf8');
+        // Simulate the SQL payload cap for one multi-key lookup; the genuine
+        // PGlite rows are subsequently fetched via the actual split branches.
+        if(splitOnce&&JSON.parse(params[0]).length>1){splitOnce=false;return [{...result[0],payload:null}];}
+      }
       return result;
     };
     const stats={};
@@ -59,7 +66,7 @@ test('guarded incremental synchronization preserves unchanged rows and exact key
     assert.deepEqual(Object.fromEntries(Object.keys(measured).map(k=>[k,stats[k]])),measured);
     lastStats=stats;return checkpoint;
   }
-  await sync();assert(lastStats.rowPayloadBytes>0);assert.equal(lastStats.deleteKeyPayloadBytes,0);assert.equal(lastStats.manifestPayloadBytes,0);
+  await sync();assert(lastStats.rowPayloadBytes>0);assert.equal(lastStats.deleteKeyPayloadBytes,0);assert.equal(lastStats.manifestPayloadBytes,0);assert.equal(lastStats.sourceLookupKeyPayloadBytes,0);
   const untouched = () => target.transaction(q => q(`SELECT id::text,ctid::text,payload::text
     FROM ytmr_incremental_v1 WHERE id = 9223372036854775500`));
   const before = await untouched();
@@ -74,11 +81,11 @@ test('guarded incremental synchronization preserves unchanged rows and exact key
     await q(`UPDATE ytmr_incremental_v1 SET shared=(1201-substr(shared,5)::int)::text
       WHERE id<=9223372036854775200`);
     await q('DELETE FROM ytmr_incremental_v1 WHERE id=9223372036854775600');
-    await q(`INSERT INTO ytmr_incremental_v1 VALUES ('room',9223372036854775807,'new','{"counter":9223372036854775807,"text":"אלמוג🌍"}')`);
+    await q(`INSERT INTO ytmr_incremental_v1 VALUES ('אלמוג🌍',9223372036854775807,'new','{"counter":9223372036854775807,"text":"אלמוג🌍"}')`);
   });
   changedWrites = [];
   const checkpoint = await sync();
-  assert(lastStats.rowPayloadBytes>0&&lastStats.deleteKeyPayloadBytes>0&&lastStats.manifestPayloadBytes>0);
+  assert(lastStats.rowPayloadBytes>0&&lastStats.deleteKeyPayloadBytes>0&&lastStats.manifestPayloadBytes>0&&lastStats.sourceLookupKeyPayloadBytes>0);
   assert.equal(changedWrites.filter(sql => sql.includes('USING')).length, 3);
   assert.equal(changedWrites.filter(sql => sql.startsWith('INSERT')).length, 3);
   assert.deepEqual(await untouched(), before);
@@ -92,7 +99,16 @@ test('guarded incremental synchronization preserves unchanged rows and exact key
   changedWrites = [];
   await sync();
   assert.deepEqual(changedWrites, []);
-  assert.equal(lastStats.rowPayloadBytes,0);assert.equal(lastStats.deleteKeyPayloadBytes,0);assert.equal(lastStats.manifestPayloadBytes,0);
+  assert.equal(lastStats.rowPayloadBytes,0);assert.equal(lastStats.deleteKeyPayloadBytes,0);assert.equal(lastStats.manifestPayloadBytes,0);assert.equal(lastStats.sourceLookupKeyPayloadBytes,0);
+  await source.transaction(async q=>{
+    await guard(q);await q("SELECT set_config('ytmr.writer_epoch','1',true)");
+    await q("UPDATE ytmr_incremental_v1 SET payload=jsonb_set(payload,'{split}','true'::jsonb) WHERE id IN (9223372036854774001,9223372036854775807)");
+  });
+  changedWrites=[];sourceLookupCalls=0;splitOnce=true;
+  await sync();
+  assert.equal(splitOnce,false);assert.equal(sourceLookupCalls,3);
+  assert.equal(changedWrites.filter(sql=>sql.startsWith('INSERT')).length,2);
+  assert(lastStats.sourceLookupKeyPayloadBytes>0);
 });
 
 test('incremental verification rolls back row changes and keeps the previous fence on failure', async t => {

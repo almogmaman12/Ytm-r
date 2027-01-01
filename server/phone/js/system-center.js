@@ -1075,6 +1075,7 @@ function cloudDraw(root,status,data){
       row(panel,'Verified sync payload',selectionName(payload.source)+' → '+selectionName(payload.target));
       row(panel,'Copied row JSON',sysBytes(payload.rowPayloadBytes));
       row(panel,'Deleted key JSON',sysBytes(payload.deleteKeyPayloadBytes));
+      if(Number.isSafeInteger(payload.sourceLookupKeyPayloadBytes)&&payload.sourceLookupKeyPayloadBytes>=0)row(panel,'Source lookup key JSON',sysBytes(payload.sourceLookupKeyPayloadBytes));
       row(panel,'Comparison manifest JSON',sysBytes(payload.manifestPayloadBytes));
       row(panel,'Sample time',timestamp(payload.observedAt));
       note(panel,'Logical data only. Protocol overhead and billable transfer are not measured.');

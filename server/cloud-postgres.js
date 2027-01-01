@@ -211,9 +211,13 @@ async function applyDelta(source,target,table,keys,{remove,insert},stats){
     stats.deleteKeyPayloadBytes+=Buffer.byteLength(keyPayload);
   }
   async function insertBatch(rows){
+    const lookup=encode(rows);
     const [{payload,count}]=await source(`SELECT CASE WHEN coalesce(sum(octet_length(row)),0)+count(*)+2<=${MAX_PAYLOAD}
       THEN '['||coalesce(string_agg(row,','),'')||']' END AS payload,count(*)
-      FROM (SELECT row_to_json(r)::text AS row FROM ${table} r JOIN ${typedKeys} ON ${match}) batch`,[encode(rows)]);
+      FROM (SELECT row_to_json(r)::text AS row FROM ${table} r JOIN ${typedKeys} ON ${match}) batch`,[lookup]);
+    // Count each successful lookup, including a lookup that must split.
+    // These are logical request JSON bytes, not provider-billed transfer.
+    stats.sourceLookupKeyPayloadBytes+=Buffer.byteLength(lookup);
     if(Number(count)!==rows.length)throw Error('Missing incremental rows');
     if(!payload||Buffer.byteLength(payload)>MAX_PAYLOAD){
       if(rows.length===1)throw Error('Copy limit');
@@ -244,7 +248,7 @@ async function copy(source,target,epoch,revision,allowCreate,stats={}){
   stats.incremental=stats.full=0;
   // Explicit logical JSON payload sizes only. No provider wire protocol,
   // connection/TLS, hash/schema scans, result framing, or billing estimate.
-  stats.rowPayloadBytes=stats.deleteKeyPayloadBytes=stats.manifestPayloadBytes=0;
+  stats.rowPayloadBytes=stats.deleteKeyPayloadBytes=stats.manifestPayloadBytes=stats.sourceLookupKeyPayloadBytes=0;
   const tables=await schemaOf(source);
   await install(source,tables);
   const before=await schemaOf(target);

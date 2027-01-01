@@ -843,6 +843,7 @@ Object.assign(phoneHebrew,{
   'Provisional provider quota':'נתוני מכסה ראשוניים של הספק',
   'Verified sync payload':'נפח נתוני סנכרון מאומת',
   'Copied row JSON':'נתוני שורות שהועתקו',
+  'Source lookup key JSON':'מפתחות חיפוש במסד המקור',
   'Deleted key JSON':'מפתחות שנמחקו',
   'Comparison manifest JSON':'נתוני השוואת הרשומות',
   'Logical data only. Protocol overhead and billable transfer are not measured.':'נתונים לוגיים בלבד. לא נמדדה תעבורת פרוטוקול או תעבורה לחיוב.',
