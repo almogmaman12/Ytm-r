@@ -6,13 +6,21 @@ function createCompanionBackup(query, code, secure, operations=null,{schemaIniti
   const prune=()=>{const now=Date.now();for(const [k,v] of seen)if(v<now)seen.delete(k);for(const [k,v] of limits)if(v.until<now)limits.delete(k);};
   const replyBody=(res,status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(body);};
   const reply=(res,status,obj)=>replyBody(res,status,JSON.stringify(obj));
+  const validEnvelope=value=>typeof value==='string'&&value.length<=12000&&/^[A-Za-z0-9+/=]+$/.test(value);
   // C# GetInt64 expects a JSON number, so preserve a validated decimal
   // integer's wire syntax without ever rounding through a JS Number.
   function exactTimestamp(value){
-    if(typeof value==='number'&&!Number.isSafeInteger(value))throw Error('Invalid timestamp precision');
+    if(typeof value!=='string'&&(typeof value!=='number'||!Number.isSafeInteger(value)))throw Error('Invalid timestamp precision');
     const raw=String(value);
     if(!/^(0|[1-9]\d{0,18})$/.test(raw)||BigInt(raw)>9223372036854775807n)throw Error('Invalid backup timestamp');
     return raw;
+  }
+  function checkedBackupRow(rows,room){
+    const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==3||
+      !['room','envelope','updated'].every(key=>Object.hasOwn(row,key))||row.room!==room||!validEnvelope(row.envelope)||
+      typeof row.updated!=='string')throw Error('Backup outcome unconfirmed');
+    return {envelope:row.envelope,updated:exactTimestamp(row.updated)};
   }
   async function init(){if(schemaInitializer){if(!operations)throw Error('Provider operations required');await schemaInitializer();return;}if(query)await query('CREATE TABLE IF NOT EXISTS ytmr_companion_backup_v1 (room text PRIMARY KEY, envelope text NOT NULL, updated bigint NOT NULL)');}
   async function handle(req,res){
@@ -32,18 +40,23 @@ function createCompanionBackup(query, code, secure, operations=null,{schemaIniti
       const room=crypto.createHash('sha256').update('companion-backup|'+m.token).digest('hex');
       const limit=limits.get(room)||{n:0,until:Date.now()+60000};if(limit.n>=10||(!limits.has(room)&&limits.size>=4096))return reply(res,429,{error:'retry later'});limit.n++;limits.set(room,limit);
       if(m.action==='put'){
-        if(typeof m.envelope!=='string'||m.envelope.length>12000||! /^[A-Za-z0-9+/=]+$/.test(m.envelope))return reply(res,400,{error:'invalid envelope'});
-        const updated=Date.now();
-        if(operations)await operations.putCompanionBackup({room,envelope:m.envelope,updated:String(updated)});
-        else await query('INSERT INTO ytmr_companion_backup_v1(room,envelope,updated) VALUES ($1,$2,$3) ON CONFLICT(room) DO UPDATE SET envelope=EXCLUDED.envelope,updated=EXCLUDED.updated',[room,m.envelope,updated]);
-        return reply(res,200,{updated});
+        if(!validEnvelope(m.envelope))return reply(res,400,{error:'invalid envelope'});
+        const updated=String(Date.now());
+        try{
+          const rows=operations?await operations.putCompanionBackup({room,envelope:m.envelope,updated}):
+            await query('INSERT INTO ytmr_companion_backup_v1(room,envelope,updated) VALUES ($1,$2,$3::bigint) ON CONFLICT(room) DO UPDATE SET envelope=EXCLUDED.envelope,updated=EXCLUDED.updated RETURNING room,envelope,CAST(updated AS TEXT) AS updated',[room,m.envelope,updated]);
+          const confirmed=checkedBackupRow(rows,room);
+          if(confirmed.updated!==updated||confirmed.envelope!==m.envelope)throw Error('Backup outcome unconfirmed');
+          // The Companion advances its saved fingerprint only on HTTP 200.
+          // Never echo the ciphertext or pretend an unconfirmed put persisted.
+          return replyBody(res,200,'{"updated":'+confirmed.updated+'}');
+        }catch{return reply(res,503,{error:'Backup write unconfirmed'});}
       }
       if(m.action==='delete'){if(operations)await operations.deleteCompanionBackup(room);else await query('DELETE FROM ytmr_companion_backup_v1 WHERE room=$1',[room]);return reply(res,200,{deleted:true});}
-      const rows=operations?await operations.getCompanionBackup(room):await query('SELECT envelope,updated FROM ytmr_companion_backup_v1 WHERE room=$1',[room]);
-      if(!rows.length)return reply(res,404,{error:'No backup'});
-      const {envelope,updated}=rows[0];
-      if(typeof envelope!=='string')throw Error('Invalid stored envelope');
-      return replyBody(res,200,'{"envelope":'+JSON.stringify(envelope)+',"updated":'+exactTimestamp(updated)+'}');
+      const rows=operations?await operations.getCompanionBackup(room):await query('SELECT room,envelope,CAST(updated AS TEXT) AS updated FROM ytmr_companion_backup_v1 WHERE room=$1',[room]);
+      if(Array.isArray(rows)&&rows.length===0)return reply(res,404,{error:'No backup'});
+      const {envelope,updated}=checkedBackupRow(rows,room);
+      return replyBody(res,200,'{"envelope":'+JSON.stringify(envelope)+',"updated":'+updated+'}');
     }catch{return reply(res,400,{error:'Backup request failed'});}
   }
   return {init,handle};

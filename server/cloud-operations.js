@@ -65,7 +65,11 @@ function operations(name,runAtomic){
     unsubscribe:(endpoint,scope,key)=>last(stmt(`DELETE FROM ytmr_push_v1 WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key)),
     recordNotifications:(endpoint,scope,key,sent)=>last(stmt(`UPDATE ytmr_push_v1 SET sent=${p(4,'jsonb')} WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key,json(sent))),
     getCompanionBackup:room=>last(backup.read({room})),
-    putCompanionBackup:value=>last(backup.upsert(value)),
+    putCompanionBackup(value){
+      const op=backup.upsert(value);
+      op.sql+=' RETURNING room,envelope,CAST(updated AS TEXT) AS updated';
+      return last(op);
+    },
     deleteCompanionBackup:room=>last(backup.remove({room})),
     savePreferences:value=>last(prefs.upsert(value)),
     loadPreferences:()=>last(stmt('SELECT scope,'+text('data')+' AS data FROM ytmr_ops_prefs_v1')),

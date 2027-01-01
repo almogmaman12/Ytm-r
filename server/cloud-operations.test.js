@@ -130,7 +130,7 @@ test('named calendar, push, companion and activity operations across PostgreSQL 
     assert.equal((await api.loadSubscriptions('key-a')).length,1);
     assert.equal((await run([op("SELECT endpoint FROM ytmr_push_v1 WHERE key_id='stale-key'")]))[0].length,0);
 
-    await api.putCompanionBackup({room,envelope:'opaque',updated:latest});
+    assert.deepEqual((await api.putCompanionBackup({room,envelope:'opaque',updated:latest})).map(r=>({...r})),[{room,envelope:'opaque',updated:latest}],provider);
     assert.deepEqual((await api.getCompanionBackup(room)).map(r=>({...r})),[{room,envelope:'opaque',updated:latest}]);
     assert.deepEqual(await api.getCompanionBackup(other),[]);
     await api.deleteCompanionBackup(room);
