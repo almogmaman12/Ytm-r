@@ -115,13 +115,18 @@ test('actual AI-share handler over loopback preserves privacy headers, condition
 
 test('actual backup handler retains exact int64 wire JSON and security headers only on final proof success',async()=>{
   const secret='synthetic-fixture-secret',token='synthetic-owner-abcdefghijkl',updated='9223372036854775806';let calls=0;
-  const service=backup.createCompanionBackup(()=>assert.fail('raw query'),()=>secret,()=>true,{getCompanionBackup:async()=>{calls++;return [{envelope:'YWJj',updated}];}},{schemaInitializer:async()=>{}});await service.init();
+  const room=createHash('sha256').update('companion-backup|'+token).digest('hex');let wrongScope=false;
+  const service=backup.createCompanionBackup(()=>assert.fail('raw query'),()=>secret,()=>true,{getCompanionBackup:async actualRoom=>{calls++;assert.equal(actualRoom,room);return [{room:wrongScope?'f'.repeat(64):room,envelope:'YWJj',updated}];}},{schemaInitializer:async()=>{}});await service.init();
   function makeRequest(suffix){const body=Buffer.from(JSON.stringify({action:'get',token})),ts=String(Date.now()),nonce='0'.repeat(31)+suffix,hash=createHash('sha256').update(body).digest('hex');
     const proof=createHmac('sha256',secret).update('companion-backup|'+ts+'|'+nonce+'|'+hash).digest('hex');
     return Object.assign(Readable.from([body]),{url:'/companion-backup/v1',method:'POST',headers:{'x-ytmr-time':ts,'x-ytmr-nonce':nonce,'x-ytmr-proof':proof}});}
   const ok=response();assert.equal((await run(fixture({companionBackup:service}),makeRequest('1'),ok,dispatch)).status,'sent');assert.equal(ok.events[0].status,200);assert.equal(bodyOf(ok),'{"envelope":"YWJj","updated":9223372036854775806}');assert.equal(ok.events[0].headers['Content-Type'],'application/json');
   const proof=deferred(),bad=response(),runtime=fixture({companionBackup:service},proof),task=run(runtime,makeRequest('2'),bad,dispatch);while(calls<2)await new Promise(r=>setImmediate(r));assert.equal(bad.events.length,0);proof.reject(Error('SECRET proof unavailable'));
   assert.equal((await task).status,'unavailable');fallback(bad);assert.doesNotMatch(JSON.stringify(bad.events),/YWJj|9223372036854775806/);assert.equal(calls,2);assert.equal(runtime.calls,1);
+  wrongScope=true;const rejected=response();
+  assert.equal((await run(fixture({companionBackup:service}),makeRequest('3'),rejected,dispatch)).status,'sent');
+  assert.equal(rejected.events[0].status,400);assert.equal(bodyOf(rejected),'{"error":"Backup request failed"}');
+  assert.doesNotMatch(JSON.stringify(rejected.events),/YWJj|9223372036854775806|f{64}/);assert.equal(calls,3);
 });
 
 
