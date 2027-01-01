@@ -23,6 +23,25 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // A failed cold-start proof must not leave an internal query path usable.
   // Set only after both legacy durable guards have been independently checked.
   let coldVerified=false;
+  // Observational, relay-wide and bounded. No payloads, timestamps, room
+  // identities, permission changes, persistence or durable acknowledgements.
+  const routeNames=new Set(require('./cloud-named-dispatch').methods);
+  const freshRoute=()=>({attempts:0,returned:0,mutationUnconfirmed:0,otherRejected:0});
+  const routeCounts={named:freshRoute(),rawQuery:freshRoute(),rawBatch:freshRoute()};
+  const namedSeen=new Set();
+  const increment=(row,key)=>{if(row[key]<Number.MAX_SAFE_INTEGER)row[key]++;};
+  async function observeRoute(kind,name,run){
+    const row=routeCounts[kind];
+    if(kind==='named'&&routeNames.has(name))namedSeen.add(name);
+    increment(row,'attempts');
+    try{const result=await run();increment(row,'returned');return result;}
+    catch(e){increment(row,isUnconfirmedMutation(e)?'mutationUnconfirmed':'otherRejected');throw e;}
+  }
+  function routeObservation(){
+    return {mode:'process_local_legacy_observation',unit:'route_attempts',durableJournalAck:false,resetOnRestart:true,
+      routes:Object.fromEntries(Object.entries(routeCounts).map(([key,row])=>[key,{...row}])),
+      distinctNamedOperations:namedSeen.size,totalNamedOperations:routeNames.size};
+  }
   // Only acknowledged source observations advance this process-local floor.
   // It is deliberately not a substitute for cold proof or an external journal.
   let revisionFloor=0n;
@@ -727,11 +746,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   function named(track=(_batch,run)=>run()){
     return require('./cloud-named-dispatch').createNamedDispatch({
       serialize:serial,select:()=>coldVerified&&state?{provider:state.source,epoch:String(state.epoch)}:null,
-      dispatch:async(lease,batch)=>{
+      dispatch:async(lease,batch,name)=>{
         if(!['Neon','Supabase'].includes(lease.provider)||state?.source!==lease.provider||String(state.epoch)!==lease.epoch)throw Error('Named authority changed before dispatch');
-        let invoked=false;
-        const result=await track(batch,async()=>{if(invoked)throw Error('Named batch already dispatched');invoked=true;return execute(batch[0].sql,batch[0].params,batch);});
-        if(!invoked)throw Error('Named batch was not dispatched');return result;
+        return observeRoute('named',name,async()=>{
+          let invoked=false;
+          const result=await track(batch,async()=>{if(invoked)throw Error('Named batch already dispatched');invoked=true;return execute(batch[0].sql,batch[0].params,batch);});
+          if(!invoked)throw Error('Named batch was not dispatched');return result;
+        });
       }
     }).api;
   }
@@ -742,10 +763,10 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   // Stop scheduling only; admitted transactions and final validated service
   // flushes still use the original serial/fenced database APIs.
-  return {init,start,stopBackground:background.stop,status,tick,named,requestPromotion,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>execute(sql,p)),
+  return {init,start,stopBackground:background.stop,status,routeObservation,tick,named,requestPromotion,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
-    batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>execute(batch[0].sql,batch[0].params,batch));}};
+    batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>observeRoute('rawBatch',null,()=>execute(batch[0].sql,batch[0].params,batch)));}};
 }
 function createRouter(env,stores,isActive){
   if(!env.DATABASE_URL||!env.SUPABASE_REPLICA_DATABASE_URL)return null;

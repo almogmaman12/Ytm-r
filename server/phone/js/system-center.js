@@ -1581,6 +1581,22 @@ function cloudDraw(root,status,data){
     }
   }
 
+  // Relay-wide process counters are observational, not a journal, and
+  // are intentionally excluded from readiness and promotion decisions.
+  const observation=data.legacyRouteObservation;
+  const observationKinds=[['named','Named route attempts'],['rawQuery','Raw query attempts'],['rawBatch','Raw batch attempts']];
+  const validCount=n=>Number.isSafeInteger(n)&&n>=0;
+  const validRoute=r=>r&&['attempts','returned','mutationUnconfirmed','otherRejected'].every(k=>validCount(r[k])&&r[k]<=r.attempts)&&
+    BigInt(r.returned)+BigInt(r.mutationUnconfirmed)+BigInt(r.otherRejected)<=BigInt(r.attempts);
+  if(observation?.mode==='process_local_legacy_observation'&&observation.unit==='route_attempts'&&observation.durableJournalAck===false&&observation.resetOnRestart===true&&observationKinds.every(([key])=>validRoute(observation.routes?.[key]))&&validCount(observation.distinctNamedOperations)&&validCount(observation.totalNamedOperations)&&observation.totalNamedOperations>0&&observation.distinctNamedOperations<=Math.min(observation.totalNamedOperations,observation.routes.named.attempts)){
+    const panel=details(replicaSection,'legacy-route-observation',phoneT('Legacy route observations'),phoneT('Since relay start'),false);
+    for(const [key,title] of observationKinds)row(panel,title,integerCount(observation.routes[key].attempts));
+    row(panel,'Distinct named operations observed',integerCount(observation.distinctNamedOperations)+' / '+integerCount(observation.totalNamedOperations));
+    const unconfirmed=observationKinds.reduce((n,[key])=>n+observation.routes[key].mutationUnconfirmed,0);
+    if(validCount(unconfirmed))row(panel,'Unconfirmed mutations',integerCount(unconfirmed));
+    note(panel,'Relay-wide observations reset after restart. Returned requests are not durable journal acknowledgements.');
+  }
+
   const outcome=data.promotionResult;
   renderPromotionOutcome(replicaSection,outcome);
   const promotion=data.manualPromotion;

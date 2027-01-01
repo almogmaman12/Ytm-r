@@ -1223,7 +1223,7 @@ wss.on('connection', async (ws, info) => {
             if(!schedulerResult&&calendarOwner()&&databaseReady&&!databaseRouter?.uncertain()&&relayScheduler.configured)
               schedulerResult=await relayScheduler.status();
             try{
-              data={...await cloudManager.report(action),scheduler:schedulerResult||await relayScheduler.status(),notifications:cloud.preferences(ops.preference(token).cloud),...(promotionResult?{promotionResult}:{})};
+              data={...await cloudManager.report(action),scheduler:schedulerResult||await relayScheduler.status(),notifications:cloud.preferences(ops.preference(token).cloud),...(calendarOwner()&&room.phones.has(ws)&&databaseRouter?.routeObservation?{legacyRouteObservation:databaseRouter.routeObservation()}:{}),...(promotionResult?{promotionResult}:{})};
             }catch(error){
               if(!promotionResult&&!schedulerResult?.configured)throw error;
               // A partial report grants no promotion or database management.

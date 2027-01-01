@@ -43,4 +43,19 @@ test('dispatched mutations with unconfirmed acknowledgement are never replayed o
   await assert.rejects(named.loadCalendar('1'),e=>e===namedLost&&isUnconfirmedMutation(e));
   assert.equal(tracked,1);assert.equal(dispatches,before.dispatches+2);
   assert.equal(writes,before.writes+1);assert.equal(cas,before.cas);assert.equal(r.uncertain(),true);
+  mode='normal';
+  await r.batch([{sql:'UPDATE ytmr_phone_layout_v1 SET updated=updated+1',params:[]},{sql:'SELECT 1',params:[]}]);
+  mode='lost';
+  await assert.rejects(r.batch([{sql:'UPDATE ytmr_phone_layout_v1 SET updated=updated+1',params:[]}]),e=>e===lost&&isUnconfirmedMutation(e));
+  const stable={dispatches,writes,cas};
+  const observation=r.routeObservation();
+  assert.deepEqual(observation,{mode:'process_local_legacy_observation',unit:'route_attempts',durableJournalAck:false,resetOnRestart:true,
+    routes:{named:{attempts:1,returned:0,mutationUnconfirmed:1,otherRejected:0},rawQuery:{attempts:4,returned:1,mutationUnconfirmed:1,otherRejected:2},rawBatch:{attempts:2,returned:1,mutationUnconfirmed:1,otherRejected:0}},distinctNamedOperations:1,totalNamedOperations:require('./cloud-named-dispatch').methods.length});
+  assert.equal(observation.totalNamedOperations,68);
+  assert.equal(Object.hasOwn(r.status(),'legacyRouteObservation'),false);
+  assert.equal(Object.hasOwn(r.status(),'routeObservation'),false);
+  observation.routes.named.attempts=10000;
+  assert.equal(r.routeObservation().routes.named.attempts,1);
+  assert.deepEqual({dispatches,writes,cas},stable);
+  assert.doesNotMatch(JSON.stringify(r.routeObservation()),/ytmr_|SELECT|UPDATE|DELETE|synthetic lost|Supabase/);
 });

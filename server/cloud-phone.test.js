@@ -120,6 +120,9 @@ const report = {
     ]}
   ],
   migrationPreparation:{status:'pair_verified',checkedAt:now,tables:18,productionEligible:false,gate:{state:'provider_quota_unconfirmed',provider:'Neon'},retryNotBefore:now+3600000},
+  legacyRouteObservation:{mode:'process_local_legacy_observation',unit:'route_attempts',durableJournalAck:false,resetOnRestart:true,
+    routes:{named:{attempts:1,returned:0,mutationUnconfirmed:1,otherRejected:0},rawQuery:{attempts:4,returned:1,mutationUnconfirmed:1,otherRejected:2},rawBatch:{attempts:2,returned:1,mutationUnconfirmed:1,otherRejected:0}},
+    distinctNamedOperations:1,totalNamedOperations:68},
   replication: {
     state: 'ready', ready: true, source: 'Supabase', target: 'Neon', epoch: '9007199254740997', cursor: '9007199254740993',
     tables: ['ytmr_devices_v1', 'ytmr_phone_layout_v1'], verifiedAt: now, lagMs: 1
@@ -219,6 +222,7 @@ assert.match(results.textContent,/Redis queue validation Blocked.*Queue quota ve
 assert.match(results.textContent,/Portable shadow copy Copying.*Failover eligibility Ineligible.*Automatic initialization Enabled.*Writer promotion remains disabled.*Completed batches 2.*Rows staged for insertion 9.*Rows staged for removal 1.*Tables in scope 18.*not a verified checkpoint or a percentage complete/);
 
 assert.match(results.textContent,/Independent authority preparation Read-only pair verified.*Tables in scope 18.*never authorizes a new writer/);
+assert.match(results.textContent,/Legacy route observations Since relay start.*Named route attempts 1.*Raw query attempts 4.*Raw batch attempts 2.*Distinct named operations observed 1 \/ 68.*Unconfirmed mutations 3.*not durable journal acknowledgements/);
 assert.match(results.textContent,/Preparation gate Provider quota telemetry unconfirmed · Neon.*Earliest next proof attempt.*ordinary verified checkpoint/);
 assert.match(results.textContent,/Capacity for elective failover Incomplete capacity evidence/);
 assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 9007199254740997.*Replication cursor 9007199254740993.*Pending database operations —/);
@@ -476,6 +480,14 @@ vm.runInContext(localization+
   'cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
 assert.equal(hebrewRoot.children[0].dir,'rtl');
 assert.match(hebrewRoot.textContent,/הכנה לבעלות עצמאית.*צמד אומת לקריאה בלבד/);
+assert.match(hebrewRoot.textContent,/תצפיות על מסלולי הנתונים הקיימים.*ניסיונות פעולות מזוהות 1.*כתיבות ללא אישור ודאי 3.*אינה אישור עמידות של יומן הכתיבות/);
+const missingObservation=new Element('main'),invalidObservation=new Element('main');
+hebrew.missingObservation=missingObservation;hebrew.invalidObservation=invalidObservation;
+vm.runInContext("cloudDraw(missingObservation,hebrewStatus,{...report,legacyRouteObservation:undefined});",hebrew);
+vm.runInContext("cloudDraw(invalidObservation,hebrewStatus,{...report,legacyRouteObservation:{...report.legacyRouteObservation,routes:{...report.legacyRouteObservation.routes,named:{attempts:1,returned:1,mutationUnconfirmed:1,otherRejected:0}}}});",hebrew);
+for(const root of [missingObservation,invalidObservation]){
+  assert.doesNotMatch(root.textContent,/תצפיות על מסלולי הנתונים הקיימים/);
+}
 assert.match(hebrewRoot.textContent,/קיבולת למעבר יזום.*נתוני קיבולת חלקיים או חסרים/);
 assert.match(hebrewRoot.textContent,/מוכן למעבר בעת תקלה.*מכסת בקשות בממסר.*היסטוריית גיבויים.*העדפות התראות/);
 assert.match(hebrewRoot.textContent,/מפת תשתית הענן.*מצב שרידות תקין.*עד בלעדיות הכתיבה אומת.*כשירות למעבר בעת תקלה כשיר.*תור חירום מושבת/);
