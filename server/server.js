@@ -387,32 +387,57 @@ function subscriptionsFor(token){
 async function changeSubscription(token,url,enabled,keys=null){
   return serializeSubscription(async()=>{
     const key=roomKey(token),old=calendarSubscriptions.get(url);
+    const persist=async()=>{
+      if(!cloudCalendar)return;
+      try{if(await cloudCalendar.subscribe(url,key,pushKeyId,keys)!==true)throw Error('Notification registration unconfirmed');}
+      catch(e){
+        // An ambiguous endpoint move may already have committed. Never keep
+        // sending the old owner's notifications to a possibly reassigned
+        // endpoint. A later independent authenticated registration may retry.
+        if(old&&calendarSubscriptions.get(url)===old)calendarSubscriptions.delete(url);
+        throw e;
+      }
+    };
     if(enabled){
       if(old?.roomKey===key){
-        if(keys&&(old.keys?.p256dh!==keys.p256dh||old.keys?.auth!==keys.auth)){if(cloudCalendar)await cloudCalendar.subscribe(url,key,pushKeyId,keys);old.keys=keys;}
+        if(keys&&(old.keys?.p256dh!==keys.p256dh||old.keys?.auth!==keys.auth)){await persist();old.keys=keys;}
         return true;
       }
       if(subscriptionsFor(token).length>=8)return false;
-      if(cloudCalendar)await cloudCalendar.subscribe(url,key,pushKeyId,keys);
+      await persist();
       calendarSubscriptions.set(url,{roomKey:key,sent:new Map(),pending:new Set(),keys});
-    }else if(old?.roomKey===key){
-      if(cloudCalendar)await cloudCalendar.unsubscribe(url,key,pushKeyId);
-      if(calendarSubscriptions.get(url)===old)calendarSubscriptions.delete(url);
+    }else{
+      // A previous ambiguous opt-out may have removed only the local entry.
+      // A new explicit owner request still checks the durable scoped delete.
+      // Never remove a different owner's local subscription.
+      try{if(cloudCalendar&&await cloudCalendar.unsubscribe(url,key,pushKeyId)!==true)throw Error('Notification deletion unconfirmed');}
+      finally{if(old?.roomKey===key&&calendarSubscriptions.get(url)===old)calendarSubscriptions.delete(url);}
     }
     return true;
   });
+}
+async function forgetRejectedSubscription(url,sub){
+  if(calendarSubscriptions.get(url)!==sub)return;
+  try{if(cloudCalendar&&await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId)!==true)throw Error('Notification deletion unconfirmed');}
+  finally{if(calendarSubscriptions.get(url)===sub)calendarSubscriptions.delete(url);}
 }
 function saveReminderResult(url,sub,eventKey,status){
   return serializeSubscription(async()=>{
     if(calendarSubscriptions.get(url)!==sub)return;
     if(status===404||status===410){
-      if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);
-      if(calendarSubscriptions.get(url)===sub)calendarSubscriptions.delete(url);
+      await forgetRejectedSubscription(url,sub);
     }else if(status>=200&&status<300){
       const first=![...calendarSubscriptions.values()].some(s=>s.roomKey===sub.roomKey&&s.sent.has(eventKey));
       sub.sent.set(eventKey,Date.now());
       if(first)ops.emitScope(sub.roomKey,'calendar_reminder');
-      if(cloudCalendar)await cloudCalendar.saveSent(url,sub.roomKey,pushKeyId,Object.fromEntries(sub.sent));
+      if(cloudCalendar){
+        const persisted=await cloudCalendar.saveSent(url,sub.roomKey,pushKeyId,Object.fromEntries(sub.sent));
+        // A definite zero-row result means this scoped registration no
+        // longer exists. On an ambiguous failure the already-delivered sent
+        // marker stays in memory, avoiding immediate duplicate notifications.
+        if(persisted!==true&&persisted!==false)throw Error('Notification delivery status unconfirmed');
+        if(persisted===false&&calendarSubscriptions.get(url)===sub)calendarSubscriptions.delete(url);
+      }
     }
   }).catch(()=>console.warn('Could not persist reminder delivery status.')).finally(()=>sub.pending.delete(eventKey));
 }
@@ -990,7 +1015,7 @@ wss.on('connection', async (ws, info) => {
           room.lastDocumentPush=Date.now();
           ops.emit(token,'document_changed');
           for(const [url,sub] of subscriptionsFor(token))if(ops.categoryEnabled(sub.roomKey,'documents'))push.sendPush(url,sub.keys,'documents').then(status=>{
-            if(status===404||status===410)return serializeSubscription(async()=>{if(calendarSubscriptions.get(url)!==sub)return;if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);calendarSubscriptions.delete(url);});
+            if(status===404||status===410)return serializeSubscription(()=>forgetRejectedSubscription(url,sub));
           }).catch(()=>{});
         }
         return;
@@ -1710,7 +1735,7 @@ function dispatchSystemAlerts(){
     const last=pushedAt.get(url)||alertStart;
     if(now-last<300000||!ops.recentAlerts(sub.roomKey,last).length)continue;
     pushedAt.set(url,now);
-    push.sendPush(url,sub.keys,'system').then(status=>{if(status===404||status===410)return serializeSubscription(async()=>{if(calendarSubscriptions.get(url)!==sub)return;if(cloudCalendar)await cloudCalendar.unsubscribe(url,sub.roomKey,pushKeyId);calendarSubscriptions.delete(url);});}).catch(()=>{});
+    push.sendPush(url,sub.keys,'system').then(status=>{if(status===404||status===410)return serializeSubscription(()=>forgetRejectedSubscription(url,sub));}).catch(()=>{});
   }
   for(const url of pushedAt.keys())if(!calendarSubscriptions.has(url))pushedAt.delete(url);
 }

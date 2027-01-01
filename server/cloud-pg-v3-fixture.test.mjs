@@ -128,3 +128,15 @@ test('every portable table populated with synthetic rows yields the same canonic
   const pgGuard=await pg.inspect(),sqlite=(await replica.capture()).seal;
   assert.equal(pgGuard.digest,sqlite.digest);assert.equal(sqlite.tables,18);assert.equal(sqlite.revision,'10');
 });
+
+test('embedded PG warm confirmed revision floor survives lost ACK but not pinned from rollback',async t=>{
+ const f=await setup(t);await f.fixture.activate(f.claim);f.phase('active');
+ f.failAfter(2);await assert.rejects(f.fixture.invoke(f.claim,'savePreferences',[{scope,data:'{"rolledBack":true}'}]),/Witness offline/);f.failAfter(Infinity);assert.equal((await f.fixture.inspect()).revision,'10');
+ await f.fixture.invoke(f.claim,'savePreferences',[{scope,data:'{"once":true}'}]);assert.equal((await f.fixture.inspect()).revision,'11');
+ f.lose('invoke');await assert.rejects(f.fixture.invoke(f.claim,'savePreferences',[{scope,data:'{"twice":true}'}]),/no replay/);
+ // Internal committed transaction pin must survive lost application ACK even
+ // without a following inspect. Deliberately modify disposable guard only.
+ await f.fixture.rollbackRevisionForTest();await assert.rejects(f.fixture.inspect(),/revision rollback/);
+ await assert.rejects(f.fixture.invoke(f.claim,'savePreferences',[{scope,data:'{"stale":true}'}]),/revision rollback/);
+ await assert.rejects(f.fixture.freeze(f.claim),/revision rollback/);
+});

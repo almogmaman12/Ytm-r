@@ -812,6 +812,8 @@ assert.match(selectionPanel.textContent,/Current writer Supabase.*Ranking reason
 assert.match(selectionPanel.textContent,/Neon Certified for primary use.*Ranking eligibility Meets ranking criteria.*No material advantage.*Provider quota headroom 72%/);
 assert.match(selectionPanel.textContent,/Cloudflare D1 Not certified for primary use.*Not currently eligible for ranking.*Turso Not certified for primary use/);
 assert.match(selectionPanel.textContent,/Supabase Certified for primary use.*Quota headroom Quota evidence incomplete/);
+assert.match(selectionPanel.textContent,/Supabase Certified for primary use.*Provider role Current verified writer.*Comparison readiness Comparison blocked.*Reason Quota evidence incomplete/);
+assert.match(selectionPanel.textContent,/Neon Certified for primary use.*Missing comparison evidence Quota · Transfer cost/);
 assert.match(selectionPanel.textContent,/Specific ranking blocker Quota evidence incomplete/);
 assert.match(selectionPanel.textContent,/Comparable evidence available Forecast · Latency · Stability.*Factors used in ranking None/);
 assert.doesNotMatch(selectionPanel.textContent,/private.factor/);
@@ -860,6 +862,8 @@ assert.doesNotMatch(results.textContent,/raw.private.selection.reason|raw.privat
 assert.match(results.textContent,/Neon Certification unknown.*Ranking eligibility Ranking eligibility unknown.*Quota headroom Unknown/);
 refresh.onclick();receive({...report,selection,resilience:{...report.resilience,witness:'uncertain',mode:'blocked'}});
 assert.match(results.textContent,/Automatic selection preview Write authority not verified/);
+assert.match(results.textContent,/Provider role Last reported writer; authority not verified/);
+assert.doesNotMatch(results.textContent,/Provider role Current verified writer/);
 assert.equal(button('Promote Neon'),undefined);
 refresh.onclick();receive({...report,selection:{...selection,current:'Neon'}});
 assert.doesNotMatch(results.textContent,/Automatic selection preview Current provider evidence incomplete/);
@@ -868,7 +872,8 @@ vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,{...report,selection});',hebr
 assert.match(hebrewRoot.textContent,/תצוגה מקדימה של בחירה אוטומטית נתוני הספק הנוכחי אינם מלאים/);
 assert.match(hebrewRoot.textContent,/בחירת מסד נתונים.*סיבת הדירוג נתוני הספק הנוכחי אינם מלאים.*Cloudflare D1 טרם הוסמך כמסד ראשי/);
 assert.match(hebrewRoot.textContent,/מדיניות הבחירה האוטומטית זמינה כרגע לקריאה בלבד/);
-assert.match(hebrewRoot.textContent,/נתוני השוואה זמינים.*תחזית.*זמן תגובה.*יציבות.*נתונים ששימשו בדירוג אין/);
+assert.match(hebrewRoot.textContent,/נתוני השוואה זמינים.*תחזית.*זמן תגובה.*יציבות.*נתוני השוואה חסרים.*מכסה.*עלות.*נתונים ששימשו בדירוג אין/);
+assert.match(hebrewRoot.textContent,/תפקיד הספק כותב נוכחי מאומת.*מוכנות להשוואה ההשוואה חסומה/);
 assert.match(hebrewRoot.textContent,/נפח נתוני סנכרון מאומת.*נתוני שורות שהועתקו.*לא נמדדה תעבורת פרוטוקול/);
 
 console.log('PASS: Cloud Manager access, topology, replication, quotas, histories, settings and Hebrew locale');

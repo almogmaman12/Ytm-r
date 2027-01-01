@@ -373,3 +373,52 @@ test('certified typed copies use three distinct local native archives, lost ACK 
  await stores.Cloudflare.truncate();await assert.rejects(stores.Cloudflare.read(),/accepted history unconfirmed/);
  await assert.rejects(stores.Cloudflare.reopen(floors.Cloudflare),/accepted history unconfirmed/);assert.equal(seeds(),3);
 });
+
+import {supplierElectionFixture,continuation,acknowledge} from './cloud-owner-continuity-fixture.mjs';
+import failureDomains from './cloud-failure-domains.js';
+test('conditional ongoing-owner model consumes actual native certified archive evidence, not supplier labels or a new election',async t=>{
+ const f=await fixture(t),stores=await nativeReceiptCopies(t,f),p=f.make(),cert=await p.propose(f.a,'1');assert.equal(cert.status,'decided_fixture');
+ const input={before:f.seed.raw,after:f.a,certificate:cert},archive=()=>createCertifiedReceiptCopiesFixture({mode:'fixture',stores,verifyCertificate:f.make().verifyTypedArchiveRequest});
+ assert.equal((await archive().replicate(input)).verifiedCopies,3);const floors=Object.fromEntries(await Promise.all(domains.map(async d=>[d,await stores[d].floor()])));
+ f.reopen();for(const d of domains)await stores[d].reopen(floors[d]);
+ const evidence=async()=>{
+  const v=await archive().verify(input),groups=new Set((v.copies||[]).filter(r=>r.state==='exact').map(r=>failureDomains.supplierGroupFor[r.domain]));
+  // Distinct known labels are only a modeled independent-supplier condition;
+  // the actual native reads prove local exact copies, not hosted independence.
+  return {report:v,qualifiedModel:v.status==='verified_fixture_copies'&&v.verifiedCopies>=2&&groups.size>=2};
+ };
+ const clock=(now,uncertainty=10)=>({now,uncertainty,verified:true,continuityVerified:true});
+ const choose=supplierElectionFixture({representative:'Supabase',supplierQualificationVerified:true});
+ const operation={id:sha(f.codec.inspect(f.a).recordDigest),payloadDigest:sha(f.a)};
+ const modelArgs=(owner,archiveQualified,nativeFenceVerified=false)=>{
+  const issue=choose({quorum:{verified:true,domains:['Cloudflare','Supabase']},clock:clock(1000),prior:null,priorHistoryVerified:true,owner,epoch:1});
+  assert.equal(issue.status,'lease_fixture');assert.equal(issue.productionEligible,false);
+  return {lease:issue.lease,clock:clock(1500),owner,epoch:1,nativeFenceVerified,dataCurrent:true,authorization:{freshIndependentProof:true,expires:3000},
+   journal:{canonicalDataRecoverable:archiveQualified,durabilityVerified:archiveQualified,commitTimeFenceVerified:nativeFenceVerified},operationMaxMs:100,operationBoundVerified:true,operation};
+ };
+ const setOffline=failed=>{for(const d of domains){const off=failed.includes(d);stores[d].offline(off);f.holders[d].offline(off);}};
+ const good=await evidence();assert.equal(good.qualifiedModel,true);
+ for(const owner of ['Neon','Supabase','Cloudflare D1','Turso']){
+  // DB-instance-only loss: auxiliary archive/voters are still reachable.
+  // No real timed writer fence was proved: actual path remains protected.
+  const actual=modelArgs(owner,good.qualifiedModel,false);assert.equal(continuation(actual).status,'protected');
+  // Pure hypothetical other safety prerequisites, never a runtime grant.
+  const conditional={...actual,nativeFenceVerified:true,journal:{...actual.journal,commitTimeFenceVerified:true}};
+  const permitted=continuation(conditional);assert.equal(permitted.status,'commit_check_fixture');assert.equal(permitted.authorityGranted,false);assert.equal(permitted.productionEligible,false);
+  assert.equal(acknowledge({permit:permitted,receipt:null,materialized:false}).ack,false);
+  assert.equal(continuation({...conditional,clock:clock(conditional.lease.end+20)}).status,'protected');
+  assert.equal(choose({quorum:null,clock:clock(1500),prior:conditional.lease,priorHistoryVerified:true,owner,epoch:2}).status,'protected');
+ }
+ // Full/correlated provider loss cases: only each data survivor remains.
+ for(const [owner,failed] of [['Neon',domains],['Supabase',['Cloudflare','Turso']],['Cloudflare D1',['Supabase','Turso']],['Turso',['Cloudflare','Supabase']]]){
+  setOffline(failed);const x=await evidence();assert.equal(x.qualifiedModel,false);
+  assert.equal(continuation(modelArgs(owner,x.qualifiedModel,true)).status,'protected');
+ }
+ // Two surviving logical voters/copies under one supplier are not enough.
+ setOffline(['Cloudflare']);const correlated=await evidence();assert.equal(correlated.report.verifiedCopies,2);assert.equal(correlated.qualifiedModel,false);
+ assert.equal(continuation(modelArgs('Supabase',correlated.qualifiedModel,true)).status,'protected');
+ // Conservatively deny even if copies themselves survive but voter quorum is lost.
+ setOffline([]);f.holders.Cloudflare.offline(true);f.holders.Supabase.offline(true);
+ assert.equal((await evidence()).report.reason,'certificate_unconfirmed');
+ setOffline([]);assert.equal((await evidence()).qualifiedModel,true);assert.equal(Object.values(stores).reduce((n,s)=>n+s.calls(),0),3);
+});

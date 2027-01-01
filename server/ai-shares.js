@@ -338,7 +338,9 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
         if(!l||l.until<=stamp){if(limits.size>=4096)for(const [id,e] of limits)if(e.until<=stamp)limits.delete(id);if(limits.size>=4096&&!limits.has(k))throw fail(429,'Try again later.');l={count:0,until:stamp+60000};limits.set(k,l);}
         if(++l.count>(k===ip?300:60))throw fail(429,'Try again later.');
       }
-      const db=operations?await operations.readShareByHash(key):(await query('SELECT * FROM ytmr_ai_shares_v1 WHERE secret_hash=$1',[key]))[0];
+      const {confirmPublicShareRow,confirmPublicShareAccess}=require('./cloud-app-ops');
+      const selected=operations?await operations.readShareByHash(key):await query('SELECT id,room,secret_hash,slot,CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history,synced FROM ytmr_ai_shares_v1 WHERE secret_hash=$1 AND slot IS NOT NULL',[key]);
+      const db=confirmPublicShareRow(operations?(selected===null?[]:[selected]):selected,key);
       if(!db)throw fail(404,'Share not found.');
       const row=parse(db),latest=row.history[0];
       if(!latest)throw fail(503,'Waiting for the first successful synchronization.');
@@ -387,8 +389,11 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
       const baseline=measure(JSON.stringify(sections?{...meta,paragraphs:sections}:{...meta,shifts:latest.content.shifts}));
       const saved=req.method==='GET'&&view!=='full'?Math.max(0,baseline-size):0;
       const counted=operations?await operations.confirmShareAccess(row.id,key,{bytes:String(size),at:String(stamp),view:view==='full'?'full':view==='changes'?'changes':'other',savedBytes:String(saved)},db):(await query(`UPDATE ytmr_ai_shares_v1 SET requests=requests+1,bytes=bytes+$3::bigint,last_access=$4,full_requests=full_requests+$5::bigint,change_requests=change_requests+$6::bigint,saved_bytes=saved_bytes+$7::bigint
-         WHERE id=$1 AND secret_hash=$2 RETURNING id`,[row.id,key,String(size),String(stamp),view==='full'?'1':'0',view==='changes'?'1':'0',String(saved)]))[0];
-      if(!counted)throw fail(404,'Share not found.');
+         WHERE id=$1 AND secret_hash=$2 AND slot IS NOT NULL AND room=$10 AND CAST(config AS TEXT) COLLATE "C"=$8::text AND CAST(history AS TEXT) COLLATE "C"=$9::text RETURNING id,room`,[row.id,key,String(size),String(stamp),view==='full'?'1':'0',view==='changes'?'1':'0',String(saved),db.config,db.history,row.room]));
+      const confirmed=operations?counted:confirmPublicShareAccess(counted,row.id,row.room);
+      if(confirmed===false)throw fail(404,'Share changed; retrieve the current link.');
+      if(confirmed!==true)throw fail(503,'Share access could not be confirmed.');
+      if((!isOnline(row.room)||now()-synced>300000)!==stale)throw fail(503,'Source availability changed; retrieve the current link.');
       res.writeHead(unchanged?304:200,{...headers,'Content-Type':type,ETag:etag});
       res.end(unchanged||req.method==='HEAD'?undefined:body);
     }catch(e){res.writeHead(e.status||503,{...headers,'Content-Type':'text/plain; charset=utf-8'});res.end(e.status?e.message:'Document sharing is temporarily unavailable.');}

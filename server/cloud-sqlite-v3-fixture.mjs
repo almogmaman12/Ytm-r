@@ -39,7 +39,7 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
   const schema=new Map(sqliteV3FixtureSchema(dialect,{generationBound}).filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
     const m=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? (?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);return [m[1]||m[2],sql.replace(' IF NOT EXISTS','')];
   }));
-  let tail=Promise.resolve();
+  let tail=Promise.resolve(),observedFloor=null;
   const serial=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
   const run=async batch=>{
     if(generationBound&&batch.length>98)throw Error('Generation-bound batch limit');
@@ -55,6 +55,8 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
     const value=r.length?JSON.parse(r[0].raw):null;
     if(r.length&&(!exact(value,['namespace','migrationId','epoch','transferId','target','priorEpoch','checkpointDigest','revision'])||JSON.stringify(value)!==r[0].raw||value.namespace!==namespace||value.target!==provider||!hex(value.migrationId)||!hex(value.transferId)||!hex(value.checkpointDigest)||!int(value.epoch)||!int(value.priorEpoch)||BigInt(value.priorEpoch)+1n!==BigInt(value.epoch)||!int(value.revision)||BigInt(value.epoch)>BigInt(v.epoch)||BigInt(value.revision)>BigInt(v.revision)))throw Error('Invalid receipt');
     if(v.phase!=='standby'&&(!value||value.epoch!==v.epoch))throw Error('Active/frozen receipt missing or mismatched');
+    if(observedFloor&&(BigInt(v.epoch)<BigInt(observedFloor.epoch)||BigInt(v.revision)<BigInt(observedFloor.revision)))throw Error('Native revision rollback');
+    observedFloor={epoch:v.epoch,revision:v.revision};
     return {epoch:v.epoch,phase:v.phase,revision:v.revision,digest:v.digest,receipt:value};
   }
   const inspect=async()=>guard(await run(guardQueries));
@@ -106,7 +108,7 @@ export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,capt
   const sameGuard=(g,p,epoch)=>g.epoch===epoch&&g.revision===p.revision&&g.digest===p.digest&&['standby','frozen'].includes(g.phase);
   const identityMatch='EXISTS(SELECT 1 FROM '+ID+' WHERE id=1 AND namespace=?1 AND provider=?2)';
   const receiptMatch='EXISTS(SELECT 1 FROM '+RECEIPT+' WHERE id=1 AND raw=';
-  const assertActive=c=>op("SELECT CASE WHEN "+identityMatch+" AND "+receiptMatch+"?3) AND EXISTS(SELECT 1 FROM "+GUARD+" WHERE id=1 AND phase='active' AND epoch=CAST(?4 AS INTEGER) AND revision>=CAST(?5 AS INTEGER)) AND NOT EXISTS(SELECT 1 FROM "+TICKET+") THEN 1 ELSE json_extract('invalid fixture guard','$') END AS valid",[namespace,provider,JSON.stringify(receipt(c)),c.epoch,c.checkpoint.revision]);
+  const assertActive=c=>op("SELECT CASE WHEN "+identityMatch+" AND "+receiptMatch+"?3) AND EXISTS(SELECT 1 FROM "+GUARD+" WHERE id=1 AND phase='active' AND epoch=CAST(?4 AS INTEGER) AND revision>=CAST(?5 AS INTEGER)) AND NOT EXISTS(SELECT 1 FROM "+TICKET+") THEN 1 ELSE json_extract('invalid fixture guard','$') END AS valid",[namespace,provider,JSON.stringify(receipt(c)),c.epoch,observedFloor&&BigInt(observedFloor.revision)>BigInt(c.checkpoint.revision)?observedFloor.revision:c.checkpoint.revision]);
   async function activate(c){
     await authority(c,'pending');const current=await inspect();
     if(current.phase==='active'){active(current,c);await authority(c,'pending');return true;}

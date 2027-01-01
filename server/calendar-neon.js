@@ -1,7 +1,8 @@
 'use strict';
 const crypto=require('node:crypto');
 const {TTL}=require('./calendar-cache');
-const {canonicalJson}=require('./cloud-portable');
+const {canonicalJson,encodeValue}=require('./cloud-portable');
+const {pushMutationReturning,confirmPushMutation}=require('./cloud-operations');
 const roomKey=token=>crypto.createHash('sha256').update('ytmr-calendar-v1\0'+token).digest('hex');
 const hashKey=key=>crypto.createHash('sha256').update(key).digest('hex');
 function createCalendarCloud(query,operations=null,{schemaInitializer=null,calendarJournal=null}={}){
@@ -92,18 +93,33 @@ function createCalendarCloud(query,operations=null,{schemaInitializer=null,calen
     return rows.map(r=>({url:r.endpoint,roomKey:r.room_key,sent:JSON.parse(r.sent),keys:r.push_keys?JSON.parse(r.push_keys):null}));
   }
   async function subscribe(url,key,keyId,keys){
-    if(operations)return operations.subscribe(url,key,keyId,keys?JSON.stringify(keys):null);
-    await query(`INSERT INTO ytmr_push_v1 (endpoint,room_key,key_id,push_keys) VALUES ($1,$2,$3,$4::jsonb)
-      ON CONFLICT (endpoint) DO UPDATE SET room_key=EXCLUDED.room_key,key_id=EXCLUDED.key_id,push_keys=EXCLUDED.push_keys,
-      sent=CASE WHEN ytmr_push_v1.room_key=EXCLUDED.room_key AND ytmr_push_v1.key_id=EXCLUDED.key_id THEN ytmr_push_v1.sent ELSE '{}'::jsonb END`,[url,key,keyId,keys?JSON.stringify(keys):null]);
+    try{
+      [url,key,keyId].forEach(value=>encodeValue('text',value));
+      const data=keys?JSON.stringify(keys):null;
+      const rows=operations?await operations.subscribe(url,key,keyId,data):
+        await query(`INSERT INTO ytmr_push_v1 (endpoint,room_key,key_id,push_keys) VALUES ($1,$2,$3,$4::jsonb)
+        ON CONFLICT (endpoint) DO UPDATE SET room_key=EXCLUDED.room_key,key_id=EXCLUDED.key_id,push_keys=EXCLUDED.push_keys,
+        sent=CASE WHEN ytmr_push_v1.room_key=EXCLUDED.room_key AND ytmr_push_v1.key_id=EXCLUDED.key_id THEN ytmr_push_v1.sent ELSE '{}'::jsonb END
+        RETURNING ${pushMutationReturning('postgres','subscribe')}`,[url,key,keyId,data]);
+      return confirmPushMutation(rows,'subscribe',url,key,keyId);
+    }catch{throw Error('Notification registration unconfirmed');}
   }
   async function unsubscribe(url,key,keyId){
-    if(operations)return operations.unsubscribe(url,key,keyId);
-    await query('DELETE FROM ytmr_push_v1 WHERE endpoint=$1 AND room_key=$2 AND key_id=$3',[url,key,keyId]);
+    try{
+      [url,key,keyId].forEach(value=>encodeValue('text',value));
+      const rows=operations?await operations.unsubscribe(url,key,keyId):
+        await query('DELETE FROM ytmr_push_v1 WHERE endpoint=$1 AND room_key=$2 AND key_id=$3 RETURNING '+pushMutationReturning('postgres','unsubscribe'),[url,key,keyId]);
+      return confirmPushMutation(rows,'unsubscribe',url,key,keyId);
+    }catch{throw Error('Notification deletion unconfirmed');}
   }
   async function saveSent(url,key,keyId,sent){
-    if(operations)return operations.recordNotifications(url,key,keyId,JSON.stringify(sent));
-    await query('UPDATE ytmr_push_v1 SET sent=$4::jsonb WHERE endpoint=$1 AND room_key=$2 AND key_id=$3',[url,key,keyId,JSON.stringify(sent)]);
+    try{
+      [url,key,keyId].forEach(value=>encodeValue('text',value));
+      const data=JSON.stringify(sent);
+      const rows=operations?await operations.recordNotifications(url,key,keyId,data):
+        await query('UPDATE ytmr_push_v1 SET sent=$4::jsonb WHERE endpoint=$1 AND room_key=$2 AND key_id=$3 RETURNING '+pushMutationReturning('postgres','sent'),[url,key,keyId,data]);
+      return confirmPushMutation(rows,'sent',url,key,keyId);
+    }catch{throw Error('Notification delivery status unconfirmed');}
   }
   return {init,loadSnapshots,writeSnapshot,vapid,loadSubscriptions,subscribe,unsubscribe,saveSent};
 }

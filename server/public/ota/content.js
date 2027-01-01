@@ -137,7 +137,7 @@
     try{await pc.setRemoteDescription({type:'offer',sdp:msg.sdp});await pc.setLocalDescription(await pc.createAnswer());await gatherDirect(pc);if(!current()||!sendWs({type:'direct_answer',id:p.id,sdp:pc.localDescription.sdp}))fail();}catch{fail();}
   }
   function connect() {
-    clearTimeout(reconnectTimer);
+    clearTimeout(reconnectTimer); reconnectTimer = null;
     if (!active || replaced || refused) return;
     if (sock && sock.readyState <= WebSocket.OPEN) return;
 
@@ -216,9 +216,18 @@
   }
 
   // If Chrome froze this page and it wakes up, the connection is probably dead: check it right away.
-  const wakeCheck = () => {
+  const wakeCheck = (event) => {
     if (!active || refused) return;
-    if (!sock || sock.readyState !== WebSocket.OPEN) { if (!replaced) { backoff = 1000; connect(); } return; }
+    if (!sock || sock.readyState !== WebSocket.OPEN) {
+      if (!replaced) {
+        // A background resume of a paused player is not an explicit reconnect request.
+        // Keep an already scheduled retry; visible/playing/unknown state wakes as before.
+        if (event?.type === 'resume' && document.hidden === true && video()?.paused === true &&
+            (!playWish || Date.now() - playWish >= 90000) && reconnectTimer !== null) return;
+        backoff = 1000; connect();
+      }
+      return;
+    }
     const asked = Date.now(); const s = sock;
     sendWs({ type: 'ping' });
     // No answer within 5 seconds: the connection died while the page slept. Replace it.

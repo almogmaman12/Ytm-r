@@ -180,3 +180,24 @@ for(const provider of ['Cloudflare D1','Turso'])test(provider+' present invalid 
   await assert.rejects(a.verifyActiveSchema(f.c),/schema/);
 });
 
+
+for(const provider of ['Cloudflare D1','Turso'])test(provider+' warm native revision pin denies same-epoch rollback even between inspect and mutation batch',async t=>{
+ const f=await ready(t,provider),a=f.adapter;await a.activate(f.c);f.phase('active');
+ await a.invoke(f.c,'setOpsPreferences',[scope,'{"once":true}']);assert.equal((await a.inspect()).revision,'11');
+ // Actual transport commits a second native mutation, loses reply; explicitly
+ // read back current confirmed revision before any subsequent rollback.
+ f.loseWhen(batch=>batch.some(x=>x.sql.includes('ytmr_ops_prefs_v1')&&/^INSERT/i.test(x.sql)));
+ await assert.rejects(a.invoke(f.c,'setOpsPreferences',[scope,'{"twice":true}']),/Portable writer batch not confirmed/);
+ assert.equal((await a.inspect()).revision,'12');
+ // Roll back the local guard just before a new same-batch native assertion,
+ // retaining exact active epoch and activation receipt. No new write allowed.
+ const before=f.db.prepare('SELECT data FROM ytmr_ops_prefs_v1 WHERE scope=?').get(scope).data;
+ f.hookWhen(batch=>batch.some(x=>x.sql.includes('invalid fixture guard')&&x.sql.includes('revision>=CAST')),()=>f.db.prepare('UPDATE '+GUARD+' SET revision=11').run());
+ await assert.rejects(a.invoke(f.c,'setOpsPreferences',[scope,'{"stale":true}']));
+ assert.equal(f.db.prepare('SELECT data FROM ytmr_ops_prefs_v1 WHERE scope=?').get(scope).data,before);
+ assert.equal(f.db.prepare('SELECT revision FROM '+GUARD).get().revision,11);
+ await assert.rejects(a.inspect(),/revision rollback/);await assert.rejects(a.freeze(f.c),/revision rollback/);
+ // Reconstructed adapter has no independently retained latest floor; this
+ // intentionally does NOT establish cold safety, and no mutation is invoked.
+ const fresh=f.make();assert.equal((await fresh.inspect()).revision,'11');assert.equal(fresh.productionEligible,false);
+});

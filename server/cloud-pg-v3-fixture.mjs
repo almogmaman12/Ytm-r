@@ -37,14 +37,15 @@ function schemaSql(){
 export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',revision='0',seed={},readAuthority,loseAck=()=>false}={}){
   if(!hex(namespace)||!['Neon','Supabase'].includes(provider)||!int(priorEpoch)||!int(revision)||typeof readAuthority!=='function'||typeof loseAck!=='function'||
       !seed||typeof seed!=='object'||Object.keys(seed).some(n=>!nameSet.has(n)))throw Error('Invalid isolated configuration');
-  const pg=new PGlite();let serial=Promise.resolve(),closed=false;
-  function run(fn){const p=serial.then(()=>{if(closed)throw Error('Fixture closed');return pg.transaction(async tx=>{await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');return fn(tx);});});serial=p.catch(()=>{});return p;}
+  const pg=new PGlite();let serial=Promise.resolve(),closed=false,observedFloor=null;
+  function run(fn){const p=serial.then(async()=>{if(closed)throw Error('Fixture closed');let confirmed; const value=await pg.transaction(async tx=>{await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');const out=await fn(tx);confirmed=await guard(tx);return out;}); observedFloor={epoch:confirmed.epoch,revision:confirmed.revision};return value;});serial=p.catch(()=>{});return p;}
   const query=async(tx,sql,params=[])=> (await tx.query(sql,params)).rows;
   async function guard(tx){
     const rows=await query(tx,'SELECT id,namespace,provider,epoch::text,revision::text,phase,digest,receipt::text FROM '+q(GUARD)+' FOR UPDATE');
     if(rows.length!==1||rows[0].id!==1||rows[0].namespace!==namespace||rows[0].provider!==provider)throw Error('Guard mismatch');
     const {epoch,revision,phase,digest,receipt:r}=rows[0];
     if(!int(epoch)||!int(revision)||!['standby','active','frozen'].includes(phase)||typeof digest!=='string')throw Error('Guard invalid');
+    if(observedFloor&&(BigInt(epoch)<BigInt(observedFloor.epoch)||BigInt(revision)<BigInt(observedFloor.revision)))throw Error('Native revision rollback');
     return {epoch,revision,phase,digest,receipt:r===null?null:JSON.parse(r)};
   }
   async function checkSchema(tx){
@@ -153,6 +154,7 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
       await checkSchema(tx);await authority(c,'active');return true;
     }),
     // Narrow synthetic fault injection, no arbitrary SQL surface.
+    rollbackRevisionForTest:()=>{const p=serial.then(()=>{if(closed)throw Error('Fixture closed');return pg.transaction(async tx=>{await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');await query(tx,'UPDATE '+q(GUARD)+' SET revision=revision-1 WHERE revision>0');});});serial=p.catch(()=>{});return p;},
     corruptDigestForTest:()=>run(tx=>query(tx,'UPDATE '+q(GUARD)+" SET digest=$1 WHERE id=1",['f'.repeat(64)])),
     close:async()=>{await serial;closed=true;await pg.close();}
   });

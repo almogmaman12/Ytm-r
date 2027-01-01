@@ -16,6 +16,31 @@ function confirmCompanionBackupDeletion(rows,room){
     !Object.hasOwn(row,'room')||row.room!==room)throw Error('Backup deletion unconfirmed');
   return true;
 }
+// A notification endpoint is sensitive; return only its exact scoped
+// identity and a DB-computed equality proof, never the encryption keys or
+// the retained delivery history itself in an acknowledgement.
+function pushMutationReturning(provider,action){
+  if(!['postgres','d1','turso'].includes(provider)||!['subscribe','unsubscribe','sent'].includes(action))throw Error('Invalid notification mutation');
+  const identity='endpoint,room_key,key_id';
+  if(action==='unsubscribe')return identity;
+  const pg=provider==='postgres',match=action==='subscribe'?
+    (pg?'push_keys IS NOT DISTINCT FROM $4::jsonb':'CAST(push_keys AS TEXT) COLLATE BINARY IS ?4'):
+    (pg?'sent=$4::jsonb':'CAST(sent AS TEXT) COLLATE BINARY=?4');
+  return identity+',CAST(CASE WHEN '+match+' THEN 1 ELSE 0 END AS TEXT) AS applied';
+}
+function confirmPushMutation(rows,action,endpoint,scope,key){
+  if(!['subscribe','unsubscribe','sent'].includes(action))throw Error('Invalid notification mutation');
+  if(Array.isArray(rows)&&rows.length===0){
+    if(action==='unsubscribe')return true; // definite scoped absence
+    if(action==='sent')return false; // stale scope, not a persisted sent marker
+    throw Error('Notification registration unconfirmed');
+  }
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null,fields=action==='unsubscribe'?['endpoint','room_key','key_id']:['endpoint','room_key','key_id','applied'];
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==fields.length||
+    !fields.every(k=>Object.hasOwn(row,k))||row.endpoint!==endpoint||row.room_key!==scope||row.key_id!==key||
+    (action!=='unsubscribe'&&row.applied!=='1'))throw Error('Notification mutation unconfirmed');
+  return true;
+}
 function operations(name,runAtomic){
   if(!Object.hasOwn(dialects,name)||typeof runAtomic!=='function')throw Error('Invalid adapter');
   const provider=dialects[name],pg=provider==='postgres';
@@ -23,6 +48,13 @@ function operations(name,runAtomic){
   const text=x=>pg?x+'::text':x;
   const stmt=(sql,...params)=>({sql,params});
   const last=async(...ops)=>(await runAtomic(ops)).at(-1);
+  async function pushMutation(action,sql,endpoint,scope,key,...params){
+    const identity=[endpoint,scope,key].map(value=>encodeValue('text',value));
+    const result=await runAtomic([stmt(sql+' RETURNING '+pushMutationReturning(provider,action),...identity,...params)]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Notification mutation unconfirmed');
+    confirmPushMutation(result[0],action,endpoint,scope,key);
+    return result[0];
+  }
   const row=table=>statements(provider,table);
   const config=row('ytmr_private_config_v1'),calendar=row('ytmr_calendar_v1'),backup=row('ytmr_companion_backup_v1');
   const prefs=row('ytmr_ops_prefs_v1'),sessions=row('ytmr_relay_sessions_v1');
@@ -66,13 +98,13 @@ function operations(name,runAtomic){
       config.read({name:'vapid-v1'})),
     loadSubscriptions:key=>last(stmt('DELETE FROM ytmr_push_v1 WHERE key_id<>'+p(1),key),
       stmt('SELECT endpoint,room_key,'+text('sent')+' AS sent,'+text('push_keys')+' AS push_keys FROM ytmr_push_v1 WHERE key_id='+p(1),key)),
-    subscribe:(endpoint,scope,key,keys)=>last(stmt(`INSERT INTO ytmr_push_v1(endpoint,room_key,key_id,push_keys)
+    subscribe:(endpoint,scope,key,keys)=>pushMutation('subscribe',`INSERT INTO ytmr_push_v1(endpoint,room_key,key_id,push_keys)
       VALUES (${p(1)},${p(2)},${p(3)},${p(4,'jsonb')}) ON CONFLICT(endpoint) DO UPDATE SET
       room_key=excluded.room_key,key_id=excluded.key_id,push_keys=excluded.push_keys,
       sent=CASE WHEN ytmr_push_v1.room_key=excluded.room_key AND ytmr_push_v1.key_id=excluded.key_id
-      THEN ytmr_push_v1.sent ELSE '{}' END`,endpoint,scope,key,keys===null?null:json(keys))),
-    unsubscribe:(endpoint,scope,key)=>last(stmt(`DELETE FROM ytmr_push_v1 WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key)),
-    recordNotifications:(endpoint,scope,key,sent)=>last(stmt(`UPDATE ytmr_push_v1 SET sent=${p(4,'jsonb')} WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key,json(sent))),
+      THEN ytmr_push_v1.sent ELSE '{}' END`,endpoint,scope,key,keys===null?null:json(keys)),
+    unsubscribe:(endpoint,scope,key)=>pushMutation('unsubscribe',`DELETE FROM ytmr_push_v1 WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key),
+    recordNotifications:(endpoint,scope,key,sent)=>pushMutation('sent',`UPDATE ytmr_push_v1 SET sent=${p(4,'jsonb')} WHERE endpoint=${p(1)} AND room_key=${p(2)} AND key_id=${p(3)}`,endpoint,scope,key,json(sent)),
     getCompanionBackup:room=>last(backup.read({room})),
     putCompanionBackup(value){
       const op=backup.upsert(value);
@@ -114,4 +146,4 @@ function operations(name,runAtomic){
       WHERE scope IN (${p(1)},'*') AND at_ms>${p(2,'bigint')} ORDER BY at_ms DESC,id DESC LIMIT 200`,scope,timestamp(cut)))
   });
 }
-module.exports={operations,dialects,confirmCompanionBackupDeletion};
+module.exports={operations,dialects,confirmCompanionBackupDeletion,pushMutationReturning,confirmPushMutation};

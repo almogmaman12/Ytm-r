@@ -74,6 +74,23 @@ function confirmShareSnapshotResult(rows,room,id,input){
 
 // The transport must execute each batch in one atomic write transaction.
 // Production SQL routing and provider eligibility remain outside this adapter.
+function confirmPublicShareRow(rows,hash){
+  if(Array.isArray(rows)&&rows.length===0)return null;
+  const r=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  if(!r||typeof r!=='object'||Array.isArray(r)||!['id','room','slot','secret_hash','config','history','synced'].every(k=>Object.hasOwn(r,k))||
+    typeof r.id!=='string'||!/^[0-9a-f]{32}$/.test(r.id)||typeof r.room!=='string'||!/^[0-9a-f]{64}$/.test(r.room)||r.secret_hash!==hash||
+    !((typeof r.slot==='string'&&/^\d$/.test(r.slot))||(Number.isInteger(r.slot)&&r.slot>=0&&r.slot<=9))||
+    typeof r.config!=='string'||typeof r.history!=='string')throw Error('Share access unconfirmed');
+  return r;
+}
+function confirmPublicShareAccess(rows,id,room=null){
+  if(Array.isArray(rows)&&rows.length===0)return false;
+  const r=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).length!==2||
+    !Object.hasOwn(r,'id')||!Object.hasOwn(r,'room')||r.id!==id||
+    typeof r.room!=='string'||!/^[0-9a-f]{64}$/.test(r.room)||(room!==null&&r.room!==room))throw Error('Share access unconfirmed');
+  return true;
+}
 function createAppOps(provider,runAtomic) {
   if (!['postgres','d1','turso'].includes(provider) || typeof runAtomic!=='function') {
     throw Error('Invalid application operation provider');
@@ -268,8 +285,9 @@ function createAppOps(provider,runAtomic) {
     return r;
   }
   async function readShareByHash(hash){
-    const [r]=await query('SELECT '+shareProjection+' FROM '+shareTable+' WHERE secret_hash='+param(1)+' AND slot IS NOT NULL',[secretHash(hash)]);
-    return r||null;
+    const result=await runAtomic([{sql:'SELECT '+shareProjection+' FROM '+shareTable+' WHERE secret_hash='+param(1)+' AND slot IS NOT NULL',params:[secretHash(hash)]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share access unconfirmed');
+    return confirmPublicShareRow(result[0],hash);
   }
   async function createShare(room,id,hash,config){
     const inputs=[shareId(id),scope(room),secretHash(hash),configInput(config,id).raw];
@@ -357,15 +375,18 @@ function createAppOps(provider,runAtomic) {
   }
   async function recordShareAccess(id,linkHash,access,expected=null) {
     if (!['full','changes','other'].includes(access.view)) throw Error('Invalid share view');
-    const match=expected?' AND '+casPredicate(8,9):'';
-    const compare=expected?[json(expected.config),historyInput(expected.history)]:[];
-    const [row]=await query(`UPDATE ytmr_ai_shares_v1 SET requests=requests+1,bytes=bytes+${param(3,'bigint')},
+    const collation=pg?'"C"':'BINARY';
+    const match=expected?' AND room='+param(10)+' AND CAST(config AS TEXT) COLLATE '+collation+'='+param(8)+' AND CAST(history AS TEXT) COLLATE '+collation+'='+param(9):'';
+    if(expected&&confirmPublicShareRow([expected],linkHash).id!==id)throw Error('Share access unconfirmed');
+    const compare=expected?[json(expected.config),historyInput(expected.history),scope(expected.room)]:[];
+    const result=await runAtomic([{sql:`UPDATE ytmr_ai_shares_v1 SET requests=requests+1,bytes=bytes+${param(3,'bigint')},
       last_access=${param(4,'bigint')},full_requests=full_requests+${param(5,'bigint')},
       change_requests=change_requests+${param(6,'bigint')},saved_bytes=saved_bytes+${param(7,'bigint')}
       WHERE id=${param(1)} AND secret_hash=${param(2)} AND slot IS NOT NULL${match}
-      RETURNING id`,[shareId(id),secretHash(linkHash),natural64(access.bytes),natural64(access.at),
-      access.view==='full'?'1':'0',access.view==='changes'?'1':'0',natural64(access.savedBytes),...compare]);
-    return !!row;
+      RETURNING id,room`,params:[shareId(id),secretHash(linkHash),natural64(access.bytes),natural64(access.at),
+      access.view==='full'?'1':'0',access.view==='changes'?'1':'0',natural64(access.savedBytes),...compare]}]);
+    if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share access unconfirmed');
+    return confirmPublicShareAccess(result[0],id,expected?.room??null);
   }
 
   return Object.freeze({
@@ -376,4 +397,4 @@ function createAppOps(provider,runAtomic) {
   });
 }
 
-module.exports={createAppOps,canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult};
+module.exports={createAppOps,canonicalShareHistoryParts,shareSnapshotReturning,confirmShareSnapshotResult,confirmPublicShareRow,confirmPublicShareAccess};

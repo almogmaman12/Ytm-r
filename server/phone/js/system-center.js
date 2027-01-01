@@ -1113,7 +1113,15 @@ function cloudDraw(root,status,data){
       const eligibility=certified&&selectionAuthority&&candidate?.eligible===true?'Meets ranking criteria':
         candidate===null||candidate.eligible!==true&&candidate.eligible!==false?'Ranking eligibility unknown':'Not currently eligible for ranking';
       const body=details(panel,'selection:'+name,name,phoneT(qualification),certified);
-      row(body,'Ranking eligibility',phoneT(eligibility));
+      const incumbent=name===selectionName(selection.current);
+      if(incumbent){
+        // The verified writer need not meet alternate-selection criteria.
+        // A quota/comparison blocker is not the same as lost ownership.
+        row(body,'Provider role',phoneT(selectionAuthority?'Current verified writer':'Last reported writer; authority not verified'));
+        const comparison=certified&&selectionAuthority&&candidate?.eligible===true?'Ready for comparison':
+          candidate===null||candidate.eligible!==true&&candidate.eligible!==false?'Comparison readiness unknown':'Comparison blocked';
+        row(body,'Comparison readiness',phoneT(comparison));
+      }else row(body,'Ranking eligibility',phoneT(eligibility));
       row(body,'Reason',candidate?selectionReason(candidate.reason):phoneT('Unknown'));
       const remaining=candidate?.remainingFraction;
       if(Array.isArray(candidate?.quotaMissing)&&candidate.quotaMissing.length>0)
@@ -1129,7 +1137,11 @@ function cloudDraw(root,status,data){
         const factorLabels={quota:'Quota',forecast:'Forecast',latency:'Latency',stability:'Stability',transfer_cost:'Transfer cost'};
         const factors=values=>Array.isArray(values)?Object.keys(factorLabels).filter(k=>values.includes(k)).map(k=>phoneT(factorLabels[k])):null;
         const available=factors(candidate.availableFactors),used=factors(Number.isFinite(candidate.score)?candidate.compared:[]);
-        if(available!==null)row(body,'Comparable evidence available',available.length?available.join(' · '):phoneT('None'));
+        if(available!==null){
+          row(body,'Comparable evidence available',available.length?available.join(' · '):phoneT('None'));
+          const missing=Object.keys(factorLabels).filter(k=>!candidate.availableFactors.includes(k)).map(k=>phoneT(factorLabels[k]));
+          if(missing.length)row(body,'Missing comparison evidence',missing.join(' · '));
+        }
         if(used!==null&&available!==null&&used.every(v=>available.includes(v)))
           row(body,'Factors used in ranking',used.length?used.join(' · '):phoneT('None'));
       }
