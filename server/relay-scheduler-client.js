@@ -38,7 +38,7 @@ function sanitized(data){
     state:['disabled','sleep','active','backoff','budget_reserved','workspace_paused','unknown'].includes(data.state)?data.state:'unknown',workspacePaused:data.workspacePaused===true,
     history:Array.isArray(data.history)?data.history.slice(0,20).map(x=>({at:safeTime(x?.at),status:['ok','failed','skipped','budget_reserved'].includes(x?.status)?x.status:'unknown'})).filter(x=>x.at!==null):[]};
 }
-function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
+function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now,elapsedNow=()=>performance.now()){
   const url=endpoint(env.YTM_SCHEDULER_URL);
   // Presence of the asymmetric configuration selects it, even if malformed;
   // a configured asymmetric deployment never downgrades to a legacy HMAC.
@@ -51,7 +51,9 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
       try{const candidate=crypto.createPrivateKey({key:Buffer.from(raw,'hex'),format:'der',type:'pkcs8'});if(candidate.asymmetricKeyType==='ed25519')key=candidate;}catch{}
     }
   }else if(typeof env.YTM_SCHEDULER_HMAC_KEY==='string'&&/^[a-f0-9]{64}$/i.test(env.YTM_SCHEDULER_HMAC_KEY))key=Buffer.from(env.YTM_SCHEDULER_HMAC_KEY,'hex');
-  const configured=!!(url&&key);let cached,checkedAt=0,statusFlight=null,activityFlight=null,lastActivity=0,requestTail=Promise.resolve();
+  const configured=!!(url&&key);let cached,checkedAt=null,checkedElapsed=null,statusFlight=null,activityFlight=null,lastActivity=null,requestTail=Promise.resolve();
+  const within=(at,since,limit)=>Number.isFinite(at)&&Number.isFinite(since)&&at>=since&&at-since<limit;
+  function cachedAt(at){if(cached&&(!Number.isSafeInteger(at)||!Number.isSafeInteger(checkedAt)||at<checkedAt)){cached=undefined;checkedAt=null;checkedElapsed=null;}return cached;}
   async function call(action,settings,budget){
     if(!configured)throw Error('Scheduler not configured');
     const body=JSON.stringify({action,...(settings?{settings}: {}),...(budget?{budget}: {})}),ts=String(now()),nonce=crypto.randomBytes(16).toString('hex');
@@ -70,16 +72,16 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
   // failure must not block a subsequent control operation.
   function orderedCall(action,settings,budget){
     const task=requestTail.then(async()=>{
-      if(action==='activity'&&!usefulActivity(cached,now()))return cached;
+      if(action==='activity'){const at=now();if(!usefulActivity(cachedAt(at),at))return cached;}
       const result=sanitized(await call(action,settings,budget));
-      cached=result;checkedAt=now();return result;
+      cached=result;checkedAt=now();checkedElapsed=elapsedNow();return result;
     });
     requestTail=task.catch(()=>{});
     return task;
   }
   async function status(force=false){
     if(!configured)return {configured:false};
-    if(!force&&cached&&now()-checkedAt<60000)return cached;
+    if(!force&&cachedAt(now())&&within(elapsedNow(),checkedElapsed,60000))return cached;
     if(statusFlight)return statusFlight;
     statusFlight=orderedCall('status').catch(()=>({configured:true,unavailable:true})).finally(()=>{statusFlight=null;});
     return statusFlight;
@@ -125,20 +127,22 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now){
     }
     // One notice shortly before prewake allows the alarm to avoid a probe
     // when the relay is already receiving authenticated client traffic.
-    return report.state==='sleep'&&Number.isSafeInteger(report.nextWakeAt)&&report.nextWakeAt-at<=300000;
+    return report.state==='sleep'&&Number.isSafeInteger(report.nextWakeAt)&&report.nextWakeAt>=at&&report.nextWakeAt-at<=300000;
   }
   function activity(){
     // Only authenticated real socket activity calls this; never initiate
     // a periodic request on an idle relay. Live sockets are unchanged.
-    const current=now();
-    if(!configured||activityFlight||lastActivity&&current-lastActivity<300000)return;
+    const current=now(),elapsed=elapsedNow();
+    if(!configured||activityFlight||within(elapsed,lastActivity,300000))return;
+    const report=cachedAt(current);
     // A disabled, sleeping, or protected scheduler has no use for routine
     // suppression notices. Reconcile its state occasionally on existing
     // activity, because an operator may have changed the worker controls.
-    if(cached&&!usefulActivity(cached,current)&&current-checkedAt<900000)return;
-    lastActivity=current;activityFlight=(async()=>{
-      if(!usefulActivity(cached,current)){
-        const state=await status(true);if(!usefulActivity(state,current))return;
+    const wakePassed=report?.state==='sleep'&&Number.isSafeInteger(report.nextWakeAt)&&report.nextWakeAt<current;
+    if(report&&!wakePassed&&!usefulActivity(report,current)&&within(elapsed,checkedElapsed,900000))return;
+    lastActivity=elapsed;activityFlight=(async()=>{
+      if(!usefulActivity(report,current)){
+        const state=await status(true);const at=now();if(state!==cachedAt(at)||!usefulActivity(state,at))return;
       }
       await orderedCall('activity');
     })().catch(()=>{}).finally(()=>{activityFlight=null;});

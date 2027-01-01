@@ -20,7 +20,7 @@ test('signed scheduler activity is coalesced with no room data and owner status 
     const expect=crypto.createHmac('sha256',Buffer.from(key,'hex')).update('ytmr-scheduler-v1\nPOST\n/internal/schedule\n'+h['X-Scheduler-Timestamp']+'\n'+h['X-Scheduler-Nonce']+'\n'+hash).digest('hex');
     assert.equal(h['X-Scheduler-Signature'],expect);
     return new Response(JSON.stringify({settings:defaults,state:'active',estimatedHoursMonthly:465,history:[],credential:'must not reach phone'}));
-  },()=>at);
+  },()=>at,()=>at);
   c.activity();c.activity();await new Promise(r=>setImmediate(r));assert.deepEqual(calls,[{action:'status'},{action:'activity'}]);
   const status=await c.status();assert.equal(status.estimatedHoursMonthly,465);assert(!Object.hasOwn(status,'credential'));await c.status();assert.equal(calls.length,2);
   const saved=await c.configure(defaults);assert.equal(saved.settings.enabled,true);assert.equal(calls[2].action,'configure');
@@ -53,7 +53,7 @@ test('internal operator budget action signs exact supplied observation and sanit
   let calls=0;const c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
     calls++;assert.deepEqual(JSON.parse(req.body),{action:'budget_configure',budget:evidence});
     return new Response(JSON.stringify({settings:defaults,state:'active',history:[],budget:{estimatedAttemptHours:0.25,limitHours:20,resetAt:t+6*86400000,reserved:false,source:'operator_observed',observedWorkspaceUsedHours:555.82,observedWorkspaceLimitHours:750,observedAt:t,credential:'redact'}}));
-  },()=>t);
+  },()=>t,()=>t);
   await assert.rejects(c.configureBudget({...evidence,extra:'invalid'}));assert.equal(calls,0);
   await assert.rejects(c.configureBudget({...evidence,limitHours:20.1}));assert.equal(calls,0);
   const result=await c.configureBudget(evidence);assert.equal(calls,1);assert.equal(result.budget.limitHours,20);assert.equal(result.budget.observedWorkspaceUsedHours,555.82);assert(!Object.hasOwn(result.budget,'credential'));
@@ -64,7 +64,7 @@ test('externally enabled and disabled schedules reconcile during genuine activit
   const calls=[],c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
     calls.push(JSON.parse(req.body).action);
     return new Response(JSON.stringify({settings:{...defaults,enabled},state:enabled?'active':'disabled',history:[]}));
-  },()=>at);
+  },()=>at,()=>at);
   const tick=async()=>{c.activity();await new Promise(r=>setImmediate(r));};
   await tick();assert.deepEqual(calls,['status']);
   at+=300000;await tick();assert.deepEqual(calls,['status']);
@@ -85,7 +85,7 @@ test('adaptive operator telemetry is signed exactly; new estimates sanitized sep
       otherActiveServices:1,otherReserveHours:20,otherReserveBasis:'operator_verified_per_service_allocation',otherUsedHours:4,
       uncoveredHours:0,availableNewAttemptHours:618,remainingHoursAtAcceptance:720,plannedRemainingAttemptHours:500,remainingAttemptBudgetHours:638,
       estimatedShortfallHours:0,estimatedExhaustAt:null,observedWorkspaceUsedHours:12,observedWorkspaceLimitHours:750,observedAt:t,credential:'secret'}}));
-  },()=>t);
+  },()=>t,()=>t);
   await assert.rejects(c.configureBudget({...evidence,otherActiveServices:'1'}));assert.equal(calls,0);
   const r=await c.configureBudget(evidence);assert.equal(r.budget.source,'operator_adaptive');assert.equal(r.budget.otherReserveHours,20);
   assert.equal(r.budget.estimatedShortfallHours,0);assert.equal(r.budget.observationFresh,true);assert(!Object.hasOwn(r.budget,'credential'));
@@ -101,7 +101,7 @@ test('concurrent scheduler reports cannot overwrite newer quota/schedule cache w
     if(action==='status')return new Promise(r=>{respondOld=()=>r(new Response(JSON.stringify(old)));});
     if(action==='configure')return new Promise(r=>{respondNew=()=>r(new Response(JSON.stringify(newer)));});
     throw Error('Unexpected activity');
-  },()=>t);
+  },()=>t,()=>t);
   const initial=c.status(true);await new Promise(r=>setImmediate(r));const changed=c.configure({...defaults,enabled:false});
   await new Promise(r=>setImmediate(r));
   // Prior response stays serialized with the next signed operation. Under
@@ -118,7 +118,7 @@ test('nighttime authenticated traffic reconciles sleep with fewer status request
   const calls=[],c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
     calls.push({action:JSON.parse(req.body).action,at});
     return new Response(JSON.stringify({settings:defaults,state:at<wake?'sleep':'active',nextWakeAt:wake,history:[]}));
-  },()=>at);
+  },()=>at,()=>at);
   const tick=async()=>{c.activity();await new Promise(r=>setImmediate(r));};
   await tick();
   for(at+=300000;at<wake-300000;at+=300000)await tick();
@@ -134,7 +134,7 @@ test('blocked scheduler avoids activity notifications, resumes upon verified sta
   const calls=[],c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
     calls.push(JSON.parse(req.body).action);
     return new Response(JSON.stringify({settings:defaults,state,history:[]}));
-  },()=>at);
+  },()=>at,()=>at);
   const tick=async()=>{c.activity();await new Promise(r=>setImmediate(r));};
   await tick();assert.deepEqual(calls,['status']);
   at+=300000;await tick();assert.equal(calls.length,1);
@@ -151,7 +151,7 @@ test('queued suppression rechecks newer force-pause and sleep state before outgo
     if(action==='status'&&failStatus)throw Error('synthetic unavailable');
     if(action==='activity')throw Error('unexpected activity while blocked');
     return new Response(JSON.stringify(report('active')));
-  },()=>at);
+  },()=>at,()=>at);
   await c.status(true);
   const saving=c.configure(defaults);await new Promise(r=>setImmediate(r));
   c.activity();await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['status','configure']);
@@ -171,7 +171,7 @@ test('cached active/backoff report cannot send a routine activity notice beyond 
       calls.push(JSON.parse(req.body).action);
       const active=at<sleep||extended;
       return new Response(JSON.stringify({settings:defaults,state:active?initial:'sleep',nextSleepAt:active?(extended?wake:sleep):wake+15*3600000,nextWakeAt:wake,history:[]}));
-    },()=>at);
+    },()=>at,()=>at);
     const tick=async()=>{c.activity();await new Promise(r=>setImmediate(r));};
     await tick();assert.deepEqual(calls,['status','activity']);
     at=sleep;await tick();at+=300000;await tick();
@@ -179,4 +179,26 @@ test('cached active/backoff report cannot send a routine activity notice beyond 
     at+=300000;await tick();assert.deepEqual(calls,['status','activity','status'],'existing 15-minute observation still reconciles');
     extended=true;at+=900000;await tick();assert.deepEqual(calls,['status','activity','status','status','activity'],'verified changed schedule restores active suppression notices');
   }
+});
+
+test('scheduler cache and genuine activity throttling use elapsed time across wall rollback or frozen wall',async()=>{
+ let wall=Date.parse('2027-01-01T08:00:00Z'),elapsed=0,enabled=true;const calls=[],key='a'.repeat(64);
+ const c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:key},async(_url,req)=>{
+   calls.push(JSON.parse(req.body).action);const h=req.headers,hash=crypto.createHash('sha256').update(req.body).digest('hex');
+   assert.equal(h['X-Scheduler-Timestamp'],String(wall));assert.equal(h['X-Scheduler-Signature'],crypto.createHmac('sha256',Buffer.from(key,'hex')).update('ytmr-scheduler-v1\nPOST\n/internal/schedule\n'+h['X-Scheduler-Timestamp']+'\n'+h['X-Scheduler-Nonce']+'\n'+hash).digest('hex'));
+   return new Response(JSON.stringify({settings:{...defaults,enabled},state:enabled?'active':'disabled',history:[]}));
+ },()=>wall,()=>elapsed);
+ const tick=async()=>{c.activity();await new Promise(r=>setImmediate(r));};
+ await tick();assert.deepEqual(calls,['status','activity']);
+ wall-=3600000;enabled=false;assert.equal((await c.status()).state,'disabled');await tick();assert.deepEqual(calls,['status','activity','status']);
+ elapsed+=60000;assert.equal((await c.status()).state,'disabled');elapsed+=240000;await tick();assert.deepEqual(calls,['status','activity','status','status']);
+ elapsed+=660000;enabled=true;await tick();assert.deepEqual(calls,['status','activity','status','status','status','activity']);
+});
+test('elapsed cached wake is not stale prewake evidence, real activity reconciles before a suppression notice',async()=>{
+ let at=Date.parse('2027-01-01T07:00:00Z'),wake=at+600000;const calls=[];
+ const c=client({YTM_SCHEDULER_URL:'https://ytmr-relay-scheduler.x.workers.dev',YTM_SCHEDULER_HMAC_KEY:'a'.repeat(64)},async(_url,req)=>{
+   calls.push(JSON.parse(req.body).action);
+   return new Response(JSON.stringify({settings:defaults,state:at<wake?'sleep':'active',nextWakeAt:wake,nextSleepAt:wake+15*3600000,history:[]}));
+ },()=>at,()=>at);
+ assert.equal((await c.status()).state,'sleep');assert.deepEqual(calls,['status']);at=wake+1;c.activity();await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['status','status','activity']);
 });

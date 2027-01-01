@@ -1035,9 +1035,10 @@ function cloudDraw(root,status,data){
     adapter?.role==='standby'&&adapter.name===replication?.target&&adapter.eligible===true);
   const readiness=replication?.ready===true&&resilience?.witness==='verified'&&
     resilience?.database==='verified'&&resilience.mode==='normal'&&canPromote;
+  const postgresPair=['Neon','Supabase'].includes(replication?.source)&&['Neon','Supabase'].includes(replication?.target)&&replication.source!==replication.target;
   const heroBadges=sysEl('div','cloud-hero-badges');
   heroBadges.append(sysEl('span','cloud-pill '+(readiness?'cloud-pill-good':'cloud-pill-muted'),
-    phoneT(readiness?'Failover ready':'Failover not ready')));
+    phoneT(postgresPair?(readiness?'PostgreSQL failover ready':'PostgreSQL failover not ready'):(readiness?'Failover ready':'Failover not ready'))));
   if(resilience&&['normal','degraded','blocked','read_only','emergency'].includes(resilience.mode)){
     const modeVerified=resilience.mode==='normal'&&resilience.witness==='verified'&&resilience.database==='verified';
     const restricted=resilience.mode!=='normal'||resilience.witness==='uncertain'||resilience.database==='uncertain';
@@ -1261,6 +1262,7 @@ function cloudDraw(root,status,data){
     }else if(resilience.queue?.enabled===false){
       note(queue,'Emergency operations are currently unavailable.');
     }else note(queue,'Emergency queue status is unavailable.');
+    if(resilience.journal?.mode==='staged'&&resilience.journal.active===false)note(queue,'The independent durable write journal is not active in production.');
     if(resilience.queue?.reason==='durability_unverified')
       note(queue,'Emergency queue durability is not verified; operations are not acknowledged as durably queued.');
 
@@ -1608,7 +1610,7 @@ function cloudDraw(root,status,data){
 
   if(replication){
     const body=details(replicaSection,'replication',phoneT('Replication details'),replicationLabel(replication.state),readiness);
-    row(body,'Failover readiness',phoneT(readiness?'Ready':'Not ready'));
+    row(body,postgresPair?'PostgreSQL failover readiness':'Failover readiness',phoneT(readiness?'Ready':'Not ready'));
     row(body,'Replication epoch',sequence(replication.epoch));
     row(body,'Replication cursor',sequence(replication.cursor));
     row(body,'Pending database operations',integerCount(replication.pendingOps));

@@ -130,6 +130,7 @@ const report = {
   resilience: {
     coordinationDesign:require('./cloud-failure-domains').coordinationTopology(),
     witness: 'verified', database:'verified', mode: 'normal', fences: { verified: 18, total: 18 },
+    journal:{mode:'staged',active:false},
     queue: { enabled: false, pending: 0 },
     providerValidation:{
       Turso:{status:'verified',eligible:false,checkedAt:now,batches:10,checks:{i64:true,rollback:true,cas:true,freshReadback:true},cleanup:'verified',
@@ -181,11 +182,11 @@ ownerCode = 'owner-code';
 receive(report);
 assert.match(results.textContent,/Service availability.*Basic playback Conditional live access.*Calendar and reminders Database prerequisite verified.*Document links and file access Database prerequisite verified.*Persistent writes Database prerequisite verified.*not a live test of these individual services/);
 assert.match(results.textContent,/Synchronization and automatic recovery Checkpoint verified.*Database authority Verified.*Synchronization status Ready.*Pending database operations —.*Pending layout copies 0/);
-assert.match(results.textContent, /Primary database Supabase.*Failover ready.*Replication lag 1 ms.*Tables in scope 2.*Pending layout copies 0/);
+assert.match(results.textContent, /Primary database Supabase.*PostgreSQL failover ready.*Replication lag 1 ms.*Tables in scope 2.*Pending layout copies 0/);
 assert.match(results.textContent, /Cloud topology.*Resilience mode Normal.*Ownership witness Verified.*Verified write fences 18 \/ 18/);
 assert.match(results.textContent, /Supabase Primary.*Writer ownership Verified.*Neon Standby.*Failover eligibility Eligible/);
 assert.match(results.textContent, /Cloudflare D1 Witness.*Shares a failure domain with the witness.*Turso Archive.*Adapter disabled/);
-assert.match(results.textContent, /Emergency queue Disabled.*Emergency operations are currently unavailable/);
+assert.match(results.textContent, /Emergency queue Disabled.*Emergency operations are currently unavailable.*The independent durable write journal is not active in production/);
 assert.match(results.textContent,/Supabase Verified.*Sample time.*Last verification.*Turso Unknown.*No verified backup has been reported.*A previous verification does not certify current availability/);
 
 assert.doesNotMatch(results.textContent, /Queued operations/);
@@ -247,7 +248,7 @@ assert.match(results.textContent,/Independent authority preparation Read-only pa
 assert.match(results.textContent,/Legacy route observations Since relay start.*Named route attempts 1.*Raw query attempts 4.*Raw batch attempts 2.*Distinct named operations observed 1 \/ 68.*Unconfirmed mutations 3.*not durable journal acknowledgements/);
 assert.match(results.textContent,/Preparation gate Provider quota telemetry unconfirmed · Neon.*Earliest next proof attempt.*ordinary verified checkpoint/);
 assert.match(results.textContent,/Capacity for elective failover Incomplete capacity evidence/);
-assert.match(results.textContent, /Failover readiness Ready.*Replication epoch 9007199254740997.*Replication cursor 9007199254740993.*Pending database operations —/);
+assert.match(results.textContent, /PostgreSQL failover readiness Ready.*Replication epoch 9007199254740997.*Replication cursor 9007199254740993.*Pending database operations —/);
 assert.match(results.textContent, /Latency 32 ms.*Requests today \(UTC\) 91 \/ 100.*Projected requests today 145.*Budget pressure Critical/);
 assert.match(results.textContent, /Failover Neon → Supabase · Quota pressure/);
 assert.match(results.textContent, /Partial.*Compute state Idle.*Last observed idle.*Provider quota pressure Normal.*Last successful usage refresh.*Next usage check/);
@@ -445,10 +446,10 @@ receive({
   pending:undefined,
   history: [],phase:'degraded',failure:{provider:'Neon',stage:'standby_guard',code:'53000',resource:'compute_limit'}
 });
-assert.match(results.textContent, /Failover not ready.*Resilience mode Blocked.*Ownership witness Ownership uncertain.*Coverage unavailable/);
+assert.match(results.textContent, /[Ff]ailover not ready.*Resilience mode Blocked.*Ownership witness Ownership uncertain.*Coverage unavailable/);
 assert.match(results.textContent, /Writer ownership Unverified.*Failover eligibility Ineligible/);
 assert.match(results.textContent, /Pending layout copies —.*Replication epoch —.*Pending database operations 3/);
-assert.doesNotMatch(results.textContent, /Failover ready|Failover eligibility Eligible/);
+assert.doesNotMatch(results.textContent, /[Ff]ailover ready|Failover eligibility Eligible/);
 assert.match(results.textContent, /Some functions may be unavailable/);
 assert.match(results.textContent,/Service availability.*Basic playback Conditional live access.*Calendar and reminders Restricted by cloud authority.*Persistent writes Restricted by cloud authority.*existing secure owner sessions/);
 assert.match(results.textContent,/Synchronization and automatic recovery Recovery not confirmed.*Database authority Verified.*Pending database operations 3.*Pending layout copies —.*Automatic recovery phase Degraded.*Recovery restriction provider Neon.*Recovery restriction stage Standby guard.*Recovery restriction code 53000.*Resource restriction Compute limit/);
@@ -465,7 +466,7 @@ receive({
 });
 assert.match(results.textContent,/Emergency queue Enabled.*Durably queued —.*Pending confirmation 2.*Requires conflict resolution —.*Replayed operations —.*Queue capacity 10/);
 assert.match(results.textContent,/Recovery progress Syncing.*Provider Neon.*Phase Catch up.*Recovery progress 2 \/ 5/);
-assert.doesNotMatch(results.textContent,/Failover readiness Ready|Failover eligibility Eligible/);
+assert.doesNotMatch(results.textContent,/[Ff]ailover readiness Ready|Failover eligibility Eligible/);
 assert(descendants(results).some(child=>child.tag==='meter'&&child.value===2&&child.max===5));
 assert(!descendants(results).some(child=>child.tag==='meter'&&child.max===10),'Pending confirmation must not be shown as durable queue occupancy');
 refresh.onclick();
@@ -482,7 +483,7 @@ assert.match(results.textContent,/Durably queued 0.*Pending confirmation 2.*Requ
 refresh.onclick();
 receive({...report,resilience:undefined,history:[]});
 assert.match(results.textContent,/Detailed topology is unavailable on this relay version/);
-assert.doesNotMatch(results.textContent,/Failover ready/,'Legacy report cannot assert readiness without authority evidence');
+assert.doesNotMatch(results.textContent,/[Ff]ailover ready/,'Legacy report cannot assert readiness without authority evidence');
 
 refresh.onclick();
 context.opsReceive({ type: 'ops_cloud', request: sent.at(-1).value.request, error: 'Cloud unavailable' });
@@ -511,7 +512,7 @@ for(const root of [missingObservation,invalidObservation]){
   assert.doesNotMatch(root.textContent,/תצפיות על מסלולי הנתונים הקיימים/);
 }
 assert.match(hebrewRoot.textContent,/קיבולת למעבר יזום.*נתוני קיבולת חלקיים או חסרים/);
-assert.match(hebrewRoot.textContent,/מוכן למעבר בעת תקלה.*מכסת בקשות בממסר.*היסטוריית גיבויים.*העדפות התראות/);
+assert.match(hebrewRoot.textContent,/מעבר בין מסדי PostgreSQL מוכן.*מכסת בקשות בממסר.*היסטוריית גיבויים.*העדפות התראות/);
 assert.match(hebrewRoot.textContent,/מפת תשתית הענן.*מצב שרידות תקין.*עד בלעדיות הכתיבה אומת.*כשירות למעבר בעת תקלה כשיר.*תור חירום מושבת/);
 const blockedHebrew=new Element('main');
 hebrew.blockedHebrew=blockedHebrew;
@@ -535,7 +536,8 @@ hebrewRoot.textContent='';
 vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
 
 
-assert.match(hebrewRoot.textContent,/Turso לא ידוע.*טרם דווח גיבוי מאומת עבור ספק זה/);
+assert.match(hebrewRoot.textContent,/מעבר בין מסדי PostgreSQL מוכן.*יומן הכתיבות העצמאי והעמיד עדיין אינו פעיל בייצור/);
+  assert.match(hebrewRoot.textContent,/Turso לא ידוע.*טרם דווח גיבוי מאומת עבור ספק זה/);
 hebrewRoot.textContent='';
 vm.runInContext("cloudDraw(hebrewRoot,hebrewStatus,{...report,resilience:{...report.resilience,adapters:report.resilience.adapters.map(a=>a.name==='Turso'?{...a,role:'shadow',eligible:false,reason:'historical_checkpoint'}:a),queue:{enabled:false,reason:'durability_unverified'}}});",hebrew);
 assert.match(hebrewRoot.textContent,/Turso עותק צל לקריאה בלבד.*כשירות למעבר בעת תקלה אינו כשיר.*נקודת סנכרון היסטורית מאומתת.*עמידות תור החירום לא אומתה/);
@@ -725,7 +727,7 @@ quotaBlocked.replication.targetQuotaExhausted=true;
 const quotaStandby=quotaBlocked.resilience.adapters.find(a=>a.role==='standby');
 quotaStandby.eligible=false;quotaStandby.reason='quota_pressure';
 refresh.onclick();receive(quotaBlocked);
-assert.match(results.textContent,/Failover not ready/);
+assert.match(results.textContent,/[Ff]ailover not ready/);
 assert.match(results.textContent,/Supabase Primary.*Writer ownership Verified.*Neon Standby.*Failover eligibility Ineligible.*Quota pressure/);
 const detailed=structuredClone(tiles);
 detailed.providers[1].metrics=[{key:'storage',source:'measured',scope:'database',limitScope:'database',used:50,limit:500,at:Date.now()}];
@@ -735,7 +737,7 @@ detailed.replication.state='dirty';detailed.replication.ready=false;detailed.rep
 for(const adapter of detailed.resilience.adapters)if(['primary','standby'].includes(adapter.role)){adapter.eligible=false;adapter.reason='verification_required';}
 refresh.onclick();receive(detailed);
 assert.match(results.textContent,/Waiting to sync/);
-assert.match(results.textContent,/Failover not ready/);
+assert.match(results.textContent,/[Ff]ailover not ready/);
 assert.match(results.textContent,/Supabase Primary.*Writer ownership Verified.*Neon Standby.*Failover eligibility Ineligible/);
 assert.match(results.textContent,/Replication path Supabase → Neon.*Pending replication age 1 sec/);
 assert.match(results.textContent,/Waiting for a fresh standby checkpoint. Automatic transfer is not yet confirmed/);

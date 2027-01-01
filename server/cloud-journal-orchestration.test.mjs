@@ -23,6 +23,7 @@ import cloudStorage from './cloud-storage.js';
 import orchestration from './cloud-journal-orchestration.js';
 import {isolatedRequestBindingCodec} from './cloud-journal-request-binding-fixture.mjs';
 import {createNativeAttemptFixture,nativeAttemptFixtureMigration} from './cloud-native-attempt-fence-fixture.mjs';
+import {createNativeLayoutAttemptFixture,nativeLayoutAttemptFixtureMigration} from './cloud-native-layout-attempt-fixture.mjs';
 import {createIsolatedTypedEffectRegistry,isolatedTypedEffectNames} from './cloud-typed-effect-registry-fixture.mjs';
 import {createIsolatedTypedHistory,isolatedTypedHistorySeed,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
 const {schemaVersion,canonicalRow,statements}=portable;
@@ -50,9 +51,10 @@ function warningIntent(id,time,expectedDigest,patch={}){
  return {...op,digest:sha('isolated-cloud-warning-enable-v1\0'+JSON.stringify(op))};
 }
 function calendarIntent(id,time,patch={}){const op={operationId:id,scope,owner,expectedVersion:initialCalendar.at_ms,expectedDigest:sha(initialCalendar.data),snapshot:calendarSnapshot(time),...patch};return {...op,digest:sha('isolated-calendar-refresh-v1\0'+JSON.stringify(op))};}
-for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry','native-calendar-retry','native-orphan','native-race','calendar-refresh','cloud-warning-enable']){
- const nativeCalendar=scenario==='native-calendar-retry',warningEnable=scenario==='cloud-warning-enable',calendarRefresh=scenario==='calendar-refresh'||nativeCalendar,delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create',nativeOrphan=scenario==='native-orphan',nativeRace=scenario==='native-race',nativeRetry=scenario==='native-retry'||nativeCalendar||nativeOrphan||nativeRace;
-test('real named backend staged journal verifies accepted history and native receipt; '+(warningEnable?'warning enable exact existing preference, independent lost ACK readback':nativeCalendar?'native calendar refresh exact predecessor, stable reservation, rollback, rotation and lost ACK':calendarRefresh?'calendar refresh exact existing row, delayed native ACK and encrypted request binding':nativeOrphan?'atomic request index collision cannot accept a journal decision':nativeRace?'independent staged orchestrators race after lost native ACK':nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
+for(const scenario of ['unknown-alert','delayed-layout','layout-create','native-retry','native-calendar-retry','native-layout-update','native-layout-create','native-orphan','native-race','calendar-refresh','cloud-warning-enable']){
+ const nativeLayoutUpdate=scenario==='native-layout-update',nativeLayoutCreate=scenario==='native-layout-create',nativeLayout=nativeLayoutUpdate||nativeLayoutCreate;
+ const nativeCalendar=scenario==='native-calendar-retry',warningEnable=scenario==='cloud-warning-enable',calendarRefresh=scenario==='calendar-refresh'||nativeCalendar,delayedLayout=scenario==='delayed-layout',createLayout=scenario==='layout-create'||nativeLayoutCreate,nativeOrphan=scenario==='native-orphan',nativeRace=scenario==='native-race',nativeRetry=scenario==='native-retry'||nativeCalendar||nativeLayout||nativeOrphan||nativeRace;
+test('real named backend staged journal verifies accepted history and native receipt; '+(warningEnable?'warning enable exact existing preference, independent lost ACK readback':nativeCalendar?'native calendar refresh exact predecessor, stable reservation, rollback, rotation and lost ACK':nativeLayout?'native layout '+(nativeLayoutCreate?'create':'update')+' exact clock, stable reservation, rollback, rotation and lost ACK':calendarRefresh?'calendar refresh exact existing row, delayed native ACK and encrypted request binding':nativeOrphan?'atomic request index collision cannot accept a journal decision':nativeRace?'independent staged orchestrators race after lost native ACK':nativeRetry?'native restart with stable reservation and lost ACK':createLayout?'initial layout exact absence creation and receipt':delayedLayout?'delayed layout completion after timeout cannot replay':'unknown alert rollback cannot replay'),async t=>{
  assert.deepEqual(orchestration.supported,isolatedTypedEffectNames.filter(type=>type!=='ops-metric-refresh')); // global metrics require independent system admission
  assert.throws(()=>orchestration.createJournalOrchestrator({mode:'hosted'}),/journal_unqualified/);
  const initialPrefs=warningEnable?canonicalRow(table,{scope,data:JSON.stringify({...JSON.parse(initial.data),cloud:{quota:false,provider:false,sync:true,routing:false,backup:true}})}):initial;
@@ -66,6 +68,7 @@ test('real named backend staged journal verifies accepted history and native rec
   if(calendarRefresh)for(const row of [initialCalendar,otherCalendar]){const {sql,params}=statements('postgres',calendarTable).upsert(row);await q(sql,params);}
   await postgres.install(q,await postgres.schemaOf(q));
   if(nativeRetry)await q(nativeAttemptFixtureMigration);
+  if(nativeLayout)await q(nativeLayoutAttemptFixtureMigration);
   // Disposable PGlite-only deterministic clock, never production SQL. The
   // native layout path really uses this exact clock/lease value.
   await q(`CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE SQL VOLATILE AS $$ SELECT pg_catalog.to_timestamp(pg_catalog.current_setting('ytmr.fixture_clock_ms')::bigint/1000.0) $$`);
@@ -80,7 +83,7 @@ test('real named backend staged journal verifies accepted history and native rec
  const raw=()=>db.prepare('SELECT raw FROM slot WHERE id=1').get().raw;
  let pin=copy(seed.head),planned=null,plannedRecord=null,journalWrites=0,reserveWrites=0,nativeWrites=0,legacyBatches=0,failNative=false,admissionDenied=false,changeAuthority=false,failLegacyLoad=false,lease={provider:'Neon',epoch:'1'};
  let gateRelease=null,gate=null,lateSignal=null,lateDoneResolve=null,lateDoneReject=null,lateDone=null;
- let delayNative=false,historyProofFault=null,blockRotate=false,blockDispatch=false,denyAttemptProof=false,rotateCount=0,lastNative=null;
+ let delayNative=false,historyProofFault=null,blockRotate=false,blockDispatch=false,denyAttemptProof=false,denyNativeLayoutAdmission=false,rotateCount=0,lastNative=null;
  let tail=Promise.resolve();const serialize=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
  const bindingCodec=()=>isolatedRequestBindingCodec({mode:'fixture',key:config.key,historyBinding:seed.bindingDigest,scope,owner});
  function lookupRequest(operationId){
@@ -150,11 +153,15 @@ test('real named backend staged journal verifies accepted history and native rec
  function attemptAdapter(a,d){
   const accepted=lookupRequest(a.binding.operationId);
   assert(accepted);const baseDigest=accepted.request.expectedHead.proof.digest;
-  return createNativeAttemptFixture({mode:'fixture',transaction:src,decision:d,reservationId:a.reservationId,baseDigest,
+  const common={mode:'fixture',transaction:src,decision:d,reservationId:a.reservationId,baseDigest,
     verifyAccepted:async b=>{
       const verified=await decisionRead(accepted.binding),reservation=await reservationRead(a.binding);
       return {binding:b,verified:verified.state==='accepted'&&eq(verified.decision,d)&&reservation.state==='claimed'&&reservation.reservationId===a.reservationId&&b.baseDigest===baseDigest&&b.decisionDigest===d.decisionDigest};
-    }});
+    }};
+  if(['layout-update','layout-create'].includes(d.type))return createNativeLayoutAttemptFixture({...common,verifyAdmission:async r=>({...r,
+    allowed:!admissionDenied&&!denyNativeLayoutAdmission&&lease.provider==='Neon'&&lease.epoch==='1'&&r.binding.scope===scope&&r.binding.owner===owner&&
+      r.binding.type===d.type&&r.binding.operationId===d.operation.operationId&&r.binding.decisionDigest===d.decisionDigest&&r.binding.reservationId===a.reservationId})});
+  return createNativeAttemptFixture(common);
  }
  const nativeRead=async(a,d)=>{
   const v=await attemptAdapter(a,d).read(),states={unclaimed_fixture:'unclaimed_verified',claimed_fixture:'claimed',committed_fixture:'committed'};
@@ -375,10 +382,14 @@ test('real named backend staged journal verifies accepted history and native rec
     return;
   }
   const restart=()=>named.createNamedDispatch({...options,journal:orchestration.createJournalOrchestrator(orchestratorOptions)});
-  const retryRequest=nativeCalendar?{type:'calendar-refresh',operation:calendarIntent(first,fixedTime),expectedHead:copy(pin),time:fixedTime}:request;
+  const retryRequest=nativeCalendar?{type:'calendar-refresh',operation:calendarIntent(first,fixedTime),expectedHead:copy(pin),time:fixedTime}:
+    nativeLayout?{type:nativeLayoutCreate?'layout-create':'layout-update',operation:nativeLayoutCreate?createLayoutIntent(first,fixedTime):layoutIntent(first,fixedTime),expectedHead:copy(pin),time:fixedTime}:request;
   const execute=async()=>{
     const dispatcher=restart();
-    const out=nativeCalendar?await serviceBinding.createApplicationServices({...appConfig,operations:dispatcher.api,calendarJournal:dispatcher.calendarJournal}).cloudCalendar.writeSnapshotJournaled(scope,retryRequest.operation.snapshot,retryRequest,context):await dispatcher.invokeJournaled(retryRequest,context);
+    let out;
+    if(nativeCalendar)out=await serviceBinding.createApplicationServices({...appConfig,operations:dispatcher.api,calendarJournal:dispatcher.calendarJournal}).cloudCalendar.writeSnapshotJournaled(scope,retryRequest.operation.snapshot,retryRequest,context);
+    else if(nativeLayout)out=await serviceBinding.createApplicationServices({...appConfig,operations:dispatcher.api,layoutJournal:dispatcher.layoutJournal}).phoneLayout.saveJournaled(scope,layoutInput,retryRequest,context);
+    else out=await dispatcher.invokeJournaled(retryRequest,context);
     terminalAck(out);return out;
   };
   if(nativeCalendar){
@@ -386,10 +397,20 @@ test('real named backend staged journal verifies accepted history and native rec
     assert.equal((await stagedCalendar.writeSnapshotJournaled(scope,calendarSnapshot(fixedTime+1000),retryRequest,context)).status,'invalid_request');
     assert.equal((await unverifiedCalendar.writeSnapshotJournaled(scope,retryRequest.operation.snapshot,retryRequest,context)).status,'unavailable_unqualified');
     for(const unsupported of [
-      {type:'layout-update',operation:layoutIntent(first,fixedTime)},
-      {type:'layout-create',operation:createLayoutIntent(first,fixedTime)},
-      {type:'cloud-warning-enable',operation:warningIntent(first,fixedTime,sha(initialPrefs.data))}
+      {type:'cloud-warning-enable',operation:warningIntent(first,fixedTime,sha(initialPrefs.data))},
+      {type:'device-connected',operation:retryRequest.operation}
     ])assert.equal((await restart().invokeJournaled({...unsupported,expectedHead:copy(pin),time:fixedTime},context)).status,'invalid_request');
+    assert.equal(journalWrites+reserveWrites+rotateCount+nativeWrites,0);
+  }
+  if(nativeLayout){
+    assert.equal((await stagedPrimary.saveJournaled('e'.repeat(64),layoutInput,retryRequest,context)).status,'invalid_request');
+    assert.equal((await stagedPrimary.saveJournaled(scope,{...layoutInput,density:'normal'},retryRequest,context)).status,'invalid_request');
+    assert.equal((await stagedPrimary.saveJournaled(scope,layoutInput,retryRequest,{})).status,'admission_unconfirmed');
+    for(const unsupported of [
+      {type:'cloud-warning-enable',operation:warningIntent(first,fixedTime,sha(initialPrefs.data))},
+      {type:'ops-metric-refresh',operation:retryRequest.operation},
+      {type:'device-connected',operation:retryRequest.operation}
+    ])assert.equal((await restart().invokeJournaled({...retryRequest,...unsupported},context)).status,'invalid_request');
     assert.equal(journalWrites+reserveWrites+rotateCount+nativeWrites,0);
   }
   // Simulate an orphan/collision in the request index. If its insert fails,
@@ -418,13 +439,14 @@ test('real named backend staged journal verifies accepted history and native rec
   assert.equal(stored.id,bindingCodec().lookup(first));assert.notEqual(stored.id,first);
   assert(!stored.cipher.includes(first));assert(!stored.cipher.includes(scope));
   assert.deepEqual(decoded.request,retryRequest);assert.equal(decoded.decisionDigest,pin.decisionDigest);
-  if(nativeCalendar){
-    for(const unsupported of [{type:'layout-update',operation:layoutIntent(first,fixedTime)},
-      {type:'layout-create',operation:createLayoutIntent(first,fixedTime)},
-      {type:'cloud-warning-enable',operation:warningIntent(first,fixedTime,sha(initialPrefs.data))}]){
+  if(nativeCalendar||nativeLayout){
+    for(const unsupported of [{type:'cloud-warning-enable',operation:warningIntent(first,fixedTime,sha(initialPrefs.data))},
+      {type:'device-connected',operation:retryRequest.operation}]){
       const request={...retryRequest,...unsupported},binding={...decoded.binding,type:request.type,operationDigest:request.operation.digest,requestDigest:sha(JSON.stringify(request))};
       assert.throws(()=>bindingCodec().seal({binding,request,decisionDigest:decoded.decisionDigest}),/invalid request record/);
     }
+    const different={...decoded.request,type:decoded.request.type==='layout-create'?'layout-update':'layout-create'};
+    assert.throws(()=>bindingCodec().seal({...decoded,request:different}),/invalid request record/);
   }
   const corrupted=Buffer.from(stored.cipher,'base64');corrupted[20]^=1;
   db.prepare('UPDATE request_binding SET cipher=? WHERE id=?').run(corrupted.toString('base64'),stored.id);
@@ -443,6 +465,7 @@ test('real named backend staged journal verifies accepted history and native rec
   assert.throws(()=>bindingCodec().seal({...decoded,request:{...decoded.request,time:decoded.request.time+1}}),/invalid request record/);
   assert.equal(journalWrites,1);assert.equal(reserveWrites,1);assert.equal(nativeWrites,0);assert.equal(rotateCount,0);
   denyAttemptProof=true;assert.equal((await execute()).status,'pending_confirmation');denyAttemptProof=false;
+  if(nativeLayout){denyNativeLayoutAdmission=true;assert.equal((await execute()).status,'pending_confirmation');denyNativeLayoutAdmission=false;}
   assert.equal(rotateCount,0);assert.equal(nativeWrites,0);
   blockDispatch=true;assert.equal((await execute()).status,'pending_confirmation');blockDispatch=false;
   assert.equal(rotateCount,1);assert.equal(nativeWrites,0);
@@ -464,6 +487,15 @@ test('real named backend staged journal verifies accepted history and native rec
     assert.equal(decision.type,'calendar-refresh');assert.equal(final.digest,decision.proof.digest);assert.equal(guard.revision,decision.proof.cursor);assert.equal(BigInt(guard.revision)-BigInt(g.revision),3n);
     assert.deepEqual(final.rows.get(calendarTable).get(JSON.stringify({room_key:scope})).value,decision.effect.after);
     assert.deepEqual(final.rows.get(calendarTable).get(JSON.stringify({room_key:otherCalendar.room_key})).value,otherCalendar);
+    assert.deepEqual(final.rows.get(receipts).get(JSON.stringify({name:decision.effect.receipt.name})).value,decision.effect.receipt);
+    assert.equal(final.rows.get(receipts).size,1);assert.equal(final.rows.size,18);
+  }
+  if(nativeLayout){
+    const final=await src(inventory),guard=await src(q=>postgres.guard(q)),verified=await history.capture(pin),decision=verified.decisions[0];
+    assert.equal(decision.type,retryRequest.type);assert.equal(final.digest,decision.proof.digest);assert.equal(guard.revision,decision.proof.cursor);assert.equal(BigInt(guard.revision)-BigInt(g.revision),2n);
+    assert.deepEqual(final.rows.get(layoutTable).get(JSON.stringify({room:scope})).value,decision.effect.after);
+    assert.deepEqual(final.rows.get(layoutTable).get(JSON.stringify({room:otherLayout.room})).value,otherLayout);
+    assert.deepEqual(final.rows.get(table).get(JSON.stringify({scope})).value,initialPrefs);
     assert.deepEqual(final.rows.get(receipts).get(JSON.stringify({name:decision.effect.receipt.name})).value,decision.effect.receipt);
     assert.equal(final.rows.get(receipts).size,1);assert.equal(final.rows.size,18);
   }

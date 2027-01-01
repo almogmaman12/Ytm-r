@@ -130,6 +130,7 @@ Object.assign(phoneHebrew,{
   'Encrypted backup':'גיבוי מוצפן',
   'Replication and failover':'שכפול ומעבר בעת תקלה',
   'Failover readiness':'מוכנות למעבר בעת תקלה',
+  'PostgreSQL failover readiness':'מוכנות למעבר בין מסדי PostgreSQL',
   'Not ready':'לא מוכן',
   'Replication lag':'עיכוב בשכפול',
   'Replication epoch':'דור השכפול',
@@ -169,6 +170,8 @@ Object.assign(phoneHebrew,{
   'Last refreshed':'רענון אחרון',
   'Failover ready':'מוכן למעבר בעת תקלה',
   'Failover not ready':'לא מוכן למעבר בעת תקלה',
+  'PostgreSQL failover ready':'מעבר בין מסדי PostgreSQL מוכן',
+  'PostgreSQL failover not ready':'מעבר בין מסדי PostgreSQL לא מוכן',
   'Replication details':'פרטי השכפול',
   'Independent authority preparation':'הכנה לבעלות עצמאית',
   'Legacy route observations':'תצפיות על מסלולי הנתונים הקיימים',
@@ -598,6 +601,7 @@ Object.assign(phoneHebrew,{
   'Read-only shadow':'עותק צל לקריאה בלבד',
   'Verified historical checkpoint':'נקודת סנכרון היסטורית מאומתת',
   'Writer not qualified':'הכותב לא הוכשר',
+  'The independent durable write journal is not active in production.':'יומן הכתיבות העצמאי והעמיד עדיין אינו פעיל בייצור.',
   'Emergency queue durability is not verified; operations are not acknowledged as durably queued.':'עמידות תור החירום לא אומתה; פעולות אינן מקבלות אישור שנשמרו בתור עמיד.'
 });
 

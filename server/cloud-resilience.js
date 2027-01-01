@@ -16,7 +16,7 @@ function resilience(routing,shadow=null){
   adapters.push({name:'Cloudflare D1',role:'witness',eligible:false,reason:'shared_failure_domain'},
     {name:'Turso',role:shadow?.enabled?'shadow':'archive',eligible:false,reason:!shadow?.enabled?'adapter_disabled':
       shadow.phase==='verified'?(shadow.stale===true||shadow.sourceAdvanced===true?'historical_checkpoint':'writer_not_qualified'):'verification_required'});
-  return {mode,witness,database,adapters,queue:{enabled:false,pending:0,reason:'durability_unverified'},
+  return {mode,witness,database,adapters,journal:{mode:'staged',active:false},queue:{enabled:false,pending:0,reason:'durability_unverified'},
     coordinationDesign:coordinationTopology(),
     ...(sealed?{fences:{verified:r.tables,total:r.tables}}:{})};
 }

@@ -13,6 +13,7 @@ test('all 64 availability combinations keep SQLite stores out of writer election
     assert.equal(report.adapters.some(a=>!['Neon','Supabase'].includes(a.name)&&a.eligible),false);
     if(!witness||!neon&&!supabase)assert.equal(report.mode,'blocked');
     assert.equal(report.queue.enabled,false);
+    assert.deepEqual(report.journal,{mode:'staged',active:false});
   }
 });
 test('provider health and database authorization uncertainty prevent false eligibility',()=>{
