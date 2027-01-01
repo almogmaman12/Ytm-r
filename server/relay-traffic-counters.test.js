@@ -137,3 +137,31 @@ test('hidden paused resume retains an existing reconnect cooldown without delayi
  const timeout=[...pending.keys()][0];box.lastRx=at;runTimer(timeout);assert.equal(box.sock.readyState,1);
  box.sock.onclose({code:4003});resume();assert.equal(attempts,5);assert.equal(box.reconnectTimer,null);
  }});
+
+test('current authenticated client versions are finite, fresh, aggregate and never identify an installation',()=>{
+ const {sampleClientVersions}=require('./relay-traffic-counters'),now=200000;
+ const joined={readyState:1,joined:true,token:'PRIVATE_TOKEN'};
+ const nativeState={version:'0.1.0.40',at:now-100,companionUpdate:{current:'0.1.0.40',latest:'0.1.0.99',status:'PRIVATE_STATUS'},extensionUpdate:{current:'2.4.17',latest:'2.4.99',review:{hash:'PRIVATE_HASH'}}};
+ const browserUpdate={shellBuild:'2.4.17',otaVersion:'PRIVATE_OTA'};
+ const samples=[
+  {native:joined,agent:joined,nativeState,browserUpdate,browserUpdateObservedAt:now-150000,secret:'PRIVATE_ROOM'},
+  {native:joined,agent:joined,nativeState:{...nativeState,at:now-150001},browserUpdate:{shellBuild:'2.4.18'},browserUpdateObservedAt:now+1},
+  {native:{...joined,pauseNotified:true},agent:{...joined,joined:false},nativeState,browserUpdate,browserUpdateObservedAt:now},
+  {native:joined,nativeState:{...nativeState,version:'0001.2.3.4',companionUpdate:{current:'65536.1.0.40'},extensionUpdate:{current:'2.4.17'}}}
+ ];
+ const r=sampleClientVersions(samples,now);
+ assert.equal(r.nativeConnected,3);assert.equal(r.agentConnected,2);assert.equal(r.freshnessSeconds,150);
+ assert.deepEqual(r.fields.companionRunning,{unknown:2,overflow:false,versions:[{version:'0.1.0.40',count:1}]});
+ assert.deepEqual(r.fields.companionInstalled,{unknown:2,overflow:false,versions:[{version:'0.1.0.40',count:1}]});
+ assert.deepEqual(r.fields.extensionInstalled,{unknown:1,overflow:false,versions:[{version:'2.4.17',count:2}]});
+ assert.deepEqual(r.fields.extensionRunning,{unknown:1,overflow:false,versions:[{version:'2.4.17',count:1}]});
+ assert.doesNotMatch(JSON.stringify(r),/PRIVATE|2.4.99|0.1.0.99|2.4.18|signature|room|token/i);
+ assert.equal(sampleClientVersions([],now),null);assert.equal(sampleClientVersions(samples,-1),null);
+ const many=Array.from({length:20},(_,i)=>({agent:joined,browserUpdate:{shellBuild:'2.4.'+i},browserUpdateObservedAt:now}));
+ assert.deepEqual(sampleClientVersions(many,now).fields.extensionRunning,{unknown:0,overflow:true,versions:[]});
+ const source=fs.readFileSync(__dirname+'/server.js','utf8');
+ assert.match(source,/if\(traffic\)\{const versions=sampleClientVersions\(rooms.values\(\),Date.now\(\)\);if\(versions\)console.log\('Relay client versions:'/);
+ assert.equal((source.match(/sampleClientVersions\(/g)||[]).length,1);
+ assert.equal((source.match(/room\.browserUpdateObservedAt=null/g)||[]).length,2);
+ assert.equal((source.match(/room\.browserUpdateObservedAt=Date\.now\(\)/g)||[]).length,1);
+});

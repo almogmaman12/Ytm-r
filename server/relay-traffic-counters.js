@@ -53,6 +53,48 @@ function sampleRoomSessions(rooms,{deviceActive=()=>false,protectedConnectionPre
   }
   return result;
 }
+// Operator-only aggregate of the currently authenticated native/helper
+// observations. Numeric release builds only; never room/user/host identities,
+// status messages, package hashes, credentials, payloads or per-room pairings.
+// This is client-reported running/installed version evidence, NOT a signature
+// attestation, update command, owner authentication, or proof of installation
+// on any particular physical device in a multi-room relay.
+const VERSION_FIELDS=['companionRunning','companionInstalled','extensionRunning','extensionInstalled'];
+const VERSION_FRESH_MS=150000,VERSION_VALUES_MAX=8;
+const validVersion=(v,min,max)=>typeof v==='string'&&v.length<=23&&/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){1,3}$/.test(v)&&
+  v.split('.').length>=min&&v.split('.').length<=max&&v.split('.').every(n=>Number(n)<=65535);
+function sampleClientVersions(rooms,observedAt){
+ if(!Number.isSafeInteger(observedAt)||observedAt<0)return null;
+ const open=ws=>ws?.readyState===1&&ws.joined===true&&!ws.pauseNotified;
+ const recent=at=>Number.isSafeInteger(at)&&at>=0&&observedAt>=at&&observedAt-at<=VERSION_FRESH_MS;
+ const buckets=Object.fromEntries(VERSION_FIELDS.map(k=>[k,{values:new Map(),unknown:0,overflow:false}]));
+ const inc=n=>Math.min(MAX,n+1);
+ let nativeConnected=0,agentConnected=0;
+ function add(k,v,min,max){
+  const b=buckets[k];if(!validVersion(v,min,max)){b.unknown=inc(b.unknown);return;}
+  if(!b.values.has(v)&&b.values.size===VERSION_VALUES_MAX){b.overflow=true;return;}
+  b.values.set(v,inc(b.values.get(v)||0));
+ }
+ for(const room of rooms){
+  if(!room||typeof room!=='object')continue;
+  if(open(room.native)){
+   nativeConnected=inc(nativeConnected);
+   const state=recent(room.nativeState?.at)?room.nativeState:null;
+   add('companionRunning',state?.version,4,4);
+   add('companionInstalled',state?.companionUpdate?.current,4,4);
+   add('extensionInstalled',state?.extensionUpdate?.current,2,4);
+  }
+  if(open(room.agent)){
+   agentConnected=inc(agentConnected);
+   const state=recent(room.browserUpdateObservedAt)?room.browserUpdate:null;
+   add('extensionRunning',state?.shellBuild,2,4);
+  }
+ }
+ if(!nativeConnected&&!agentConnected)return null;
+ return {format:'client_reported_versions_v1',nativeConnected,agentConnected,freshnessSeconds:VERSION_FRESH_MS/1000,
+  fields:Object.fromEntries(VERSION_FIELDS.map(k=>{const b=buckets[k];return [k,{unknown:b.unknown,overflow:b.overflow,
+    versions:b.overflow?[]:[...b.values].sort(([a],[b])=>a.localeCompare(b)).map(([version,count])=>({version,count}))}];}))};
+}
 function createTrafficCounters(now=Date.now){
   const zero=keys=>Object.fromEntries(keys.map(k=>[k,0]));
   const fresh=()=>({http:zero(HTTP),upgrade:0,
@@ -107,4 +149,4 @@ function createTrafficCounters(now=Date.now){
   }
   return Object.freeze({http,upgrade,frame,observeSessions,report,observation});
 }
-module.exports={createTrafficCounters,httpClass,messageClass,passiveClass,sampleRoomSessions,MAX,WINDOW_MS};
+module.exports={createTrafficCounters,httpClass,messageClass,passiveClass,sampleRoomSessions,sampleClientVersions,MAX,WINDOW_MS};

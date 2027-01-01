@@ -170,3 +170,17 @@ pin; committed native lost ACK is read back without replay. This is a
 local atomic slot, not a distributed quorum or provider-level durability
 guarantee. The mixed preference contract is deliberately excluded from this
 specific slot version. It has separate isolated compound transaction tests.
+
+### Persisted native read-only reopen
+
+A separate explicit synthetic persisted PGlite lifecycle can reopen an
+existing cooperative private temporary directory without recreating or
+seeding it. The readback-only handle requires independently retained exact
+native floor and current accepted pin, plus fresh owner proof. It validates
+all 18 tables and the immutable receipt after lost acknowledgement, rejects
+restored base after an independently observed post-state, and reports a base
+without observed post evidence as pending rather than permission to replay.
+Missing or invalid native markers and concurrent lifecycle claims are
+protected. No production writer, hosted durability, adversarial filesystem
+or abrupt power-loss guarantee is inferred. Existing in-memory fixture
+behavior and mixed/alert contracts remain unchanged.

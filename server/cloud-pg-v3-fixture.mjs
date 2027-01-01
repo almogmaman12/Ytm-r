@@ -1,6 +1,7 @@
 // Isolated embedded PostgreSQL proof only. No driver connection or production
 // writer grants. The authority callback MUST be a synthetic single witness.
 import {PGlite} from '@electric-sql/pglite';
+import {acquireNativePgFixtureDirectory} from './cloud-pg-v3-persistence-fixture.mjs';
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import portable from './cloud-portable.js';
 import registry from './cloud-operations.js';
@@ -48,7 +49,7 @@ function schemaSql(){
     return ['CREATE TABLE '+q(name)+'('+fields.join(',')+')',...Object.entries(t.indexes||{}).map(([i,keys])=>'CREATE INDEX '+q(i)+' ON '+q(name)+'('+keys.map(k=>k.startsWith('-')?q(k.slice(1))+' DESC':q(k)).join(',')+')')];
   });
 }
-export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',revision='0',seed={},readAuthority,loseAck=()=>false,compoundPreferences=null}={}){
+export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',revision='0',seed={},readAuthority,loseAck=()=>false,compoundPreferences=null,persistentFixture=null}={}){
   if(!hex(namespace)||!['Neon','Supabase'].includes(provider)||!int(priorEpoch)||!int(revision)||typeof readAuthority!=='function'||typeof loseAck!=='function'||
       !seed||typeof seed!=='object'||Object.keys(seed).some(n=>!nameSet.has(n)))throw Error('Invalid isolated configuration');
   // Optional local-only compound experiment. Existing named adapter logic
@@ -67,8 +68,49 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
     const readAccepted=conf.readAccepted,readRetainedPin=conf.readRetainedPin,authorize=conf.authorize,secret=Buffer.from(conf.ownerKey);
     compound=Object.freeze({journal,readAccepted,readRetainedPin,authorize,secret});
   }
-  const pg=new PGlite();let serial=Promise.resolve(),closed=false,observedFloor=null;
-  function run(fn){const p=serial.then(async()=>{if(closed)throw Error('Fixture closed');let confirmed; const value=await pg.transaction(async tx=>{await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');const out=await fn(tx);confirmed=await guard(tx);return out;}); observedFloor={epoch:confirmed.epoch,revision:confirmed.revision};return value;});serial=p.catch(()=>{});return p;}
+  // A persistent native store is a separate, explicit synthetic experiment.
+  // Reopen is always read-only and accepts no native seed. The original
+  // journal seed remains necessary to authenticate the accepted decisions.
+  let persistent=null,reopen=null;
+  if(persistentFixture!==null){
+    const o=persistentFixture;
+    if(!compound||!o||!['initialize','reopen_read_only'].includes(o.mode))throw Error('Unqualified persistent fixture');
+    if(o.mode==='initialize'){
+      if(!exact(o,['mode','directory']))throw Error('Unqualified persistent fixture');
+    }else{
+      if(!exact(o,['mode','directory','claim','pin','nativeFloor','readNativeFloor'])||Object.keys(seed).length!==0||
+        typeof o.readNativeFloor!=='function')throw Error('Unqualified persistent fixture');
+      const c=structuredClone(o.claim),pin=structuredClone(o.pin),floor=structuredClone(o.nativeFloor);
+      if(!validClaim(c,namespace,provider)||!eq(c,compound.journal.binding.claim)||
+        !exact(pin,['sequence','receipt','recordDigest','decisionDigest'])||!Number.isSafeInteger(pin.sequence)||pin.sequence<1||pin.sequence>2||
+        ![pin.receipt,pin.recordDigest,pin.decisionDigest].every(hex)||
+        !exact(floor,['claim','pin','proof'])||!eq(floor.claim,c)||!eq(floor.pin,pin)||!cpValid(floor.proof)||
+        BigInt(floor.proof.revision)<BigInt(c.checkpoint.revision))throw Error('Unqualified persistent fixture');
+      reopen={claim:c,pin,floor,readNativeFloor:o.readNativeFloor};
+    }
+    persistent=acquireNativePgFixtureDirectory(o.directory,o.mode);
+  }
+  let pg;
+  try{if(reopen&&!persistent.verify())throw Error('Native persistent fixture unconfirmed');pg=persistent?new PGlite(persistent.directory):new PGlite();}catch(e){persistent?.release();throw e;}
+  let serial=Promise.resolve(),closed=false,closing=false,closeFlight,
+    observedFloor=reopen?{epoch:reopen.claim.epoch,revision:reopen.floor.proof.revision}:null;
+  const closeFixture=()=>{
+    if(closeFlight)return closeFlight;closing=true;
+    return closeFlight=(async()=>{await serial;closed=true;try{await pg.close();}finally{persistent?.release();}})();
+  };
+  function run(fn){
+    if(closing)return Promise.reject(Error('Fixture closed'));
+    const p=serial.then(async()=>{
+      if(closed)throw Error('Fixture closed');
+      if(reopen&&!persistent.verify())throw Error('Native persistent fixture unconfirmed');
+      let confirmed;const value=await pg.transaction(async tx=>{
+        await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');
+        const out=await fn(tx);confirmed=await guard(tx);return out;
+      });
+      observedFloor={epoch:confirmed.epoch,revision:confirmed.revision};return value;
+    });
+    serial=p.catch(()=>{});return p;
+  }
   const query=async(tx,sql,params=[])=> (await tx.query(sql,params)).rows;
   async function guard(tx){
     const rows=await query(tx,'SELECT id,namespace,provider,epoch::text,revision::text,phase,digest,receipt::text FROM '+q(GUARD)+' FOR UPDATE');
@@ -123,18 +165,21 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
     if(g.phase!=='active'||g.epoch!==c.epoch||BigInt(g.revision)<BigInt(c.checkpoint.revision)||!sameReceipt(g.receipt,receipt(c)))throw Error('Active guard/receipt mismatch');
   }
   try{
-    await pg.exec('CREATE SCHEMA '+q(SCHEMA));
-    await run(async tx=>{
-      for(const sql of schemaSql())await tx.exec(sql);
-      await tx.exec('CREATE TABLE '+q(GUARD)+"(id integer PRIMARY KEY CHECK(id=1),namespace text NOT NULL,provider text NOT NULL,epoch bigint NOT NULL CHECK(epoch>0),revision bigint NOT NULL CHECK(revision>=0),phase text NOT NULL CHECK(phase IN ('standby','active','frozen')),digest text NOT NULL,receipt jsonb)");
-      await query(tx,'INSERT INTO '+q(GUARD)+" VALUES(1,$1,$2,$3::bigint,$4::bigint,'standby','',NULL)",[namespace,provider,priorEpoch,revision]);
-      for(const [name,rows] of Object.entries(seed)){
-        if(!Array.isArray(rows)||rows.length>512)throw Error('Seed bound');
-        for(const row of rows){const op=statements('postgres',name).upsert(row);await query(tx,op.sql,op.params);}
-      }
-      const cp=await capture(tx,await guard(tx));await query(tx,'UPDATE '+q(GUARD)+' SET digest=$1 WHERE id=1',[cp.digest]);
-    });
-  }catch(e){await pg.close();throw e;}
+    if(!reopen){
+      await pg.exec('CREATE SCHEMA '+q(SCHEMA));
+      await run(async tx=>{
+        for(const sql of schemaSql())await tx.exec(sql);
+        await tx.exec('CREATE TABLE '+q(GUARD)+"(id integer PRIMARY KEY CHECK(id=1),namespace text NOT NULL,provider text NOT NULL,epoch bigint NOT NULL CHECK(epoch>0),revision bigint NOT NULL CHECK(revision>=0),phase text NOT NULL CHECK(phase IN ('standby','active','frozen')),digest text NOT NULL,receipt jsonb)");
+        await query(tx,'INSERT INTO '+q(GUARD)+" VALUES(1,$1,$2,$3::bigint,$4::bigint,'standby','',NULL)",[namespace,provider,priorEpoch,revision]);
+        for(const [name,rows] of Object.entries(seed)){
+          if(!Array.isArray(rows)||rows.length>512)throw Error('Seed bound');
+          for(const row of rows){const op=statements('postgres',name).upsert(row);await query(tx,op.sql,op.params);}
+        }
+        const cp=await capture(tx,await guard(tx));await query(tx,'UPDATE '+q(GUARD)+' SET digest=$1 WHERE id=1',[cp.digest]);
+      });
+      if(persistent&&!persistent.verify())throw Error('Native persistent fixture unconfirmed');
+    }else if(!persistent.verify())throw Error('Native persistent fixture unconfirmed');
+  }catch(e){await closeFixture();throw e;}
   async function activate(c){
     const out=await run(async tx=>{
       const g=await guard(tx);await authority(c,'pending');
@@ -190,6 +235,7 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
     if(!compound)throw Error('Unqualified compound fixture');
     const claim=structuredClone(c),pinned=structuredClone(pin);
     if(!validClaim(claim,namespace,provider)||!eq(claim,compound.journal.binding.claim))throw Error('Invalid compound authority claim');
+    if(reopen&&(write||!eq(claim,reopen.claim)||!eq(pinned,reopen.pin)))throw Error('Persistent receipt readback scope mismatch');
     async function bounded(read){
       let alarm;
       try{return await Promise.race([Promise.resolve().then(read),new Promise((_,reject)=>{alarm=setTimeout(()=>reject(Error('Compound proof deadline')),5000);})]);}
@@ -203,10 +249,18 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
       // The caller-supplied pin alone never qualifies an accepted record.
       // Re-read exact current independent fixture retention both before and
       // after bounded journal verification; a missing/changed pin fails shut.
-      await readPin();
+      // The independent retained native floor cannot be learned from this
+      // possibly restored data directory. Re-check it around every accepted
+      // decision read and fresh readback proof.
+      const readFloor=async()=>{
+        if(!reopen)return;
+        const floor=structuredClone(await bounded(reopen.readNativeFloor));
+        if(!eq(floor,reopen.floor))throw Error('Persistent native floor unavailable or mismatched');
+      };
+      await readFloor();await readPin();
       const entries=await bounded(compound.readAccepted);
       const d=compound.journal.verify(entries,pinned);
-      await readPin();
+      await readPin();await readFloor();
       if(!eq(d.claim,claim)||d.contract!==compound.journal.binding.contract||
         ![compoundPreferenceContract,mixedPreferenceContract].includes(d.contract))throw Error('Compound acceptance unavailable');
       return d;
@@ -245,6 +299,12 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
       const g=await guard(tx);await bounded(()=>authority(claim,'active'));active(g,claim);
       const d=await accepted(),effect=d.effect,name=effect.receipt.name,scope=d.operation.scope;
       const actual=await capture(tx,g);
+      if(reopen){
+        const floor=reopen.floor.proof;
+        if(g.digest!==''||(!eq(floor,d.base)&&!eq(floor,d.proof))||
+          BigInt(actual.revision)<BigInt(floor.revision)||(actual.revision===floor.revision&&!eq(actual,floor)))
+          throw Error('Persistent native floor mismatch');
+      }
       const before=await row(tx,prefTable,'scope',scope),stored=await row(tx,receiptTable,'name',name);
       if(g.revision===d.proof.revision){
         if(!eq(actual,d.proof)||!eq(before,effect.after)||!eq(stored,effect.receipt)||hash(JSON.stringify(stored))!==effect.receiptDigest)
@@ -255,7 +315,10 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
       if(!eq(actual,d.base)||!eq(before,effect.before)||stored!==null||BigInt(d.proof.revision)!==BigInt(g.revision)+1n)
         throw Error('Compound base conflict');
       await prove(write?'before_effect':'readback',d);
-      if(!write)return fixtureResult('uncommitted_fixture',d);
+      // A base match after a process boundary may mean no prior commit OR
+      // a coherent native rollback. Do not claim an uncommitted action or
+      // redispatch it from accepted history alone.
+      if(!write)return fixtureResult(reopen?'pending_fixture':'uncommitted_fixture',d);
       // No UPSERT, raw SQL parameter, caller-supplied identifiers or generic
       // dispatcher. Exact existing row mutation, immutable receipt INSERT,
       // and one revision increment are in the very same native transaction.
@@ -275,6 +338,15 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
     });
     if(write&&loseAck('compoundPreference'))throw Error('Synthetic compound ACK lost; read receipt only');
     return out;
+  }
+  if(reopen){
+    // Verify the existing database, exact retained proofs, and fresh owner
+    // readback before exposing any handle. No DDL or native mutations are
+    // reachable on this path, including activation and fault injection.
+    try{await compoundClaim(reopen.claim,reopen.pin,false);}
+    catch(e){await closeFixture();throw e;}
+    return Object.freeze({transport:isolatedTransportContract,productionEligible:false,
+      readPreferenceReceiptFixture:(c,pin)=>compoundClaim(c,pin,false),close:closeFixture});
   }
   return Object.freeze({transport:isolatedTransportContract,productionEligible:false,inspect:()=>run(guard),
     ...(compound?{materializePreferenceFixture:(c,pin)=>compoundClaim(c,pin,true),readPreferenceReceiptFixture:(c,pin)=>compoundClaim(c,pin,false)}:{}),
@@ -327,9 +399,9 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
       await checkSchema(tx);await authority(c,'active');return true;
     }),
     // Narrow synthetic fault injection, no arbitrary SQL surface.
-    rollbackRevisionForTest:()=>{const p=serial.then(()=>{if(closed)throw Error('Fixture closed');return pg.transaction(async tx=>{await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');await query(tx,'UPDATE '+q(GUARD)+' SET revision=revision-1 WHERE revision>0');});});serial=p.catch(()=>{});return p;},
-    corruptPreferencesForTest:()=>{const p=serial.then(()=>{if(closed)throw Error('Fixture closed');return pg.transaction(async tx=>{await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');await query(tx,"UPDATE ytmr_ops_prefs_v1 SET data=$1::jsonb WHERE scope=$2",['{"tampered":true}','scope']);});});serial=p.catch(()=>{});return p;},
+    rollbackRevisionForTest:()=>{if(closing)return Promise.reject(Error('Fixture closed'));const p=serial.then(()=>{if(closed)throw Error('Fixture closed');return pg.transaction(async tx=>{await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');await query(tx,'UPDATE '+q(GUARD)+' SET revision=revision-1 WHERE revision>0');});});serial=p.catch(()=>{});return p;},
+    corruptPreferencesForTest:()=>{if(closing)return Promise.reject(Error('Fixture closed'));const p=serial.then(()=>{if(closed)throw Error('Fixture closed');return pg.transaction(async tx=>{await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');await query(tx,"UPDATE ytmr_ops_prefs_v1 SET data=$1::jsonb WHERE scope=$2",['{"tampered":true}','scope']);});});serial=p.catch(()=>{});return p;},
     corruptDigestForTest:()=>run(tx=>query(tx,'UPDATE '+q(GUARD)+" SET digest=$1 WHERE id=1",['f'.repeat(64)])),
-    close:async()=>{await serial;closed=true;await pg.close();}
+    close:closeFixture
   });
 }
