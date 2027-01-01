@@ -8,24 +8,7 @@ const {createBackgroundTimers}=require('./cloud-background-timers');
 const {cleanLayout}=require('./phone-layout');
 const digest=s=>crypto.createHash('sha256').update(s).digest('hex');
 
-function codec(secret){
-  const key=crypto.hkdfSync('sha256',secret,'ytmr-cloud-v1','storage',32);
-  function seal(data,context){
-    const iv=crypto.randomBytes(12);
-    const cipher=crypto.createCipheriv('aes-256-gcm',key,iv);
-    cipher.setAAD(Buffer.from(context));
-    const body=Buffer.concat([cipher.update(data),cipher.final()]);
-    return Buffer.concat([iv,cipher.getAuthTag(),body]).toString('base64');
-  }
-  function open(value,context){
-    const bytes=Buffer.from(value,'base64');
-    const decipher=crypto.createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
-    decipher.setAAD(Buffer.from(context));
-    decipher.setAuthTag(bytes.subarray(12,28));
-    return Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]);
-  }
-  return {seal,open};
-}
+const {codec}=require('./cloud-archive-codec');
 
 // A single SELECT gives every table the same PostgreSQL snapshot. Keep the
 // JSON text intact so bigint values survive export without JS rounding.

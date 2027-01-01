@@ -239,6 +239,10 @@ const databaseRouter=require('./cloud-router').createRouter(process.env,stores,h
 // journal-required policy cannot be bypassed by this narrower native receipt.
 const nativeAlertReceipts=(process.env.YTMR_ALERT_JOURNAL_POLICY||'disabled')==='disabled'?
   require('./cloud-native-alert-receipt').createNativeAlertReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY}):null;
+// Optional separately reviewed native-only share effect; same stable root
+// secret, purpose-separated HKDF, same aggregate receipt capacity.
+const nativeShareRevokeReceipts=process.env.YTMR_NATIVE_SHARE_REVOKE_RECEIPTS==='1'?
+ require('./cloud-native-share-revoke-receipt').createNativeShareRevokeReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY,allowOrdinaryOnly:true}):null;
 // Versioned alert intent boundary. No qualified hosted V3 journal adapter
 // ships in this relay generation. Even an explicitly requested policy cannot
 // enable writes until the real independent acceptance/authority factory exists.
@@ -292,7 +296,7 @@ const applicationOperations=databaseRouter?databaseRouter.named(async(batch,run)
 }):null;
 const {weeklyPrefixOf}=require('./ai-shares');
 const {cloudDevices,cloudCalendar,activity,aiShares,companionBackup,phoneLayout:primaryLayout,listening}=createApplicationServices({
-  query:cloudQuery,operations:applicationOperations,pcCode,calendarSecure,
+  query:cloudQuery,operations:applicationOperations,pcCode,calendarSecure,nativeShareRevokeReceipts,
   leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID),
   isOnline:key=>{
     for(const [token,room] of rooms)if(roomKey(token)===key)return room.native?.readyState===1&&room.nativeState?.filesEnabled===true;
@@ -558,6 +562,11 @@ function send(ws, obj) {
 }
 
 const passwordVaultRouter=require('./password-vault-router').createPasswordVaultRouter(send);
+// Actual wake-owner socket admission boundary. No live independent issuance
+// floor/target-pin adapter is qualified yet; the route is intentionally
+// constructed without an issuer, even if a runtime key happens to exist.
+const wakeOwnerRouter=require('./relay-wake-issuer').createWakeOwnerRouter(send);
+
 
 // Receipts are ephemeral, scoped to the exact tab and originating phone.
 const remoteReceipts=new Map();
@@ -887,6 +896,16 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
       if(calendarSecure())passwordVaultRouter.handle(room,ws,role,calendarOwner(),msg,raw.length,overLimit(8));
       return;
     }
+    if(msg.type==='wake_owner_request'){
+      // No protected-mode/guest expansion. Exact current owner authorization
+      // and normal authenticated target presence must be rechecked across
+      // every future issuer/floor operation, not inferred from the message.
+      try{await wakeOwnerRouter.handle(room,ws,role,calendarOwner(),msg,raw.length,overLimit(8),{
+        roomScope:roomKey(token),verifyOwner:()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&
+          databaseReady&&databaseRouter?.uncertain()===false
+      });}catch{/* Fail closed; no legacy wake approval or generic signing. */}
+      return;
+    }
     if((msg.type==='cmd'&&msg.cmd==='ai_share')||msg.type==='ai_share'){
       const v=msg.type==='cmd'?msg.value:msg, request=v?.request;
       if(role!=='phone'||!room.phones.has(ws)||typeof request!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(request))return;
@@ -894,7 +913,12 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
       if(!calendarOwner())return failShare('Document sharing requires the owner connection.');
       if(raw.length>4096)return failShare('Invalid document sharing scope.');
       if(overLimit(8))return failShare('Too many document sharing requests. Try again shortly.');
+      const verifyShareOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady;
+      const nativeRevokeActions=['revoke_native','revoke_ordinary_after_capacity','revoke_ordinary_unavailable','verify_ordinary_revocation'];
       try{
+        // Do not let a frame that carries a native intent enter any
+        // ordinary create, sync, rotate or revoke branch.
+        if(!nativeRevokeActions.includes(v.action)&&Object.hasOwn(v,'nativeReceiptIntent'))return failShare('Invalid native revocation command.');
         if(v.action==='sync_now'){
           const native=room.native;
           if(native?.readyState!==1)return failShare('Windows companion is offline.');
@@ -917,11 +941,25 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
           }catch(e){finish(e.status?e.message:'AI document storage is unavailable. Try again shortly.');}
           return;
         }
-        const result=await aiShares.manage(roomKey(token),v);
+        const result=await aiShares.manage(roomKey(token),v,{verifyOwner:verifyShareOwner});
+        if(nativeRevokeActions.includes(v.action)&&!verifyShareOwner())return;
+        if(v.action==='list'&&process.env.YTMR_NATIVE_SHARE_REVOKE_RECEIPTS==='1'&&verifyShareOwner())
+          result.nativeShareRevokeReceipt={version:1,mode:nativeShareRevokeReceipts?.available()?'native_only':nativeShareRevokeReceipts?.ordinaryUnavailableAvailable?.()?'ordinary_only':'unavailable',scope:roomKey(token)};
         send(ws,{type:'ai_share',request,...result});
         if(result.revoked&&room.native?.readyState===1)send(room.native,{type:'ai_share_sync',revoked:result.revoked});
       }
-      catch(e){failShare(e.status?e.message:'AI document storage is unavailable. Try again shortly.');}
+      catch(e){
+        if(nativeRevokeActions.includes(v.action)){
+          const intent=v.nativeReceiptIntent;
+          if(v.action==='revoke_native'&&e?.code==='NATIVE_SHARE_REVOKE_RECEIPT_CAPACITY'&&!isUnconfirmedMutation(e)&&verifyShareOwner()&&require('./cloud-native-share-revoke-receipt').validIntent(intent))
+            return send(ws,{type:'ai_share',request,outcome:'not_admitted_capacity',nativeReceiptFull:{version:1,scope:roomKey(token),
+              operationId:intent.operationId,shareId:intent.shareId,configVersion:intent.configVersion,linkVersion:intent.linkVersion,
+              limit:require('./cloud-native-share-revoke-receipt').LIMIT,mutationDispatched:false,independentAcceptance:false,durableJournalAck:false},
+              error:'Native receipt journal is full. No change was made.'});
+          return send(ws,{type:'ai_share',request,outcome:'pending_confirmation',error:'Native revocation receipt is unavailable or unconfirmed. Verify the same request.'});
+        }
+        failShare(e.status?e.message:'AI document storage is unavailable. Try again shortly.');
+      }
       return;
     }
     if(msg.type==='ai_share_sync'){
@@ -1291,7 +1329,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
         lastSystemRead=Date.now();
         return send(ws,{type:'native_status',request,data:nativeView(room)});
       }
-      if(['ops_cloud','ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_mark_read_native','ops_cloud_warning_native','ops_push','ops_notification_pref'].includes(msg.cmd)){
+      if(['ops_cloud','ops_coordination_inventory','ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_mark_read_native','ops_cloud_warning_native','ops_push','ops_notification_pref'].includes(msg.cmd)){
         if(viaDevice||!accessCode())return;
         const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
         if(Date.now()-lastOpsRead<(msg.cmd==='ops_cloud'&&msg.value?.action==='preferences'?250:1000))return send(ws,{type:msg.cmd,request,error:'Wait a moment before refreshing.'});
@@ -1313,6 +1351,16 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
             return send(ws,{type:msg.cmd,request,...(result.status==='pending_confirmation'||result.status==='requires_conflict_resolution'?
               {outcome:'pending_confirmation',error:'Cloud preference save is unconfirmed. Do not retry until verified.'}:
               {error:result.status==='invalid_request'?'Invalid notification preference.':'Journaled preference save requires verified owner access and durable journal availability.'})});
+          }
+          if(msg.cmd==='ops_coordination_inventory'){
+            const verifyOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady&&databaseRouter?.uncertain()===false;
+            if(!verifyOwner()||typeof databaseRouter?.coordinationInventory!=='function'||!msg.value||Object.keys(msg.value).length!==1||!Object.hasOwn(msg.value,'request'))
+              return send(ws,{type:msg.cmd,request,error:'Coordination inventory requires verified owner access.'});
+            const inventory=await databaseRouter.coordinationInventory(verifyOwner);
+            if(!verifyOwner())return send(ws,{type:msg.cmd,request,error:'Coordination inventory requires verified owner access.'});
+            // Do not fall through to cloudManager.report: that report may
+            // sample optional providers. This request returns catalog only.
+            return send(ws,{type:msg.cmd,request,data:inventory});
           }
           if(msg.cmd==='ops_cloud'){
             const {action,preferences,promotion,scheduler:settings}=msg.value||{};
@@ -1345,7 +1393,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
             if(!schedulerResult&&calendarOwner()&&databaseReady&&!databaseRouter?.uncertain()&&relayScheduler.configured)
               schedulerResult=await relayScheduler.status();
             try{
-              data={...await cloudManager.report(action),scheduler:schedulerResult||await relayScheduler.status(),notifications:cloud.preferences(ops.preference(token).cloud),...(calendarOwner()&&room.phones.has(ws)&&databaseRouter?.routeObservation?{legacyRouteObservation:databaseRouter.routeObservation()}:{}),...(calendarOwner()&&room.phones.has(ws)?{relayTrafficObservation:relayTraffic.observation()}:{}),...(promotionResult?{promotionResult}:{})};
+              data={...await cloudManager.report(action),scheduler:schedulerResult||await relayScheduler.status(),notifications:cloud.preferences(ops.preference(token).cloud),...(calendarOwner()&&room.phones.has(ws)&&databaseRouter?.routeObservation?{legacyRouteObservation:databaseRouter.routeObservation()}:{}),...(calendarOwner()&&room.phones.has(ws)?{relayTrafficObservation:relayTraffic.observation(),coordinationInventoryAvailable:typeof databaseRouter?.coordinationInventory==='function'}:{}),...(promotionResult?{promotionResult}:{})};
             }catch(error){
               if(!promotionResult&&!schedulerResult?.configured)throw error;
               // A partial report grants no promotion or database management.
@@ -1791,6 +1839,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
   ws.on('close', (code) => {
     clearTimeout(authTimer);
     passwordVaultRouter.disconnect(room,ws);
+    wakeOwnerRouter.disconnect(ws);
     const peer=room.directPeer;if(peer&&(peer.phone===ws||peer.pc===ws)){room.directPeer=null;send(peer.phone===ws?peer.pc:peer.phone,{type:'direct_close',id:peer.id});}
     const sync=room.aiSyncPending;
     if(sync&&(sync.native===ws||sync.phone===ws)){

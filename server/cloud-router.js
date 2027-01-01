@@ -9,13 +9,15 @@ const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i
 // Internal outcome classification; never authorize retry or expose provider errors.
 const uncertainMutations=new WeakSet();
 const nativeAlertSources=new WeakMap();
+const nativeShareRevokeSources=new WeakMap();
+const isNativeShareRevokeReceiptSource=x=>!!x&&typeof x.writeNativeShareRevokeReceipt==='function'&&nativeShareRevokeSources.get(x)===x.writeNativeShareRevokeReceipt;
 const isNativeAlertReceiptSource=x=>!!x&&typeof x.writeNativeAlertReceipt==='function'&&nativeAlertSources.get(x)===x.writeNativeAlertReceipt;
 function markUnconfirmedMutation(e){
   const error=e&&(typeof e==='object'||typeof e==='function')?e:Error('Mutation outcome unconfirmed');
   uncertainMutations.add(error);return error;
 }
 const isUnconfirmedMutation=e=>!!e&&(typeof e==='object'||typeof e==='function')&&uncertainMutations.has(e);
-function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null,requireCapacityRanking=false,migrationPreflight=false,backgroundClock,intelligentSelection=false,selectionEvidence=null}){
+function router({witness:authority,db,stores,now=Date.now,log=console.log,isActive=null,requireCapacityRanking=false,migrationPreflight=false,backgroundClock,intelligentSelection=false,selectionEvidence=null,coordinationD1=null}){
   const background=createBackgroundTimers(backgroundClock);
   const selectionObservations=createSelectionObservations();
   let state,tail=Promise.resolve(),syncing=false,reason='',lastSync=0,lastHealth=0,lastAudit=0;
@@ -216,6 +218,22 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     observedLegacyDigest:legacy=>authority.observedSealedDigest?.(legacy)??null,
     now,budget:()=>migrationPreparationGate().state==='ready'
   }):null;
+  // Explicit owner metadata inventory only. No schedule, no standby/Neon
+  // query, no witness CAS, no production authority status changes.
+  const coordinationInventoryProbe=require('./cloud-coordination-inventory').createCoordinationInventory({
+    db,d1:coordinationD1,now,meterD1:fn=>stores.d1.meter(fn),
+    admit:(provider,owner)=>{
+      if(background.stopped()||!coldVerified||databaseStatus!=='verified'||witnessStatus!=='verified'||reason||syncing||state?.ready!==true||state.source!==owner||isActive?.()!==true)return false;
+      if(provider==='Supabase')return owner==='Supabase'&&initialized.has('Supabase')&&health.Supabase==='connected'&&pressure('Supabase')==='normal'&&providerPressure('Supabase')==='normal'&&stores.supabase?.manualPromotionReady?.()===true&&stores.supabase?.deferOptional!==true;
+      return provider==='Cloudflare D1'&&stores.d1?.info?.().pressure==='normal'&&stores.d1?.providerPressure?.()==='normal'&&stores.d1?.witnessRowsReserveReady?.()===true&&stores.d1?.deferOptional!==true;
+    }
+  });
+  function coordinationInventory(verifyOwner){
+    // Pure optional catalog query; never hold the ordinary writer serial
+    // queue while a remote metadata response is pending. Admission is
+    // rechecked by the probe before and after each provider call.
+    return coordinationInventoryProbe.inspect(state?.source,verifyOwner);
+  }
   let lastPreparationReported=null;
   async function prepareMigration(){
     if(!migration)return true;
@@ -559,6 +577,16 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   async function writeNativeAlertReceipt(attempt){
     if(!require('./cloud-native-alert-receipt').isNativeAlertReceiptAttempt(attempt))throw Error('Native receipt unavailable');
+    return writeNativeReceipt(attempt);
+  }
+  async function writeNativeShareRevokeReceipt(attempt){
+    if(!require('./cloud-native-share-revoke-receipt').isNativeShareRevokeReceiptAttempt(attempt))throw Error('Native receipt unavailable');
+    // Explicit owner security recovery may use the bounded legacy primary
+    // confirmation (including a no-op D1 witness UPDATE if metadata is
+    // absent). Alert/warning observations keep strict read-only behavior.
+    return writeNativeReceipt(attempt,true);
+  }
+  async function writeNativeReceipt(attempt,explicitShareRecovery=false){
     return serial(async()=>{
       const prior=state;
       if(background.stopped()||!coldVerified||!prior||(reason&&reason!=='replica_unavailable')||health[prior.source]!=='connected'||pressure(prior.source)==='critical')throw Error('Native receipt unavailable');
@@ -574,7 +602,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         if(current.ready?row.phase!=='frozen'||!matches(row,current):
            row.phase!=='active'||row.epoch!==current.epoch||BigInt(row.revision)<BigInt(current.cursor))
           throw Error('Native receipt authority unconfirmed');
-        const live=await (attempt.readOnly===true?witness.loadReadOnly():witness.load());
+        const live=await (attempt.readOnly===true&&!explicitShareRecovery?witness.loadReadOnly():witness.load());
         if(JSON.stringify(live)!==JSON.stringify(current))throw Error('Native receipt authority changed');
         return row;
       }
@@ -584,7 +612,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
           const row=await checkedOwner(q,prior),observed=await observeRoute('rawQuery',null,()=>attempt.read(q));
           if(attempt.readOnly===true){
-            if(!admitNew||await attempt.verifyOwner()!==true||JSON.stringify(await witness.loadReadOnly())!==JSON.stringify(prior))throw Error('Native preference base unavailable');
+            if(!admitNew||await attempt.verifyOwner()!==true||JSON.stringify(await (explicitShareRecovery?witness.load():witness.loadReadOnly()))!==JSON.stringify(prior))throw Error('Native preference base unavailable');
             const confirmed=attempt.confirmed(observed,row.revision);
             if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
             return {confirmed,revision:row.revision};
@@ -597,6 +625,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
           // Preflight detects a full journal, bad row or malformed request
           // before any witness transition or native writer epoch mutation.
           if(!admitNew)throw Error('Native receipt authority unavailable');
+          if(attempt.preflightConfirmed){
+            const confirmed=attempt.preflightConfirmed(observed,row.revision);
+            if(confirmed){
+              if(await attempt.verifyOwner()!==true||JSON.stringify(await (explicitShareRecovery?witness.load():witness.loadReadOnly()))!==JSON.stringify(prior)||await attempt.verifyOwner()!==true)throw Error('Native receipt authority changed');
+              return {confirmed,revision:row.revision};
+            }
+          }
           const futureEpoch=String(prior.epoch+(prior.ready?1:0));
           const plan=attempt.plan(observed,{provider:name,epoch:futureEpoch,revision:row.revision});
           if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
@@ -987,11 +1022,12 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // Stop scheduling only; admitted transactions and final validated service
   // flushes still use the original serial/fenced database APIs.
   const api={init,start,stopBackground:()=>{background.stop();checkpointObserver=null;pendingCheckpointNotice=null;lastCheckpointNotice=null;},
-    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,tick,named,requestPromotion,standbySnapshot,sealedOwnerArchiveSnapshot,nativeAlertReceiptAvailable,writeNativeAlertReceipt,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
+    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,coordinationInventory,tick,named,requestPromotion,standbySnapshot,sealedOwnerArchiveSnapshot,nativeAlertReceiptAvailable,writeNativeAlertReceipt,writeNativeShareRevokeReceipt,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>observeRoute('rawBatch',null,()=>execute(batch[0].sql,batch[0].params,batch)));}};
   nativeAlertSources.set(api,writeNativeAlertReceipt);
+  nativeShareRevokeSources.set(api,writeNativeShareRevokeReceipt);
   return api;
 }
 // Distinguish an explicitly configured writer router from older single-Neon
@@ -1043,7 +1079,7 @@ function createRouter(env,stores,isActive){
     return blockedRouter('configuration_incomplete');
   const observe=(name,ms)=>stores[name]?.observe?.(ms);
   try{
-    return router({stores,isActive,requireCapacityRanking:true,migrationPreflight:true,intelligentSelection:true,witness:ledger(env,observe,stores.d1.track),db:Object.fromEntries(
+    return router({stores,isActive,requireCapacityRanking:true,migrationPreflight:true,intelligentSelection:true,witness:ledger(env,observe,stores.d1.track),coordinationD1:require('./cloudflare-d1').createD1(env,globalThis.fetch,stores.d1.track),db:Object.fromEntries(
       Object.keys(NEXT).map(name=>[name,endpoint(name,poolFor(name,env),observe,stores[name.toLowerCase()],{existing:true})]))});
   }catch{
     // Invalid explicit configuration must never crash before HTTP bind or
@@ -1051,4 +1087,4 @@ function createRouter(env,stores,isActive){
     return blockedRouter('configuration_invalid');
   }
 }
-module.exports={router,createRouter,isUnconfirmedMutation,isNativeAlertReceiptSource};
+module.exports={router,createRouter,isUnconfirmedMutation,isNativeAlertReceiptSource,isNativeShareRevokeReceiptSource};

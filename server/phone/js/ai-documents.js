@@ -39,6 +39,16 @@ const aiDocsLabels={
  'Document synchronization failed.':'סנכרון המסמך נכשל.', 'Share not found.':'הקישור לא נמצא.',
  'Link copied. Keep it private.':'הקישור הועתק. שמרו עליו פרטי.','Copy the link from the field.':'העתיקו את הקישור מהשדה.',
  'The previous link will stop working. Continue?':'הקישור הקודם יפסיק לפעול. להמשיך?',
+ 'Verify pending revocation':'אימות ביטול קישור ממתין',
+ 'Previous revocation did not take effect. Refresh and explicitly choose the current link.':'הביטול הקודם לא בוצע. יש לרענן ולבחור במפורש את הקישור הנוכחי.',
+ 'The native receipt journal is unavailable. Revoke this exact current link without a receipt?':'יומן הקבלות המקומי אינו זמין. לבטל את הקישור הנוכחי המדויק ללא קבלה?',
+ 'Revoke without native receipt':'ביטול קישור ללא קבלה מקומית',
+ 'The receipt journal is full. Revoke this exact current link without a native receipt?':'יומן הקבלות מלא. לבטל את הקישור הנוכחי המדויק ללא קבלה מקומית?',
+ 'Refresh links before confirming ordinary revocation.':'רעננו את הקישורים לפני אישור ביטול רגיל.',
+ 'Link is revoked on the current database; no native receipt.':'הקישור מבוטל במסד הנתונים הנוכחי; אין קבלה מקומית.',
+ 'Native revocation receipt is unavailable or unconfirmed. Verify the same request.':'קבלת הביטול המקומית לא זמינה או טרם אומתה. יש לאמת את אותה הבקשה.',
+ 'Native receipt journal is full. No change was made.':'יומן הקבלות המקומי מלא. לא בוצע שינוי.',
+ 'Link revocation verified on the current database.':'ביטול הקישור אומת במסד הנתונים הנוכחי.',
  'No active links.':'אין קישורים פעילים.','Awaiting first synchronization':'ממתין לסנכרון ראשון',
  'Latest snapshot may be stale':'ייתכן שהגרסה האחרונה לא עדכנית','Last synchronized':'סנכרון אחרון','Revision':'גרסה',
  'Next shift':'משמרת הבאה','Weekly hours':'שעות שבועיות','Monthly hours in current snapshot':'שעות החודש לפי הגרסה הנוכחית',
@@ -69,9 +79,10 @@ const aiDocsLabels={
  'Could not complete this request. Check the connection and permissions.':'הבקשה לא הושלמה. בדקו חיבור והרשאות.'
 };
 function aiT(s){return phoneLocale==='he'?(aiDocsLabels[s]||phoneT(s)):s;}
+let aiDocNativeAdmission=null,aiDocNativePending=[],aiDocNativeListAt=0;
 let aiDocSource=null,aiDocPending=null,aiDocLinks=[],aiDocIssued=null,aiDocIdentity=null,aiDocAuth=null,aiDocList=null,aiDocPermission=null,aiDocForm=null,aiDocWallet=new Map(),aiDocWalletRefresh=0,aiDocMutation=0,aiDocSyncNotice=null;
 function aiDocsClear(){
-  clearTimeout(aiDocPending?.timer);clearTimeout(aiDocList?.timer);aiDocPending=null;aiDocList=null;aiDocAuth=null;aiDocForm=null;aiDocPermission=null;aiDocWallet.clear();aiDocWalletRefresh++;aiDocSource=null;aiDocSyncNotice=null;aiDocLinks=[];aiDocIssued=null;aiDocIdentity=null;
+  clearTimeout(aiDocPending?.timer);clearTimeout(aiDocList?.timer);aiDocPending=null;aiDocList=null;aiDocAuth=null;aiDocForm=null;aiDocPermission=null;aiDocWallet.clear();aiDocWalletRefresh++;aiDocSource=null;aiDocSyncNotice=null;aiDocNativeAdmission=null;aiDocNativePending=[];aiDocNativeListAt=0;aiDocLinks=[];aiDocIssued=null;aiDocIdentity=null;
   const root=$('aiDocs');root.replaceChildren();root.hidden=true;
 }
 function aiDocsAllowed(){return typeof fileVisible==='function'&&fileVisible()&&location.protocol==='https:'&&ws.directGuarded===true;}
@@ -181,7 +192,204 @@ function aiDocsAuthorized(d,grant){
   aiDocAuth=null;
   aiDocsRequest('create',{...grant,source:d.source});
 }
-function aiDocsRequest(action,more={}){
+// Only the non-secret immutable owner-selected link generation and intent
+// identity are persisted. A native frame can never silently downgrade.
+const aiNativeMessage='Native revocation receipt is unavailable or unconfirmed. Verify the same request.';
+const aiNativeExact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
+const aiNativeScope=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const aiNativeGrant=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
+const aiNativeLink=x=>typeof x==='string'&&/^[a-f0-9]{24}$/.test(x);
+const aiNativeUUID=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+function aiNativeRecord(v){
+  if(!v||v.version!==1||!aiNativeUUID(v.operationId)||!aiNativeGrant(v.shareId)||!aiNativeGrant(v.configVersion)||!aiNativeLink(v.linkVersion)||
+     !['pending','confirmed','not_admitted_capacity','ordinary_pending','ordinary_confirmed','current_revoked','not_admitted_stale','ordinary_no_effect'].includes(v.phase))throw Error();
+  const out={version:1,operationId:v.operationId,shareId:v.shareId,configVersion:v.configVersion,linkVersion:v.linkVersion,phase:v.phase};
+  if(v.phase==='confirmed'){if(!aiNativeScope(v.receiptDigest))throw Error();out.receiptDigest=v.receiptDigest;}
+  if(!aiNativeExact(v,Object.keys(out)))throw Error();
+  return out;
+}
+const aiNativeTerminal=v=>['confirmed','ordinary_confirmed','current_revoked','not_admitted_stale','ordinary_no_effect'].includes(v?.phase);
+const aiNativeActions=['revoke_native','revoke_ordinary_after_capacity','revoke_ordinary_unavailable','verify_ordinary_revocation'];
+function aiNativeKeys(scope){return {marker:'ytmr:native-share-revoke-ever-v1:'+scope,pending:'ytmr:native-share-revoke-intent-v1:'+scope};}
+function aiNativeDocument(records){return {version:1,records:Object.fromEntries(Object.entries(records).sort(([a],[b])=>a<b?-1:a>b?1:0))};}
+function aiNativeStored(keys){
+  const marker=localStorage.getItem(keys.marker),stored=localStorage.getItem(keys.pending);
+  if(marker!==null&&marker!=='1'||marker==='1'&&stored===null)throw Error();
+  let records={};
+  if(stored!==null){
+    const doc=JSON.parse(stored);
+    if(!aiNativeExact(doc,['version','records'])||doc.version!==1||!doc.records||typeof doc.records!=='object'||Array.isArray(doc.records)||Object.keys(doc.records).length>1024)throw Error();
+    records=Object.fromEntries(Object.entries(doc.records).map(([id,value])=>{
+      const record=aiNativeRecord(value);if(!aiNativeGrant(id)||record.shareId!==id)throw Error();return [id,record];
+    }));
+    if(JSON.stringify(aiNativeDocument(records))!==stored)throw Error();
+  }
+  return {marker,stored,records};
+}
+const aiNativeUnresolved=records=>Object.values(records).filter(v=>!aiNativeTerminal(v));
+function aiNativeTarget(records,id,phase=null){
+  if(id!==null&&id!==undefined){if(!aiNativeGrant(id))throw Error();return records[id]||null;}
+  const choices=aiNativeUnresolved(records).filter(r=>phase===null||r.phase===phase);
+  if(choices.length!==1)throw Error();return choices[0];
+}
+function aiNativeSaveRecord(ctx,stored,records,record){
+  const next={...records,[record.shareId]:record};
+  // This is only phone retry bookkeeping, never production data or
+  // server receipt retention. Resolved metadata can be discarded only
+  // at the local bound; unresolved intents always remain intact.
+  while(Object.keys(next).length>1024){
+    const terminal=Object.keys(next).find(id=>id!==record.shareId&&aiNativeTerminal(next[id]));
+    if(!terminal)throw Error();delete next[terminal];
+  }
+  const raw=JSON.stringify(aiNativeDocument(next));
+  localStorage.setItem(ctx.keys.marker,'1');
+  if(localStorage.getItem(ctx.keys.marker)!=='1'||localStorage.getItem(ctx.keys.pending)!==stored)throw Error();
+  localStorage.setItem(ctx.keys.pending,raw);
+  if(localStorage.getItem(ctx.keys.pending)!==raw||!aiNativeCurrent(ctx))throw Error();
+  aiDocNativePending=aiNativeUnresolved(next);
+}
+function aiNativeLock(scope,fn){
+  const locks=typeof navigator!=='undefined'?navigator.locks:null;
+  if(!locks||typeof locks.request!=='function')return Promise.resolve().then(()=>fn(false));
+  return locks.request('ytmr-native-share-revoke-v1:'+scope,{mode:'exclusive',ifAvailable:true},lock=>{if(!lock)throw Error();return fn(true);});
+}
+async function aiNativeContext(){
+  const token=typeof getToken==='function'?getToken():null,identity=commandIdentity();
+  if(!token||typeof getCode!=='function'||!getCode()||typeof cloudWarningScope!=='function'||!aiDocsAllowed())throw Error();
+  const scope=await cloudWarningScope(token);
+  if(!aiNativeScope(scope)||!aiDocsAllowed()||getToken()!==token||commandIdentity()!==identity)throw Error();
+  return {token,identity,scope,keys:aiNativeKeys(scope)};
+}
+function aiNativeCurrent(ctx){return aiDocsAllowed()&&getToken()===ctx.token&&getCode()&&commandIdentity()===ctx.identity;}
+async function aiDocsLoadNativePending(){
+  // Missing native features on older relays do not prevent the ordinary
+  // list from rendering; persistent state is checked before any revoke.
+  if(typeof getToken!=='function'||!getToken()||typeof cloudWarningScope!=='function')return;
+  try{
+    const ctx=await aiNativeContext(),{records}=aiNativeStored(ctx.keys);
+    if(aiNativeCurrent(ctx)){
+      aiDocNativePending=aiNativeUnresolved(records);
+      aiDocsDrawLinks();
+    }
+  }catch{if(aiDocsAllowed()){aiDocsStatus(aiNativeMessage);}}
+}
+async function requestNativeShareRevoke(share=null,pendingId=null,explicitOrdinary=false){
+  try{
+    if(aiDocPending||aiDocAuth)throw Error();
+    const ctx=await aiNativeContext();
+    await aiNativeLock(ctx.scope,locked=>{
+      if(!aiNativeCurrent(ctx)||aiDocPending||aiDocAuth)throw Error();
+      // Inaccessible/corrupt durable pending state is not proof of absence.
+      // The updated client never downgrades an unknown earlier native intent.
+      const {stored,records}=aiNativeStored(ctx.keys),previous=aiNativeTarget(records,share?.id??pendingId);
+      if(previous&&!aiNativeTerminal(previous)){
+        // A newer list item or another link cannot replace a pending intent.
+        if(share&&(share.id!==previous.shareId||share.configVersion!==previous.configVersion||share.linkVersion!==previous.linkVersion))throw Error();
+      }else if(aiDocNativeAdmission===null){
+        if(!share||!aiNativeGrant(share.id))throw Error();
+        aiDocsRequest('revoke',{id:share.id,consent:true});return;
+      }
+      if(!locked)throw Error();
+      if(aiDocNativeAdmission!==null&&(!aiNativeExact(aiDocNativeAdmission,['version','mode','scope'])||
+         aiDocNativeAdmission.version!==1||!['native_only','ordinary_only','unavailable'].includes(aiDocNativeAdmission.mode)||aiDocNativeAdmission.scope!==ctx.scope))throw Error();
+      const existing=previous&&!aiNativeTerminal(previous);
+      const freshOrdinary=!existing&&explicitOrdinary===true&&aiDocNativeAdmission?.mode==='ordinary_only';
+      if(!existing&&aiDocNativeAdmission?.mode!=='native_only'&&!freshOrdinary)throw Error();
+      if(freshOrdinary&&(!share||aiDocNativeListAt<=0||Date.now()-aiDocNativeListAt>60000||aiDocLinks.filter(s=>s.id===share.id&&s.configVersion===share.configVersion&&s.linkVersion===share.linkVersion).length!==1))throw Error();
+      // After an ordinary no-receipt attempt, every retry is read-only
+      // tombstone verification. Never replay the ambiguous mutation.
+      const verifyingOrdinary=previous?.phase==='ordinary_pending';
+      const record=previous&&!aiNativeTerminal(previous)?aiNativeRecord({...previous,phase:verifyingOrdinary?'ordinary_pending':'pending'}):
+        aiNativeRecord({version:1,operationId:crypto.randomUUID(),shareId:share?.id,configVersion:share?.configVersion,linkVersion:share?.linkVersion,phase:freshOrdinary?'ordinary_pending':'pending'});
+      aiNativeSaveRecord(ctx,stored,records,record);
+      const {phase,...intent}=record;
+      if(!aiDocsRequest(freshOrdinary?'revoke_ordinary_unavailable':verifyingOrdinary?'verify_ordinary_revocation':'revoke_native',{id:intent.shareId,consent:true,nativeReceiptIntent:intent},{...ctx,record}))throw Error();
+      aiDocsDrawLinks();
+    });
+  }catch{aiDocsStatus(aiNativeMessage);void aiDocsLoadNativePending();}
+}
+// This is a distinct deliberate security operation, not a retry or
+// automatic fallback. The server will independently check capacity/absence
+// and the exact selected generation inside the current writer guard.
+async function requestOrdinaryShareRevokeAfterCapacity(explicit=false,pendingId=null){
+  try{
+    if(explicit!==true||aiDocPending||aiDocAuth)throw Error();
+    const ctx=await aiNativeContext();
+    await aiNativeLock(ctx.scope,locked=>{
+      if(!locked||!aiNativeCurrent(ctx)||aiDocPending||aiDocAuth)throw Error();
+      const {marker,stored,records}=aiNativeStored(ctx.keys),previous=aiNativeTarget(records,pendingId,'not_admitted_capacity');
+      if(marker!=='1'||previous?.phase!=='not_admitted_capacity')throw Error();
+      const active=aiDocLinks.filter(s=>s.id===previous.shareId&&s.configVersion===previous.configVersion&&s.linkVersion===previous.linkVersion);
+      if(active.length!==1||!Number.isFinite(aiDocNativeListAt)||aiDocNativeListAt<=0||Date.now()<aiDocNativeListAt||Date.now()-aiDocNativeListAt>60000){
+        aiDocsStatus('Refresh links before confirming ordinary revocation.');return;
+      }
+      const record=aiNativeRecord({...previous,phase:'ordinary_pending'});
+      aiNativeSaveRecord(ctx,stored,records,record);
+      const {phase,...intent}=record;
+      if(!aiDocsRequest('revoke_ordinary_after_capacity',{id:intent.shareId,consent:true,nativeReceiptIntent:intent},{...ctx,record}))throw Error();
+      aiDocsDrawLinks();
+    });
+  }catch{aiDocsStatus(aiNativeMessage);void aiDocsLoadNativePending();}
+}
+async function aiDocsConfirmNativeRevoke(p,m){
+  let ok=false,full=false,ordinary=false,nonadmitted=false;
+  const ctx=p.nativeContext;
+  try{
+    if(!ctx||!aiNativeCurrent(ctx))throw Error();
+    await aiNativeLock(ctx.scope,locked=>{
+      if(!locked||!aiNativeCurrent(ctx))throw Error();
+      const {marker,stored,records}=aiNativeStored(ctx.keys);
+      const prior=ctx.record,fields=['operationId','shareId','configVersion','linkVersion'];
+      if(marker!=='1'||JSON.stringify(records[prior.shareId])!==JSON.stringify(prior))throw Error();
+      if(['not_admitted_stale','current_revoked','ordinary_no_effect'].includes(m.outcome)){
+        const r=m.nativeRevocationState,outcome=m.outcome;
+        if(m.error||!aiNativeExact(r,['version','scope',...fields,'currentState','currentConfigVersion','currentLinkVersion','receiptAbsent','mutationDispatched','independentAcceptance','durableJournalAck'])||
+           r.version!==1||r.scope!==ctx.scope||fields.some(k=>r[k]!==prior[k])||r.receiptAbsent!==true||r.mutationDispatched!==false||
+           r.independentAcceptance!==false||r.durableJournalAck!==false)throw Error();
+        if(outcome==='current_revoked'){
+          if(m.revoked!==prior.shareId||r.currentState!=='revoked'||r.currentConfigVersion!==null||r.currentLinkVersion!==null)throw Error();
+          ok=true;ordinary=true;
+        }else{
+          if(m.revoked!==undefined||r.currentState!=='active'||!aiNativeGrant(r.currentConfigVersion)||!aiNativeLink(r.currentLinkVersion))throw Error();
+          const same=r.currentConfigVersion===prior.configVersion&&r.currentLinkVersion===prior.linkVersion;
+          if(outcome==='not_admitted_stale'?same:(!same||prior.phase!=='ordinary_pending'))throw Error();
+          nonadmitted=true;
+        }
+        aiNativeSaveRecord(ctx,stored,records,aiNativeRecord({...prior,phase:outcome}));return;
+      }
+      if(prior.phase==='ordinary_pending'){
+        const r=m.ordinaryRevocation;
+        if(m.error||m.outcome!==undefined||m.revoked!==prior.shareId||
+           !aiNativeExact(r,['version','kind',...fields,'currentTombstoneVerified','nativeReceipt','independentAcceptance','durableJournalAck'])||
+           r.version!==1||r.kind!=='legacy-ordinary-current-tombstone'||fields.some(k=>r[k]!==prior[k])||
+           r.currentTombstoneVerified!==true||r.nativeReceipt!==false||r.independentAcceptance!==false||r.durableJournalAck!==false)throw Error();
+        aiNativeSaveRecord(ctx,stored,records,aiNativeRecord({...prior,phase:'ordinary_confirmed'}));
+        ok=true;ordinary=true;return;
+      }
+      if(m.outcome==='not_admitted_capacity'){
+        const r=m.nativeReceiptFull;
+        if(!aiNativeExact(r,['version','scope',...fields,'limit','mutationDispatched','independentAcceptance','durableJournalAck'])||r.version!==1||r.scope!==ctx.scope||
+           fields.some(k=>r[k]!==prior[k])||r.limit!==512||r.mutationDispatched!==false||r.independentAcceptance!==false||r.durableJournalAck!==false)throw Error();
+        aiNativeSaveRecord(ctx,stored,records,aiNativeRecord({...prior,phase:'not_admitted_capacity'}));
+        full=true;return;
+      }
+      const r=m.nativeReceipt;
+      if(m.error||m.outcome!==undefined||m.revoked!==prior.shareId||
+         !aiNativeExact(r,['version','kind',...fields,'receiptDigest','verified','independentAcceptance','durableJournalAck'])||
+         r.version!==1||r.kind!=='legacy-native-only-ai-share-revoke'||fields.some(k=>r[k]!==prior[k])||
+         r.verified!==true||r.independentAcceptance!==false||r.durableJournalAck!==false||!aiNativeScope(r.receiptDigest))throw Error();
+      aiNativeSaveRecord(ctx,stored,records,aiNativeRecord({...prior,phase:'confirmed',receiptDigest:r.receiptDigest}));
+      ok=true;
+    });
+  }catch{/* same persisted intent is retained on every uncertain response */}
+  if(!ctx||!aiNativeCurrent(ctx))return;
+  if(ok){
+    aiDocsApplyRevocation(p.identity,ctx.record.shareId);aiDocsStatus(ordinary?'Link is revoked on the current database; no native receipt.':'Link revocation verified on the current database.');
+    aiDocsDrawLinks();aiDocsRequest('list',{quiet:true});
+  }else if(nonadmitted){aiDocsStatus('Previous revocation did not take effect. Refresh and explicitly choose the current link.');aiDocsDrawLinks();aiDocsRequest('list',{quiet:true});}
+  else{aiDocsStatus(full?'Native receipt journal is full. No change was made.':aiNativeMessage);aiDocsDrawLinks();}
+}
+function aiDocsRequest(action,more={},nativeContext=null){
   const list=action==='list';
   const sync=action==='sync_now';
   const status=message=>sync?aiDocsSyncStatus(more.id,message):aiDocsStatus(message);
@@ -193,13 +401,14 @@ function aiDocsRequest(action,more={}){
   const show=()=>!quiet&&(!list||(!aiDocPending&&!aiDocAuth));
   if(!rawCmd('ai_share',{action,request,...params})){if(show())status('Send request again after reconnecting.');aiDocsReady();return;}
   if(show())status(sync?'Synchronizing document…':'Working…');
-  const pending={request,identity,action,shareId:more.id,quiet,mutation:aiDocMutation,timer:setTimeout(()=>{
+  const pending={request,identity,action,shareId:more.id,quiet,mutation:aiDocMutation,nativeContext,timer:setTimeout(()=>{
     if(list){if(aiDocList!==pending)return;aiDocList=null;}else{if(aiDocPending!==pending)return;aiDocPending=null;}
-    if(show())status(sync?'Windows did not finish synchronization in time. Try again.':'The relay did not answer. It may need the AI sharing update. Refresh links before trying again.');
+    if(show())status(aiNativeActions.includes(action)?aiNativeMessage:sync?'Windows did not finish synchronization in time. Try again.':'The relay did not answer. It may need the AI sharing update. Refresh links before trying again.');
     aiDocsReady();
   },action==='sync_now'?34000:18000)};
-  if(list)aiDocList=pending;else aiDocPending=pending;
+  if(list)aiDocList=pending;else {aiDocPending=pending;aiDocNativeListAt=0;}
   aiDocsReady();
+  return true;
 }
 function aiDocsLinkUrl(raw){
   if(typeof raw!=='string')return null;
@@ -228,6 +437,7 @@ function aiDocsReceive(m){
   if(!p||p.identity!==commandIdentity()||!aiDocsAllowed())return;
   const list=p.action==='list',show=!p.quiet&&(!list||(!aiDocPending&&!aiDocAuth));
   clearTimeout(p.timer);if(list)aiDocList=null;else aiDocPending=null;
+  if(aiNativeActions.includes(p.action)){aiDocsReady();void aiDocsConfirmNativeRevoke(p,m);return;}
   if(list&&p.mutation!==aiDocMutation){aiDocsRequest('list',{quiet:true});return;}
   if(p.action!=='sync_now'&&show&&(!list||$('aiDocsStatus')?.textContent===aiT('Working…')||(m.error&&!$('aiDocsStatus')?.textContent)))aiDocsStatus(m.error||'');
   aiDocsReady();
@@ -236,7 +446,7 @@ function aiDocsReceive(m){
     aiDocMutation++;
     aiDocsSyncStatus(p.shareId,m.changed?'Document synchronized.':'Document is up to date. No changes found.');
   }
-  if(Array.isArray(m.shares)){aiDocLinks=m.shares;aiDocsRestoreLinks(p.identity,m.shares);}
+  if(Array.isArray(m.shares)){aiDocLinks=m.shares;aiDocsRestoreLinks(p.identity,m.shares);if(list){aiDocNativeListAt=Date.now();aiDocNativeAdmission=Object.hasOwn(m,'nativeShareRevokeReceipt')?m.nativeShareRevokeReceipt:null;void aiDocsLoadNativePending();}}
   if(p.action==='create'||p.action==='rotate'){
     const url=aiDocsLinkUrl(m.url);
     if(!url||!/^[a-f0-9]{32}$/.test(m.share?.id||'')){aiDocsStatus('The relay did not return a valid link. Refresh links before trying again.');return;}
@@ -253,14 +463,15 @@ function aiDocsReceive(m){
       if(p.identity===commandIdentity()&&aiDocIssued===issued)aiDocsStatus('The link was created, but could not be saved on this phone. Copy it now.');
     });
   }
-  if(p.action==='revoke'){
-    aiDocWalletRefresh++;aiDocMutation++;
-    if(aiDocIssued?.id===m.revoked)aiDocIssued=null;
-    aiDocWallet.delete(m.revoked);aiDocLinks=aiDocLinks.filter(d=>d.id!==m.revoked);
-    if(typeof aiLinkForget==='function')void aiLinkForget(p.identity,m.revoked).catch(()=>{});
-  }
+  if(p.action==='revoke')aiDocsApplyRevocation(p.identity,m.revoked);
   if(p.action==='update'&&aiDocIssued?.id===m.share?.id&&aiDocIssued)aiDocIssued.allowIcs=m.share.allowIcs===true;
   aiDocsDrawLinks();if(!list)aiDocsRequest('list',{quiet:true});
+}
+function aiDocsApplyRevocation(identity,id){
+  aiDocNativeListAt=0;aiDocWalletRefresh++;aiDocMutation++;
+  if(aiDocIssued?.id===id)aiDocIssued=null;
+  aiDocWallet.delete(id);aiDocLinks=aiDocLinks.filter(d=>d.id!==id);
+  if(typeof aiLinkForget==='function')void aiLinkForget(identity,id).catch(()=>{});
 }
 function aiShiftLabel(x){return [x.date,x.start+'–'+x.end,x.role].filter(Boolean).join(' · ');}
 function aiDocsLinkButtons(item,d,target,field=null){
@@ -284,6 +495,18 @@ function aiDocsDrawLinks(){
     const actions=fileNode('div','ops-actions');
     aiDocsLinkButtons(aiDocWallet.get(aiDocIssued.id),aiDocIssued,actions,field);
     box.append(fileNode('p','hint',aiT('Copy the new link now. For safety, it is not shown again.')),field,actions);host.append(box);
+  }
+  for(const pending of aiDocNativePending){
+    const waiting=fileNode('div','ai-share-card'),verify=aiBtn('Verify pending revocation',()=>void requestNativeShareRevoke(null,pending.shareId));
+    verify.disabled=!!(aiDocPending||aiDocAuth);
+    waiting.append(fileNode('p','hint',aiT(pending.phase==='not_admitted_capacity'?'Native receipt journal is full. No change was made.':aiNativeMessage)),verify);
+    if(pending.phase==='not_admitted_capacity'){
+      const ordinary=aiBtn('Revoke without native receipt',()=>{
+        if(confirm(aiT('The receipt journal is full. Revoke this exact current link without a native receipt?')))void requestOrdinaryShareRevokeAfterCapacity(true,pending.shareId);
+      });
+      ordinary.disabled=!!(aiDocPending||aiDocAuth);waiting.append(ordinary);
+    }
+    host.append(waiting);
   }
   if(!aiDocLinks.length){host.append(fileNode('p','hint',aiT('No active links.')));return;}
   for(const d of aiDocLinks){
@@ -333,7 +556,8 @@ function aiDocsDrawLinks(){
     }else if(d.linkVersion&&!saved){
       card.append(fileNode('p','hint',aiT('This link was not saved on this phone. To copy it again, regenerate it.')));
     }
-    for(const [op,label] of [['rotate','Regenerate'],['revoke','Revoke']])actions.append(aiBtn(label,()=>{if(confirm(aiT('The previous link will stop working. Continue?')))aiDocsRequest(op,{id:d.id,consent:true});}));
+    actions.append(aiBtn('Regenerate',()=>{if(confirm(aiT('The previous link will stop working. Continue?')))aiDocsRequest('rotate',{id:d.id,consent:true});}),
+      aiBtn('Revoke',()=>{const ordinary=aiDocNativeAdmission?.mode==='ordinary_only';if(confirm(aiT(ordinary?'The native receipt journal is unavailable. Revoke this exact current link without a receipt?':'The previous link will stop working. Continue?')))void requestNativeShareRevoke(d,null,ordinary);}));
     card.append(actions);host.append(card);
   }
 }

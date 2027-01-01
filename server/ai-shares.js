@@ -87,7 +87,8 @@ function ics(id,shifts,synced,assumed=false){
     'SUMMARY:'+x.role,...(assumed?['DESCRIPTION:Dates assume the current week in Asia/Jerusalem.']:[]),'END:VEVENT'
   ]),'END:VCALENDAR',''].join('\r\n');
 }
-function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,schemaInitializer=null}={}){
+function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,schemaInitializer=null,nativeShareRevokeReceipts=null}={}){
+  if(nativeShareRevokeReceipts!==null&&(!query||!operations||!require('./cloud-native-share-revoke-receipt').isNativeShareRevokeReceipts(nativeShareRevokeReceipts)))throw Error('Native share revoke receipt capability unavailable');
   let ready=false;
   const limits=new Map();
   const syncLists=new Map();let listGeneration=0;
@@ -144,19 +145,21 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
     await query('CREATE INDEX IF NOT EXISTS ytmr_ai_shares_room_v1 ON ytmr_ai_shares_v1 (room)');
     ready=true;
   }
-  async function manage(room,msg){
-    if(msg.action==='list')return manageInternal(room,msg);
+  async function manage(room,msg,context={}){
+    if(msg.action==='list')return manageInternal(room,msg,context);
     const a=roomActivity(room);a.manages++;invalidateRoom(room,a);
     const id=msg.action==='create'?msg.source:msg.id;
     const p=typeof id==='string'&&idPattern.test(id)?publishActivity(a,id):null;
     if(p){p.manages++;p.epoch=Symbol();}
-    try{return await manageInternal(room,msg);}finally{
+    try{return await manageInternal(room,msg,context);}finally{
       if(p){p.epoch=Symbol();p.manages--;releasePublishActivity(a,id,p);}
       invalidateRoom(room,a);a.manages--;releaseRoomActivity(room,a);
     }
   }
-  async function manageInternal(room,msg){
+  async function manageInternal(room,msg,{verifyOwner}={}){
     available();
+    const nativeActions=['revoke_native','revoke_ordinary_after_capacity','revoke_ordinary_unavailable','verify_ordinary_revocation'];
+    if(!nativeActions.includes(msg.action)&&Object.hasOwn(msg,'nativeReceiptIntent'))throw fail(400,'Invalid native revocation command.');
     if(msg.action==='list')return guardedShareRead(room,async()=>{
       const {confirmShareOwnerRows}=require('./cloud-app-ops');
       try{
@@ -165,6 +168,40 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
       }catch{throw fail(503,'Share list could not be confirmed.');}
     });
     if(msg.action!=='create'&&!idPattern.test(msg.id||''))throw fail(400,'Invalid share.');
+    // This distinct command does not widen the legacy revoke route. An
+    // explicit native-intent frame can never be reinterpreted as legacy.
+    if(nativeActions.includes(msg.action)||Object.hasOwn(msg,'nativeReceiptIntent')){
+      const intent=msg.nativeReceiptIntent;
+      if(!nativeActions.includes(msg.action)||!nativeShareRevokeReceipts||Object.keys(msg).length!==5||
+         !['request','action','id','consent','nativeReceiptIntent'].every(k=>Object.hasOwn(msg,k))||
+         typeof msg.request!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(msg.request)||msg.consent!==true||
+         !require('./cloud-native-share-revoke-receipt').validIntent(intent)||intent.shareId!==msg.id||
+         typeof verifyOwner!=='function'||await verifyOwner()!==true)throw fail(503,'Native revocation receipt is unavailable or unconfirmed.');
+      const mode=msg.action==='revoke_native'?'apply':msg.action==='revoke_ordinary_after_capacity'?'ordinaryAfterCapacity':msg.action==='revoke_ordinary_unavailable'?'ordinaryUnavailable':'verifyOrdinary';
+      const result=await nativeShareRevokeReceipts[mode](room,intent,{verifyOwner});
+      if(await verifyOwner()!==true)throw fail(503,'Native revocation receipt is unavailable or unconfirmed.');
+      if(['not_admitted_stale','current_revoked','ordinary_no_effect'].includes(result?.outcome)){
+        const proof=result.nativeRevocationState;
+        if(!proof||proof.scope!==room||proof.operationId!==intent.operationId||proof.shareId!==intent.shareId||
+           proof.configVersion!==intent.configVersion||proof.linkVersion!==intent.linkVersion||proof.receiptAbsent!==true||
+           proof.mutationDispatched!==false||proof.independentAcceptance!==false||proof.durableJournalAck!==false||
+           (result.outcome==='current_revoked'?result.revoked!==msg.id||proof.currentState!=='revoked':
+             result.revoked!==undefined||proof.currentState!=='active')||
+           (result.outcome==='ordinary_no_effect'&&mode!=='verifyOrdinary'))throw fail(503,'Native revocation receipt is unavailable or unconfirmed.');
+        return result;
+      }
+      if(result?.revoked!==msg.id)throw fail(503,'Native revocation receipt is unavailable or unconfirmed.');
+      if(mode==='apply'){
+        const proof=result.nativeReceipt;
+        if(proof?.operationId!==intent.operationId||proof.verified!==true||proof.independentAcceptance!==false||proof.durableJournalAck!==false)
+          throw fail(503,'Native revocation receipt is unavailable or unconfirmed.');
+      }else{
+        const proof=result.ordinaryRevocation;
+        if(proof?.operationId!==intent.operationId||proof.currentTombstoneVerified!==true||proof.nativeReceipt!==false||
+           proof.independentAcceptance!==false||proof.durableJournalAck!==false)throw fail(503,'Native revocation receipt is unavailable or unconfirmed.');
+      }
+      return result;
+    }
     if(msg.action==='revoke'){
       const {shareRevocationReturning,confirmShareRevocationResult}=require('./cloud-app-ops');
       let result;

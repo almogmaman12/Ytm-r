@@ -16,6 +16,8 @@ const conflict=()=>Object.assign(fail(),{code:'DECREE_CONFLICT'});
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const freeze=x=>{if(x&&typeof x==='object'){Object.values(x).forEach(freeze);Object.freeze(x);}return x;};
 const MAX=9223372036854775807n;
+const coordinators=new WeakSet();
+export const isNativeIndependentCoordination=value=>coordinators.has(value);
 const ballot=x=>exact(x,['round','proposer'])&&typeof x.round==='string'&&/^[1-9][0-9]{0,18}$/.test(x.round)&&BigInt(x.round)<=MAX&&nonzero(x.proposer);
 const compare=(a,b)=>a===null?(b===null?0:-1):b===null?1:BigInt(a.round)<BigInt(b.round)?-1:BigInt(a.round)>BigInt(b.round)?1:a.proposer<b.proposer?-1:a.proposer>b.proposer?1:0;
 export function nativeCoordinationNamespace(deploymentIdentityDigest){
@@ -134,5 +136,5 @@ export function createNativeIndependentCoordination({pinInput,endpoints,retained
    return core.verifyDecisionCertificate(freeze(structuredClone(body)));
   }catch{return false;}
  }
- return Object.freeze({pin,status,proposeElection,verifyElectionReceipt,productionEligible:false,authorityGranted:false,applicationAck:false});
+ const api=Object.freeze({pin,status,proposeElection,verifyElectionReceipt,productionEligible:false,authorityGranted:false,applicationAck:false});coordinators.add(api);return api;
 }

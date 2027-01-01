@@ -995,10 +995,24 @@ async function restoreNativeWarningPending(){
     }
   }catch{if(current())opsMarkUnconfirmed();}
 }
+function requestCoordinationInventory(){
+  if(systemId||systemTab!=='cloud'||!getToken()||!getCode()||opsData?.coordinationInventoryAvailable!==true)return;
+  systemId=reqId();opsPendingAction='coordination_inventory';$('systemRefresh').disabled=true;
+  $('systemStatus').textContent=phoneT('Checking coordination metadata…');
+  if(!rawCmd('ops_coordination_inventory',{request:systemId})){systemDisconnected();return;}
+  clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;$('systemStatus').textContent=phoneT('Coordination metadata was not confirmed.');},35000);
+}
 function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return;systemId=reqId();opsPendingAction=command;$('systemRefresh').disabled=true;$('systemStatus').textContent='Saving…';if(!rawCmd('ops_'+command,{request:systemId,...value})){systemDisconnected();return;}clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;opsMarkUnconfirmed();if(command==='cloud_warning_native')void restoreNativeWarningPending();},20000);}
 function validOpsPrefs(p){return !!p&&typeof p==='object'&&!Array.isArray(p)&&Number.isSafeInteger(p.readAt)&&p.readAt>=0&&['push','calendar','documents'].every(k=>typeof p[k]==='boolean');}
 async function opsReceive(m){
   if(!getToken()||(systemTab==='cloud'&&!getCode())||m.request!==systemId||m.type!=='ops_'+(opsPendingAction||systemTab))return;
+  if(opsPendingAction==='coordination_inventory'){
+    clearTimeout(systemTimer);systemId='';opsPendingAction='';$('systemRefresh').disabled=false;
+    if(m.error||systemTab!=='cloud'||!opsData||m.data?.productionEligible!==false||m.data?.authorityGranted!==false){
+      $('systemStatus').textContent=phoneT(m.error||'Coordination metadata was not confirmed.');return;
+    }
+    opsData.coordinationInventory=m.data;opsDraw();return;
+  }
   if(opsPendingAction==='cloud_warning_native'){
     clearTimeout(systemTimer);const result=await confirmNativeWarningReply(m);
     if(m.request!==systemId||opsPendingAction!=='cloud_warning_native')return;
@@ -2008,6 +2022,31 @@ function cloudDraw(root,status,data){
       if(hasDate(preparation.retryNotBefore))row(panel,'Earliest next proof attempt',timestamp(preparation.retryNotBefore));
       note(panel,'A new proof runs only after an ordinary verified checkpoint, not on a timer alone.');
       note(panel,'Read-only preparation never authorizes a new writer. Remote qualification, independent journal, legacy retirement and backup verification are still required.');
+    }
+  }
+
+  if(data.coordinationInventoryAvailable===true){
+    const report=data.coordinationInventory;
+    const panel=details(replicaSection,'coordination-inventory',phoneT('Coordination metadata'),phoneT(report?'Read only':'On demand'),false);
+    opsButton(panel,'Check coordination metadata',requestCoordinationInventory);
+    note(panel,'Metadata only. Never wakes Neon, changes data or elects a writer.');
+    if(report?.productionEligible===false&&report.authorityGranted===false){
+      if(hasDate(report.checkedAt))row(panel,'Last checked',timestamp(report.checkedAt));
+      const statusLabels={observed:'Observed',not_checked:'Not checked.',unconfirmed:'Unconfirmed'};
+      const reasons={no_neon_wake:'Neon wake avoided',standby_not_probed:'Standby not probed',reserve_or_readiness_unconfirmed:'Preparation evidence unavailable',recent_activity_or_reserve_unconfirmed:'Recent activity or reserve unconfirmed',metadata_unavailable:'Coordination metadata was not confirmed.',cooldown:'Wait before checking again',owner_or_router_unavailable:'Owner access required.',owner_unavailable:'Owner access required.',native_primary_unconfirmed:'Native primary unconfirmed',readiness_changed:'Readiness changed during the check'};
+      const values={absent:'Missing',present:'Present',table_present:'Present',exact_table_present:'Present',conflict:'Conflict',elevated_or_owner_member:'Elevated or owner role',no_elevated_flags_observed:'No elevated role flags observed'};
+      for(const provider of ['Neon','Supabase','Cloudflare D1']){
+        const p=report.providers?.[provider];if(!p||!Object.hasOwn(statusLabels,p.status))continue;
+        row(panel,provider,phoneT(statusLabels[p.status]));
+        if(Object.hasOwn(reasons,p.reason))note(panel,reasons[p.reason]);
+        if(p.status==='observed'){
+          if(Object.hasOwn(values,p.schema))row(panel,'Coordination schema',phoneT(values[p.schema]));
+          if(Object.hasOwn(values,p.acceptor))row(panel,'Coordination voter table',phoneT(values[p.acceptor]));
+          if(Object.hasOwn(values,p.acceptedHeadLog))row(panel,'Accepted-head log table',phoneT(values[p.acceptedHeadLog]));
+          if(Object.hasOwn(values,p.runtimeRole))row(panel,'Runtime role',phoneT(values[p.runtimeRole]));
+        }
+      }
+      note(panel,'Catalog metadata is not hosted voter qualification or production readiness.');
     }
   }
 

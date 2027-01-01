@@ -1062,5 +1062,25 @@ assert.match(retainedTile.textContent,/Account-wide UTC-day row totals, not filt
 assert.match(retainedTile.textContent,/Storage covers the currently observed database inventory, not historical row charges/);
 assert.equal(descendants(retainedTile.firstElementChild).filter(n=>n.tag==='meter').length,0);
 
+// Explicit owner coordination metadata: no new request on load/redraw,
+// exact bounded command on click, merge report without discarding cloud state.
+context.systemSelect('cloud');vm.runInContext('cloudOpenCards.clear()',context);
+receive({...report,coordinationInventoryAvailable:true});
+const coordinationBefore=sent.length;
+assert(button('Check coordination metadata'));context.opsDraw();assert.equal(sent.length,coordinationBefore);
+button('Check coordination metadata').onclick();assert.equal(sent.length,coordinationBefore+1);
+assert.equal(sent.at(-1).cmd,'ops_coordination_inventory');
+assert.deepEqual(Object.keys(sent.at(-1).value),['request']);
+const inventory={status:'partial_metadata',checkedAt:Date.now(),productionEligible:false,authorityGranted:false,providers:{Neon:{status:'not_checked',reason:'no_neon_wake'},Supabase:{status:'observed',schema:'absent',acceptor:'absent',acceptedHeadLog:'absent',runtimeRole:'no_elevated_flags_observed'},'Cloudflare D1':{status:'observed',acceptor:'absent'}}};
+context.opsReceive({type:'ops_coordination_inventory',request:sent.at(-1).value.request,data:inventory});
+assert.match(results.textContent,/Coordination metadata.*Neon.*Not checked.*Neon wake avoided.*Supabase.*Observed.*Coordination schema Missing.*Accepted-head log table Missing/);
+assert.match(results.textContent,/Catalog metadata is not hosted voter qualification or production readiness/);
+assert.equal(sent.length,coordinationBefore+1);
+assert.equal(vm.runInContext('opsData.primary',context),report.primary);
+hebrew.reportWithCoordination={...report,coordinationInventoryAvailable:true,coordinationInventory:inventory};hebrewRoot.textContent='';
+vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,reportWithCoordination)',hebrew);
+assert.match(hebrewRoot.textContent,/בדיקת תשתית התיאום/);
+assert.match(hebrewRoot.textContent,/נמנעה התעוררות Neon/);
+
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

@@ -31,7 +31,7 @@ function createTelemetryServices({query,operations=null,schemaInitializer=null,n
   });
 }
 function createApplicationServices({query,operations=null,schemaInitializer=null,now=Date.now,
-  pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null,calendarJournal=null}){
+  pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null,calendarJournal=null,nativeShareRevokeReceipts=null}){
   const opts={operations,schemaInitializer,now};
   if(calendarJournal!==null){
     if(layoutJournal!==null)throw Error('Staged service capabilities must remain separate');
@@ -46,7 +46,7 @@ function createApplicationServices({query,operations=null,schemaInitializer=null
     cloudDevices:query?createDeviceStore(query,operations,{schemaInitializer}):null,
     cloudCalendar:query?createCalendarCloud(query,operations,{schemaInitializer}):null,
     activity:createActivity(query,opts),
-    aiShares:createAiShares(query,{...opts,isOnline}),
+    aiShares:createAiShares(query,{...opts,isOnline,nativeShareRevokeReceipts}),
     companionBackup:createCompanionBackup(query,pcCode,calendarSecure,operations,{schemaInitializer}),
     phoneLayout:createPhoneLayoutStore(query,{...opts,leases,layoutJournal}),
     listening:createListeningStore(query,now,{...opts,schemaInitializer:schemaInitializer??undefined})

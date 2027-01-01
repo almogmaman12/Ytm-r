@@ -5,6 +5,7 @@ const crypto=require('node:crypto');
 const origins=new WeakMap(),beforeCallback=new WeakSet(),endpoints=new WeakMap(),poolResources=new WeakMap();
 const isEndpoint=value=>{const known=value&&endpoints.get(value);return !!known&&known.name===value.name&&known.transaction===value.transaction;};
 const endpointResourceDigest=value=>isEndpoint(value)?endpoints.get(value).resourceDigest??null:null;
+const endpointLastCommittedAt=value=>isEndpoint(value)?endpoints.get(value).lastCommittedAt??null:null;
 const failedBeforeCallback=e=>!!e&&typeof e==='object'&&beforeCallback.has(e);
 function originOf(error){return error&&typeof error==='object'?origins.get(error):undefined;}
 function markOrigin(error,name){if(error&&typeof error==='object'&&!origins.has(error))origins.set(error,name);}
@@ -50,6 +51,7 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
       entered=true;
       const result=await fn(rows,c);
       await c.query('COMMIT');
+      endpoints.get(api).lastCommittedAt=Date.now();
       // Sample only on an already active connection, outside the committed
       // transaction. Diagnostics must never turn a success into a retry.
       if(store&&Date.now()>=nextSize){
@@ -285,4 +287,4 @@ async function copy(source,target,epoch,revision,allowCreate,stats={}){
   await target("UPDATE ytmr_writer_guard SET phase='standby',epoch=$1,revision=$2,digest=$3 WHERE id=1",[epoch,revision,digest]);
   return {digest,tables:tables.length,cursor:revision};
 }
-module.exports={originOf,failedBeforeCallback,poolFor,endpoint,isEndpoint,endpointResourceDigest,guard,schemaOf,install,copy,verify};
+module.exports={originOf,failedBeforeCallback,poolFor,endpoint,isEndpoint,endpointResourceDigest,endpointLastCommittedAt,guard,schemaOf,install,copy,verify};
