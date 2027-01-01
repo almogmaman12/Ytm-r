@@ -589,7 +589,8 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
         console.log('Cloud usage sources:',JSON.stringify(providers.map(p=>[
           p.name,p.diagnostic,p.metrics.filter(m=>m.used!=null).map(m=>
             m.key+'='+m.source+(m.scope?'/'+m.scope:'')+(m.limitSource==='provider'?'/limit':'')),
-          p.computeState||'',!!p.lastIdleAt,p.metrics.some(m=>m.resetAt)
+          p.computeState||'',!!p.lastIdleAt,p.metrics.some(m=>m.resetAt),
+          ...(p.name==='Supabase'&&p.managementDenial?[p.managementDenial]:[])
         ])));
       }).catch(()=>{});
       background.interval(()=>void usage.refresh(!optionalActivity()).then(()=>background.active()&&optionalActivity()?sample():null).catch(()=>{}),60000);

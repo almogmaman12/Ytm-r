@@ -1,12 +1,13 @@
 // Isolated embedded PostgreSQL proof only. No driver connection or production
 // writer grants. The authority callback MUST be a synthetic single witness.
 import {PGlite} from '@electric-sql/pglite';
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import portable from './cloud-portable.js';
 import registry from './cloud-operations.js';
 import named from './cloud-named-dispatch.js';
 import atomic from './cloud-atomic.js';
 import {isolatedTransportContract} from './cloud-witness-coordinator.mjs';
+import {createV3PreferenceJournalFixture,v3PreferenceFixtureOwnerMac,compoundPreferenceContract} from './cloud-v3-preference-journal-fixture.mjs';
 const {schemas,schemaVersion,statements,canonicalRow}=portable;
 const {operations}=registry;
 const names=Object.keys(schemas).sort(),nameSet=new Set(names),allowed=new Set(named.methods);
@@ -47,9 +48,25 @@ function schemaSql(){
     return ['CREATE TABLE '+q(name)+'('+fields.join(',')+')',...Object.entries(t.indexes||{}).map(([i,keys])=>'CREATE INDEX '+q(i)+' ON '+q(name)+'('+keys.map(k=>k.startsWith('-')?q(k.slice(1))+' DESC':q(k)).join(',')+')')];
   });
 }
-export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',revision='0',seed={},readAuthority,loseAck=()=>false}={}){
+export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',revision='0',seed={},readAuthority,loseAck=()=>false,compoundPreferences=null}={}){
   if(!hex(namespace)||!['Neon','Supabase'].includes(provider)||!int(priorEpoch)||!int(revision)||typeof readAuthority!=='function'||typeof loseAck!=='function'||
       !seed||typeof seed!=='object'||Object.keys(seed).some(n=>!nameSet.has(n)))throw Error('Invalid isolated configuration');
+  // Optional local-only compound experiment. Existing named adapter logic
+  // is unchanged without it; this scope never admits general writes beside
+  // the sole closed predecided effect. The native engine never mints journal
+  // acceptance or owner grants.
+  let compound=null;
+  if(compoundPreferences!==null){
+    const conf=compoundPreferences;
+    if(!exact(conf,['journal','readAccepted','readRetainedPin','authorize','ownerKey'])||
+      typeof conf.readAccepted!=='function'||typeof conf.readRetainedPin!=='function'||typeof conf.authorize!=='function'||!Buffer.isBuffer(conf.ownerKey)||conf.ownerKey.length!==32||
+      !Buffer.isBuffer(conf.journal?.key)||!Buffer.isBuffer(conf.journal?.receiptKey)||
+      conf.ownerKey.equals(conf.journal.key)||conf.ownerKey.equals(conf.journal.receiptKey))throw Error('Unqualified compound fixture');
+    const journal=createV3PreferenceJournalFixture(conf.journal);
+    if(!validClaim(journal.binding.claim,namespace,provider))throw Error('Unqualified compound fixture');
+    const readAccepted=conf.readAccepted,readRetainedPin=conf.readRetainedPin,authorize=conf.authorize,secret=Buffer.from(conf.ownerKey);
+    compound=Object.freeze({journal,readAccepted,readRetainedPin,authorize,secret});
+  }
   const pg=new PGlite();let serial=Promise.resolve(),closed=false,observedFloor=null;
   function run(fn){const p=serial.then(async()=>{if(closed)throw Error('Fixture closed');let confirmed; const value=await pg.transaction(async tx=>{await tx.exec('SET LOCAL search_path TO '+q(SCHEMA)+', pg_catalog');const out=await fn(tx);confirmed=await guard(tx);return out;}); observedFloor={epoch:confirmed.epoch,revision:confirmed.revision};return value;});serial=p.catch(()=>{});return p;}
   const query=async(tx,sql,params=[])=> (await tx.query(sql,params)).rows;
@@ -147,7 +164,10 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
         // Only a fixed registry can generate these parameterized operations.
         // No public raw SQL method; schema creation and seeding end at init.
         const exactBatch=atomic.checked(batch);
-        if(!exactBatch.every(op=>readOnly(op.sql)))wrote=true;
+        if(!exactBatch.every(op=>readOnly(op.sql))){
+          if(compound)throw Error('Unjournaled mutation blocked in compound fixture');
+          wrote=true;
+        }
         const result=[];for(const op of exactBatch)result.push(await query(tx,op.sql,op.params));return result;
       });
       const value=await adapter[name](...args);
@@ -159,7 +179,102 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
     });
     if(loseAck('invoke'))throw Error('Synthetic lost operation ACK; no replay');return out;
   }
+  // Commit boundary proof for exactly one closed V3 transaction model.
+  // This remains embedded PG + synthetic external proofs only. Reads of
+  // external authorities cannot establish a production commit-time lease.
+  const fixtureResult=(status,decision)=>Object.freeze({status,operationId:decision.operation.operationId,
+    proof:Object.freeze({... (status==='committed_fixture'?decision.proof:decision.base)}),applicationAck:false,authorityGranted:false,productionEligible:false});
+  const receiptTable='ytmr_private_config_v1';
+  async function compoundClaim(c,pin,write){
+    if(!compound)throw Error('Unqualified compound fixture');
+    const claim=structuredClone(c),pinned=structuredClone(pin);
+    if(!validClaim(claim,namespace,provider)||!eq(claim,compound.journal.binding.claim))throw Error('Invalid compound authority claim');
+    async function bounded(read){
+      let alarm;
+      try{return await Promise.race([Promise.resolve().then(read),new Promise((_,reject)=>{alarm=setTimeout(()=>reject(Error('Compound proof deadline')),5000);})]);}
+      finally{clearTimeout(alarm);}
+    }
+    async function accepted(){
+      const readPin=async()=>{
+        const retained=structuredClone(await bounded(compound.readRetainedPin));
+        if(!exact(retained,['sequence','receipt','recordDigest','decisionDigest'])||!eq(retained,pinned))throw Error('Compound retained pin unavailable or mismatched');
+      };
+      // The caller-supplied pin alone never qualifies an accepted record.
+      // Re-read exact current independent fixture retention both before and
+      // after bounded journal verification; a missing/changed pin fails shut.
+      await readPin();
+      const entries=await bounded(compound.readAccepted);
+      const d=compound.journal.verify(entries,pinned);
+      await readPin();
+      if(!eq(d.claim,claim)||d.contract!==compoundPreferenceContract)throw Error('Compound acceptance unavailable');
+      return d;
+    }
+    async function prove(phase,expected){
+      const observed=await accepted();
+      if(!eq(observed,expected))throw Error('Compound acceptance changed');
+      await bounded(()=>authority(claim,'active'));
+      const issuedAt=Date.now(),began=performance.now(),challenge={contract:compoundPreferenceContract,claim,pin:pinned,
+        operationId:expected.operation.operationId,reservationId:expected.operation.reservationId,phase,
+        nonce:randomBytes(32).toString('hex'),issuedAt,expiresAt:issuedAt+5000};
+      const fresh=()=>{const at=Date.now(),elapsed=performance.now()-began;
+        return Number.isSafeInteger(issuedAt)&&Number.isSafeInteger(challenge.expiresAt)&&Number.isSafeInteger(at)&&
+          at>=issuedAt&&at<=challenge.expiresAt&&Number.isFinite(elapsed)&&elapsed>=0&&elapsed<=5000;};
+      const answer=await bounded(()=>compound.authorize(structuredClone(challenge)));
+      if(!exact(answer,['challenge','mac'])||!eq(answer.challenge,challenge)||!hex(answer.mac)||!fresh()||
+        !timingSafeEqual(Buffer.from(answer.mac,'hex'),Buffer.from(v3PreferenceFixtureOwnerMac(compound.secret,challenge),'hex')))
+        throw Error('Compound owner authorization unavailable');
+      // A grant callback is not an authority transition. Both independently
+      // injected synthetic proofs must remain current before the next step.
+      if(!eq(await accepted(),expected))throw Error('Compound acceptance changed');
+      await bounded(()=>authority(claim,'active'));
+      if(!fresh())throw Error('Compound owner authorization expired');
+    }
+    async function row(tx,table,field,value){
+      const rows=await query(tx,'SELECT '+field+',data::text AS data FROM '+q(table)+' WHERE '+field+'=$1',[value]);
+      if(!atomic.resultRows(rows)||rows.length>1||rows.length===1&&(!exact(rows[0],[field,'data'])||rows[0][field]!==value||typeof rows[0].data!=='string'))throw Error('Compound native row unconfirmed');
+      return rows.length===1?canonicalRow(table,rows[0]):null;
+    }
+    const checkReturned=(rows,table,expected,field)=>{
+      if(!atomic.resultRows(rows)||rows.length!==1||!exact(rows[0],[field,'data'])||
+        !eq(canonicalRow(table,rows[0]),expected))throw Error('Compound write unconfirmed');
+    };
+    const out=await run(async tx=>{
+      const g=await guard(tx);await bounded(()=>authority(claim,'active'));active(g,claim);
+      const d=await accepted(),effect=d.effect,name=effect.receipt.name,scope=d.operation.scope;
+      const actual=await capture(tx,g);
+      const before=await row(tx,prefTable,'scope',scope),stored=await row(tx,receiptTable,'name',name);
+      if(g.revision===d.proof.revision){
+        if(!eq(actual,d.proof)||!eq(before,effect.after)||!eq(stored,effect.receipt)||hash(JSON.stringify(stored))!==effect.receiptDigest)
+          throw Error('Compound receipt conflict');
+        await prove('readback',d);
+        return fixtureResult('committed_fixture',d); // exact receipt; never redispatch
+      }
+      if(!eq(actual,d.base)||!eq(before,effect.before)||stored!==null||BigInt(d.proof.revision)!==BigInt(g.revision)+1n)
+        throw Error('Compound base conflict');
+      await prove(write?'before_effect':'readback',d);
+      if(!write)return fixtureResult('uncommitted_fixture',d);
+      // No UPSERT, raw SQL parameter, caller-supplied identifiers or generic
+      // dispatcher. Exact existing row mutation, immutable receipt INSERT,
+      // and one revision increment are in the very same native transaction.
+      checkReturned(await query(tx,'UPDATE '+q(prefTable)+' SET data=$1::jsonb WHERE scope=$2 AND data=$3::jsonb RETURNING scope,data::text AS data',
+        [effect.after.data,scope,effect.before.data]),prefTable,effect.after,'scope');
+      await prove('after_effect',d);
+      checkReturned(await query(tx,'INSERT INTO '+q(receiptTable)+' (name,data) VALUES ($1,$2::jsonb) RETURNING name,data::text AS data',
+        [name,effect.receipt.data]),receiptTable,effect.receipt,'name');
+      await prove('after_receipt',d);
+      const revised=await query(tx,'UPDATE '+q(GUARD)+" SET revision=revision+1 WHERE id=1 AND phase='active' AND epoch=$1::bigint AND revision=$2::bigint RETURNING revision::text AS revision",[claim.epoch,g.revision]);
+      if(!atomic.resultRows(revised)||revised.length!==1||!exact(revised[0],['revision'])||revised[0].revision!==d.proof.revision)throw Error('Compound revision unconfirmed');
+      const next=await guard(tx);active(next,claim);
+      if(!eq(await capture(tx,next),d.proof)||!eq(await row(tx,prefTable,'scope',scope),effect.after)||
+        !eq(await row(tx,receiptTable,'name',name),effect.receipt))throw Error('Compound final state unconfirmed');
+      await prove('before_commit',d);
+      return fixtureResult('committed_fixture',d);
+    });
+    if(write&&loseAck('compoundPreference'))throw Error('Synthetic compound ACK lost; read receipt only');
+    return out;
+  }
   return Object.freeze({transport:isolatedTransportContract,productionEligible:false,inspect:()=>run(guard),
+    ...(compound?{materializePreferenceFixture:(c,pin)=>compoundClaim(c,pin,true),readPreferenceReceiptFixture:(c,pin)=>compoundClaim(c,pin,false)}:{}),
     verifySeal:(epoch,p)=>run(async tx=>{const g=await guard(tx);return cpValid(p)&&['standby','frozen'].includes(g.phase)&&g.epoch===epoch&&g.revision===p.revision&&g.digest===p.digest&&eq(await capture(tx,g),p);}),
     activate,freeze,invoke,
     // Explicit diagnostic only: compare a retained full inventory at the exact active revision. This is NOT a per-operation grant or a durable history floor.

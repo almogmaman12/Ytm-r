@@ -345,8 +345,8 @@ test('capacity timestamps and forecasts require complete fresh scoped evidence a
   assert.equal(c.missingReasons.storage,'stale');
 });
 
-function supabaseUsageFixture(){
-  const ref='abcdefghijklmnopqrst',org='fixture-org',at=Date.parse('2026-03-02T12:30:00Z'),start=Date.UTC(2026,2,1),end=Date.UTC(2026,3,1),sampleAt=Math.floor(at/HOUR)*HOUR;
+function supabaseUsageFixture(at=Date.parse('2026-03-02T12:30:00Z')){
+  const ref='abcdefghijklmnopqrst',org='fixture-org',start=Date.UTC(2026,2,1),end=Date.UTC(2026,3,1),sampleAt=Math.floor(at/HOUR)*HOUR;
   const env={SUPABASE_REPLICA_DATABASE_URL:'postgresql://ytmr_live.'+ref+':fixture@aws-0-region.pooler.supabase.com:5432/postgres',SUPABASE_USAGE_PROJECT_REF:ref,SUPABASE_USAGE_ORG_SLUG:org,SUPABASE_USAGE_MANAGEMENT_TOKEN:'secret-fixture'};
   const rate=(meter,variant,scope,quantity)=>({meter,variant,unit:{name:'GB',base_units:1e9},included:{scope,quantity},effective_to:null});
   const fixtures={projects:{projects:[{ref,is_branch:false,databases:[{type:'PRIMARY'}]}]},subscription:{data:{id:org,type:'billing_subscription',attributes:{plan:{id:'free'},billing_cycle:{start:new Date(start).toISOString(),end:new Date(end).toISOString()},rates:[rate('egress','uncached','organization',5e9),rate('egress','cached','organization',5e9),rate('database_size',null,'project',500e6)]}}},catalogue:{data:[{type:'usage_meter',id:'egress',attributes:{unit:'byte',status:'active',kind:'counter',display_aggregation:'sum',variants:['uncached','cached'].map(id=>({id,status:'active'}))}},{type:'usage_meter',id:'database_size',attributes:{unit:'byte',status:'active',kind:'gauge_max',display_aggregation:'max',resource_type:'database',variants:[]}}]}};
@@ -396,6 +396,65 @@ test('Supabase rejects wrong project, incompatible scope, malformed meter and am
     const u=usage(f.env,{supabase},()=>f.at,f.fetch);await u.refresh();
     assert.equal(supabase.providerCapacity().complete,false,bad);assert.equal(supabase.manualPromotionReady(),false,bad);assert.equal(get(u.describe('supabase',info),'egress').used,null,bad);
     if(bad==='ref')assert.equal(f.calls.length,0);if(bad==='org'||bad==='cycle')assert.equal(f.calls.length,2);
+  }
+});
+test('Supabase management denial identifies only the fixed stage, preserves measured storage, backoff and safe election',async()=>{
+  const stages=['membership','billing','catalog','egress_usage','storage_usage'];
+  for(const [index,stage] of stages.entries()){
+    for(const status of [401,403]){
+      let f=supabaseUsageFixture(),at=f.at,denyStage=index;
+      const calls=[],supabase={...store(),bytes:90e6,sizeAt:at,size:()=>assert.fail('must not wake Supabase')};
+      f.fixtures.subscription.data.attributes.rates[2].unit={name:'MB',base_units:1e6};
+      const fetch=async(url,opts)=>{
+        const u=new URL(url),i=stages.indexOf(u.pathname.endsWith('/projects')?'membership':u.pathname.endsWith('/billing/subscription')?'billing':
+          u.pathname.endsWith('/usage-meter-catalog')?'catalog':u.pathname.endsWith('/egress')?'egress_usage':u.pathname.endsWith('/database_size')?'storage_usage':'unexpected');
+        assert(i>=0);assert.equal(u.origin,'https://api.supabase.com');assert.equal(opts.method,'GET');
+        assert.equal(opts.headers.Authorization,'Bearer secret-fixture');assert.equal(opts.redirect,'error');
+        calls.push(i);
+        if(i===denyStage)return {ok:false,status,headers:{get:n=>n==='retry-after'?'25200':null},json:async()=>assert.fail('denied provider body must not be read')};
+        return f.fetch(url,opts);
+      };
+      const u=usage(f.env,{supabase},()=>at,fetch);
+      await u.refresh(true);
+      assert.deepEqual(calls,Array.from({length:index+1},(_,i)=>i),'no request after denial');
+      const v=u.describe('supabase',info);
+      assert.equal(v.diagnostic,'analytics_access_denied');
+      assert.deepEqual(v.managementDenial,{stage,partial:stage==='storage_usage'});
+      assert.equal(get(v,'storage').source,'measured');assert.equal(get(v,'storage').used,90);
+      assert.equal(get(v,'egress').used,stage==='storage_usage'?1200:null);
+      assert.equal(v.nextRefreshAt,at+7*HOUR);assert.equal(supabase.providerPressure(),'unknown');
+      assert.equal(supabase.manualPromotionReady(),false);assert.equal(supabase.providerCapacity().electionReady,false);
+      assert(!JSON.stringify(v).includes('secret-fixture')&&!JSON.stringify(v).includes('fixture-org')&&!JSON.stringify(v).includes('abcdefghijklmnopqrst'));
+      v.managementDenial.stage='invalid';assert.deepEqual(u.describe('supabase',info).managementDenial,{stage,partial:stage==='storage_usage'});
+      at+=7*HOUR-1;await u.refresh();assert.equal(calls.length,index+1);
+      at+=1;denyStage=-1;f=supabaseUsageFixture(at);f.fixtures.subscription.data.attributes.rates[2].unit={name:'MB',base_units:1e6};
+      await u.refresh();assert.equal(calls.length,index+6);
+      const recovered=u.describe('supabase',info);
+      assert.equal(recovered.managementDenial,null);assert.equal(recovered.diagnostic,'available');
+      assert.equal(get(recovered,'storage').used,100);
+    }
+  }
+});
+test('Supabase non-denial partial and rate limit retain distinct diagnostics without false stage',async()=>{
+  for(const status of [200,429]){
+    const f=supabaseUsageFixture(),supabase={...store(),bytes:90e6,sizeAt:f.at,size:()=>assert.fail('must not wake Supabase')};
+    f.fixtures.subscription.data.attributes.rates[2].unit={name:'MB',base_units:1e6};
+    const calls=[];
+    const u=usage(f.env,{supabase},()=>f.at,async(url,opts)=>{
+      calls.push(new URL(url).pathname);
+      if(url.includes('/usage/meters/database_size')){
+        if(status===429)return {ok:false,status,headers:{get:()=>null},json:async()=>assert.fail('must not read error body')};
+        return {ok:true,json:async()=>({data:{unverified:'private-provider-payload'}})};
+      }
+      return f.fetch(url,opts);
+    });
+    await u.refresh();
+    const v=u.describe('supabase',info);
+    assert.equal(v.diagnostic,status===429?'rate_limited':'partial');assert.equal(v.managementDenial,null);
+    assert.equal(get(v,'egress').used,1200);assert.equal(get(v,'storage').source,'measured');
+    assert.equal(v.nextRefreshAt,f.at+(status===429?2*HOUR:HOUR));
+    assert.equal(supabase.manualPromotionReady(),false);assert.equal(supabase.providerCapacity().electionReady,false);
+    assert.equal(calls.length,5);assert(!JSON.stringify(v).includes('private-provider-payload'));
   }
 });
 test('D1 optional metadata reports only a complete account size list matched to existing database',async()=>{

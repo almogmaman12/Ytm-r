@@ -2,6 +2,7 @@
 // All credentials stay on fixed management origins. Only allowlisted scalar
 // fields leave this module. Never pass raw API errors or inventory to callers.
 const HOUR=3600000;
+const supabaseDenialStages=Object.freeze(['membership','billing','catalog','egress_usage','storage_usage']);
 const valid=x=>Number.isFinite(x)&&x>=0;
 const slug=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
 const unmatched=()=>Object.assign(Error('Resource unavailable'),{unmatched:true});
@@ -54,11 +55,24 @@ function management(env,now,json,emit){
     if(!['postgres:','postgresql:'].includes(live.protocol)||!/^([a-z0-9-]+)\.pooler\.supabase\.com$/.test(live.hostname)||
       decodeURIComponent(live.username)!=='ytmr_live.'+ref||!['','5432','6543'].includes(live.port))throw unmatched();
     const base='https://api.supabase.com',header='Bearer '+token,orgPath=base+'/v2/organizations/'+org;
-    const membership=await json(base+'/v1/organizations/'+org+'/projects?offset=0&limit=100',header);
+    let emitted=0;
+    // Stage is selected only by these fixed management paths. A denied
+    // response must not disclose its body, URL, credential or error text.
+    // Preserve the generic failure/backoff classification and any earlier
+    // validated partial measurements, without granting election evidence.
+    async function scopedRead(stage,url){
+      try{return await json(url,header);}
+      catch(e){
+        if(e?.denied!==true||![401,403].includes(e.status))throw e;
+        throw Object.assign(Error('Usage unavailable'),{status:e.status,denied:true,retry:e.retry,
+          managementStage:stage,managementPartial:emitted>0});
+      }
+    }
+    const membership=await scopedRead('membership',base+'/v1/organizations/'+org+'/projects?offset=0&limit=100');
     if(!Array.isArray(membership?.projects)||membership.projects.length>100)throw unmatched();
     const matches=membership.projects.filter(p=>p?.ref===ref&&p.is_branch===false);
     if(matches.length!==1)throw unmatched();
-    const subscription=(await json(orgPath+'/billing/subscription',header))?.data;
+    const subscription=(await scopedRead('billing',orgPath+'/billing/subscription'))?.data;
     if(subscription?.type!=='billing_subscription'||subscription.id!==org)throw unmatched();
     const sub=subscription.attributes;
     const at=now(),start=Date.parse(sub?.billing_cycle?.start),end=Date.parse(sub?.billing_cycle?.end),sampleAt=Math.floor(at/HOUR)*HOUR;
@@ -73,27 +87,26 @@ function management(env,now,json,emit){
       return r.included?.scope===scope&&Number.isSafeInteger(r.included.quantity)&&r.included.quantity>0&&
         Object.hasOwn(byteUnits,r.unit?.name)&&byteUnits[r.unit.name]===r.unit.base_units&&begins<=start&&expiry>=end?r.included.quantity:null;
     };
-    const catalogue=(await json(base+'/v2/public/usage-meter-catalog',header))?.data;
+    const catalogue=(await scopedRead('catalog',base+'/v2/public/usage-meter-catalog'))?.data;
     if(!Array.isArray(catalogue)||catalogue.length>2000)return 'no_samples';
     const definition=meter=>{
       const all=catalogue.filter(d=>d?.type==='usage_meter'&&d.id===meter);
       const a=all.length===1?all[0].attributes:null;
       return a?.unit==='byte'&&a.status==='active'?a:null;
     };
-    async function sample(meter,from,aggregation,project){
+    async function sample(stage,meter,from,aggregation,project){
       const params=new URLSearchParams({start_at:new Date(from).toISOString(),end_at:new Date(sampleAt).toISOString()});
       if(project)params.set('project_refs',project);
-      const resource=(await json(orgPath+'/usage/meters/'+meter+'?'+params,header))?.data;
+      const resource=(await scopedRead(stage,orgPath+'/usage/meters/'+meter+'?'+params))?.data;
       const a=resource?.attributes;
       if(resource?.type!=='organization_usage_meter'||resource.id!==meter||Date.parse(a?.start_at)!==from||Date.parse(a?.end_at)!==sampleAt||
         a.aggregation!==aggregation||!Number.isSafeInteger(a.summary?.quantity)||a.summary.quantity<0)return null;
       return a;
     }
-    let emitted=0;
     const egress=definition('egress'),uncachedLimit=rate('egress','uncached','organization'),cachedLimit=rate('egress','cached','organization');
     if(egress?.kind==='counter'&&egress.display_aggregation==='sum'&&Array.isArray(egress.variants)&&egress.variants.length===2&&
       ['uncached','cached'].every(v=>egress.variants.filter(x=>x?.id===v&&x.status==='active').length===1)&&uncachedLimit&&cachedLimit){
-      const a=await sample('egress',start,'sum');
+      const a=await sample('egress_usage','egress',start,'sum');
       const variants=a?.summary?.variants;
       if(Array.isArray(variants)&&variants.length===2&&['uncached','cached'].every(v=>variants.filter(x=>x?.variant===v&&Number.isSafeInteger(x.quantity)&&x.quantity>=0).length===1)&&
         variants.reduce((n,x)=>n+x.quantity,0)===a.summary.quantity){
@@ -106,7 +119,7 @@ function management(env,now,json,emit){
     if(Array.isArray(dbs)&&dbs.length===1&&dbs[0]?.type==='PRIMARY'&&dbSize?.resource_type==='database'&&
       ['gauge_max','gauge_last'].includes(dbSize.kind)&&['max','last'].includes(dbSize.display_aggregation)&&
       Array.isArray(dbSize.variants)&&dbSize.variants.length===0&&dbLimit&&sampleAt-HOUR>=start){
-      const a=await sample('database_size',sampleAt-HOUR,dbSize.display_aggregation,ref),b=a?.buckets;
+      const a=await sample('storage_usage','database_size',sampleAt-HOUR,dbSize.display_aggregation,ref),b=a?.buckets;
       if(Array.isArray(b)&&b.length===1&&Date.parse(b[0].start_at)===sampleAt-HOUR&&Date.parse(b[0].end_at)===sampleAt&&b[0].quantity===a.summary.quantity){
         emit('supabase','storage',a.summary.quantity/1e6,'database',{limit:dbLimit/1e6,limitSource:'provider',sampleAt,quality:'hourly_provisional'});emitted++;
       }
@@ -210,4 +223,4 @@ function management(env,now,json,emit){
   }
   return {neon,endpoint,supabase,d1Storage,redis,turso,redisDatabaseId:()=>redisId};
 }
-module.exports={management};
+module.exports={management,supabaseDenialStages};

@@ -87,13 +87,14 @@ function project(used,limit,points,at,period,window){
 }
 function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   const samples={},diagnostics={},local={},due={},failures={},success={};
-  let computeState,lastIdleAt,stateAt=0,matched=false;
+  let computeState,lastIdleAt,stateAt=0,matched=false,supabaseDenial=null;
   const emit=(name,key,value,scope,extra={})=>{
     const {sampleAt,...metadata}=extra,at=now();
     if(sampleAt!==undefined&&(!valid(sampleAt)||sampleAt>at))return;
     record(name,key,value,'provider',sampleAt??at,{scope,...metadata,receivedAt:at});
   };
-  const api=require('./cloud-management').management(env,now,json,emit);
+  const {management,supabaseDenialStages}=require('./cloud-management');
+  const api=management(env,now,json,emit);
   const freshSupabaseStorage=(name,m,at)=>name==='supabase'&&m?.source==='provider'&&m.scope==='database'&&
     currentSample(m,at,'storage')&&at-m.at<2*HOUR&&valid(m.used)&&m.limitSource==='provider'&&valid(m.limit)&&m.limit>0;
   // No cached or estimated metric can authorize a quota transfer. Require
@@ -292,7 +293,8 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     const {exhaustAt}=project(info.used,info.limit,history,at,'day');
     const lastSuccessAt=success[name]>at?null:success[name]||Math.max(0,...metrics.filter(m=>m.source==='provider'||m.key==='storage'&&m.source==='measured').map(m=>m.at));
     return {...info,metrics,diagnostic,history,exhaustAt,providerPressure,capacity:stores[name]?.providerCapacity?.(),lastSuccessAt,nextRefreshAt:due[name],
-      ...(name==='neon'?{computeState:stateAt<=at&&at-stateAt<=2*HOUR?computeState:undefined,lastIdleAt:lastIdleAt<=at?lastIdleAt:undefined}:{}),deferred:!!stores[name]?.deferOptional};
+      ...(name==='neon'?{computeState:stateAt<=at&&at-stateAt<=2*HOUR?computeState:undefined,lastIdleAt:lastIdleAt<=at?lastIdleAt:undefined}:{}),
+      ...(name==='supabase'?{managementDenial:supabaseDenial?{...supabaseDenial}:null}:{}),deferred:!!stores[name]?.deferOptional};
   }
   async function json(url,authorization,body){
     const r=await fetchImpl(url,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(7000),
@@ -377,6 +379,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     try{
       const status=api[name]?await api[name]():await store.meter(()=>cloudflare(name));
       diagnostics[name]=status||'available';
+      if(name==='supabase')supabaseDenial=null;
       failures[name]=0;
       if(['available','partial'].includes(diagnostics[name]))success[name]=now();
       const high=Object.keys(references[name]).some(key=>{
@@ -384,7 +387,12 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
         return limit&&m?.source==='provider'&&(m.receivedAt??m.at)>=started&&m.used>=.8*limit;
       });
       due[name]=now()+(high?HOUR/4:HOUR);
-    }catch(e){diagnostics[name]=backoff(name,e);}
+    }catch(e){
+      diagnostics[name]=backoff(name,e);
+      if(name==='supabase')supabaseDenial=e?.denied===true&&[401,403].includes(e.status)&&
+        supabaseDenialStages.includes(e.managementStage)&&typeof e.managementPartial==='boolean'
+        ?{stage:e.managementStage,partial:e.managementPartial}:null;
+    }
     if(name==='supabase')return; // never wake it for metering
     if(!managementOnly&&store.size&&!store.deferOptional&&!(samples[name+'.storage']?.at>=started)){
       try{

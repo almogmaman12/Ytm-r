@@ -23,7 +23,7 @@ legacy typed decision as a V3 operation, changing its cursor, or counting two
 different transactions as one receipt would break its immutable proof.
 The old typed-effect names are not V3 named operations.
 
-## Required next distinct contract (not implemented)
+## Required production contract (not implemented)
 
 A future versioned model, for example
 `v3-native-tx-predecided-effect-receipt-v1`, must be separate from the legacy
@@ -80,3 +80,51 @@ logical stores, not proof of independent supplier domains; Supabase and
 Turso are correlated at the corporate-supplier level, and Cloudflare services
 share Cloudflare. No supplier-independent election or full live coverage is
 established by this test. No production route or new writer grant is supplied.
+
+
+## Closed +1 native preference transaction fixture
+
+The separate `v3-native-tx-predecided-alert-read-receipt-fixture-v1` model is
+now exercised in embedded PostgreSQL. It is not a reinterpretation of any
+legacy accepted +2/+3 decision. It accepts only an existing strictly scoped
+alert-read preference, preserves the other preference fields, and adds its
+own immutable receipt in the existing private-config table. The native guard
+revision advances once in the same actual PostgreSQL transaction as the effect
+and receipt, with exact full-inventory checks before and after.
+
+The bounded synthetic journal has a separate encryption key, HMAC receipt
+key and owner-challenge key. An explicitly retained canonical seed/floor and
+current external head pin are mandatory. The native adapter reads the exact
+independently retained fixture pin before and after authenticating each
+current journal record; a caller's matching pin by itself is insufficient.
+The encrypted records bind the
+activation claim, migration, namespace, transfer, provider, epoch, scope,
+owner, native predecessor revision and inventory, prior accepted decision and
+physical record digests, prior receipt, operation, reservation and full
+expected post-state. Two accepted entries are tested with a real separate
+SQLite journal file and a second local retained-pin SQLite file, with
+monotonic pin CAS and both files reopened after a simulated lost native acknowledge.
+An initially unpinned durable entry cannot materialize; withdrawal of the
+retained pin during verification or after native receipt insertion rolls back.
+A warm verified head refuses alternate coherent signed histories or rollback.
+No new genesis is inferred over retained older V3 receipts.
+
+The current native transaction verifies the accepted record, fresh exact
+synthetic owner challenge and native authority at multiple boundaries.
+The test intentionally withdraws evidence or owner authority after native
+effect/receipt SQL and confirms the full native state and revision rolled
+back. Lost application acknowledgement is recovered by exact current receipt
+readback; the old operation cannot execute the mutation again. The optional
+compound-specific local adapter blocks all other mutating named operations;
+the normal legacy V3 fixture behavior is unchanged without this opt-in.
+
+**Remaining boundary:** the verifier uses local test keys, two separate local
+files and a synthetic authority callback. Its native
+database is embedded and this test does not reopen a persisted native primary,
+establish an independent provider quorum/retention guarantee, or prove a
+commit-time distributed lease. A new head whose predecessor has not yet
+materialized fails closed; historical out-of-order replay, journal expansion
+beyond two entries, cross-generation V3 lineage transfer, cloud-provider
+transactions and application routing/ACK admission remain unimplemented.
+No caller may infer production authority or acknowledged data durability
+from this experiment.
