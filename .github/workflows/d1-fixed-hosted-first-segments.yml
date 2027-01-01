@@ -1,0 +1,163 @@
+name: D1 isolated fixed first segments (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Exact fixed segment, new native authorization only
+        required: true
+        type: choice
+        options:
+          - before-activation
+          - after-activation
+permissions:
+  contents: read
+concurrency:
+  group: isolated-d1-fixed-first-segments-v1
+  cancel-in-progress: false
+jobs:
+  operator:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    environment: isolated-d1-fixed-first-segments-v1
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned fixture compiler
+        working-directory: server/relay-scheduler-worker
+        run: npm ci --ignore-scripts
+      - name: Private runner scope
+        id: private
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-fixed-segment-$GITHUB_RUN_ID"
+          mkdir -m 700 -- "$dir"
+          printf 'dir=%s\n' "$dir" >> "$GITHUB_OUTPUT"
+      - name: Fixed phase 0
+        if: success() && inputs.phase == 'before-activation'
+        uses: ./.github/actions/fixed-first-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '0'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
+          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
+          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
+          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+      - name: Fixed phase 1
+        if: success() && inputs.phase == 'before-activation'
+        uses: ./.github/actions/fixed-first-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '1'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
+          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
+          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
+          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+      - name: Fixed phase 2
+        if: success() && inputs.phase == 'before-activation'
+        uses: ./.github/actions/fixed-first-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '2'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
+          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
+          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
+          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+      - name: Fixed phase 3
+        if: success() && inputs.phase == 'after-activation'
+        uses: ./.github/actions/fixed-first-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '3'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
+          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
+          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
+          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+      - name: Fixed phase 4
+        if: success() && inputs.phase == 'after-activation'
+        uses: ./.github/actions/fixed-first-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '4'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
+          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
+          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
+          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+      - name: Fixed phase 5
+        if: success() && inputs.phase == 'after-activation'
+        uses: ./.github/actions/fixed-first-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '5'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
+          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
+          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
+          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+      - name: Fixed phase 6
+        if: success() && inputs.phase == 'after-activation'
+        uses: ./.github/actions/fixed-first-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '6'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
+          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
+          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
+          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+      - name: Fixed phase 7
+        if: success() && inputs.phase == 'after-activation'
+        uses: ./.github/actions/fixed-first-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '7'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
+          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
+          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
+          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+      - name: Publish exact completed segment receipt
+        if: success() && steps.private.outputs.dir != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytmr-fixed-segment-completion-${{ github.run_id }}
+          path: ${{ steps.private.outputs.dir }}/segment-completion.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: false
+      - name: Remove private runner state
+        if: always() && steps.private.outputs.dir != ''
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          rm -rf -- "$RUNNER_TEMP/ytmr-fixed-segment-$GITHUB_RUN_ID"

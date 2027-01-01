@@ -1,0 +1,65 @@
+name: One exact fixed first D1 segment phase
+description: Commit one non-secret attempt marker before isolated native invocation
+inputs:
+  phase:
+    required: true
+  ordinal:
+    required: true
+  private-dir:
+    required: true
+  github-token:
+    required: true
+  approval:
+    required: true
+  worker-read-token:
+    required: true
+  analytics-token:
+    required: true
+  metadata-token:
+    required: true
+  hmac:
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Prepare exact attempt (no provider credentials)
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+        ORDINAL: ${{ inputs.ordinal }}
+        PRIVATE_DIR: ${{ inputs.private-dir }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        YTMR_SEGMENT_APPROVAL: ${{ inputs.approval }}
+      run: |
+        set -eu
+        umask 077
+        [[ "$ORDINAL" =~ ^[0-7]$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+        node server/relay-scheduler-worker/d1-fixed-first-segment-cli.mjs prepare "$PRIVATE_DIR" "$ORDINAL"
+    - name: Durably publish exact non-secret attempt marker
+      id: attempt
+      uses: actions/upload-artifact@v4
+      with:
+        name: ytmr-fixed-attempt-${{ github.run_id }}-${{ inputs.ordinal }}
+        path: ${{ inputs.private-dir }}/attempt-${{ inputs.ordinal }}.json
+        if-no-files-found: error
+        retention-days: 1
+        overwrite: false
+    - name: One isolated phase (live quota and artifact metadata readback)
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+        ORDINAL: ${{ inputs.ordinal }}
+        PRIVATE_DIR: ${{ inputs.private-dir }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        YTMR_SEGMENT_APPROVAL: ${{ inputs.approval }}
+        YTMR_SEGMENT_WORKER_READ_TOKEN: ${{ inputs.worker-read-token }}
+        YTMR_SEGMENT_ANALYTICS_TOKEN: ${{ inputs.analytics-token }}
+        YTMR_SEGMENT_METADATA_TOKEN: ${{ inputs.metadata-token }}
+        YTMR_SEGMENT_HMAC: ${{ inputs.hmac }}
+        YTMR_ATTEMPT_ARTIFACT_ID: ${{ steps.attempt.outputs.artifact-id }}
+        YTMR_ATTEMPT_ARTIFACT_DIGEST: ${{ steps.attempt.outputs.artifact-digest }}
+      run: |
+        set -eu
+        umask 077
+        [[ "$ORDINAL" =~ ^[0-7]$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+        node server/relay-scheduler-worker/d1-fixed-first-segment-cli.mjs invoke "$PRIVATE_DIR" "$ORDINAL"

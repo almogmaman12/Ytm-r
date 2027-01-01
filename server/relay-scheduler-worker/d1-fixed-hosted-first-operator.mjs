@@ -5,7 +5,7 @@
 import {createHash} from 'node:crypto';
 import {prepareFirstHostedGroupArtifact} from './d1-fixed-hosted-first-bundle.mjs';
 import {firstHostedGroupPath} from '../cloud-d1-fixed-hosted-first-worker.mjs';
-import {isVerifiedFixedFirstReview} from './d1-isolated-review-binding.mjs';
+import {isVerifiedFixedFirstReview,isVerifiedFixedFirstSegmentReview} from './d1-isolated-review-binding.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),digest=x=>hash(JSON.stringify(x)),equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),id=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x),uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x),sub=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(x),tokenOK=x=>typeof x==='string'&&x.length>=20&&x.length<=512&&!/\s/.test(x);
 const fail=()=>Error('Fixed first hosted operator unconfirmed; quarantine scope; no retry'),must=x=>{if(x!==true)throw fail();};
@@ -151,4 +151,20 @@ export async function makeFixedFirstDashboardFiles({draft}={}){
  const activation=render(artifact.activation)+'\nSELECT changes() AS changed;\n';
  return freeze({productionEligible:false,preparationOnly:true,authorizationGranted:false,artifactDigest:artifact.artifactDigest,planDigest:artifact.plan.planDigest,descriptor:artifact.descriptor,bindings,files,fileDigests:Object.fromEntries(Object.entries(files).map(([k,v])=>[k,hash(v)])),
    activation:Object.freeze({file:activation,digest:hash(activation),nativeOperationDigest:artifact.descriptor.activationDigest,requiresIndependentlyConfirmedPhase2:true})});
+}
+
+// Separate segment capability. Existing per-phase read/upload API keeps its
+// original brand/policy; a segment review never authorizes upload or a legacy phase.
+export async function regenerateFixedFirstSegmentArtifact(approval,{now=Date.now}={}){
+  must(isVerifiedFixedFirstSegmentReview(approval));
+  return regenerateFixedFirstArtifactInternal(approval,{now});
+}
+export async function readFixedFirstSegmentOperator({artifact,approval,readToken,fetchImpl,now=Date.now}={}){
+  must(isVerifiedFixedFirstSegmentReview(approval));
+  artifact=freeze(structuredClone(artifact));const a=validatedApproval(approval,artifact,now);
+  must(a.fixedFirstSegmentVersion===1&&['before-activation','after-activation'].includes(a.githubAction)&&a.segment===a.githubAction);
+  const rebuilt=await regenerateFixedFirstArtifactInternal(a,{now});must(equal(rebuilt,artifact));
+  const proof=await readExact(artifact,a,readToken,fetchImpl,now,false);
+  must(proof.deploymentDigest===a.deploymentDigest);
+  return proof;
 }

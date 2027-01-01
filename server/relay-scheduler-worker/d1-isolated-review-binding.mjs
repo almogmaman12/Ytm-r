@@ -5,6 +5,8 @@ import {createHash,timingSafeEqual} from 'node:crypto';
 const REPO='almogmaman12/Ytm-r',WORKFLOW=REPO+'/.github/workflows/d1-isolated-operator.yml@refs/heads/main',ENVIRONMENT='isolated-d1-v3-temporary';
 const phases=new Set(['verify-review-only','inspect-blank','upload-setup','verify-setup','execute-setup','replace-setup','verify','prepare-rehearsal','complete-rehearsal']);
 const FIRST_WORKFLOW=REPO+'/.github/workflows/d1-fixed-hosted-first-operator.yml@refs/heads/main',FIRST_ENV='isolated-d1-fixed-first-v2';
+const SEGMENT_WORKFLOW=REPO+'/.github/workflows/d1-fixed-hosted-first-segments.yml@refs/heads/main',SEGMENT_ENV='isolated-d1-fixed-first-segments-v1';
+const SEGMENT_ACTIONS=new Set(['before-activation','after-activation']);
 const FIRST_ACTIONS=new Set(['inspect-blank','upload','verify',...Array.from({length:8},(_,i)=>'phase-'+i)]);
 const VERSION_WORKFLOW=REPO+'/.github/workflows/d1-isolated-version-readback.yml@refs/heads/main',VERSION_ENV='isolated-d1-version-readback';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),sha=x=>createHash('sha256').update(x).digest('hex');
@@ -41,7 +43,7 @@ export function canonicalReviewAuthorization(doc){
   return raw;
 }
 function approvedContext(raw,env,now,profile=false){
-  const versionOnly=profile===true,fixedFirst=profile==='first-fixed';
+  const versionOnly=profile===true,fixedFirst=profile==='first-fixed',fixedSegment=profile==='first-segment';
   must(typeof raw==='string'&&Buffer.byteLength(raw)<=sourceLimit);
   let envelope,a;
   try{envelope=JSON.parse(raw);}catch{throw fail();}
@@ -62,12 +64,15 @@ function approvedContext(raw,env,now,profile=false){
     if(a.githubAction.startsWith('phase-'))must(a.ordinal===Number(a.githubAction.slice(6))&&hex(a.predecessor));
     else must(!Object.hasOwn(a,'ordinal')&&!Object.hasOwn(a,'predecessor'));
   }
-  const workflow=fixedFirst?FIRST_WORKFLOW:versionOnly?VERSION_WORKFLOW:WORKFLOW,environment=fixedFirst?FIRST_ENV:versionOnly?VERSION_ENV:ENVIRONMENT;
-  must(a.githubRepository===REPO&&a.githubWorkflowRef===workflow&&a.githubEnvironmentName===environment&&integer(a.githubEnvironmentId)&&integer(a.githubReviewerId)&&a.githubRunAttempt==='1'&&a.githubEventName==='workflow_dispatch'&&(fixedFirst?FIRST_ACTIONS.has(a.githubAction):versionOnly?a.githubAction==='version-readback':phases.has(a.githubAction))&&typeof a.githubSha==='string'&&/^[a-f0-9]{40}$/.test(a.githubSha));
+  if(fixedSegment){
+    must(a.fixedFirstVersion===2&&a.fixedFirstSegmentVersion===1&&hex(a.artifactDigest)&&hex(a.reviewDigest)&&a.githubReviewNonce!==a.reviewDigest&&hex(a.segmentDigest)&&integer(a.startAt)&&integer(a.endAt)&&a.endAt>a.startAt&&a.endAt-a.startAt<=30*60000&&a.expiresAt<=a.endAt&&a.githubReviewExpiresAt===a.expiresAt&&SEGMENT_ACTIONS.has(a.githubAction)&&a.segment===a.githubAction&&hex(a.predecessor)&&!Object.hasOwn(a,'ordinal')&&!Object.hasOwn(a,'quota'));
+  }
+  const workflow=fixedSegment?SEGMENT_WORKFLOW:fixedFirst?FIRST_WORKFLOW:versionOnly?VERSION_WORKFLOW:WORKFLOW,environment=fixedSegment?SEGMENT_ENV:fixedFirst?FIRST_ENV:versionOnly?VERSION_ENV:ENVIRONMENT;
+  must(a.githubRepository===REPO&&a.githubWorkflowRef===workflow&&a.githubEnvironmentName===environment&&integer(a.githubEnvironmentId)&&integer(a.githubReviewerId)&&a.githubRunAttempt==='1'&&a.githubEventName==='workflow_dispatch'&&(fixedSegment?SEGMENT_ACTIONS.has(a.githubAction):fixedFirst?FIRST_ACTIONS.has(a.githubAction):versionOnly?a.githubAction==='version-readback':phases.has(a.githubAction))&&typeof a.githubSha==='string'&&/^[a-f0-9]{40}$/.test(a.githubSha));
   must(integer(now)&&integer(a.githubReviewExpiresAt)&&integer(a.expiresAt)&&a.githubReviewExpiresAt>now&&a.githubReviewExpiresAt<=a.expiresAt&&a.githubReviewExpiresAt-now<=30*60000);
   must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===workflow&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===a.githubSha&&env.PHASE===a.githubAction&&typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID));
-  const payload={domain:fixedFirst?'YTM-ISOLATED-FIXED-FIRST-REVIEW-V2':versionOnly?'YTM-ISOLATED-VERSION-REVIEW-V1':'YTM-ISOLATED-GITHUB-REVIEW-V1',documentDigest:sha(raw),repository:REPO,runId:env.GITHUB_RUN_ID,attempt:'1',event:'workflow_dispatch',ref:'refs/heads/main',workflowRef:workflow,sha:a.githubSha,phase:a.githubAction,environmentId:a.githubEnvironmentId,reviewerId:a.githubReviewerId,expiry:a.githubReviewExpiresAt};
-  return {a,comment:(fixedFirst?'ytmr-fixed-first-v2:':versionOnly?'ytmr-version-v1:':'ytmr-isolated-v1:')+sha(canonical(payload))};
+  const payload={domain:fixedSegment?'YTM-ISOLATED-FIXED-FIRST-SEGMENT-V1':fixedFirst?'YTM-ISOLATED-FIXED-FIRST-REVIEW-V2':versionOnly?'YTM-ISOLATED-VERSION-REVIEW-V1':'YTM-ISOLATED-GITHUB-REVIEW-V1',documentDigest:sha(raw),repository:REPO,runId:env.GITHUB_RUN_ID,attempt:'1',event:'workflow_dispatch',ref:'refs/heads/main',workflowRef:workflow,sha:a.githubSha,phase:a.githubAction,environmentId:a.githubEnvironmentId,reviewerId:a.githubReviewerId,expiry:a.githubReviewExpiresAt};
+  return {a,comment:(fixedSegment?'ytmr-fixed-segment-v1:':fixedFirst?'ytmr-fixed-first-v2:':versionOnly?'ytmr-version-v1:':'ytmr-isolated-v1:')+sha(canonical(payload))};
 }
 // Calculate only the non-secret commitment after independently observing the
 // exact queued run. The public approval comment is never an authorization
@@ -89,7 +94,7 @@ function verifyRecord(records,a,expected){
   // bypass flag, hence independent disabled-bypass check remains essential.
   must(Array.isArray(records)&&records.length===1);
   const r=records[0];
-  must(r?.state==='approved'&&r?.bypassed!==true&&r?.bypass!==true&&r?.admin_bypass!==true&&r?.user?.id===a.githubReviewerId&&Array.isArray(r.environments)&&r.environments.length===1&&r.environments[0]?.id===a.githubEnvironmentId&&r.environments[0]?.name===a.githubEnvironmentName&&typeof r.comment==='string'&&r.comment.length===expected.length&&/^ytmr-(?:(?:isolated|version)-v1|fixed-first-v2):[a-f0-9]{64}$/.test(r.comment)&&timingSafeEqual(Buffer.from(r.comment),Buffer.from(expected)));
+  must(r?.state==='approved'&&r?.bypassed!==true&&r?.bypass!==true&&r?.admin_bypass!==true&&r?.user?.id===a.githubReviewerId&&Array.isArray(r.environments)&&r.environments.length===1&&r.environments[0]?.id===a.githubEnvironmentId&&r.environments[0]?.name===a.githubEnvironmentName&&typeof r.comment==='string'&&r.comment.length===expected.length&&/^ytmr-(?:(?:isolated|version|fixed-segment)-v1|fixed-first-v2):[a-f0-9]{64}$/.test(r.comment)&&timingSafeEqual(Buffer.from(r.comment),Buffer.from(expected)));
 }
 async function verifyReview({staticAuthorization,env,token,fetchImpl,now=Date.now,timeoutMs=10000}={},versionOnly=false){
   let timer;const ac=new AbortController();
@@ -133,3 +138,12 @@ export async function verifyFixedFirstReview(args){
 // verifier result object before cloning/using any provider-stage callbacks.
 export function isVerifiedFixedFirstReview(approval){return fixedFirstReviewBrands.has(approval);}
 
+
+const fixedSegmentReviewBrands=new WeakSet();
+export function makeFixedFirstSegmentReviewComment({staticAuthorization,env,now=Date.now}={}){
+  try{return approvedContext(staticAuthorization,env,now(),'first-segment').comment;}catch{throw fail();}
+}
+export async function verifyFixedFirstSegmentReview(args){
+  const verified=await verifyReview(args,'first-segment');fixedSegmentReviewBrands.add(verified);return verified;
+}
+export function isVerifiedFixedFirstSegmentReview(approval){return fixedSegmentReviewBrands.has(approval);}
