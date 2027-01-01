@@ -71,10 +71,10 @@ test('typed fixture coverage is narrower than its underlying named operations',(
   // Existing local synthetic types. These names DO NOT authorize generic
   // saveLayoutIfCurrent or setOpsPreferences, and are not live replayable.
   const {supported}=require('./cloud-journal-orchestration');
-  // The prospective metric and warning-enable effects are deliberately not in
-  // the staged owner-facing orchestration: independent system admission and
-  // a qualified warning certificate/service seam are still required.
-  assert.deepEqual([...supported].sort(),['alert-mark-read','calendar-refresh','layout-create','layout-update']);
+  // The existing warning-enable effect now has a narrow staged native fixture.
+  // It does NOT admit arbitrary preference writes, hosted operation or live ACK.
+  // The prospective metric still requires independent system admission.
+  assert.deepEqual([...supported].sort(),['alert-mark-read','calendar-refresh','cloud-warning-enable','layout-create','layout-update']);
   assert.ok(groups.scopedMutationNeedsTypedConflictAndReceipt.includes('saveLayoutIfCurrent'));
   assert.ok(groups.scopedMutationNeedsTypedConflictAndReceipt.includes('saveCalendar'));
   assert.ok(groups.scopedMutationNeedsTypedConflictAndReceipt.includes('setOpsPreferences'));
@@ -82,5 +82,5 @@ test('typed fixture coverage is narrower than its underlying named operations',(
   assert.ok(groups.readActuallyWrites.includes('readLayoutLease'));
   assert.ok(groups.backgroundMutationNeedsRetentionOrIdempotencyReview.includes('flushOps'));
   assert.ok(!supported.includes('ops-metric-refresh'));
-  assert.ok(!supported.includes('cloud-warning-enable'));
+  assert.ok(supported.includes('cloud-warning-enable'));
 });
