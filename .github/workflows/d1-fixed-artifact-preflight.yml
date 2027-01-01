@@ -1,0 +1,67 @@
+name: D1 fixed synthetic artifact preflight (GitHub only)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact current main commit SHA
+        type: string
+        required: true
+      namespace:
+        description: Fresh synthetic 64 lowercase hex namespace
+        type: string
+        required: true
+      generation:
+        description: Fresh synthetic 64 lowercase hex generation
+        type: string
+        required: true
+      start_at:
+        description: Synthetic plan start UTC epoch milliseconds
+        type: string
+        required: true
+      end_at:
+        description: Synthetic plan end UTC epoch milliseconds
+        type: string
+        required: true
+      review_digest:
+        description: Synthetic review scope digest (64 lowercase hex; not a credential)
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  artifact:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned compiler (no lifecycle scripts)
+        working-directory: server/relay-scheduler-worker
+        run: npm ci --ignore-scripts --audit=false --fund=false
+      - name: Verify preflight contract
+        run: node --test server/relay-scheduler-worker/d1-fixed-artifact-preflight.test.mjs
+      - name: Build exact no-provider synthetic artifact
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          SYNTHETIC_NAMESPACE: ${{ inputs.namespace }}
+          SYNTHETIC_GENERATION: ${{ inputs.generation }}
+          SYNTHETIC_START_AT: ${{ inputs.start_at }}
+          SYNTHETIC_END_AT: ${{ inputs.end_at }}
+          SYNTHETIC_REVIEW_DIGEST: ${{ inputs.review_digest }}
+        run: |
+          set -eu
+          umask 077
+          node server/relay-scheduler-worker/d1-fixed-artifact-preflight.mjs "$RUNNER_TEMP/ytmr-artifact-$GITHUB_RUN_ID"
+      - name: Retain synthetic files for independent review
+        uses: actions/upload-artifact@v4
+        with:
+          name: d1-fixed-synthetic-artifact-${{ github.run_id }}
+          path: ${{ runner.temp }}/ytmr-artifact-${{ github.run_id }}/
+          if-no-files-found: error
+          retention-days: 1
