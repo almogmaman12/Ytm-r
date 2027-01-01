@@ -13,117 +13,15 @@ import named from './cloud-named-dispatch.js';
 import {sqliteV3Fixture,sqliteV3FixtureSchema} from './cloud-sqlite-v3-fixture.mjs';
 import {validateAuthorityRecord} from './cloud-witness-journal.mjs';
 import {d1FuturePlanRequirements as limits} from './cloud-d1-future-plan.mjs';
+import {createFixedSyntheticOperations} from './cloud-d1-fixed-synthetic-operations.mjs';
 import {createLocalFixedGroupProtocol,localGroupedProtocolCaps,localGroupedProtocolFaults} from './cloud-d1-fixed-group-protocol-fixture.mjs';
 const {schemas,schemaVersion,canonicalJson}=portable,{GUARD,TICKET}=fencing;
 const hash=x=>createHash('sha256').update(x).digest('hex'),digest=x=>hash(JSON.stringify(x)),size=x=>Buffer.byteLength(JSON.stringify(x));
 const hex=n=>n.toString(16).repeat(64),NS=hash('local fixed D1 suite namespace'),GEN=hash('local fixed D1 suite generation');
 const PRIOR='9007199254740993',EPOCH='9007199254740994',START_REV='10',BASE_AT=1700000000000;
-const room=hex(1),other=hex(2),wide='9007199254740993',wideNext='9007199254740994';
-const day='2026-12-31',oldDay='2000-01-01',boot='synthetic-fixed-boot';
-const sid='4'.repeat(32),version='5'.repeat(32),newVersion='6'.repeat(32),shareHash=hex(7),newShareHash=hex(8),checksum=hex(9);
-const data=canonicalJson('{"a":9223372036854775807,"he":"בדיקה"}'),history=canonicalJson(JSON.stringify([{revision:1,checksum,paragraphs:[{text:'synthetic'}]}]));
-const config=canonicalJson(JSON.stringify({source:sid,mode:'document',retainRevisions:2,configVersion:version}));
-const nextConfig=canonicalJson(JSON.stringify({source:sid,mode:'document',retainRevisions:1,configVersion:newVersion}));
-const grant={id:sid,room,slot:0,secret_hash:shareHash,config,history,synced:wideNext};
-const device={id:'a'.repeat(16),hash:hex(10),token:'synthetic-device-one-token-12345',created:1,lastSeen:2,name:'first',paused:false,calendar:false,profile:'viewer'};
-const second={...device,id:'b'.repeat(16),token:'synthetic-device-two-token-12345',name:'second'};
-const changed={...device,paused:true,profile:'dj',lastSeen:3,name:'renamed'};
-const layout={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
-const endpoint='https://push.example.invalid/fixture',pushKey='fixture-key',pushData='{"p256dh":"synthetic"}',sent='{"sent":true}';
-const listen={room,id:'550e8400-e29b-41d4-a716-446655440000',day:oldDay,track:'synthetic-track',title:'synthetic',artist:'synthetic',site:'ytm',video_id:'abcdefghijk',duration:180,started:'1700000000000',ended:'1700000003000',listened:wide,plays:1,short:0,art:''};
-const listenOther={...listen,room:other};
-const listenPref=canonicalJson('{"enabled":true,"includeYoutube":false,"allowPaired":false,"retentionDays":30}');
-const backup={room,envelope:'synthetic-opaque-backup',updated:wide};
-const activityRows=[{id:'activity-old',room_key:room,at_ms:'1',data:'{"deviceId":"a"}'},{id:'activity-new',room_key:room,at_ms:wide,data:'{"deviceId":"b"}'}];
-const eventOld={id:'ops-old',scope:room,kind:'pc_connected',at:1},eventNew={id:'ops-new',scope:room,kind:'pc_connected',at:2};
-const pointOld={id:'point-old',scope:room,role:'pc',ms:5,at:1},pointNew={id:'point-new',scope:room,role:'pc',ms:6,at:2};
-const metricInput={boot,events:[eventOld,eventNew],points:[pointOld,pointNew],totals:[{day:oldDay,name:'Synthetic',calls:'1',errors:'0',ms:'1'},{day,name:'Synthetic',calls:wide,errors:'0',ms:'1'}]};
-const systemInput={boot,checkpoint:{observed:wideNext,ended:null},proof:true,events:[{id:'conn-old',scope:room,kind:'pc_connected',at:1},{id:'conn-new',scope:room,kind:'pc_connected',at:2}],totals:[{day:oldDay,calls:'1',errors:'0',ms:'1'},{day,calls:wide,errors:'0',ms:'1'}]};
-const json=raw=>JSON.parse(raw),plain=x=>JSON.parse(JSON.stringify(x)),eq=(x,y)=>assert.deepEqual(plain(x),plain(y)),sameJson=(a,b)=>assert.equal(canonicalJson(a),canonicalJson(b));
-// Single fixed sequence: mode predicts at most one application callback. A
-// collision/extra readback is a FAILED rehearsal, never an implicit retry.
-// The adapter's own assertion, authority reads and each mutation ticket are
-// retained; groups do not combine native transactions.
-const steps=[];
-function add(name,args,mode,check){
-  const ordinal=steps.length+1,units={read:9,write:10,zero:6}[mode];
-  if(!units||typeof check!=='function')throw Error('Fixed suite definition');
-  const step=Object.freeze({ordinal,name,args:deepFreeze(args),mode,check,units});
-  steps.push(step);
-}
+const {steps,fixture:{room,wide,device,changed,sid}}=createFixedSyntheticOperations({namespace:NS,generation:GEN,legacyLocal:true});
+const json=raw=>JSON.parse(raw),plain=x=>JSON.parse(JSON.stringify(x)),eq=(x,y)=>assert.deepEqual(plain(x),plain(y));
 const deepFreeze=o=>{if(o&&typeof o==='object'&&!Object.isFrozen(o)){Object.values(o).forEach(deepFreeze);Object.freeze(o);}return o;};
-const noop=x=>assert.equal(x,undefined),ok=x=>assert.equal(x,true),empty=x=>eq(x,[]);
-const currentShare=x=>{assert.equal(x.id,sid);assert.equal(x.room,room);sameJson(x.config,config);};
-const layoutResult=x=>eq(x,{layout,updated:wide});
-add('importDevices',[[device]],'write',noop);
-add('listDevices',[],'read',x=>eq(x,[device]));
-add('insertDevice',[second],'write',ok);
-add('readHostDevices',[],'read',x=>eq(x.map(r=>json(r.data)),[device,second]));
-add('setDeviceAccess',[device.id,'paused',true,device.token],'write',ok);
-add('setDeviceProfile',[device.id,'dj',device.token],'write',ok);
-add('renameDevice',[device.id,'renamed','3',device.token],'write',ok);
-add('lookupDevice',[device.id],'read',x=>eq(x,changed));
-add('revokeDevice',[second.id,second.token],'write',ok);
-add('saveLayout',[room,layout,wide],'write',x=>eq(x,{updated:wide}));
-add('loadLayout',[room],'read',layoutResult);
-add('readLayoutLease',[room],'write',layoutResult);
-add('saveLayoutIfCurrent',[other,layout,null],'write',x=>assert.match(x.updated,/^[1-9][0-9]{0,18}$/));
-add('createShare',[room,sid,shareHash,config],'write',x=>{assert.equal(x.status,'created');currentShare(x.share);assert.equal(x.share.slot,0);});
-add('readShare',[room,sid],'read',currentShare);
-add('listShares',[room,true],'read',x=>{assert.equal(x.length,1);currentShare(x[0]);assert.equal(x[0].slot,'0');});
-add('readShareForSync',[room,sid,version,true],'read',x=>eq(x,{id:sid,room,slot:'0',config_version:version,history_count:'0'}));
-add('saveShareSnapshotIfCurrent',[room,sid,{configVersion:version,history,synced:wide,expectedHistory:'[]',expectedConfig:config}],'write',ok);
-add('readShareSnapshot',[room,sid],'read',x=>{sameJson(x.config,config);sameJson(x.history,history);assert.equal(x.synced,wide);});
-add('heartbeatShare',[room,sid,version,wideNext],'write',x=>{assert.equal(x.synced,wideNext);assert.equal(x.latest_checksum,checksum);assert.equal(x.latest_revision,'1');});
-add('readShareByHash',[shareHash],'read',x=>{currentShare(x);assert.equal(x.secret_hash,shareHash);sameJson(x.history,history);});
-add('confirmShareAccess',[sid,shareHash,{view:'full',bytes:'30',at:wideNext,savedBytes:'0'},grant],'write',ok);
-add('recordShareAccess',[sid,shareHash,{view:'changes',bytes:'5',at:wideNext,savedBytes:'3'}],'write',ok);
-add('failShareSync',[room,sid,version],'write',x=>assert.equal(x,1));
-add('rotateShare',[room,sid,newShareHash,shareHash],'write',x=>{currentShare(x);assert.equal(x.secret_hash,newShareHash);assert.equal(x.requests,'2');});
-add('reconfigureShare',[room,sid,{config:nextConfig,history,synced:wideNext,expectedConfig:config,expectedHistory:history}],'write',x=>{assert.equal(x.id,sid);sameJson(x.config,nextConfig);assert.equal(x.secret_hash,newShareHash);});
-add('revokeShare',[room,sid],'write',ok);
-add('saveCalendar',[{room_key:room,at_ms:wide,data}],'write',x=>{assert.equal(x.length,1);assert.equal(x[0].at_ms,wide);sameJson(x[0].data,data);});
-add('readHostCalendarSnapshots',['0'],'read',x=>{assert.equal(x.length,1);assert.equal(x[0].at_ms,wide);sameJson(x[0].data,data);});
-add('loadCalendar',['0'],'write',x=>{assert.equal(x.length,1);assert.equal(x[0].room_key,room);sameJson(x[0].data,data);});
-add('deleteCalendar',[room],'write',x=>eq(x,[{room_key:room,at_ms:wide}]));
-add('loadNotificationKey',['{"version":1}'],'write',x=>{assert.equal(x[0].name,'vapid-v1');sameJson(x[0].data,'{"version":1}');});
-add('subscribe',[endpoint,room,pushKey,pushData],'write',x=>eq(x,[{endpoint,room_key:room,key_id:pushKey,applied:'1'}]));
-add('readHostPushSubscriptions',[pushKey],'read',x=>{assert.equal(x[0].room_key,room);assert.equal(x[0].key_id,pushKey);sameJson(x[0].push_keys,pushData);});
-add('recordNotifications',[endpoint,room,pushKey,sent],'write',x=>eq(x,[{endpoint,room_key:room,key_id:pushKey,applied:'1'}]));
-add('loadSubscriptions',[pushKey],'write',x=>{assert.equal(x.length,1);assert.equal(x[0].endpoint,endpoint);sameJson(x[0].sent,sent);});
-add('unsubscribe',[endpoint,room,pushKey],'write',x=>eq(x,[{endpoint,room_key:room,key_id:pushKey}]));
-add('putCompanionBackup',[backup],'write',x=>eq(x,[backup]));
-add('getCompanionBackup',[room],'read',x=>eq(x,[backup]));
-add('deleteCompanionBackup',[room],'write',x=>eq(x,[{room}]));
-add('savePreferences',[{scope:room,data:'{"readAt":1}'}],'write',empty);
-add('loadPreferences',[],'read',x=>{assert.equal(x[0].scope,room);sameJson(x[0].data,'{"readAt":1}');});
-add('setOpsPreferences',[other,'{"push":true}',null,true],'write',x=>sameJson(x,'{"push":true}'));
-add('getOpsPreferences',[other,true],'read',x=>sameJson(x,'{"push":true}'));
-add('setListeningSettings',[room,listenPref,null],'write',x=>sameJson(x,listenPref));
-add('getListeningSettings',[room],'read',x=>sameJson(x,listenPref));
-add('listListeningSettings',[],'read',x=>{assert.equal(x[0].room,room);sameJson(x[0].data,listenPref);});
-add('upsertListening',[[listen,listenOther]],'write',x=>{assert.equal(x.length,2);assert(x.every(r=>r.listened===wide));});
-add('listeningStats',[room,oldDay,oldDay],'read',x=>{assert.equal(x.ms,wide);assert.equal(x.plays,'1');assert.equal(x.topTracks[0].ms,wide);assert.equal(x.history[0].id,listen.id);});
-add('exportListening',[other,oldDay,oldDay],'read',x=>{assert.equal(x.rows.length,1);assert.equal(x.rows[0].listened,wide);assert.equal(x.next,null);});
-add('pruneListening',[],'write',noop);
-add('clearListening',[other],'write',ok);
-add('appendActivity',[activityRows],'write',x=>{assert.equal(x.length,2);assert.equal(x.find(r=>r.id==='activity-new').at_ms,wide);});
-add('readActivity',[room,'0','b'],'read',x=>{assert.equal(x.length,1);sameJson(x[0].data,'{"deviceId":"b"}');});
-add('pruneActivity',['1'],'write',empty);
-add('startRelay',[boot,wide],'write',x=>eq(x,{id:boot,started_ms:wide,observed_ms:wide,ended_ms:null}));
-add('flushSystem',[systemInput],'write',x=>{assert.equal(x.checkpoint.observed_ms,wideNext);assert.equal(x.connections.length,2);assert.equal(x.usage.find(r=>r.day===day).calls,wide);});
-add('readRelaySession',[boot],'read',x=>{assert.equal(x[0].id,boot);assert.equal(x[0].observed_ms,wideNext);});
-add('readRelaySessions',['0'],'read',x=>{assert.equal(x.length,1);assert.equal(x[0].started_ms,wide);});
-add('readConnections',[room,'1'],'read',x=>eq(x,[{id:'conn-new',kind:'pc_connected',at_ms:'2'}]));
-add('readUsageTotals',[day,'excluded-boot'],'read',x=>eq(x,[{day,calls:wide,errors:'0',ms:'1'}]));
-add('pruneSystem',['1',day,boot],'write',noop);
-add('flushOps',[metricInput],'write',x=>{assert.equal(x.events.length,2);assert.equal(x.points.length,2);assert.equal(x.totals.find(r=>r.day===day).calls,wide);});
-add('readOpsBreakdown',[day,'excluded-boot'],'read',x=>eq(x,[{name:'Synthetic',calls:wide,errors:'0',ms:'1'}]));
-add('readEvents',[room,'1'],'read',x=>eq(x,[{id:'ops-new',kind:'pc_connected',at_ms:'2'}]));
-add('readLatency',[room,'1'],'read',x=>eq(x,[{id:'point-new',role:'pc',at_ms:'2',ms:6}]));
-add('pruneOps',['1',day],'write',noop);
-add('measureTableStorage',[['ytmr_devices_v1']],'zero',x=>eq(x,{supported:false,tables:[]}));
-Object.freeze(steps);
 const operationNames=steps.map(s=>s.name);
 assert.equal(steps.length,68);assert.deepEqual([...operationNames].sort(),[...named.methods].sort());
 const appSchema=sqliteV3FixtureSchema('d1',{generationBound:true});
@@ -139,7 +37,7 @@ const claim=deepFreeze({namespace:NS,migrationId,epoch:EPOCH,transferId,target:'
 // The reviewed local plan pins the exact source and schema contracts, not
 // an arbitrary set of caller arguments or a claim that a review occurred.
 // Fixed repo source files only; no environment/credential/provider reads.
-const sourceFiles=['./cloud-d1-grouped-local-suite.mjs','./cloud-d1-fixed-group-protocol-fixture.mjs','./cloud-sqlite-v3-fixture.mjs','./cloud-sqlite-fence.js','./cloud-atomic.js',
+const sourceFiles=['./cloud-d1-grouped-local-suite.mjs','./cloud-d1-fixed-synthetic-operations.mjs','./cloud-d1-fixed-group-protocol-fixture.mjs','./cloud-sqlite-v3-fixture.mjs','./cloud-sqlite-fence.js','./cloud-atomic.js',
   './cloud-portable.js','./cloud-operations.js','./cloud-app-ops.js','./cloud-batch-ops.js','./cloud-exact-aggregate.js','./cloud-named-dispatch.js','./neon-store.js','./phone-layout.js',
   './cloud-witness-journal.mjs','./cloud-witness-coordinator.mjs','./cloud-d1-v3-fixture-worker.mjs','./cloud-d1-future-plan.mjs','./cloud-native-qualification.mjs'];
 const sourceDigest=()=>digest(Object.fromEntries(sourceFiles.map(f=>[f,hash(readFileSync(new URL(f,import.meta.url)))])));

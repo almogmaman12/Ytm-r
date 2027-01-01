@@ -1,0 +1,555 @@
+name: Full grouped D1 isolated operator (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Exact separately reviewed grouped scope phase
+        required: true
+        type: choice
+        options:
+          - discover-blank
+          - upload
+          - segment-0
+          - segment-1
+          - segment-2
+          - segment-3
+          - segment-4
+      approval_nonce:
+        description: Exact 64 lowercase hex immutable native review nonce
+        required: true
+        type: string
+      credential_nonce:
+        description: Separate immutable credential family; empty for discovery
+        required: false
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  # Serialize against the existing first-group isolated experiment too.
+  group: isolated-d1-fixed-first-segments-v1
+  cancel-in-progress: false
+jobs:
+  operator:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    environment: isolated-d1-fixed-full-grouped-v1
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Validate immutable secret suffixes before any use
+        env:
+          PHASE: ${{ inputs.phase }}
+          APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          CREDENTIAL_NONCE: ${{ inputs.credential_nonce }}
+        run: |
+          set -eu
+          [[ "$APPROVAL_NONCE" =~ ^[a-f0-9]{64}$ ]]
+          if [[ "$PHASE" == discover-blank ]]; then
+            [[ -z "$CREDENTIAL_NONCE" ]]
+          else
+            [[ "$CREDENTIAL_NONCE" =~ ^[a-f0-9]{64}$ && "$CREDENTIAL_NONCE" != "$APPROVAL_NONCE" ]]
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned compiler
+        working-directory: server/relay-scheduler-worker
+        run: npm ci --ignore-scripts --audit=false --fund=false
+      - name: Private runner scope
+        id: private
+        run: |
+          set -eu
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          dir="$RUNNER_TEMP/ytmr-grouped-$GITHUB_RUN_ID"
+          mkdir -m 700 -- "$dir"
+          printf 'dir=%s\n' "$dir" >> "$GITHUB_OUTPUT"
+      - name: Discover exact blank disposable Worker only
+        if: inputs.phase == 'discover-blank'
+        env:
+          PHASE: discover-blank
+          DIR: ${{ steps.private.outputs.dir }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_GROUPED_APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          YTMR_GROUPED_APPROVAL: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          YTMR_GROUPED_READER: ${{ secrets[format('YTMR_GROUPED_SCOPE_READER_{0}', inputs.approval_nonce)] }}
+        run: node server/relay-scheduler-worker/d1-fixed-grouped-hosted-cli.mjs discover "$DIR"
+      - name: Upload exact full grouped artifact with fresh reserve
+        if: inputs.phase == 'upload'
+        env:
+          PHASE: upload
+          DIR: ${{ steps.private.outputs.dir }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_GROUPED_APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          YTMR_GROUPED_CREDENTIAL_NONCE: ${{ inputs.credential_nonce }}
+          YTMR_GROUPED_APPROVAL: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          YTMR_GROUPED_READER: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          YTMR_GROUPED_EDITOR: ${{ secrets[format('YTMR_GROUPED_CRED_EDITOR_{0}', inputs.credential_nonce)] }}
+          YTMR_GROUPED_ANALYTICS: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          YTMR_GROUPED_HMAC: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+        run: node server/relay-scheduler-worker/d1-fixed-grouped-hosted-cli.mjs upload "$DIR"
+      - name: Grouped exact phase 0
+        if: success() && inputs.phase == 'segment-0'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '0'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 1
+        if: success() && inputs.phase == 'segment-0'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '1'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 2
+        if: success() && inputs.phase == 'segment-0'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '2'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 3
+        if: success() && inputs.phase == 'segment-1'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '3'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 4
+        if: success() && inputs.phase == 'segment-1'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '4'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 5
+        if: success() && inputs.phase == 'segment-1'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '5'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 6
+        if: success() && inputs.phase == 'segment-1'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '6'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 7
+        if: success() && inputs.phase == 'segment-1'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '7'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 8
+        if: success() && inputs.phase == 'segment-1'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '8'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 9
+        if: success() && inputs.phase == 'segment-1'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '9'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 10
+        if: success() && inputs.phase == 'segment-1'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '10'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 11
+        if: success() && inputs.phase == 'segment-2'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '11'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 12
+        if: success() && inputs.phase == 'segment-2'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '12'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 13
+        if: success() && inputs.phase == 'segment-2'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '13'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 14
+        if: success() && inputs.phase == 'segment-2'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '14'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 15
+        if: success() && inputs.phase == 'segment-2'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '15'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 16
+        if: success() && inputs.phase == 'segment-2'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '16'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 17
+        if: success() && inputs.phase == 'segment-2'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '17'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 18
+        if: success() && inputs.phase == 'segment-2'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '18'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 19
+        if: success() && inputs.phase == 'segment-3'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '19'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 20
+        if: success() && inputs.phase == 'segment-3'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '20'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 21
+        if: success() && inputs.phase == 'segment-3'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '21'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 22
+        if: success() && inputs.phase == 'segment-3'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '22'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 23
+        if: success() && inputs.phase == 'segment-3'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '23'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 24
+        if: success() && inputs.phase == 'segment-3'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '24'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 25
+        if: success() && inputs.phase == 'segment-3'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '25'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 26
+        if: success() && inputs.phase == 'segment-3'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '26'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 27
+        if: success() && inputs.phase == 'segment-4'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '27'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 28
+        if: success() && inputs.phase == 'segment-4'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '28'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 29
+        if: success() && inputs.phase == 'segment-4'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '29'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Grouped exact phase 30
+        if: success() && inputs.phase == 'segment-4'
+        uses: ./.github/actions/fixed-grouped-segment-phase
+        with:
+          phase: ${{ inputs.phase }}
+          ordinal: '30'
+          private-dir: ${{ steps.private.outputs.dir }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_GROUPED_APPROVAL_{0}', inputs.approval_nonce)] }}
+          reader: ${{ secrets[format('YTMR_GROUPED_CRED_READER_{0}', inputs.credential_nonce)] }}
+          analytics: ${{ secrets[format('YTMR_GROUPED_CRED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_GROUPED_CRED_HMAC_{0}', inputs.credential_nonce)] }}
+      - name: Retain exact confirmed scope receipt
+        if: success() && (inputs.phase == 'discover-blank' || inputs.phase == 'upload')
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytmr-grouped-scope-receipt-${{ github.run_id }}
+          path: ${{ steps.private.outputs.dir }}/scope-receipt.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: false
+      - name: Publish exact completed segment receipt
+        if: success() && startsWith(inputs.phase, 'segment-')
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytmr-grouped-completion-${{ github.run_id }}
+          path: ${{ steps.private.outputs.dir }}/segment-completion.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: false
+      - name: Remove private runner state
+        if: always() && steps.private.outputs.dir != ''
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          rm -rf -- "$RUNNER_TEMP/ytmr-grouped-$GITHUB_RUN_ID"

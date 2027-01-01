@@ -1,0 +1,70 @@
+name: One exact full grouped D1 phase
+description: Publish one immutable attempt marker before one isolated native invocation
+inputs:
+  phase:
+    required: true
+  ordinal:
+    required: true
+  private-dir:
+    required: true
+  github-token:
+    required: true
+  approval-nonce:
+    required: true
+  credential-nonce:
+    required: true
+  approval:
+    required: true
+  reader:
+    required: true
+  analytics:
+    required: true
+  hmac:
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Prepare exact phase (no provider credentials)
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+        ORDINAL: ${{ inputs.ordinal }}
+        PRIVATE_DIR: ${{ inputs.private-dir }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        YTMR_GROUPED_APPROVAL_NONCE: ${{ inputs.approval-nonce }}
+        YTMR_GROUPED_CREDENTIAL_NONCE: ${{ inputs.credential-nonce }}
+        YTMR_GROUPED_APPROVAL: ${{ inputs.approval }}
+      run: |
+        set -eu
+        umask 077
+        [[ "$ORDINAL" =~ ^([0-9]|[12][0-9]|30)$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+        node server/relay-scheduler-worker/d1-fixed-grouped-hosted-cli.mjs prepare "$PRIVATE_DIR" "$ORDINAL"
+    - name: Publish immutable exact attempt marker
+      id: attempt
+      uses: actions/upload-artifact@v4
+      with:
+        name: ytmr-grouped-attempt-${{ github.run_id }}-${{ inputs.ordinal }}
+        path: ${{ inputs.private-dir }}/attempt-${{ inputs.ordinal }}.json
+        if-no-files-found: error
+        retention-days: 1
+        overwrite: false
+    - name: One exact native invocation (live quota readback)
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+        ORDINAL: ${{ inputs.ordinal }}
+        PRIVATE_DIR: ${{ inputs.private-dir }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        YTMR_GROUPED_APPROVAL_NONCE: ${{ inputs.approval-nonce }}
+        YTMR_GROUPED_CREDENTIAL_NONCE: ${{ inputs.credential-nonce }}
+        YTMR_GROUPED_APPROVAL: ${{ inputs.approval }}
+        YTMR_GROUPED_READER: ${{ inputs.reader }}
+        YTMR_GROUPED_ANALYTICS: ${{ inputs.analytics }}
+        YTMR_GROUPED_HMAC: ${{ inputs.hmac }}
+        YTMR_ATTEMPT_ARTIFACT_ID: ${{ steps.attempt.outputs.artifact-id }}
+        YTMR_ATTEMPT_ARTIFACT_DIGEST: ${{ steps.attempt.outputs.artifact-digest }}
+      run: |
+        set -eu
+        umask 077
+        [[ "$ORDINAL" =~ ^([0-9]|[12][0-9]|30)$ && "$GITHUB_RUN_ATTEMPT" == "1" ]]
+        node server/relay-scheduler-worker/d1-fixed-grouped-hosted-cli.mjs invoke "$PRIVATE_DIR" "$ORDINAL"

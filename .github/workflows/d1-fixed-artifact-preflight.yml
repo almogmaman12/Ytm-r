@@ -45,7 +45,7 @@ jobs:
         working-directory: server/relay-scheduler-worker
         run: npm ci --ignore-scripts --audit=false --fund=false
       - name: Verify preflight contract
-        run: node --test server/relay-scheduler-worker/d1-fixed-artifact-preflight.test.mjs
+        run: node --test server/relay-scheduler-worker/d1-fixed-artifact-preflight.test.mjs server/relay-scheduler-worker/d1-fixed-storage-retirement-proof.test.mjs
       - name: Build exact no-provider synthetic artifact
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}

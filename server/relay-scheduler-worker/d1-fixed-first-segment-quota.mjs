@@ -3,6 +3,7 @@
 // Actual provider observations, not a linearizable billing counter. No D1 SQL,
 // account mutation, generic query, retries or production credential fallback.
 import {createHash} from 'node:crypto';
+import {checkedRetiredStorageProof,classifyRetiredStorage,retiredStorageQuotaQuality} from './d1-fixed-storage-retirement-proof.mjs';
 import {isVerifiedFixedFirstSegmentReview,isVerifiedFixedFirstScopeReview} from './d1-isolated-review-binding.mjs';
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)&&x!=='0'.repeat(64);
@@ -24,9 +25,9 @@ function checkedInventory(a,q,at){
 }
 export function validateSegmentReserve(a){
  const q=a?.quotaPolicy;
- ensure((q?.version===1||q?.version===2)&&q.entitlement==='verified_workers_free'&&a.analyticsScope==='Account Analytics Read'&&a.analyticsScopeVerified===true&&q.maxAttempts===8&&q.nativeUnitsPerAttempt===32);
+ ensure((q?.version===1||q?.version===2||q?.version===3)&&q.entitlement==='verified_workers_free'&&a.analyticsScope==='Account Analytics Read'&&a.analyticsScopeVerified===true&&q.maxAttempts===8&&q.nativeUnitsPerAttempt===32);
  if(q.version===1)ensure(q.quality==='official_billing_observations_with_margin'&&a.metadataScope==='D1 Metadata Read'&&a.metadataScopeVerified===true);
- else{ensure(q.quality==='official_billing_and_inventory_upper_bounds'&&!Object.hasOwn(a,'metadataScope')&&!Object.hasOwn(a,'metadataScopeVerified'));checkedInventory(a,q);}
+ else{ensure(q.quality===(q.version===3?retiredStorageQuotaQuality:'official_billing_and_inventory_upper_bounds')&&!Object.hasOwn(a,'metadataScope')&&!Object.hasOwn(a,'metadataScopeVerified'));const inventory=checkedInventory(a,q);if(q.version===3)checkedRetiredStorageProof(a,q,inventory);}
 
  ensure(keys.every(k=>integer(q.perAttempt?.[k])&&q.perAttempt[k]>0&&q.perAttempt[k]<=bound[k]&&integer(q.setupAndActivationReserve?.[k])&&q.setupAndActivationReserve[k]>0&&q.setupAndActivationReserve[k]<=bound[k]&&Number.isSafeInteger(q.setupAndActivationReserve[k]+8*q.perAttempt[k])));
  return q;
@@ -40,7 +41,7 @@ async function observeFixedQuota({approval,analyticsToken,metadataToken,ordinal,
  ensure(upload?isVerifiedFixedFirstScopeReview(approval)&&approval.githubAction==='upload':isVerifiedFixedFirstSegmentReview(approval));
  const a=approval,q=validateSegmentReserve(a),start=now();
  ensure(integer(start)&&(upload||start>=a.startAt)&&start+25000<=a.expiresAt&&tokenOK(analyticsToken)&&(q.version===1?tokenOK(metadataToken)&&analyticsToken!==metadataToken:!metadataToken)&&/^[a-f0-9]{32}$/.test(a.account)&&typeof fetchImpl==='function'&&Number.isInteger(ordinal)&&ordinal>=0&&ordinal<=7&&(upload?ordinal===0:((a.segment==='before-activation'&&ordinal<=2)||(a.segment==='after-activation'&&ordinal>=3))));
- const inventory=q.version===2?checkedInventory(a,q,start):null;
+ const inventory=q.version!==1?checkedInventory(a,q,start):null;if(q.version===3)checkedRetiredStorageProof(a,q,inventory,start);
  const date=new Date(start).toISOString().slice(0,10),resetAt=Date.parse(date+'T00:00:00Z')+86400000;
  ensure(resetAt-start>=60000);
  const gql=await bounded(await fetchImpl('https://api.cloudflare.com/client/v4/graphql',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+analyticsToken,'Content-Type':'application/json'},body:JSON.stringify({query:inventory?QUERY_WITH_STORAGE:QUERY,variables:{account:a.account,day:date}}),signal:AbortSignal.timeout(7000)}));
@@ -51,18 +52,20 @@ async function observeFixedQuota({approval,analyticsToken,metadataToken,ordinal,
  if(inventory){
   end=now();checkedInventory(a,q,end);ensure(integer(end)&&end>=afterRows&&end-start<=60000&&end+25000<=a.expiresAt&&end+25000<resetAt);
   const samples=accounts[0].d1StorageAdaptiveGroups,expected=inventory.databaseIds;
-  ensure(Array.isArray(samples)&&samples.length<100&&samples.every(x=>expected.includes(x?.dimensions?.databaseId)&&integer(x?.max?.databaseSizeBytes)&&x.max.databaseSizeBytes<=limits.perDatabaseStorageBytes)&&new Set(samples.map(x=>x.dimensions.databaseId)).size===samples.length);
-  const observed=new Map(samples.map(x=>[x.dimensions.databaseId,x.max.databaseSizeBytes]));
+  let retirement=null;
+  if(q.version===3)retirement=classifyRetiredStorage({approval:a,quota:q,inventory,at:end,samples,limits});
+  else ensure(Array.isArray(samples)&&samples.length<100&&samples.every(x=>expected.includes(x?.dimensions?.databaseId)&&integer(x?.max?.databaseSizeBytes)&&x.max.databaseSizeBytes<=limits.perDatabaseStorageBytes)&&new Set(samples.map(x=>x.dimensions.databaseId)).size===samples.length);
+  const observed=retirement?.observed??new Map(samples.map(x=>[x.dimensions.databaseId,x.max.databaseSizeBytes]));
   missingStorageIds=expected.filter(x=>!observed.has(x));
   storageObservations=Object.fromEntries(expected.map(x=>[x,observed.has(x)?observed.get(x):null]));
   // All existing DBs could reach the independently verified Free per-DB
   // cap. Never sum incomplete adaptive groups as actual account storage.
   // External data growth within these existing DBs cannot exceed the cap;
   // independently verified sole provisioning is the necessary premise.
-  accountStorageCharged=expected.length*limits.perDatabaseStorageBytes;
+  accountStorageCharged=retirement?.accountStorageCharged??expected.length*limits.perDatabaseStorageBytes;
   biggest=Math.max(...inventory.isolatedStorageUpperBounds.map(x=>Math.max(x.upperBytes,observed.get(x.databaseId)??x.upperBytes)));
-  storageUpperBound={accountBytes:accountStorageCharged,largestIsolatedInitialOrObservedBytes:biggest,accountInventoryCount:expected.length,missingStorageSampleCount:missingStorageIds.length,inventoryProofDigest:q.inventoryProofDigest,assumesNoNewProvisioning:true};
-  source='Cloudflare D1 billing GraphQL + reviewed dashboard inventory upper bounds';
+  storageUpperBound={accountBytes:accountStorageCharged,largestIsolatedInitialOrObservedBytes:biggest,accountInventoryCount:expected.length,missingStorageSampleCount:missingStorageIds.length,inventoryProofDigest:q.inventoryProofDigest,assumesNoNewProvisioning:true,...(retirement?retirement.retirementEvidence:{})};
+  source=q.version===3?'Cloudflare D1 billing GraphQL + reviewed current and retired inventory upper bounds':'Cloudflare D1 billing GraphQL + reviewed dashboard inventory upper bounds';
  }else{
   const meta=await bounded(await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+a.account+'/d1/database?page=1&per_page=100&fields=uuid,file_size',{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+metadataToken,Accept:'application/json'},signal:AbortSignal.timeout(7000)}));
   end=now();const list=meta?.result,page=meta?.result_info;
@@ -80,7 +83,7 @@ async function observeFixedQuota({approval,analyticsToken,metadataToken,ordinal,
  const remaining=Object.fromEntries(keys.map(k=>[k,limits[k]-(k==='StorageBytes'?accountStorageCharged:used[k])-prior[k]]));
  remaining.StorageBytes=Math.min(remaining.StorageBytes,limits.perDatabaseStorageBytes-biggest-prior.StorageBytes);
  ensure(keys.every(k=>integer(remaining[k])&&remaining[k]>=10*q.perAttempt[k]));
- const receipt={version:q.version,actualProviderMetrics:true,quality:q.quality,source,accountDigest:a.accountDigest,artifactDigest:a.artifactDigest,databaseIds:a.databaseIds,ordinal,observedAt:start,receivedAt:end,resetAt,expiresAt:Math.min(a.expiresAt,start+60000,resetAt,inventory?.expiresAt??Infinity),limits,used,...(inventory?{storageUpperBound,storageObservations,missingStorageIds}:{}),priorReserve:prior,remaining,reserved:q.perAttempt,maxWorkerRequests:1,maxNativeBatches:32,providerUsageMayLag:true,productionEligible:false};
+ const receipt={version:q.version,actualProviderMetrics:true,quality:q.quality,source,accountDigest:a.accountDigest,artifactDigest:a.artifactDigest,databaseIds:a.databaseIds,ordinal,observedAt:start,receivedAt:end,resetAt,expiresAt:Math.min(a.expiresAt,start+60000,resetAt,inventory?.expiresAt??Infinity,q.version===3?q.retiredInventoryProof.expiresAt:Infinity),limits,used,...(inventory?{storageUpperBound,storageObservations,missingStorageIds}:{}),priorReserve:prior,remaining,reserved:q.perAttempt,maxWorkerRequests:1,maxNativeBatches:32,providerUsageMayLag:true,productionEligible:false};
  return Object.freeze({...receipt,quotaDigest:digest(receipt)});
 }
 
