@@ -108,7 +108,7 @@ function project(used,limit,points,at,period,window){
 }
 function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   const samples={},diagnostics={},local={},due={},failures={},success={};
-  let computeState,lastIdleAt,stateAt=0,matched=false,supabaseDenial=null;
+  let computeState,lastIdleAt,stateAt=0,matched=false,supabaseDenial=null,neonBranchId=null,neonBranchSample=null;
   const emit=(name,key,value,scope,extra={})=>{
     const {sampleAt,...metadata}=extra,at=now();
     if(sampleAt!==undefined&&(!valid(sampleAt)||sampleAt>at))return;
@@ -331,8 +331,18 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     const {exhaustAt}=project(info.used,info.limit,history,at,'day');
     const lastSuccessAt=success[name]>at?null:success[name]||Math.max(0,...metrics.filter(m=>m.source==='provider'||m.key==='storage'&&m.source==='measured').map(m=>m.at));
     return {...info,metrics,diagnostic,history,exhaustAt,providerPressure,capacity:stores[name]?.providerCapacity?.(),lastSuccessAt,nextRefreshAt:due[name],
-      ...(name==='neon'?{computeState:stateAt<=at&&at-stateAt<=2*HOUR?computeState:undefined,lastIdleAt:lastIdleAt<=at?lastIdleAt:undefined}:{}),
+      ...(name==='neon'?{computeState:stateAt<=at&&at-stateAt<=2*HOUR?computeState:undefined,lastIdleAt:lastIdleAt<=at?lastIdleAt:undefined,branchStorage:describeNeonBranch(at)}:{}),
       ...(name==='supabase'?{managementDenial:supabaseDenial?{...supabaseDenial}:null}:{}),deferred:!!stores[name]?.deferOptional};
+  }
+  // Connected branch storage is deliberately outside the project quota
+  // metrics. It cannot change routing, alerts, optional-work reserves or
+  // persistent usage history, and no resource identity is exposed.
+  function describeNeonBranch(at){
+    if(!matched||stateAt>at||at-stateAt>=2*HOUR||!neonBranchId||
+      neonBranchSample?.id!==neonBranchId||neonBranchSample.at>at||at-neonBranchSample.at>=2*HOUR)return null;
+    const limit=api.neonBranchStorageLimit();
+    return {quality:'observational_only',usedBytes:neonBranchSample.usedBytes,
+      observedAt:neonBranchSample.at,limitBytes:limit?.limitBytes??null,limitObservedAt:limit?.at??null};
   }
   async function json(url,authorization,body){
     const r=await fetchImpl(url,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(7000),
@@ -411,7 +421,21 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       lastIdleAt=computeState==='idle'?stateAt:observation.lastIdleAt||lastIdleAt;
       if(previous!==computeState)console.log('Cloud compute state:',computeState||'unknown','idle observed',!!lastIdleAt);
       due[name]=stateAt+(computeState==='active'?6*60000:HOUR);
-    }catch(e){matched=false;backoff(name,e);}
+      const branchId=stateAt>=at?observation.branchId||null:null;
+      if(neonBranchId!==branchId){neonBranchId=branchId;neonBranchSample=null;}
+      return true;
+    }catch(e){matched=false;neonBranchId=null;neonBranchSample=null;backoff(name,e);}
+  }
+  async function observeNeonBranch(){
+    // At most one targeted control-plane GET/hour, never a SQL query or
+    // a new liveness check. The ordinary endpoint observation is required.
+    const name='neonBranch',at=now(),id=neonBranchId;
+    if(!matched||!id||stateAt>at||at-stateAt>=2*HOUR||at<(due[name]||0))return;
+    try{
+      const sample=await api.neonBranchStorage(id);
+      neonBranchSample=sample&&neonBranchId===id&&sample.at>=at&&sample.at<=now()?{...sample,id}:null;
+      failures[name]=0;due[name]=now()+HOUR;
+    }catch(e){neonBranchSample=null;backoff(name,e);}
   }
   async function load(name,managementOnly=false){
     const store=stores[name];
@@ -448,7 +472,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     catch(e){diagnostics[name]=backoff(name,e);}
   }
   function refresh(managementOnly=false){
-    if(!flight)flight=Promise.all([...Object.keys(references).map(name=>load(name,managementOnly)),observeEndpoint(),loadD1Storage()]).finally(()=>{flight=null;});
+    if(!flight)flight=Promise.all([...Object.keys(references).map(name=>load(name,managementOnly)),observeEndpoint().then(observed=>observed?observeNeonBranch():undefined),loadD1Storage()]).finally(()=>{flight=null;});
     return flight;
   }
   function importHistory(data){

@@ -1,10 +1,10 @@
 # Intelligent database selection: evidence, not a new authority
 
 The current production router has a fenced PostgreSQL pair (Neon and
-Supabase) and a D1 witness. Its elective failback path only considers
-Supabase → Neon, requires fresh quota evidence from both and a material
-capacity advantage, and verifies the exact sealed standby again before
-consuming the witness. Quota expansion alone cannot establish a better
+Supabase) and a D1 witness. Its intelligent elective path considers the
+other certified PostgreSQL writer, requires fresh comparable quota and performance evidence, a material
+advantage after transfer cost, and a guarded exact sealed-standby recheck
+before consuming the witness. Quota expansion alone cannot establish a better
 provider. A missing usage counter is not zero or unlimited capacity.
 
 The staged selection evaluator is provider-neutral and consumes cached
@@ -21,16 +21,19 @@ ranking. Restart conservatively resets the candidate dwell.
 
 ## Present boundaries
 
-* The phone shows an advisory explanation, not a promise to switch. The
-  active production policy remains legacy until the neutral path is
-  independently qualified and intentionally activated. The internal
-  intelligent-selection test entry point does not expose a phone command.
+* The phone shows an advisory explanation, not a promise to switch.
+  The production factory enables the intelligent elective gate for the
+  existing Neon/Supabase pair, but does not supply verified normalized
+  transfer cost. Missing comparison factors still block discretionary
+  transfers. Phone ranking remains read-only; the separate owner-requested
+  promotion gate is not changed.
 * D1 and Turso cannot be certified by a shadow copy, provider health, or
   a local adapter test. A live single-provider owner still requires the
   independent authority and durable journal to be qualified.
-* Comparable transfer cost, provider-specific workload latency and stability
-  are not yet available from the live monitor. The aggregate storage request
-  latency counter is not an apples-to-apples workload measurement.
+* Comparable transfer cost is not supplied by the live monitor. Paired
+  health checks may supply bounded same-context latency and stability
+  observations; aggregate storage request latency and logical copy
+  payloads cannot establish complete comparable workload/transfer costs.
 * Phone policy changes need a verified owner-authorized global routing
   preference and durable versioned configuration; ordinary room-scoped
   preferences and localStorage cannot grant global database ownership.
@@ -83,6 +86,28 @@ observed total storage without treating published free allowance as an
 account-specific limit. Missing metadata access does not invalidate existing
 row analytics. Neither option enables a new provider or any paid plan.
 
+
+## Connected Neon branch observation
+
+The regular management project response may carry the explicit
+`branch_logical_size_limit_bytes`. At most once per hour, a matching
+read-write endpoint's exact branch is observed with a targeted management
+GET. Only fresh, matching provider observations are displayed, with the
+branch's reported logical size and separately timestamped provider byte
+limit if present and uncontradicted. No SQL, new credential, additional
+liveness check or persistent history is introduced; branch identifiers
+are neither exposed nor persisted.
+The branch observation lives outside project quota metrics and cannot
+change elective/critical routing, quota alerts or optional-work reserves.
+
+Neon's documented hard write cap applies to a branch, whereas its
+project-total warnings account for activity on child/deleted branches.
+Neither branch size nor the sum of currently listed branches is a verified
+project-wide allowance; the election gate still requires project storage
+evidence. References:
+[Retrieve branch details](https://neon.com/docs/reference/api/branches/get-project-branch),
+[Neon plans](https://neon.com/docs/introduction/plans),
+[Usage calculations](https://neon.com/docs/introduction/usage-calculations).
 
 ## Explain retention without inventing a score
 

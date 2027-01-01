@@ -809,6 +809,33 @@ vm.runInContext('cloudDraw(hebrewRoot,hebrewStatus,quotaDetail)',hebrew);
 assert.match(hebrewRoot.textContent,/תעבורה יוצאת ללא מטמון.*נתוני מכסה ראשוניים של הספק/);
 assert.match(hebrewRoot.textContent,/תעבורה יוצאת מהמטמון.*אחסון בחשבון.*נתונים שסונכרנו/);
 
+// The connected Neon branch is a separate passive observation; never
+// substitute it for project usage, election eligibility, or a fake limit.
+const branchReport=structuredClone(quotaDetail),branchAt=Date.now()-100;
+branchReport.providers[0].branchStorage={quality:'observational_only',usedBytes:12000000,limitBytes:1000000000,observedAt:branchAt,limitObservedAt:branchAt};
+branchReport.providers[0].capacity={complete:false,electionReady:false};
+const branchDraw=new Element('div');context.cloudDraw(branchDraw,new Element('div'),branchReport);
+assert.match(branchDraw.textContent,/Incomplete capacity evidence.*Connected branch storage Usage 12 MB.*Provider quota limit 1,000 MB.*Connected branch only\. Project-wide storage and historical branch usage remain unverified/);
+const branchGroup=descendants(branchDraw).find(n=>n.className==='cloud-quota'&&n.firstElementChild.textContent==='Connected branch storage');
+assert.equal(descendants(branchGroup).filter(n=>n.tag==='meter').length,1);
+const heBranchDraw=new Element('div');hebrew.cloudDraw(heBranchDraw,new Element('div'),branchReport);
+assert.match(heBranchDraw.textContent,/אחסון בענף המחובר.*ענף מחובר בלבד\. האחסון בכל הפרויקט וצריכת ענפים היסטורית טרם אומתו/);
+for(const patch of [{limitBytes:null},{limitObservedAt:Date.now()-7200001},{limitBytes:'1000000000'},{limitObservedAt:Date.now()+3600000}]){
+  const stale=structuredClone(branchReport);Object.assign(stale.providers[0].branchStorage,patch);
+  const root=new Element('div');context.cloudDraw(root,new Element('div'),stale);
+  assert.match(root.textContent,/Connected branch storage Usage 12 MB.*Branch quota limit not confirmed/);
+  const group=descendants(root).find(n=>n.className==='cloud-quota'&&n.firstElementChild.textContent==='Connected branch storage');
+  assert.equal(descendants(group).filter(n=>n.tag==='meter').length,0);
+}
+for(const patch of [{quality:'private-token'},{usedBytes:'12000000'},{observedAt:Date.now()-7200001},{observedAt:Date.now()+3600000}]){
+  const stale=structuredClone(branchReport);Object.assign(stale.providers[0].branchStorage,patch);
+  const root=new Element('div');context.cloudDraw(root,new Element('div'),stale);
+  assert.match(root.textContent,/Connected branch storage Branch storage not confirmed/);
+  assert.doesNotMatch(root.textContent,/private-token/);
+  const group=descendants(root).find(n=>n.className==='cloud-quota'&&n.firstElementChild.textContent==='Connected branch storage');
+  assert.equal(descendants(group).filter(n=>n.tag==='meter').length,0);
+}
+
 const malformed=structuredClone(detailed);
 malformed.resilience.shadow.advisory.state='untrusted-value-not-for-display';
 malformed.resilience.providerValidation.Redis.reason='private-raw-provider-text';

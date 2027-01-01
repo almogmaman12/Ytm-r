@@ -815,3 +815,58 @@ test('D1 historical import racing a fresh provider sample merges same-day peaks 
  const newer=structuredClone(u.exportHistory());newer['d1.rows_written'].at=at+1000;newer['d1.rows_written'].receivedAt=at+1000;
  at+=1000;u.importHistory(newer);assert.equal(d1.witnessRowsReserveReady(),false);
 });
+
+
+test('connected Neon branch size uses matched management metadata without qualifying project headroom',async()=>{
+  let at=Date.parse('2026-03-02T12:00:00Z'),branch='br-live-1',cap=2**30,custom,logical=12_345_678,endpointKind='read_write',duplicates=false,identityMismatch=false,failed=false;
+  const calls=[],env={DATABASE_URL:'postgresql://owner:password@ep-current-pooler.example.neon.tech/db',NEON_API_KEY:'secret',NEON_PROJECT_ID:'project-one'};
+  const neon={...store(),size:()=>{assert.fail('Management-only refresh must not wake storage');}};
+  const u=usage(env,{neon},()=>at,async(url,options)=>{
+    calls.push(url);assert.equal(options.method,'GET');assert.equal(options.redirect,'error');assert.equal(options.headers.Authorization,'Bearer secret');
+    if(url.endsWith('/endpoints')){
+      const match={host:'ep-current.example.neon.tech',project_id:'project-one',branch_id:branch,type:endpointKind,current_state:'active'};
+      return {ok:true,json:async()=>({endpoints:duplicates?[match,match]:[match]})};
+    }
+    if(url.includes('/branches/')){
+      assert.equal(url,'https://console.neon.tech/api/v2/projects/project-one/branches/'+branch);
+      return failed?{ok:false,status:403}:{ok:true,json:async()=>({branch:{id:identityMismatch?'br-other-9':branch,project_id:'project-one',current_state:'ready',logical_size:logical}})};
+    }
+    assert.equal(url,'https://console.neon.tech/api/v2/projects/project-one');
+    return {ok:true,json:async()=>({project:{id:'project-one',compute_time_seconds:3600,
+      data_transfer_bytes:500000,consumption_period_start:'2026-03-01T00:00:00Z',consumption_period_end:'2026-04-01T00:00:00Z',
+      branch_logical_size_limit_bytes:cap,settings:{quota:{compute_time_seconds:1800000,data_transfer_bytes:5000000000,logical_size_bytes:custom}}}})};
+  });
+  await u.refresh(true);
+  const branchCalls=()=>calls.filter(url=>url.includes('/branches/')).length;
+  const report=()=>u.describe('neon',info);
+  assert.deepEqual(report().branchStorage,{quality:'observational_only',usedBytes:12_345_678,observedAt:at,limitBytes:2**30,limitObservedAt:at});
+  assert.equal(branchCalls(),1);assert.equal(get(report(),'storage').used,null);
+  assert.equal(neon.providerCapacity().complete,false);assert.equal(neon.providerCapacity().electionReady,false);
+  assert(neon.providerCapacity().missing.includes('storage'));assert.equal(neon.providerPressure(),'unknown');
+  assert.equal(JSON.stringify(report()).includes(branch),false);assert(!JSON.stringify(report()).includes('secret'));
+  assert(!JSON.stringify(u.exportHistory()).includes('branchStorage'));assert(!Object.keys(u.recoveryMeasurements().neon).includes('branch_storage'));
+  for(let i=0;i<5;i++)report();assert.equal(branchCalls(),1,'view never wakes or fetches');
+  const saved=at;at-=1;assert.equal(report().branchStorage,null,'clock rollback hides future evidence');at=saved;
+  at+=6*60000;await u.refresh(true);assert.equal(branchCalls(),1,'endpoint active cadence cannot add branch requests');
+  branch='br-replaced-2';at+=6*60000;await u.refresh(true);
+  assert.equal(report().branchStorage,null,'old branch measurement cannot follow a changed endpoint binding');assert.equal(branchCalls(),1);
+  at+=47*60000;logical=0;cap=undefined;await u.refresh(true);
+  at+=60000;await u.refresh(true);assert.equal(branchCalls(),1,'due branch never fetches without a fresh ordinary endpoint match');
+  at+=5*60000;await u.refresh(true);
+  assert.equal(branchCalls(),2);assert.equal(report().branchStorage.usedBytes,0);assert.equal(report().branchStorage.limitBytes,null,'never presume a Free branch entitlement');
+  at+=HOUR;cap=2**30;custom=123;await u.refresh(true);
+  assert.equal(report().branchStorage.limitBytes,null,'conflicting explicit quota fields do not establish applicable cap');
+  at+=HOUR;custom=cap;duplicates=true;await u.refresh(true);
+  assert.equal(report().branchStorage,null,'ambiguous endpoint does not publish branch evidence');assert.equal(branchCalls(),3);
+  at+=HOUR;duplicates=false;endpointKind='read_only';await u.refresh(true);
+  assert.equal(report().branchStorage,null);assert.equal(branchCalls(),3);
+  at+=HOUR;endpointKind='read_write';identityMismatch=true;await u.refresh(true);
+  assert.equal(report().branchStorage,null);assert.equal(branchCalls(),4);
+  // A new matched endpoint can be observed during independent branch backoff,
+  // with no branch request or provider-election side effect.
+  at+=HOUR;identityMismatch=false;await u.refresh(true);assert.equal(branchCalls(),4);
+  at+=HOUR;failed=true;await u.refresh(true);assert.equal(branchCalls(),5);
+  assert.equal(report().branchStorage,null);assert.equal(report().diagnostic,'available');
+  const before=branchCalls();at+=HOUR;await u.refresh(true);assert.equal(branchCalls(),before,'denied branch metadata backs off independently');
+  assert.equal(neon.providerCapacity().electionReady,false);
+});

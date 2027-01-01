@@ -10,7 +10,7 @@ function host(value){
   try{return new URL(value).hostname.toLowerCase();}catch{return '';}
 }
 function management(env,now,json,emit){
-  let redisId,redisUntil=0,redisLimit,tursoIdentity,tursoIdentityUntil=0,orgRetry=0;
+  let redisId,redisUntil=0,redisLimit,tursoIdentity,tursoIdentityUntil=0,orgRetry=0,neonBranchLimit=null;
   const neonRoot='https://console.neon.tech/api/v2/projects/'+env.NEON_PROJECT_ID;
   const auth='Bearer '+env.NEON_API_KEY;
   const neonHost=host(env.DATABASE_URL).replace(/-pooler\./,'.');
@@ -18,16 +18,30 @@ function management(env,now,json,emit){
   async function endpoint(){
     if(!neonEnabled||!neonHost)return;
     const r=await json(neonRoot+'/endpoints',auth);
-    const match=r.endpoints?.find(e=>e.host===neonHost&&e.project_id===env.NEON_PROJECT_ID);
+    const exact=e=>e?.host===neonHost&&e.project_id===env.NEON_PROJECT_ID;
+    const match=r.endpoints?.find(exact);
     if(!match)throw unmatched();
     const suspendedAt=Date.parse(match.suspended_at);
+    // Separate branch observation only: require an unambiguous match to the
+    // configured writable endpoint. No endpoint identity leaves the server.
+    const branchId=r.endpoints.length<=1000&&r.endpoints.filter(exact).length===1&&match.type==='read_write'&&typeof match.branch_id==='string'&&
+      /^br-[a-z0-9-]{1,100}$/.test(match.branch_id)?match.branch_id:null;
     return {state:['active','idle'].includes(match.current_state)?match.current_state:undefined,
-      lastIdleAt:valid(suspendedAt)&&suspendedAt<=now()?suspendedAt:undefined};
+      lastIdleAt:valid(suspendedAt)&&suspendedAt<=now()?suspendedAt:undefined,branchId};
   }
   async function neon(){
     if(!neonEnabled)return 'management_key_missing';
+    // Failed or contradictory new management evidence must not keep a
+    // previously observed cap looking current. An explicit byte field is
+    // preferred over undocumented unit conversion of the legacy field.
+    neonBranchLimit=null;
+    const started=now();
     const {project:p}=await json(neonRoot,auth);
     if(p?.id!==env.NEON_PROJECT_ID)throw unmatched();
+    const limitBytes=p.branch_logical_size_limit_bytes,custom=p.settings?.quota?.logical_size_bytes;
+    if(now()>=started&&Number.isSafeInteger(limitBytes)&&limitBytes>0&&
+      (custom===undefined||custom===null||custom===0||custom===limitBytes))
+      neonBranchLimit={limitBytes,at:started};
     if(!valid(p.compute_time_seconds))return 'no_samples';
     const end=Date.parse(p.consumption_period_end||p.quota_reset_at);
     const start=Date.parse(p.consumption_period_start);
@@ -43,6 +57,18 @@ function management(env,now,json,emit){
       ...period,...(valid(transferLimit)&&transferLimit>0?{limit:transferLimit/1e6,limitSource:'provider'}:{})
     });
     return 'available';
+  }
+  async function neonBranchStorage(branchId){
+    if(!neonEnabled||typeof branchId!=='string'||!/^br-[a-z0-9-]{1,100}$/.test(branchId))throw unmatched();
+    const at=now(),{branch:b}=await json(neonRoot+'/branches/'+branchId,auth);
+    if(b?.id!==branchId||b.project_id!==env.NEON_PROJECT_ID)throw unmatched();
+    if(b.current_state!=='ready'||!Number.isSafeInteger(b.logical_size)||b.logical_size<0||now()<at)
+      return null;
+    return {usedBytes:b.logical_size,at};
+  }
+  function neonBranchStorageLimit(){
+    const at=now();
+    return neonBranchLimit&&neonBranchLimit.at<=at&&at-neonBranchLimit.at<2*HOUR?{...neonBranchLimit}:null;
   }
   // Optional, separately scoped management authorization only. The SQL
   // credential never leaves its original data-plane connection.
@@ -221,6 +247,6 @@ function management(env,now,json,emit){
     if(valid(stats.bytes_synced))emit('turso','bytes_synced',stats.bytes_synced/1e6,scope);
     return scope==='account'&&valid(stats.storage_bytes)?'available':'partial';
   }
-  return {neon,endpoint,supabase,d1Storage,redis,turso,redisDatabaseId:()=>redisId};
+  return {neon,endpoint,neonBranchStorage,neonBranchStorageLimit,supabase,d1Storage,redis,turso,redisDatabaseId:()=>redisId};
 }
 module.exports={management,supabaseDenialStages};

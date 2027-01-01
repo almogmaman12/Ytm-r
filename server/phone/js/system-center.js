@@ -2018,6 +2018,24 @@ function cloudDraw(root,status,data){
     const usage=sysEl('div','cloud-usage');
     const metrics=Array.isArray(provider.metrics)?provider.metrics.filter(m=>m&&Object.hasOwn(keys,m.key)):[];
     if(!metrics.some(m=>hasNumber(m.used)))note(usage,'Provider usage data unavailable');
+    if(provider.name==='Neon'){
+      const branch=provider.branchStorage;
+      const recent=at=>hasDate(at)&&at<=now&&now-at<7200000;
+      const group=sysEl('div','cloud-quota');
+      group.append(sysEl('strong','',phoneT('Connected branch storage')));
+      if(branch?.quality==='observational_only'&&Number.isSafeInteger(branch.usedBytes)&&branch.usedBytes>=0&&recent(branch.observedAt)){
+        row(group,'Usage',count(branch.usedBytes/1e6)+' '+phoneT('MB'));
+        if(Number.isSafeInteger(branch.limitBytes)&&branch.limitBytes>0&&recent(branch.limitObservedAt)){
+          row(group,'Provider quota limit',count(branch.limitBytes/1e6)+' '+phoneT('MB'));
+          bar(group,branch.usedBytes/1e6,branch.limitBytes/1e6,phoneT('Connected branch storage'));
+          row(group,'Quota sample time',timestamp(branch.limitObservedAt));
+        }else note(group,'Branch quota limit not confirmed.');
+        row(group,'Sample time',timestamp(branch.observedAt));
+        note(group,'Provider-reported logical storage, not billed usage.');
+        note(group,'Connected branch only. Project-wide storage and historical branch usage remain unverified.');
+      }else note(group,'Branch storage not confirmed.');
+      usage.append(group);
+    }
     for(const metric of metrics){
       const group=sysEl('div','cloud-quota');
       const unit=typeof metric.unit==='string'?phoneT(metric.unit):'';
