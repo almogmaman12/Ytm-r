@@ -116,6 +116,112 @@ async function agentSessionRestartFixture(source){
   await fallback.box.ensureAgent();assert.equal(fallback.sockets.length,1);assert.equal(fallback.timers[0].ms,600000);
   assert(reads>0&&clears>0);
 }
+async function agentBrokerWakeFixture(source){
+  const vm=require('node:vm'),crypto=require('node:crypto').webcrypto;
+  const stopStart=source.indexOf('let agentPing = null;'),stopEnd=source.indexOf('// Chrome can put',stopStart);
+  const gateStart=source.indexOf('function createAgentBrokerReconnectReceiver('),gateEnd=source.indexOf('// ---- events ----',gateStart);
+  assert(stopStart>=0&&stopEnd>stopStart&&gateStart>=0&&gateEnd>gateStart);
+  const at=1_800_000_000_000,room='sample_room_token_1234567890',pc='sample-pc-code',runtimeId='a'.repeat(32);
+  const origin='https://relay.example.test',hex=b=>Buffer.from(b).toString('hex'),enc=x=>new TextEncoder().encode(JSON.stringify(x));
+  const config={relayUrl:origin,token:room,pcCode:pc,agent:true,allowHttp:false};
+  const binding=hex(await crypto.subtle.digest('SHA-256',enc(['YTM_AGENT_WAKE_LOCAL_CONFIG_V1',runtimeId,origin,room,pc])));
+  const broker=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+  const enrollment={scope:'a'.repeat(32),instance:'b'.repeat(32),role:'agent',grantId:'c'.repeat(32),generation:7,issuedAt:at-1000,expiresAt:at+3600000,
+    publicKey:hex(await crypto.subtle.exportKey('raw',broker.publicKey))};
+  const signed=async(n={})=>{
+    const body={kind:'reconnect',scope:enrollment.scope,instance:enrollment.instance,role:enrollment.role,grantId:enrollment.grantId,generation:enrollment.generation,nonce:'d'.repeat(32),issuedAt:at,expiresAt:at+120000,...n};
+    const signature=hex(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},broker.privateKey,enc(['YTM_WAKE_RECONNECT_P256_V1',body.kind,body.scope,body.instance,body.role,body.grantId,body.generation,body.nonce,body.issuedAt,body.expiresAt])));
+    return {...body,signature};
+  };
+  const first=await signed(),store={active:true,seen:new Set(),high:at-1000};
+  // Simulated persistent consent/nonce CAS shared between reconstructed worker
+  // contexts. It is a fixture, not a deployed browser consent implementation.
+  const boot=({cfg={...config},clockStart=at,accept=store,hook,beforeClaim,storedDeadline=0,failSession=false}={})=>{
+    let reads=0,pins=0,claims=0,wakes=0,clockReads=0,now=clockStart,clears=0;
+    const sockets=[],timers=[],intervals=[],session={agentAuthRetryUntilV1:storedDeadline};
+    let box;
+    class Socket{
+      constructor(url){this.url=url;this.readyState=0;this.sent=[];this.closed=0;sockets.push(this);}
+      close(){this.closed++;this.readyState=3;this.onclose?.({code:1000});}
+      send(raw){this.sent.push(raw);}
+      async authed(){this.readyState=1;await this.onmessage({data:'{"type":"authed","guarded":true}'});}
+    }
+    const local={get:async keys=>{reads++;return {...cfg};}};
+    box=vm.createContext({crypto,TextEncoder,Uint8Array,hex,Date:{now:()=>now},chrome:{runtime:{id:runtimeId},storage:{local,session:{
+      get:async key=>{if(failSession)throw Error('Unknown cooldown');return Object.hasOwn(session,key)?{[key]:session[key]}:{};},set:async patch=>Object.assign(session,patch),remove:async key=>{clears++;delete session[key];}}}},
+      agentWs:null,agentAuthed:false,agentScope:'',pcCodeNow:pc,lastCalendarPublish:null,getConfig:async()=>{reads++;box.pcCodeNow=cfg.pcCode;return {...cfg};},
+      relayOrigin:raw=>{const u=new URL(raw);if(u.protocol!=='https:')throw Error('https');return u.origin;},loadCalendarCache:async()=>{},
+      WebSocket:Socket,vaultPairCancel:()=>{},sendCaps:()=>{},publishCalendar:()=>{},openMusicTab:()=>{wakes++;},
+      setTimeout:(fn,ms)=>{const t={fn,ms,cancelled:false};timers.push(t);return t;},clearTimeout:t=>{if(t)t.cancelled=true;},
+      setInterval:(fn,ms)=>{const i={fn,ms,cancelled:false};intervals.push(i);return i;},clearInterval:i=>{if(i)i.cancelled=true;}});
+    vm.runInContext(source.slice(stopStart,stopEnd)+'\n'+source.slice(gateStart,gateEnd),box);
+    const options={clock:()=>{clockReads++;return now;},readCurrentEnrollment:async d=>{pins++;return d===binding?{binding,active:accept.active,enrollment:{...enrollment}}:null;},
+      claimDurably:async x=>{
+        claims++;
+        assert(Object.isFrozen(x)&&Object.isFrozen(x.enrollment));assert.equal(x.binding,binding);
+        assert.deepEqual(JSON.parse(JSON.stringify(x.enrollment)),enrollment);
+        const body=JSON.stringify(x);assert(!body.includes(room)&&!body.includes(pc)&&!body.includes(origin));
+        if(beforeClaim)await beforeClaim({box,cfg,accept});
+        if(!accept.active||x.observedAt<accept.high||accept.seen.has(x.nonce)||x.observedAt<x.issuedAt||x.observedAt>=x.expiresAt)return false;
+        accept.seen.add(x.nonce);accept.high=x.observedAt;
+        if(hook)await hook({box,cfg,setClock:n=>{now=n;},accept});
+        return true;
+      }};
+    return {box,cfg,options,sockets,timers,intervals,session,receiver:box.createAgentBrokerReconnectReceiver({...options,enabled:true}),
+      counts:()=>({reads,pins,claims,wakes,clockReads,clears})};
+  };
+  const disabled=boot(),off=disabled.box.createAgentBrokerReconnectReceiver(disabled.options);
+  assert.equal(await off(first),false);assert.deepEqual(disabled.counts(),{reads:0,pins:0,claims:0,wakes:0,clockReads:0,clears:0});
+  const x=boot();
+  for(const n of [{...first,signature:'0'.repeat(128)},{...first,scope:'e'.repeat(32)},await signed({role:'native'}),await signed({kind:'play'}),
+    await signed({generation:8}),await signed({issuedAt:at+1}),await signed({issuedAt:at-1,expiresAt:at}),await signed({expiresAt:at+120001}),{...first,command:'play'}])
+    assert.equal(await x.receiver(n),false);
+  assert.equal(x.counts().claims,0);assert.equal(x.sockets.length,0);
+  assert.equal(await x.receiver(first),true);assert.equal(x.sockets.length,1);
+  assert.equal(x.sockets[0].url,'wss://relay.example.test/ws?token='+room+'&role=agent');assert.equal(x.counts().claims,1);assert.equal(x.counts().wakes,0);
+  await x.sockets[0].authed();assert.equal(x.intervals.at(-1).ms,20000);x.intervals.at(-1).fn();assert.equal(x.sockets[0].sent.at(-1),'{"type":"ping"}');
+  const liveCounts=x.counts();assert.equal(await x.receiver(await signed({nonce:'e'.repeat(32)})),false);
+  assert.deepEqual(x.counts(),liveCounts);assert.equal(x.sockets[0].closed,0,'active socket was never detached');
+  const reconstructed=boot();assert.equal(await reconstructed.receiver(first),false);assert.equal(reconstructed.sockets.length,0,'persistent nonce prevents replay on reconstructed worker');
+  const denied=boot({cfg:{...config,agent:false}});assert.equal(await denied.receiver(await signed({nonce:'f'.repeat(32)})),false);assert.equal(denied.counts().claims,0);
+  const altered=boot({cfg:{...config,pcCode:'changed-code'}});assert.equal(await altered.receiver(await signed({nonce:'f'.repeat(32)})),false);assert.equal(altered.counts().claims,0);
+  const revoked=boot({accept:{active:false,seen:new Set(),high:at}});assert.equal(await revoked.receiver(await signed({nonce:'f'.repeat(32)})),false);assert.equal(revoked.counts().claims,0);
+  const cooldown=boot({storedDeadline:at+300000});assert.equal(await cooldown.receiver(await signed({nonce:'f'.repeat(32)})),false);
+  assert.equal(cooldown.sockets.length,0);assert.equal(cooldown.counts().claims,0);assert.equal(cooldown.timers.length,0,'broker must not create a deferred wake without claim');
+  await cooldown.box.ensureAgent();assert.equal(cooldown.timers.at(-1).ms,300000,'ordinary auth cooldown unchanged');
+  const retryCounts=cooldown.counts();assert.equal(await cooldown.receiver(await signed({nonce:'f'.repeat(32)})),false);assert.deepEqual(cooldown.counts(),retryCounts);
+  for(const settings of [{failSession:true},{storedDeadline:'123'},{storedDeadline:at+600001}]){
+    const unknown=boot(settings);assert.equal(await unknown.receiver(await signed({nonce:'f'.repeat(32)})),false);
+    assert.equal(unknown.sockets.length,0);assert.equal(unknown.counts().claims,0,'unknown cooldown must not consume or dispatch');
+  }
+  const revokedDuringClaim=boot({accept:{active:true,seen:new Set(),high:at},beforeClaim:async({accept})=>{accept.active=false;}});
+  assert.equal(await revokedDuringClaim.receiver(await signed({nonce:'f'.repeat(32)})),false);assert.equal(revokedDuringClaim.sockets.length,0);
+  const concurrentMalformed=boot({accept:{active:true,seen:new Set(),high:at}});
+  const unrelatedSocket={closed:0,close(){this.closed++;},readyState:1};
+  concurrentMalformed.box.getConfig=async()=>{concurrentMalformed.box.agentWs=unrelatedSocket;return {...config,relayUrl:'bad'};};
+  assert.equal(await concurrentMalformed.receiver(await signed({nonce:'f'.repeat(32)})),false);assert.equal(unrelatedSocket.closed,0,'broker invalid-config race must not close an independent live connection');
+  const ambiguous=boot({hook:async()=>{throw Error('Lost durable ACK');}});
+  const lost=await signed({nonce:'1'.repeat(32)});assert.equal(await ambiguous.receiver(lost),false);assert.equal(ambiguous.sockets.length,0);
+  const afterLost=boot();assert.equal(await afterLost.receiver(lost),false);assert.equal(afterLost.sockets.length,0);
+  const stale=boot({hook:async({box,cfg})=>{cfg.pcCode='replacement';box.stopAgent();}});
+  assert.equal(await stale.receiver(await signed({nonce:'2'.repeat(32)})),false);assert.equal(stale.sockets.length,0);
+  // Changes persisted during the durable claim can precede their
+  // storage.onChanged callback. Never reconnect the old configured scope.
+  for(const patch of [{token:'replacement_room_token_1234567890'},{relayUrl:'https://other.example.test'},{pcCode:'replacement'},{agent:false}]){
+    const consent={active:true,seen:new Set(),high:at};
+    const changedWithoutEvent=boot({accept:consent,hook:async({cfg})=>Object.assign(cfg,patch)});
+    const notice=await signed({nonce:'9'.repeat(32)});
+    assert.equal(await changedWithoutEvent.receiver(notice),false);assert.equal(changedWithoutEvent.counts().claims,1);
+    assert.equal(changedWithoutEvent.sockets.length,0);assert(consent.seen.has(notice.nonce),'committed nonce is not released on changed settings');
+    const afterConfigRace=boot({accept:consent});assert.equal(await afterConfigRace.receiver(notice),false);assert.equal(afterConfigRace.sockets.length,0);
+  }
+  const expiry=boot({hook:async({setClock})=>setClock(at+120000)});assert.equal(await expiry.receiver(await signed({nonce:'3'.repeat(32)})),false);assert.equal(expiry.sockets.length,0);
+  const rewind=boot({clockStart:at+10,hook:async({setClock})=>setClock(at+5)});assert.equal(await rewind.receiver(await signed({nonce:'4'.repeat(32)})),false);assert.equal(rewind.sockets.length,0);
+  const competing=boot({accept:{active:true,seen:new Set(),high:at}});
+  const concurrent=await Promise.all([competing.receiver(await signed({nonce:'5'.repeat(32)})),competing.receiver(await signed({nonce:'6'.repeat(32)}))]);
+  assert.equal(concurrent.filter(Boolean).length,1);assert.equal(competing.sockets.length,1);
+  assert.equal(source.match(/createAgentBrokerReconnectReceiver\(/g).length,1,'no production invocation or activation path');
+}
 function calendarRoutineFixture(source){
   const start=source.indexOf('const CAL_TTL='),end=source.indexOf('async function saveCalendarTab(',start);
   assert(start>=0&&end>start);
@@ -162,7 +268,7 @@ async function calendarTabRemovalFixture(source){
   openTabs=[];await listener(9);assert.equal(publishes,2);assert.equal(reconnects,5);assert.equal(queries,5);assert.equal(writes.length,1);assert.equal(writes[0].pcStatus.state,'no-tab');
 }
 (async()=>{
-  for(const source of [src,fs.readFileSync(path.join(__dirname,'basic-extension/background.js'),'utf8')]){await agentRetryFixture(source);await agentSessionRestartFixture(source);calendarRoutineFixture(source);
+  for(const source of [src,fs.readFileSync(path.join(__dirname,'basic-extension/background.js'),'utf8')]){await agentRetryFixture(source);await agentSessionRestartFixture(source);await agentBrokerWakeFixture(source);calendarRoutineFixture(source);
     await calendarTabRemovalFixture(source);}
 
   const initial=await request('get');assert(initial.ok&&initial.settings.values.reloadShellAtStartup);assert(!JSON.stringify(initial).includes(token));

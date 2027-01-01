@@ -317,12 +317,16 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
  // its full authenticated predecessor, without exposing history internals.
  function capture(expectedHead){return captureCurrent(expectedHead);}
  async function captureMetricRequest(expectedHead,request){
-  if(!validHead(expectedHead,d.binding.epoch)||!exact(request,['expectedHead','type','time','operation'])||
-   !validHead(request.expectedHead,d.binding.epoch)||BigInt(expectedHead.sequence)!==BigInt(request.expectedHead.sequence)+1n||
-   request.type!=='ops-metric-refresh'||!clock(request.time)||!uuid(request.operation?.operationId)||!hex(request.operation?.digest)||
-   request.operation.scope!==d.binding.scope||request.operation.owner!==d.binding.owner)throw err('invalid_operation');
+  if(!validHead(expectedHead,d.binding.epoch)||!exact(request,['expectedHead','type','time','operation']))throw err('invalid_operation');
   const raw=JSON.stringify(request);if(typeof raw!=='string'||Buffer.byteLength(raw)>MAX_PAYLOAD)throw err('capacity');
-  return captureCurrent(expectedHead,JSON.parse(raw));
+  const pinned=JSON.parse(JSON.stringify(expectedHead)),plain=JSON.parse(raw);
+  // Validate the detached serialized values too. An inherited toJSON
+  // must not turn a mandatory bound request into an unbound capture.
+  if(!validHead(pinned,d.binding.epoch)||!exact(plain,['expectedHead','type','time','operation'])||
+   !validHead(plain.expectedHead,d.binding.epoch)||BigInt(pinned.sequence)!==BigInt(plain.expectedHead.sequence)+1n||
+   plain.type!=='ops-metric-refresh'||!clock(plain.time)||!uuid(plain.operation?.operationId)||!hex(plain.operation?.digest)||
+   plain.operation.scope!==d.binding.scope||plain.operation.owner!==d.binding.owner)throw err('invalid_operation');
+  return captureCurrent(pinned,plain);
  }
  return Object.freeze({append,capture,captureMetricRequest,productionEligible:false,bindingDigest:d.bindingDigest});
 }

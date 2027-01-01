@@ -160,6 +160,43 @@ test('shutdown WebSocket drain keeps a bounded persistence window, with no grace
   }
 });
 
+test('shutdown WebSocket close callback error cannot be reported as graceful',async()=>{
+  const {closeRelaySockets}=require('./relay-service-startup');
+  let terminated=0;
+  const client={close(){},terminate(){terminated++;}};
+  const wss={clients:new Set([client]),close(fn){fn(Error('unconfirmed close'));}};
+  assert.equal(await closeRelaySockets(wss),false);assert.equal(terminated,1);
+});
+
+test('relay shutdown tracks admitted async work without retaining payloads, defers bounded flush, and never cancels or replays',async()=>{
+  const {createRelayWorkDrain}=require('./relay-service-startup');
+  const timers=new Map();let next=0;
+  const clock={setTimeout(fn,ms){assert(ms<=1200);timers.set(++next,fn);return next;},clearTimeout(id){timers.delete(id);}};
+  const drain=createRelayWorkDrain({clock}),zero={connection:0,socketMessage:0,dataHttp:0};
+  assert.deepEqual(await drain.waitForSettled(),{settled:true,pending:zero});assert.equal(timers.size,0);
+  const marker='private synthetic request content';
+  assert.equal(drain.track('dataHttp',()=>marker),marker);
+  assert.throws(()=>drain.track('dataHttp',()=>{throw Error(marker);}),/private synthetic/);
+  assert.deepEqual(drain.snapshot(),zero);
+  let accept,finish,fail;
+  const conn=drain.track('connection',()=>new Promise(r=>accept=r));
+  const emitter={secret:marker,handle:drain.wrap('socketMessage',async function(value){assert.equal(this.secret,marker);assert.equal(value,marker);return new Promise((r,j)=>{finish=r;fail=j;});})};
+  let handled=0;
+  const msg=emitter.handle(marker);const rejected=assert.rejects(msg,/private synthetic/);
+  const http=drain.track('dataHttp',async()=>{handled++;return await conn;});
+  assert.deepEqual(drain.snapshot(),{connection:1,socketMessage:1,dataHttp:1});
+  const bounded=drain.waitForSettled();assert.equal(timers.size,1);
+  [...timers.values()][0]();
+  assert.deepEqual(await bounded,{settled:false,pending:{connection:1,socketMessage:1,dataHttp:1}});
+  assert.equal(timers.size,0);assert.equal(handled,1);assert(!JSON.stringify(drain.snapshot()).includes(marker));
+  const later=drain.waitForSettled();
+  accept(17);assert.equal(await http,17);assert.equal(await conn,17);assert.equal(timers.size,1);
+  fail(Error(marker));await rejected;
+  assert.deepEqual(await later,{settled:true,pending:zero});assert.equal(timers.size,0);assert.equal(handled,1);
+  assert.equal(typeof finish,'function');assert.throws(()=>drain.track('arbitrary',()=>{}),/Invalid relay drain/);
+  assert.throws(()=>drain.waitForSettled(1201),/timeout/);
+});
+
 test('calendar subscription startup retry replaces a revoked endpoint and never publishes an incomplete load',()=>{
   const {replaceCalendarSubscriptions}=require('./relay-service-startup');
   const push=require('./calendar-push'),now=1700000000000,scope='a'.repeat(64);

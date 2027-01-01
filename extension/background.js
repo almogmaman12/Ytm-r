@@ -353,21 +353,26 @@ let agentGeneration = 0;
 const AGENT_AUTH_COOLDOWN = 10 * 60 * 1000;
 const AGENT_AUTH_DEADLINE = 'agentAuthRetryUntilV1';
 let agentAuthWork = Promise.resolve(), agentAuthIgnoreStored = false;
-function agentAuthSession(action, deadline) {
+function agentAuthSession(action, deadline, strict = false) {
   // A local setting change or authenticated connection invalidates the
   // old deadline in this worker even if session storage removal fails.
   if (action === 'clear') agentAuthIgnoreStored = true;
   if (action === 'set') agentAuthIgnoreStored = false;
   const next = agentAuthWork.then(async () => {
     const session = chrome.storage.session;
-    if (!session) return 0;
+    if (!session) return strict?null:0;
     if (action === 'clear') { await session.remove(AGENT_AUTH_DEADLINE); return 0; }
     if (action === 'set') { await session.set({[AGENT_AUTH_DEADLINE]:deadline}); return 0; }
     if (agentAuthIgnoreStored) return 0;
     const result = await session.get(AGENT_AUTH_DEADLINE);
     const until = result?.[AGENT_AUTH_DEADLINE], at = Date.now();
+    // Ordinary direct reconnect keeps its established fallback behavior.
+    // A future independent wake may not infer cleared auth cooldown from
+    // unavailable, malformed or clock-inconsistent session storage.
+    if(strict&&(!result||typeof result!=='object'||Array.isArray(result)||!Number.isSafeInteger(at)||at<0||
+      (Object.hasOwn(result,AGENT_AUTH_DEADLINE)&&(!Number.isSafeInteger(until)||until<0||until>at+AGENT_AUTH_COOLDOWN))))return null;
     return Number.isSafeInteger(until) && until > at && until <= at + AGENT_AUTH_COOLDOWN ? until : 0;
-  }).catch(() => 0);
+  }).catch(() => strict?null:0);
   agentAuthWork = next;
   return next;
 }
@@ -828,23 +833,101 @@ async function passwordVaultRequest(ws,m,origin,guarded){
   }catch{return failure();}
 }
 
-async function ensureAgent() {
+// Default-off integration seam for a future independent wake transport.
+// There is deliberately no message listener, enrollment or broker connection:
+// only trusted worker code can construct this receiver. Do not activate until
+// the owner-approved pin and strict durable compare-and-claim store are wired.
+function createAgentBrokerReconnectReceiver({enabled=false,readCurrentEnrollment,claimDurably,clock=Date.now}={}){
+  if(enabled!==true)return async()=>false; // no storage, crypto, clock or network
+  if([readCurrentEnrollment,claimDurably,clock].some(x=>typeof x!=='function'))throw Error('Trusted wake consent store required');
+  const domain='YTM_WAKE_RECONNECT_P256_V1',short=/^[a-f0-9]{32}$/,key=/^04[a-f0-9]{128}$/,sig=/^[a-f0-9]{128}$/;
+  const exact=(x,fields)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===fields.length&&fields.every(k=>Object.hasOwn(x,k));
+  const valid=(x,r)=>typeof x==='string'&&r.test(x),time=x=>Number.isSafeInteger(x)&&x>=0;
+  const bytes=x=>Uint8Array.from(x.match(/../g),s=>parseInt(s,16));
+  const fields=['scope','instance','role','grantId','generation','issuedAt','expiresAt','publicKey'];
+  const noticeFields=['kind','scope','instance','role','grantId','generation','nonce','issuedAt','expiresAt','signature'];
+  const disconnected=g=>g===agentGeneration&&agentWs===null&&agentRetry===null;
+  async function current(binding){
+    const raw=await readCurrentEnrollment(binding);
+    if(!exact(raw,['binding','active','enrollment'])||raw.binding!==binding||raw.active!==true||!exact(raw.enrollment,fields))return null;
+    const e={...raw.enrollment};
+    if(!['scope','instance','grantId'].every(k=>valid(e[k],short))||e.role!=='agent'||!Number.isSafeInteger(e.generation)||e.generation<=0||
+      !valid(e.publicKey,key)||!time(e.issuedAt)||!time(e.expiresAt)||e.expiresAt<=e.issuedAt||e.expiresAt-e.issuedAt>86400000)return null;
+    return Object.freeze(e);
+  }
+  return async input=>{try{
+    const generation=agentGeneration;
+    if(!disconnected(generation)||!exact(input,noticeFields))return false;
+    const n=Object.freeze({...input});
+    if(n.kind!=='reconnect'||n.role!=='agent'||!['scope','instance','grantId','nonce'].every(k=>valid(n[k],short))||!valid(n.signature,sig)||
+      !Number.isSafeInteger(n.generation)||n.generation<=0||!time(n.issuedAt)||!time(n.expiresAt)||n.expiresAt<=n.issuedAt||n.expiresAt-n.issuedAt>120000)return false;
+    let high=-1;
+    const live=()=>{const at=clock();if(!disconnected(generation)||!time(at)||at<high||at<n.issuedAt||at>=n.expiresAt)return false;high=at;return true;};
+    if(!live())return false;
+    // Bind the independent pin to this exact already-configured HTTPS agent.
+    // Raw room token and PC code remain local and are never given to the store.
+    const cfg=await chrome.storage.local.get(['relayUrl','token','allowHttp','pcCode','agent']);
+    const origin=relayOrigin(cfg.relayUrl,false);
+    if(!live()||cfg.agent===false||!origin.startsWith('https://')||typeof cfg.token!=='string'||!cfg.token||cfg.token.length>512||
+      typeof cfg.pcCode!=='string'||!cfg.pcCode||cfg.pcCode.length>512||typeof chrome.runtime.id!=='string'||!chrome.runtime.id)return false;
+    const binding=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['YTM_AGENT_WAKE_LOCAL_CONFIG_V1',chrome.runtime.id,origin,cfg.token,cfg.pcCode]))));
+    if(!live())return false;
+    const e=await current(binding);
+    if(!e||!live()||['scope','instance','role','grantId','generation'].some(k=>e[k]!==n[k])||n.issuedAt<e.issuedAt||n.expiresAt>e.expiresAt)return false;
+    const pub=await crypto.subtle.importKey('raw',bytes(e.publicKey),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+    const payload=new TextEncoder().encode(JSON.stringify([domain,n.kind,n.scope,n.instance,n.role,n.grantId,n.generation,n.nonce,n.issuedAt,n.expiresAt]));
+    if(!live()||!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,bytes(n.signature),payload)||!live())return false;
+    // MUST atomically compare the current pinned enrollment and explicit
+    // owner consent, check durable clock high-water and mark this nonce used.
+    // Unknown commit outcomes fail closed, never fall back to an in-memory set.
+    const expected=Object.freeze({generation,origin,token:cfg.token,pcCode:cfg.pcCode,
+      claim:async()=>{if(!live())return false;
+        return await claimDurably(Object.freeze({binding,enrollment:e,nonce:n.nonce,issuedAt:n.issuedAt,expiresAt:n.expiresAt,observedAt:high}))===true&&live();},live});
+    // A verified notice may only request an ordinary reconnect. Existing
+    // authentication, explicit disabled settings, timers and sockets win.
+    return await ensureAgentExpected(expected)===true;
+  }catch{return false;}};
+}
+
+async function ensureAgent() { return ensureAgentExpected(null); }
+
+async function ensureAgentExpected(expected) {
   const generation = agentGeneration;
+  if(expected&&(expected.generation!==generation||!expected.live()))return;
   const { agent } = await chrome.storage.local.get('agent');
   const cfg = await getConfig();
   if (generation !== agentGeneration) return;
   let origin;
-  try { origin = relayOrigin(cfg.relayUrl, cfg.allowHttp); } catch { return stopAgent(); }
+  try { origin = relayOrigin(cfg.relayUrl, cfg.allowHttp); } catch { if(expected)return;return stopAgent(); }
   // Always on (not only when no tab is open): if the tab is asleep, the phone can still wake it.
+  if(expected&&(agent===false||expected.origin!==origin||expected.token!==cfg.token||expected.pcCode!==pcCodeNow||!expected.live()))return;
   if (agent === false || !cfg.token) return stopAgent();
   await loadCalendarCache(cfg,origin);
   // The minute alarm and calendar events use this same entrypoint. Honor
   // the existing reconnect timer instead of bypassing its auth cooldown.
   if (generation !== agentGeneration || agentRetry !== null || agentWs) return;
-  const until = await agentAuthSession('get');
-  if (generation !== agentGeneration || agentRetry !== null || agentWs) return;
+  const until = await agentAuthSession('get',undefined,!!expected);
+  if (generation !== agentGeneration || agentRetry !== null || agentWs || (expected&&until===null)) return;
   const remaining = until - Date.now();
-  if (remaining > 0 && remaining <= AGENT_AUTH_COOLDOWN) { scheduleAgentRetry(remaining); return; }
+  if(expected&&until>0&&remaining>AGENT_AUTH_COOLDOWN)return;
+  if (remaining > 0 && remaining <= AGENT_AUTH_COOLDOWN) { if(!expected)scheduleAgentRetry(remaining); return; }
+  if(expected){
+    // Explicit independent wake is never permitted to connect a changed
+    // configuration or use a stale/revoked grant. Only this future gated
+    // call path incurs the additional local checks.
+    const fresh=await chrome.storage.local.get(['relayUrl','token','pcCode','agent']);
+    if(expected.generation!==agentGeneration||agentRetry!==null||agentWs||!expected.live()||fresh.agent===false||
+      relayOrigin(fresh.relayUrl,false)!==expected.origin||fresh.token!==expected.token||fresh.pcCode!==expected.pcCode||
+      !await expected.claim()||expected.generation!==agentGeneration||agentRetry!==null||agentWs||pcCodeNow!==expected.pcCode||!expected.live())return;
+    // A successful durable claim may outlive a local configuration change
+    // whose storage.onChanged notification has not reached this worker yet.
+    // Re-read after the claim and require the exact scope immediately before
+    // local socket dispatch. An already consumed nonce remains consumed.
+    const committed=await chrome.storage.local.get(['relayUrl','token','pcCode','agent']);
+    if(expected.generation!==agentGeneration||agentRetry!==null||agentWs||!expected.live()||committed.agent===false||
+      relayOrigin(committed.relayUrl,false)!==expected.origin||committed.token!==expected.token||committed.pcCode!==expected.pcCode||
+      pcCodeNow!==expected.pcCode)return;
+  }
   agentScope=origin+'|'+cfg.token;
   const ws = new WebSocket(`${origin.replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(cfg.token)}&role=agent`);
   agentWs = ws;
@@ -890,6 +973,8 @@ async function ensureAgent() {
     scheduleAgentRetry(wait);
   };
   ws.onerror = () => {};
+  // True confirms only local dispatch, NOT authentication or availability.
+  return expected?true:undefined;
 }
 
 // ---- events ----

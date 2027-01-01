@@ -13,7 +13,7 @@ const {createCalendarCache,TTL:CAL_CACHE_TTL}=require('./calendar-cache');
 const {neonQuery}=require('./neon-store');
 const {roomKey,hashKey}=require('./calendar-neon');
 const {createApplicationServices,createTelemetryServices}=require('./cloud-service-binding');
-const {initializeLegacyRelayServices,closeRelaySockets,replaceCalendarSubscriptions}=require('./relay-service-startup');
+const {initializeLegacyRelayServices,closeRelaySockets,replaceCalendarSubscriptions,createRelayWorkDrain}=require('./relay-service-startup');
 const {createCloudProbes}=require('./cloud-probes');
 const {profiles,profileOf,profileAllows}=require('./device-profiles');
 const {createServiceHealth}=require('./service-health');
@@ -608,6 +608,7 @@ function handleHttp(req, res) {
   });
 }
 
+const relayWorkDrain=createRelayWorkDrain();
 const server = http.createServer((req, res) => {
   relayTraffic.http(req.url);
   try {
@@ -618,8 +619,8 @@ const server = http.createServer((req, res) => {
       return plain(res,503,'Temporarily unavailable',{'Cache-Control':'no-store','Retry-After':'30'});
     }
     if(dataRoute){
-      void dispatchRelayDataRequest({route:dataRoute,req,res,services:{aiShares,companionBackup},
-        calendarSecure,notFound:r=>plain(r,404,'Not found')});return;
+      void relayWorkDrain.track('dataHttp',()=>dispatchRelayDataRequest({route:dataRoute,req,res,services:{aiShares,companionBackup},
+        calendarSecure,notFound:r=>plain(r,404,'Not found')}));return;
     }
     handleHttp(req, res);
   } catch {
@@ -687,7 +688,7 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-wss.on('connection', async (ws, info) => {
+wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
   let { token } = info;
   const { role, ip, device } = info;
   ws.on('error', () => {});
@@ -826,7 +827,7 @@ wss.on('connection', async (ws, info) => {
     authTimer = setTimeout(() => { log(rid, `${role} did not answer the code challenge: ${who}`); ws.close(4003, 'code required'); }, AUTH_TIMEOUT_MS);
   }
 
-  ws.on('message', async (raw) => {
+  ws.on('message', relayWorkDrain.wrap('socketMessage',async (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { relayTraffic.frame(role,ws.joined===true&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)),null);return; }
     relayTraffic.frame(role,ws.joined===true&&!ws.pauseNotified&&(!viaDevice||deviceActive(viaDevice)),msg?.type);
@@ -1665,7 +1666,7 @@ wss.on('connection', async (ws, info) => {
       if (msg.error) out.error = String(msg.error).slice(0, 200);
       room.phones.forEach((p) => send(p, out));
     }
-  });
+  }));
 
   ws.on('close', (code) => {
     clearTimeout(authTimer);
@@ -1699,7 +1700,7 @@ wss.on('connection', async (ws, info) => {
     }
     cleanupRoom(token);
   });
-});
+}));
 
 // Remind only from fresh DOM snapshots, once per event/device, 10 minutes before it starts.
 const calendarTimer = setInterval(() => {
@@ -1778,12 +1779,21 @@ if (require.main === module) {
     for(const timer of [authPruneTimer,pairPruneTimer,calendarTimer,systemTimer,listeningTimer,activityTimer,heartbeat])clearInterval(timer);
     databaseRouter?.stopBackground?.();
     cloudManager.stopBackground();
-    // Close both listeners before the existing best-effort final flush, but
-    // reserve the persistence window if a client withholds its close reply.
-    // Upgraded WebSockets are not part of HTTP server.close() drainage.
+    // Observe known pending requests before disconnect handlers remove them.
+    // These are aggregate diagnostics only: no proof of idle clients or all
+    // background work, no new provider operation or shutdown authority.
+    const pending=sampleRoomSessions(rooms.values(),{knownPendingReceipts:remoteReceipts.size,protectedConnectionPresent:degradedPlayback.active()});
+    console.log('Relay shutdown observed:',JSON.stringify({pending:relayWorkDrain.snapshot(),
+      knownPendingRooms:pending.knownPendingRooms,knownPendingReceipts:pending.knownPendingReceipts,protectedConnectionPresent:pending.protectedConnectionPresent}));
+    // Close both listeners before the existing best-effort final flush. A
+    // socket can be closed while an already-admitted async handler is awaiting
+    // a provider. Give those handlers a small bounded part of the existing
+    // deadline *before* the flush; do not cancel, retry or claim their durability.
     const httpClosed=new Promise(resolve=>server.close(resolve));
     const wsClosed=closeRelaySockets(wss);
-    void Promise.all([httpClosed,wsClosed]).then(async()=>{
+    void Promise.all([httpClosed,wsClosed]).then(async([,socketsClosed])=>{
+      const observed=await relayWorkDrain.waitForSettled();
+      console.log('Relay shutdown handler drain:',JSON.stringify({socketsClosed,...observed}));
       const canPersist=()=>databaseReady&&!databaseRouter?.uncertain();
       if(canPersist()){
         await Promise.allSettled([calendarCache.flush(),subscriptionTail,activity.flush(),listening.flush()]);
@@ -1792,7 +1802,8 @@ if (require.main === module) {
       }
       process.exit(0);
     }).catch(()=>{/* The bounded process shutdown deadline still applies. */});
-    setTimeout(()=>process.exit(0),8000).unref();
+    // Existing hard deadline remains final even with a stalled handler.
+    setTimeout(()=>{console.warn('Relay shutdown deadline reached:',JSON.stringify({pending:relayWorkDrain.snapshot()}));process.exit(0);},8000).unref();
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);

@@ -83,6 +83,12 @@ test('actual isolated common accepted metric history bridges exact encrypted req
  allowMetric=false;assert.equal((await hist().append(request)).status,'admission_unconfirmed');assert.equal(journalWrites,0);allowMetric=true;
  assert.equal(resultNoAck(await hist().append(request)).status,'decided_fixture');assert.equal(journalWrites,1);assert.equal(pinned.decisionDigest,common.decisionDigest);
  const acceptedHead=copy(pinned);
+ const forgedUnbound=Object.assign(Object.create({toJSON:()=>null}),request);
+ await assert.rejects(hist().captureMetricRequest(acceptedHead,forgedUnbound),/invalid_operation/);
+ // A correctly bound explicit request capture retains the original read
+ // result, including noneligible/no-ACK flags.
+ const exactCapture=await hist().captureMetricRequest(acceptedHead,request);
+ assert.deepEqual(exactCapture.head,acceptedHead);resultNoAck(exactCapture);
  const transaction=async fn=>{
   let mutated=false;
   const result=await src(q=>fn(async(sql,params)=>{

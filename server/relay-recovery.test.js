@@ -339,6 +339,80 @@ test('actual startup retries lost authority before readiness and skips uncertain
   assert.doesNotMatch(output,/FIXTURE SHUTDOWN FLUSH/);
 });
 
+// In-process fake provider callbacks only. A response/close handshake is
+// not equivalent to settlement of a previously admitted asynchronous write.
+for(const releaseDuringDrain of [true,false])test('actual SIGTERM '+(releaseDuringDrain?'drains detached data and socket callbacks before flush':'bounds unsettled callbacks without claiming settlement'),async t=>{
+  const os=require('node:os'),path=require('node:path'),cp=require('node:child_process'),crypto=require('node:crypto');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ytmr-shutdown-drain-'));
+  const preload=path.join(dir,'fixture.cjs'),gate=path.join(dir,'release-fixture'),code='synthetic-test-only',token='synthetic-token-01234567890';
+  fs.writeFileSync(preload,`
+    const fs=require('node:fs'),gate=${JSON.stringify(gate)};
+    const hold=async kind=>{console.log('FIXTURE '+kind+' STARTED');while(!fs.existsSync(gate))await new Promise(r=>setTimeout(r,10));console.log('FIXTURE '+kind+' FINISHED');};
+    const deny=async()=>{throw Error('Unexpected fixture SQL');};
+    require(${JSON.stringify(path.join(__dirname,'cloud-router.js'))}).createRouter=()=>({
+      init:async()=>{},uncertain:()=>false,status:()=>({database:'verified'}),query:deny,named:()=>new Proxy({},{get:()=>deny}),start:()=>{},stopBackground:()=>{}
+    });
+    require(${JSON.stringify(path.join(__dirname,'cloud-manager.js'))}).createManager=()=>({
+      layout:{load:async()=>{await hold('MESSAGE');return {layout:null};}},prepare:async()=>{},start:()=>{},stopBackground:()=>{},recoveryQuota:()=>null
+    });
+    const binding=require(${JSON.stringify(path.join(__dirname,'cloud-service-binding.js'))});
+    const app=binding.createApplicationServices,telemetry=binding.createTelemetryServices;
+    binding.createApplicationServices=(...args)=>{
+      const result=app(...args);
+      result.aiShares.handle=async(req,res)=>{res.writeHead(200,{'Content-Type':'text/plain'});res.end('synthetic');await hold('DATA');};
+      result.activity.flush=async()=>{console.log('FIXTURE FINAL FLUSH');return true;};
+      result.listening.flush=async()=>true;return result;
+    };
+    binding.createTelemetryServices=(...args)=>{
+      const result=telemetry(...args);result.system.stop=async()=>{};result.ops.flush=async()=>true;return result;
+    };
+    require(${JSON.stringify(path.join(__dirname,'relay-service-startup.js'))}).initializeLegacyRelayServices=async()=>{};
+    const http=require('node:http'),listen=http.Server.prototype.listen;
+    http.Server.prototype.listen=function(...args){this.once('listening',()=>console.log('FIXTURE PORT',this.address().port));return listen.apply(this,args);};
+  `);
+  const proc=cp.spawn(process.execPath,['--require',preload,path.join(__dirname,'server.js')],{cwd:dir,
+    env:{PATH:process.env.PATH||'',PORT:'0',ACCESS_CODE:code,PC_CODE:'synthetic-pc-only',DEVICES_FILE:path.join(dir,'devices.json'),CALENDAR_CACHE_FILE:path.join(dir,'calendar.json')},
+    stdio:['ignore','pipe','pipe']});
+  t.after(()=>{proc.kill();fs.rmSync(dir,{recursive:true,force:true});});
+  let output='';proc.stdout.on('data',v=>output+=v);proc.stderr.on('data',v=>output+=v);
+  const waitFor=async re=>{for(let i=0;i<500;i++){const m=output.match(re);if(m)return m;await new Promise(r=>setTimeout(r,10));}throw Error('fixture log missing: '+output);};
+  const port=Number((await waitFor(/FIXTURE PORT (\d+)/))[1]),url='http://127.0.0.1:'+port+'/ai/v1/'+'a'.repeat(43);
+  assert.equal((await fetch(url,{headers:{Connection:'close'}})).status,503);
+  await waitFor(/System Center 2\.0 ready/);
+  const response=await fetch(url,{headers:{Connection:'close'}});assert.equal(await response.text(),'synthetic');
+  await waitFor(/FIXTURE DATA STARTED/);
+  const ws=new (require('ws'))('ws://127.0.0.1:'+port+'/ws?role=phone&token='+token);
+  t.after(()=>ws.terminate());
+  await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('fixture auth timed out')),5000);
+    ws.once('error',e=>{clearTimeout(timer);reject(e);});
+    ws.on('message',data=>{
+      const msg=JSON.parse(data);if(msg.type==='challenge')ws.send(JSON.stringify({type:'auth',proof:crypto.createHmac('sha256',code).update(token+'|phone|'+msg.nonce).digest('hex')}));
+      if(msg.type==='authed'){clearTimeout(timer);resolve();}
+    });
+  });
+  ws.send(JSON.stringify({type:'cmd',cmd:'phone_layout',value:{request:'fixture',action:'load'}}));
+  await waitFor(/FIXTURE MESSAGE STARTED/);
+  const exited=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('fixture shutdown timed out: '+output)),10000);
+    proc.once('exit',(code,signal)=>{clearTimeout(timer);resolve({code,signal});});});
+  proc.kill('SIGTERM');
+  const observed=JSON.parse((await waitFor(/Relay shutdown observed: (\{[^\n]+\})/))[1]);
+  assert.equal(observed.pending.dataHttp,1);assert.equal(observed.pending.socketMessage,1);
+  if(releaseDuringDrain)fs.writeFileSync(gate,'release');
+  assert.deepEqual(await exited,{code:0,signal:null});
+  const drained=JSON.parse((await waitFor(/Relay shutdown handler drain: (\{[^\n]+\})/))[1]);
+  assert.equal(drained.settled,releaseDuringDrain);
+  assert.match(output,/FIXTURE FINAL FLUSH/);
+  if(releaseDuringDrain){
+    assert.deepEqual(drained.pending,{connection:0,socketMessage:0,dataHttp:0});
+    for(const kind of ['DATA','MESSAGE'])assert(output.indexOf('FIXTURE '+kind+' FINISHED')<output.indexOf('FIXTURE FINAL FLUSH')&&output.indexOf('FIXTURE '+kind+' FINISHED')>=0);
+  }else{
+    assert.equal(drained.pending.dataHttp,1);assert.equal(drained.pending.socketMessage,1);
+    assert.doesNotMatch(output,/FIXTURE (DATA|MESSAGE) FINISHED/);
+  }
+  assert.doesNotMatch(JSON.stringify({observed,drained}),/synthetic|fixture|token|request/);
+});
+
 test('startup demand expiry is monotonic, requires demand, and does not renew from liveness',()=>{
  const {createRecoveryDemand}=require('./relay-recovery');let elapsed=0;const demand=createRecoveryDemand(()=>elapsed);
  assert.equal(demand.active(),false,'cold liveness cannot authorize startup');demand.note();assert.equal(demand.active(),true);elapsed=900000;assert.equal(demand.active(),true,'same existing 15-minute boundary');elapsed=900001;assert.equal(demand.active(),false,'no requests renewed genuine demand');demand.note();assert.equal(demand.active(),true,'genuine activity resumes recovery');elapsed=899999;assert.equal(demand.active(),false,'invalid monotonic rollback fails closed');elapsed=NaN;assert.equal(demand.active(),false,'invalid clock fails closed');demand.note();elapsed=1000000;assert.equal(demand.active(),false,'invalid note cannot grant future demand');
