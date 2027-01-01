@@ -503,7 +503,11 @@ assert.match(results.textContent, /No routing events recorded\./,'A failed refre
 
 const hebrewRoot=new Element('main');
 const hebrewStatus=new Element('p');
-const hebrew=vm.createContext({localStorage:{getItem:()=> 'he'},report,hebrewRoot,hebrewStatus,
+let hebrewScopedReads=0;
+const hebrew=vm.createContext({
+  // This context tests a static localized report, not an owner socket.
+  getToken:()=>'',getCode:()=>'',localStorage:{getItem:key=>{if(key==='phone_language')return 'he';hebrewScopedReads++;return null;}},
+  report,hebrewRoot,hebrewStatus,
   document:{createElement:tag=>new Element(tag),createElementNS:(_ns,tag)=>new Element(tag)}});
 vm.runInContext(localization+
   scriptSection('let opsUnconfirmedView=null;', 'const systemTitles=')+
@@ -512,6 +516,31 @@ vm.runInContext(localization+
   scriptSection('const cloudOpenCards=', "setInterval(()=>{if(systemTab==='")+
   'cloudDraw(hebrewRoot,hebrewStatus,report);',hebrew);
 assert.equal(hebrewRoot.children[0].dir,'rtl');
+await vm.runInContext('restoreNativeWarningPending()',hebrew);
+assert.equal(hebrewScopedReads,0,'Static Hebrew drawing never inspects a private owner pending record');
+
+// The real asynchronous restoration must not carry a previously verified
+// owner scope into a new code/session while SHA-256 is still in flight.
+{
+  let token='',code='',scopes=0,stored=0,marked=0,shown=0,fail=false,resolveScope;
+  const action={disabled:false};
+  const restoration=vm.createContext({
+    getToken:()=>token,getCode:()=>code,
+    cloudWarningScope:()=>{scopes++;return new Promise(resolve=>{resolveScope=resolve;});},
+    nativeWarningStored:()=>{stored++;if(fail)throw Error('storage unavailable');return {previous:{phase:'pending'}};},
+    nativeWarningPendingMessage:()=>shown++,opsMarkUnconfirmed:()=>marked++,
+    $:()=>({querySelectorAll:()=>[action]})
+  });
+  vm.runInContext("let systemTab='cloud',systemId='';"+scriptSection('async function restoreNativeWarningPending()', 'function opsAction('),restoration);
+  await restoration.restoreNativeWarningPending();assert.equal(scopes,0);
+  token='room';code='owner';const switched=restoration.restoreNativeWarningPending();
+  code='new-owner';resolveScope('scope');await switched;
+  assert.equal(stored,0);assert.equal(marked,0);assert.equal(shown,0);
+  fail=true;const unavailable=restoration.restoreNativeWarningPending();resolveScope('scope');await unavailable;
+  assert.equal(stored,1);assert.equal(marked,1);assert.equal(shown,0);
+  fail=false;const pending=restoration.restoreNativeWarningPending();resolveScope('scope');await pending;
+  assert.equal(stored,2);assert.equal(shown,1);assert.equal(action.disabled,true);
+}
 assert.match(hebrewRoot.textContent,/הכנה לבעלות עצמאית.*צמד אומת לקריאה בלבד/);
 assert.match(hebrewRoot.textContent,/תצפיות על מסלולי הנתונים הקיימים.*ניסיונות פעולות מזוהות 1.*כתיבות ללא אישור ודאי 3.*אינה אישור עמידות של יומן הכתיבות/);
 const missingObservation=new Element('main'),invalidObservation=new Element('main');

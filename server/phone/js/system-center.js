@@ -980,15 +980,20 @@ function nativeWarningPendingMessage(record){
   }
 }
 async function restoreNativeWarningPending(){
+  const token=getToken(),code=getCode();
+  // A static/localized draw is not an owner session. Never derive a scope
+  // or inspect pending storage without the current authenticated context.
+  if(!token||!code||systemTab!=='cloud'||systemId)return;
+  const current=()=>getToken()===token&&getCode()===code&&systemTab==='cloud'&&!systemId;
   try{
-    const token=getToken(),scope=await cloudWarningScope(token);
-    if(getToken()!==token||systemTab!=='cloud'||systemId)return;
+    const scope=await cloudWarningScope(token);
+    if(!current())return;
     const {previous}=nativeWarningStored(scope);
     if(previous&&previous.phase!=='confirmed'){
       $('systemResults').querySelectorAll('[data-native-warning-ordinary]').forEach(b=>b.disabled=true);
       nativeWarningPendingMessage(previous);
     }
-  }catch{opsMarkUnconfirmed();}
+  }catch{if(current())opsMarkUnconfirmed();}
 }
 function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return;systemId=reqId();opsPendingAction=command;$('systemRefresh').disabled=true;$('systemStatus').textContent='Saving…';if(!rawCmd('ops_'+command,{request:systemId,...value})){systemDisconnected();return;}clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;opsMarkUnconfirmed();if(command==='cloud_warning_native')void restoreNativeWarningPending();},20000);}
 function validOpsPrefs(p){return !!p&&typeof p==='object'&&!Array.isArray(p)&&Number.isSafeInteger(p.readAt)&&p.readAt>=0&&['push','calendar','documents'].every(k=>typeof p[k]==='boolean');}
