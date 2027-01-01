@@ -19,7 +19,7 @@ export function isolatedRequestBindingCodec({mode,key,historyBinding,scope,owner
    b.mode!=='staged'||b.provider!=='Neon'||b.epoch!=='1'||b.scope!==scope||b.owner!==owner||b.operationId!==op||
    ![b.qualificationId,b.operationDigest,b.requestDigest,b.predecessor].every(hex)||
    !['layout-update','layout-create','alert-mark-read','calendar-refresh','cloud-warning-enable'].includes(b.type)||
-   (Object.hasOwn(b,'nativeAttemptContract')&&(!['alert-mark-read','calendar-refresh','layout-update','layout-create'].includes(b.type)||b.nativeAttemptContract!=='native-attempt-fenced-fixture-v1'))||
+   (Object.hasOwn(b,'nativeAttemptContract')&&(!['alert-mark-read','calendar-refresh','layout-update','layout-create','cloud-warning-enable'].includes(b.type)||b.nativeAttemptContract!=='native-attempt-fenced-fixture-v1'))||
    !exact(r,['type','operation','expectedHead','time'])||r.type!==b.type||r.operation?.operationId!==op||r.operation.scope!==scope||r.operation.owner!==owner||
    r.operation.digest!==b.operationDigest||r.expectedHead?.recordDigest!==b.predecessor||r.expectedHead?.proof?.epoch!==b.epoch||
    !Number.isSafeInteger(r.time)||r.time<=0||sha(JSON.stringify(r))!==b.requestDigest)throw Error('invalid request record');

@@ -87,7 +87,7 @@ function createJournalOrchestrator({mode,qualify,admit,readDecision,appendDecisi
   let request;try{request=requestOf(input,initial);}catch{return state('invalid_request');}
   // Native retry fencing is separately qualified per exact fixture model.
   // Do not inherit the broader one-shot typed journal allowlist.
-  if(attempts&&!['alert-mark-read','calendar-refresh','layout-update','layout-create'].includes(request.type))return state('invalid_request');
+  if(attempts&&!['alert-mark-read','calendar-refresh','layout-update','layout-create','cloud-warning-enable'].includes(request.type))return state('invalid_request');
   active=true;
   const lease=Object.freeze({...initial}),attemptId=randomUUID(),started=performance.now(),ctl=new AbortController();let timer,uncertain=false;
   const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{ctl.abort();reject(error('deadline'));},timeoutMs);});

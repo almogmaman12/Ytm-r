@@ -8,6 +8,7 @@ import {buildD1V3QualificationArtifacts} from './d1-v3-fixture-artifacts.mjs';
 import {sqliteV3Fixture} from '../cloud-sqlite-v3-fixture.mjs';
 import {createD1V3FixtureClient} from '../cloud-d1-v3-fixture-client.mjs';
 import {d1V3FixturePath} from '../cloud-d1-v3-fixture-worker.mjs';
+import namedDispatch from '../cloud-named-dispatch.js';
 const sha=x=>createHash('sha256').update(x).digest('hex'),hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const subdomain=x=>typeof x==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
@@ -19,6 +20,31 @@ const op=(sql,params=[])=>({sql,params});
 const PRIOR='9007199254740993',EPOCH='9007199254740994',GUARD='ytmr_portable_writer_guard_v1';
 const ROLE_KEYS=['app','control','authority'];
 const limits=freeze({databases:3,workers:1,workerRequests:32,nativeBatches:1024,minRequestSpacingMs:9000,maxWindowMs:30*60000});
+// Offline coverage accounting for the existing one-operation-per-request
+// fixture protocol. This is a lower bound, not a proposed increase to the
+// approved caps or a capability attestation. The six control calls are
+// inspect, verifySeal, activate, verifyActiveSchema, freeze and inspect.
+const requiredNamed=Object.freeze([...namedDispatch.methods].sort());
+const controlRequests=6,reservedNativeBatchesPerRequest=32,workflowTimeoutMs=5*60000;
+export function assessD1HostedNamedCoverage(sampledMethods,workerRequests){
+  ensure(requiredNamed.length===68&&new Set(requiredNamed).size===68&&Array.isArray(sampledMethods)&&sampledMethods.length<=requiredNamed.length&&
+    Object.keys(sampledMethods).length===sampledMethods.length&&Array.from({length:sampledMethods.length},(_,i)=>Object.hasOwn(sampledMethods,i)&&requiredNamed.includes(sampledMethods[i])).every(Boolean)&&
+    new Set(sampledMethods).size===sampledMethods.length&&Number.isSafeInteger(workerRequests)&&workerRequests>=sampledMethods.length+controlRequests&&
+    workerRequests<=limits.workerRequests&&workerRequests*reservedNativeBatchesPerRequest<=limits.nativeBatches);
+  const sampled=[...sampledMethods].sort(),seen=new Set(sampled),missing=requiredNamed.filter(name=>!seen.has(name));
+  const minimumRequests=requiredNamed.length+controlRequests,minimumNativeBatchReserve=minimumRequests*reservedNativeBatchesPerRequest,
+    minimumSpacingMs=(minimumRequests-1)*limits.minRequestSpacingMs;
+  return freeze({kind:'bounded_named_operation_samples',requiredNamedOperations:requiredNamed.length,sampledNamedOperations:sampled.length,
+    sampledMethods:sampled,missingMethods:missing,completeNamedCoverage:false,productionEligible:false,
+    // Actual calls are supplied by the completed runner; standalone use
+    // merely validates shape and budget, never proves these calls happened.
+    workerRequests,reservedNativeBatchUnits:workerRequests*reservedNativeBatchesPerRequest,
+    currentApprovedLimits:{workerRequests:limits.workerRequests,nativeBatches:limits.nativeBatches,workflowTimeoutMs,minRequestSpacingMs:limits.minRequestSpacingMs},
+    futureLowerBoundNotAuthorized:{workerRequests:minimumRequests,nativeBatchUnits:minimumNativeBatchReserve,interRequestSpacingMs:minimumSpacingMs,
+      excludesAdditionalFaultTests:true,excludesSetupAndNetworkTime:true,fitsCurrentRequestCap:minimumRequests<=limits.workerRequests,
+      fitsCurrentNativeReserve:minimumNativeBatchReserve<=limits.nativeBatches,fitsSingleWorkflowSpacing:minimumSpacingMs<=workflowTimeoutMs}});
+}
+
 export async function prepareD1HostedRehearsal({namespace=randomBytes(32).toString('hex'),generation=randomBytes(32).toString('hex')}={}){
   ensure(hex(namespace)&&hex(generation)&&namespace!==generation);
   const artifacts=await buildD1V3QualificationArtifacts();
@@ -107,8 +133,12 @@ export async function runD1HostedRehearsal({plan,approval,key,readScope,activate
     ensure(await reserve(cost)===true);calls++;last=at;return true;
   }},fetchImpl});
   const run=async fn=>{if(last!==null){const wait=Math.max(0,last+limits.minRequestSpacingMs-now());if(wait)await sleep(wait);}ensure(now()<scope.endAt-15000);return fn();};
-  const invoke=(name,...args)=>run(()=>client.invoke(p.claim,name,args));
+  const namedSamples=[],pendingNamed=[];
+  const invoke=async(name,...args)=>{const result=await run(()=>client.invoke(p.claim,name,args));pendingNamed.push(name);return result;};
   const checks=[];
+  // Count each pair only after its actual write/readback check has passed.
+  // A failed or lost acknowledgement never yields completed coverage.
+  const confirmSample=service=>{ensure(pendingNamed.length===2);namedSamples.push(...pendingNamed.splice(0));checks.push(service);};
   if(phase!=='complete'){
   ensure((await run(()=>client.inspect())).phase==='standby');ensure(await run(()=>client.verifySeal(PRIOR,p.claim.checkpoint)));checks.push('exactEmptySchemaAndSeal');
   await checkedScope();
@@ -127,19 +157,22 @@ export async function runD1HostedRehearsal({plan,approval,key,readScope,activate
     checks.push('exactEmptySchemaAndSeal');
     ensure(await run(()=>client.verifyActiveSchema(p.claim)));
   }
-  await invoke('insertDevice',device);ensure(equal(await invoke('lookupDevice',device.id),device));checks.push('pairedDevices');
-  const data={at:Number(sampleTime),items:[{title:'Synthetic'}]};await invoke('saveCalendar',{room_key:sampleScope,at_ms:sampleTime,data:JSON.stringify(data)});ensure(equal(JSON.parse((await invoke('readHostCalendarSnapshots','0'))[0].data),data));checks.push('calendar');
-  await invoke('appendActivity',[{id:'synthetic-activity',room_key:sampleScope,at_ms:sampleTime,data:JSON.stringify({deviceId:'fixture'})}]);ensure(equal(JSON.parse((await invoke('readActivity',sampleScope,'0','fixture'))[0].data),{deviceId:'fixture'}));checks.push('activity');
+  await invoke('insertDevice',device);ensure(equal(await invoke('lookupDevice',device.id),device));confirmSample('pairedDevices');
+  const data={at:Number(sampleTime),items:[{title:'Synthetic'}]};await invoke('saveCalendar',{room_key:sampleScope,at_ms:sampleTime,data:JSON.stringify(data)});ensure(equal(JSON.parse((await invoke('readHostCalendarSnapshots','0'))[0].data),data));confirmSample('calendar');
+  await invoke('appendActivity',[{id:'synthetic-activity',room_key:sampleScope,at_ms:sampleTime,data:JSON.stringify({deviceId:'fixture'})}]);ensure(equal(JSON.parse((await invoke('readActivity',sampleScope,'0','fixture'))[0].data),{deviceId:'fixture'}));confirmSample('activity');
   const id='7'.repeat(32),config={source:id,mode:'document',retainRevisions:2,configVersion:'8'.repeat(32)};
-  ensure((await invoke('createShare',sampleScope,id,'9'.repeat(64),JSON.stringify(config))).status==='created');ensure((await invoke('readShare',sampleScope,id)).id===id);checks.push('aiShares');
-  await invoke('putCompanionBackup',{room:sampleScope,envelope:'YWJj',updated:sampleTime});ensure((await invoke('getCompanionBackup',sampleScope))[0].envelope==='YWJj');checks.push('companionBackup');
-  await invoke('saveLayout',sampleScope,layout,sampleTime,false);ensure(equal((await invoke('loadLayout',sampleScope)).layout,layout));checks.push('phoneLayout');
-  await invoke('setListeningSettings',sampleScope,JSON.stringify({enabled:true,retentionDays:0}));ensure(equal(JSON.parse(await invoke('getListeningSettings',sampleScope)),{enabled:true,retentionDays:0}));checks.push('listening');
-  await invoke('startRelay','synthetic-boot',sampleTime);ensure((await invoke('readRelaySession','synthetic-boot'))[0].id==='synthetic-boot');checks.push('system');
-  await invoke('setOpsPreferences',sampleScope,JSON.stringify({push:true}));ensure(equal(JSON.parse(await invoke('getOpsPreferences',sampleScope)),{push:true}));checks.push('ops');
+  ensure((await invoke('createShare',sampleScope,id,'9'.repeat(64),JSON.stringify(config))).status==='created');ensure((await invoke('readShare',sampleScope,id)).id===id);confirmSample('aiShares');
+  await invoke('putCompanionBackup',{room:sampleScope,envelope:'YWJj',updated:sampleTime});ensure((await invoke('getCompanionBackup',sampleScope))[0].envelope==='YWJj');confirmSample('companionBackup');
+  await invoke('saveLayout',sampleScope,layout,sampleTime,false);ensure(equal((await invoke('loadLayout',sampleScope)).layout,layout));confirmSample('phoneLayout');
+  await invoke('setListeningSettings',sampleScope,JSON.stringify({enabled:true,retentionDays:0}));ensure(equal(JSON.parse(await invoke('getListeningSettings',sampleScope)),{enabled:true,retentionDays:0}));confirmSample('listening');
+  await invoke('startRelay','synthetic-boot',sampleTime);ensure((await invoke('readRelaySession','synthetic-boot'))[0].id==='synthetic-boot');confirmSample('system');
+  await invoke('setOpsPreferences',sampleScope,JSON.stringify({push:true}));ensure(equal(JSON.parse(await invoke('getOpsPreferences',sampleScope)),{push:true}));confirmSample('ops');
   ensure(await run(()=>client.freeze(p.claim)));const sealed=await run(()=>client.inspect());ensure(sealed.phase==='frozen'&&sealed.epoch===EPOCH&&BigInt(sealed.revision)>10n);checks.push('freezeAndWideEpoch');
   await checkedScope();
-  return freeze({status:'rehearsal_verified',productionEligible:false,hostedQualificationComplete:false,planDigest:p.planDigest,workerRequests:calls+(phase==='complete'?pendingReceipt.workerRequests:0),checks,
+  ensure(pendingNamed.length===0);
+  const workerRequests=calls+(phase==='complete'?pendingReceipt.workerRequests:0);
+  const namedOperationCoverage=assessD1HostedNamedCoverage(namedSamples,workerRequests);
+  return freeze({status:'rehearsal_verified',productionEligible:false,hostedQualificationComplete:false,planDigest:p.planDigest,workerRequests,checks,namedOperationCoverage,
     cleanupRequired:true,cleanup:{workerName:p.descriptor.worker,databases:ROLE_KEYS.map(role=>firstScope.databases[role].id)},
     limitations:['syntheticAuthorityOnly','notIndependentJournal','notLostAckOrRestartQualification','operatorMustVerifyCleanupAndActualQuota']});
 }

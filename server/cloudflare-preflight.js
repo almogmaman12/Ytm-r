@@ -288,22 +288,28 @@ function createD1NativeMetadataObserver({account,database,excludedDatabases,toke
   const digests=d1NativeResourceDigests(account,database),{accountDigest,databaseDigest}=digests;
   account=account.toLowerCase();database=database.toLowerCase();
   if(!Array.isArray(excludedDatabases)||excludedDatabases.length<1||excludedDatabases.length>60||
-     excludedDatabases.some(x=>!validId(x,uuid))||new Set(excludedDatabases.map(x=>x.toLowerCase())).size!==excludedDatabases.length||
+     !Array.from({length:excludedDatabases.length},(_,i)=>Object.hasOwn(excludedDatabases,i)&&validId(excludedDatabases[i],uuid)).every(Boolean)||new Set(excludedDatabases.map(x=>x.toLowerCase())).size!==excludedDatabases.length||
      excludedDatabases.some(x=>x.toLowerCase()===database)||typeof token!=='string'||!token.length||token.length>4096||/[\r\n\0]/.test(token)||
      typeof reserve!=='function'||typeof fetchImpl!=='function'||typeof now!=='function')throw Error('Candidate metadata scope unavailable');
   const excluded=Object.freeze(excludedDatabases.map(x=>d1NativeResourceDigests(account,x).databaseDigest));
   const hash=x=>require('node:crypto').createHash('sha256').update(x).digest('hex');
-  const valid=({provider,candidate,signal}={})=>provider==='Cloudflare D1'&&candidate?.provider===provider&&candidate.accountDigest===accountDigest&&candidate.databaseDigest===databaseDigest&&signal?.aborted===false;
-  const reserved=new WeakSet();
+  const descriptorFields=['provider','contract','accountDigest','databaseDigest','deploymentDigest','bindingDigest','principalScopeDigest','regionDigest','adapterDigest','transportDigest','schemaDigest'];
+  const valid=({provider,candidate,signal}={})=>provider==='Cloudflare D1'&&candidate?.provider===provider&&candidate.contract==='d1-worker:first-primary-atomic-batch-v3'&&Object.keys(candidate).length===descriptorFields.length&&descriptorFields.every(k=>Object.hasOwn(candidate,k))&&descriptorFields.slice(2).every(k=>typeof candidate[k]==='string'&&/^[a-f0-9]{64}$/.test(candidate[k]))&&candidate.accountDigest===accountDigest&&candidate.databaseDigest===databaseDigest&&signal instanceof AbortSignal&&!signal.aborted;
+  const reserved=new WeakMap(),reserving=new WeakSet(),observing=new WeakSet();
+  const descriptorPin=candidate=>JSON.stringify(descriptorFields.map(k=>candidate[k]));
   return Object.freeze({
     async reserve(request){
-      if(!valid(request)||await reserve(request)!==true||!valid(request))return false;
-      reserved.add(request.signal);return true;
+      if(!valid(request)||reserved.has(request.signal)||reserving.has(request.signal)||observing.has(request.signal))return false;
+      const signal=request.signal,pin=descriptorPin(request.candidate);reserving.add(signal);
+      try{if(await reserve(request)!==true||!valid(request)||request.signal!==signal||descriptorPin(request.candidate)!==pin)return false;reserved.set(signal,pin);return true;}catch{return false;}finally{reserving.delete(signal);}
     },
     async observe(request){
-      if(!valid(request)||!reserved.delete(request.signal)||!Array.isArray(request.excludedLiveResourceDigests)||!excluded.every(x=>request.excludedLiveResourceDigests.includes(x)))return null;
-      const {candidate,signal}=request,started=now();if(!Number.isSafeInteger(started)||started<=0)return null;
-      try{
+      if(!valid(request))return null;
+      const {signal}=request,pin=reserved.get(signal);reserved.delete(signal);
+      if(!pin||!Array.isArray(request.excludedLiveResourceDigests)||!excluded.every(x=>request.excludedLiveResourceDigests.includes(x)))return null;
+      const candidate=Object.freeze({...request.candidate}),started=now();
+      if(!valid({provider:request.provider,candidate,signal})||descriptorPin(candidate)!==pin||!Number.isSafeInteger(started)||started<=0)return null;
+      observing.add(signal);try{
         // Official exact D1 database metadata GET. Shares preflight's fixed
         // API origin, strict ID/token validation, bounded decoder and redirect
         // denial. No query endpoint or arbitrary URL accepted.
@@ -319,7 +325,7 @@ function createD1NativeMetadataObserver({account,database,excludedDatabases,toke
         return {status:'partial',source:'authenticated_provider_metadata',observedAt:at,descriptor:{...candidate},
           metadataDigest:hash(JSON.stringify({accountDigest,databaseDigest,name:row.name})),inventoryDigest:hash('unconfirmed-d1-inventory'),
           nativeBindingVerified:false,principalScopeVerified:false,noUnrelatedAccess:false,freePlanVerified:false};
-      }catch{return null;}
+      }catch{return null;}finally{observing.delete(signal);}
     }
   });
 }

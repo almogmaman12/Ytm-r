@@ -15,7 +15,11 @@ const reasons=new Set(['creation_not_authorized','v1_retry_not_qualified','previ
   'ephemeral_token_unconfirmed','synthetic_test_unconfirmed','synthetic_batch_unconfirmed','cleanup_unconfirmed',
   'durable_attempt_unavailable','fencing_proof_unconfirmed','legacy_probe_enabled','quota_or_proof_store_unavailable','already_checked','disabled','ambiguous_admin_mode','free_plan_or_access_unconfirmed',
   'free_plan_catalog_or_subscription_unconfirmed','inventory_or_usage_unconfirmed','invalid_inventory_or_usage',
-  'partial_inventory','live_database_unmatched','existing_group_unconfirmed','metadata_unconfirmed','other_blocked']);
+  'partial_inventory','live_database_unmatched','existing_group_unconfirmed','metadata_unconfirmed','other_blocked',
+  'organization_slug_missing','organization_slug_invalid','management_token_missing','management_token_invalid',
+  'live_database_url_missing','live_database_url_invalid','organization_mismatch','organization_denied','organization_not_found',
+  'organization_conflict','organization_rate_limited','organization_unknown','ambiguous_inventory','invalid_nonce',
+  'candidate_name_unconfirmed','candidate_absence_unconfirmed']);
 const cleanupStates=new Set(['verified','unconfirmed','not_requested','absence_unconfirmed']);
 const fixed=(v,set)=>set.includes(v)?v:'unknown';
 function safeConfiguration(c){if(!c||typeof c!=='object')return null;const evidence={endpointStatus:fixed(c.endpointStatus,['available','denied','not_found','conflict','rate_limited','unknown']),sizeSyntax:fixed(c.sizeSyntax,['absent','null','units','bytes','numeric_bytes','invalid']),sizeWithinTestLimit:fixed(c.sizeWithinTestLimit,['unconfirmed','within','exceeds'])};
@@ -28,13 +32,37 @@ function safeConfigurationRepair(value){
   const stage=fixed(value.stage,['not_needed','ineligible_initial','pre_patch_identity_unconfirmed','patch_unconfirmed','post_patch_identity_unconfirmed','readback_unconfirmed','verified']);
   return {initial,stage,...(Object.hasOwn(value,'patchStatus')?{patchStatus:fixed(value.patchStatus,['available','unknown','not_found','denied','conflict','rate_limited'])}:{})};
 }
+// Preflight returns fixed internal reason codes plus optional subchecks.
+// Preserve only the closed diagnostic enums on a blocked admin operation;
+// never log provider reply bodies, URLs, identifiers, credentials or usage.
+function safeMetadataFailure(m){
+  if(!m||typeof m!=='object'||Array.isArray(m))return null;
+  const endpoint=['available','denied','not_found','conflict','rate_limited','unknown'];
+  const flag=v=>v===true?'yes':v===false?'no':'unknown';
+  const e={plan:fixed(m.plan,['free','non_free_or_unknown','unknown']),overages:fixed(m.overages,['disabled','enabled','unknown']),
+    accountScopeVerified:flag(m.accountScopeVerified),liveGroupVerified:flag(m.liveGroupVerified)};
+  if(m.planEvidence&&typeof m.planEvidence==='object'&&!Array.isArray(m.planEvidence)){
+    const p=m.planEvidence;e.billing={catalogStatus:fixed(p.catalogStatus,endpoint),subscriptionStatus:fixed(p.subscriptionStatus,endpoint),verified:flag(p.verified),
+      check:fixed(p.check,['billing_verified','billing_endpoint_unconfirmed','billing_catalog_shape','billing_subscription_plan','billing_subscription_overages',
+        'billing_catalog_identity','billing_catalog_price','billing_subscription_timeline','billing_catalog_quota'])};
+    if(Object.hasOwn(p,'timelineEvidence'))e.billing.timelineEvidence=fixed(p.timelineEvidence,['not_applicable','one_unspecified','explicit_agreement','invalid','conflict']);
+  }
+  if(m.groupEvidence&&typeof m.groupEvidence==='object'&&!Array.isArray(m.groupEvidence)){
+    const g=m.groupEvidence;e.group={databaseStatus:fixed(g.databaseStatus,endpoint),groupStatus:fixed(g.groupStatus,endpoint),
+      check:fixed(g.check,['group_verified','unconfirmed','group_endpoint_unconfirmed','database_metadata_invalid','database_identity_mismatch',
+        'group_name_mismatch','group_uuid_invalid','group_locations_invalid','selected_group_multi_location','group_plan_quota_exceeded',
+        'group_inventory_unconfirmed','group_inventory_ambiguous','group_inventory_usage_mismatch'])};
+    if(Object.hasOwn(g,'inventoryStatus'))e.group.inventoryStatus=fixed(g.inventoryStatus,endpoint);
+  }
+  return e;
+}
 function safeReport(r){
-  const repair=safeConfigurationRepair(r?.configurationRepair);
+  const repair=safeConfigurationRepair(r?.configurationRepair),metadataFailure=r?.status==='blocked'?safeMetadataFailure(r.metadataFailure):null;
   return {status:statuses.has(r?.status)?r.status:'blocked',reason:r?.reason?(reasons.has(r.reason)?r.reason:'other_blocked'):null,
     cleanup:cleanupStates.has(r?.cleanup)?r.cleanup:'not_requested',tables:Number.isSafeInteger(r?.tables)&&r.tables>=0&&r.tables<=18?r.tables:0,
     batches:Number.isSafeInteger(r?.batches)&&r.batches>=0&&r.batches<=36?r.batches:0,
     fenceVerified:r?.status==='verified'&&!!r?.fencing&&['staleRejected','unfencedRejected','rollbackVerified','singleWinner','ticketCleared'].every(k=>r.fencing[k]===true),
-    ...(r?.candidateConfiguration?{candidateConfiguration:safeConfiguration(r.candidateConfiguration)}:{}),...(repair?{configurationRepair:repair}:{}),eligible:false};
+    ...(r?.candidateConfiguration?{candidateConfiguration:safeConfiguration(r.candidateConfiguration)}:{}),...(repair?{configurationRepair:repair}:{}),...(metadataFailure?{metadataFailure}:{}),eligible:false};
 }
 function createTursoV2Admin({env=process.env,store,crypt,now=Date.now,
   makeAtomic=()=>require('./cloud-atomic').tursoHTTP(env,globalThis.fetch,{maxResponseBytes:256*1024}),metadata=()=>preflightV2(env,{now}),
@@ -57,7 +85,8 @@ function createTursoV2Admin({env=process.env,store,crypt,now=Date.now,
     if(testing&&reading)return Promise.resolve(finish(result('blocked','ambiguous_admin_mode')));
     const cap=reading?8:MAX_REQUESTS;
     if(env.CLOUD_TURSO_SYNTHETIC_TEST==='1')return Promise.resolve(finish(result('blocked','legacy_probe_enabled')));
-    if(!crypt||!env.TURSO_DATABASE_URL||!budget(cap,0))return Promise.resolve(finish(result('blocked','quota_or_proof_store_unavailable')));
+    if(!env.TURSO_DATABASE_URL)return Promise.resolve(finish(result('blocked','live_database_url_missing')));
+    if(!crypt||!budget(cap,0))return Promise.resolve(finish(result('blocked','quota_or_proof_store_unavailable')));
     active=true;
     flight=(async()=>{
       let observed=0;
@@ -66,7 +95,10 @@ function createTursoV2Admin({env=process.env,store,crypt,now=Date.now,
         // conservative row headroom checks before any proof DB operation.
         const m=await metadata();
         if(!m?.readyForIsolatedCheck||m.plan!=='free'||m.overages!=='disabled'||m.accountScopeVerified!==true||
-          !Number.isSafeInteger(m.checkedAt)||now()<m.checkedAt||now()-m.checkedAt>60_000)return finish(result('blocked',m?.reason||'metadata_unconfirmed'));
+          !Number.isSafeInteger(m.checkedAt)||now()<m.checkedAt||now()-m.checkedAt>60_000){
+          const stale=Number.isSafeInteger(m?.checkedAt)&&(now()<m.checkedAt||now()-m.checkedAt>60_000);
+          return finish({...result('blocked',m?.reason|| (stale?'metadata_stale':'metadata_unconfirmed')),metadataFailure:m});
+        }
         if(!budget(cap,observed))return finish(result('deferred','quota_reserved'));
         const atomic=makeAtomic();
         const available=count=>count<=cap-observed&&budget(count,observed);

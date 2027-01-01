@@ -1,5 +1,7 @@
 'use strict';
 const {randomUUID,createHash}=require('node:crypto');
+const {canonicalJson}=require('./cloud-portable');
+const {exactListeningSettingsRow}=require('./cloud-batch-ops');
 const DEFAULT={enabled:false,includeYoutube:false,allowPaired:false,retentionDays:0};
 const DAY=86400000,SESSION_GAP=5*60000,HISTORY_GAP=15*60000;
 function cleanArtwork(value){
@@ -49,6 +51,34 @@ function cleanSettings(v){
   if(!v||typeof v.enabled!=='boolean'||typeof v.includeYoutube!=='boolean'||typeof v.allowPaired!=='boolean'||![0,30,90,365].includes(v.retentionDays))throw Error('Invalid listening settings');
   return {enabled:v.enabled,includeYoutube:v.includeYoutube,allowPaired:v.allowPaired,retentionDays:v.retentionDays};
 }
+// Preserve every unknown field and its exact canonical JSON number lexemes.
+// Complete legacy phone settings are the four explicitly requested fields;
+// only those fields change. Never stringify a parsed predecessor document.
+function mergeSettings(raw,next){
+  if(raw===null)return canonicalJson(JSON.stringify(next));
+  const text=canonicalJson(raw);
+  cleanSettings(JSON.parse(text));
+  if(text[0]!=='{')throw Error('Invalid listening settings predecessor');
+  const replacements=new Map(Object.entries(next)),fields=[];
+  function stringEnd(i){for(i++;i<text.length;i++){if(text[i]==='\\')i++;else if(text[i]==='"')return i+1;}throw Error('Invalid settings string');}
+  let at=1;
+  while(at<text.length-1){
+    const keyEnd=stringEnd(at),key=JSON.parse(text.slice(at,keyEnd));
+    if(text[keyEnd]!==':')throw Error('Invalid listening settings predecessor');
+    const begin=keyEnd+1;let i=begin,depth=0;
+    for(;i<text.length;i++){
+      const c=text[i];
+      if(c==='"'){i=stringEnd(i)-1;continue;}
+      if(c==='{'||c==='['){depth++;continue;}
+      if(c===']'||c==='}'){if(depth===0)break;depth--;continue;}
+      if(c===','&&depth===0)break;
+    }
+    const value=replacements.has(key)?JSON.stringify(replacements.get(key)):text.slice(begin,i);
+    replacements.delete(key);fields.push(text.slice(at,begin)+value);at=i+1;
+  }
+  if(replacements.size)throw Error('Invalid listening settings predecessor');
+  return canonicalJson('{'+fields.join(',')+'}');
+}
 function cleanRange(v){
   if(!v||!dateValid(v.from)||!dateValid(v.to)||v.from>v.to)throw Error('Invalid date range');
   return [v.from,v.to];
@@ -69,10 +99,10 @@ function observedMs(prev,next,elapsed){
   return Math.round(Math.min(elapsed,advance/speed*1000));
 }
 function createListeningStore(query,now=Date.now,{operations,schemaInitializer}={}){
-  if(operations&&['listListeningSettings','upsertListening','setListeningSettings','clearListening','pruneListening','listeningStats','exportListening'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid listening operation adapter');
+  if(operations&&['listListeningSettings','getListeningSettings','upsertListening','setListeningSettings','clearListening','pruneListening','listeningStats','exportListening'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid listening operation adapter');
   if(schemaInitializer!==undefined&&typeof schemaInitializer!=='function')throw Error('Invalid listening schema initializer');
   const available=!!operations||typeof query==='function';
-  const settings=new Map(),active=new Map(),pending=new Map();
+  const settings=new Map(),rawSettings=new Map(),uncertainSettings=new Set(),active=new Map(),pending=new Map();
   let initialized=null,tail=Promise.resolve(),lastFlush=0,flushQueued=false,writeFailed=false,lastPrune=0;
   function serial(fn){const task=tail.then(fn);tail=task.catch(()=>{});return task;}
   function init(){
@@ -86,12 +116,40 @@ function createListeningStore(query,now=Date.now,{operations,schemaInitializer}=
       await query("CREATE INDEX IF NOT EXISTS ytmr_listening_room_day_v1 ON ytmr_listening_sessions_v1(room,day DESC,started DESC)");
       }
       const rows=operations?await operations.listListeningSettings():await query("SELECT room,data::text AS data FROM ytmr_listening_settings_v1");
-      for(const r of rows){try{if(validScope(r.room))settings.set(r.room,cleanSettings(JSON.parse(r.data)));}catch{}}
+      const seen=new Set();
+      for(const r of rows){
+        if(!validScope(r?.room))continue;
+        if(seen.has(r.room)){invalidateSettings(r.room);continue;}
+        seen.add(r.room);
+        try{rememberSettings(r.room,exactListeningSettingsRow([r],r.room));}catch{invalidateSettings(r.room);}
+      }
       return true;
     })().catch(e=>{initialized=null;throw e;});
     return initialized;
   }
   function prefs(scope){return settings.get(scope)||DEFAULT;}
+  function rememberSettings(scope,raw){
+    if(raw===null){rawSettings.delete(scope);settings.delete(scope);}
+    else{
+      const view=cleanSettings(JSON.parse(canonicalJson(raw)));
+      rawSettings.set(scope,raw);settings.set(scope,view);
+    }
+    uncertainSettings.delete(scope);
+  }
+  function invalidateSettings(scope){
+    // Never keep a stale enabling/paired permission from a conflicting or
+    // ambiguous save. No pending history is deleted or replayed here.
+    settings.delete(scope);rawSettings.delete(scope);uncertainSettings.add(scope);active.delete(scope);
+  }
+  async function refreshSettings(scope){
+    // A new independent owner action may obtain a fresh exact base once.
+    // Failed or malformed reads do not prove row absence.
+    try{
+      const raw=operations?await operations.getListeningSettings(scope):
+        exactListeningSettingsRow(await query('SELECT room,CAST(data AS TEXT) AS data FROM ytmr_listening_settings_v1 WHERE room=$1',[scope]),scope);
+      rememberSettings(scope,raw);
+    }catch{throw Error('Listening settings read unconfirmed. Reload settings and try again.');}
+  }
   function queue(row){
     const key=row.room+':'+row.id+':'+row.day;
     if(!pending.has(key)&&pending.size>=10000){writeFailed=true;return;}
@@ -171,14 +229,33 @@ function createListeningStore(query,now=Date.now,{operations,schemaInitializer}=
     return serial(async()=>{
       let p=prefs(scope);
       if(paired&&(!p.allowPaired||!['read','settings'].includes(action)))throw Error('Listening statistics are private');
-      if(action==='settings')return {settings:paired?{enabled:p.enabled}:p,writeFailed};
+      if(action==='settings'){
+        if(!paired&&uncertainSettings.has(scope))await refreshSettings(scope);
+        p=prefs(scope);return {settings:paired?{enabled:p.enabled}:p,writeFailed};
+      }
       if(action==='configure'){
         if(paired)throw Error('Owner only');
         const next=cleanSettings(value.settings);
-        if(operations)await operations.setListeningSettings(scope,JSON.stringify(next));
-        else await query("INSERT INTO ytmr_listening_settings_v1(room,data) VALUES ($1,$2::jsonb) ON CONFLICT(room) DO UPDATE SET data=EXCLUDED.data",[scope,JSON.stringify(next)]);
+        if(uncertainSettings.has(scope)){await refreshSettings(scope);p=prefs(scope);}
+        const expected=rawSettings.get(scope)??null;
+        const merged=mergeSettings(expected,next);
+        let saved;
+        try{
+          if(operations)saved=await operations.setListeningSettings(scope,merged,expected);
+          else saved=exactListeningSettingsRow(await query(expected===null?
+            'INSERT INTO ytmr_listening_settings_v1(room,data) VALUES ($1,$2::jsonb) ON CONFLICT(room) DO NOTHING RETURNING room,CAST(data AS TEXT) AS data':
+            'UPDATE ytmr_listening_settings_v1 SET data=$2::jsonb WHERE room=$1 AND CAST(data AS TEXT) COLLATE "C"=$3 RETURNING room,CAST(data AS TEXT) AS data',
+            expected===null?[scope,merged]:[scope,merged,expected]),scope,merged);
+          if(saved!==null&&(typeof saved!=='string'||canonicalJson(saved)!==merged))throw Error('Unconfirmed listening settings result');
+        }catch{
+          invalidateSettings(scope);
+          // No automatic retry or readback from an ambiguous write. The next
+          // authorized owner action can read the actual saved state once.
+          throw Error('Listening settings could not be confirmed. Reload settings and try again.');
+        }
+        if(saved===null){invalidateSettings(scope);throw Error('Listening settings changed. Reload settings and try again.');}
         if(p.enabled!==next.enabled||p.includeYoutube!==next.includeYoutube)end(scope);
-        settings.set(scope,next);lastPrune=0;return {settings:next};
+        rememberSettings(scope,saved);lastPrune=0;return {settings:prefs(scope)};
       }
       if(action==='clear'){
         if(paired||value.confirm!==true)throw Error('Confirmation required');

@@ -35,6 +35,18 @@ function exactOpsPreference(rows,scope){
     throw Error('Notification preference outcome unconfirmed');
   return canonicalJson(row.data);
 }
+// Exact provider result. Preserve the raw readback for a future CAS, but
+// validate its lossless JSON representation and scope before use.
+function exactListeningSettingsRow(rows,room,expectedCanonical){
+  if(Array.isArray(rows)&&rows.length===0)return null;
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==2||
+     !Object.hasOwn(row,'room')||!Object.hasOwn(row,'data')||row.room!==room||typeof row.data!=='string')
+    throw Error('Listening settings outcome unconfirmed');
+  try{const canonical=canonicalJson(row.data);if(expectedCanonical!==undefined&&canonical!==expectedCanonical)throw Error();}
+  catch{throw Error('Listening settings outcome unconfirmed');}
+  return row.data;
+}
 function date(value) {
   return encodeValue('date',value);
 }
@@ -179,10 +191,20 @@ function createBatchOps(provider,runAtomic) {
   }
   async function getListeningSettings(room){
     const [rows]=await execute([statements(provider,settings).read({room})]);
-    return rows[0]?.data??null;
+    return exactListeningSettingsRow(rows,room);
   }
-  async function setListeningSettings(room,data){
-    await execute([statements(provider,settings).upsert({room,data})]);
+  async function setListeningSettings(room,data,expectedData){
+    // Omitted predecessor retains the old named-operation contract.
+    // Explicit null means observed absence, not an unavailable/unknown read.
+    if(expectedData===undefined){await execute([statements(provider,settings).upsert({room,data})]);return;}
+    if(typeof room!=='string'||!/^[a-f0-9]{64}$/.test(room)||(expectedData!==null&&typeof expectedData!=='string'))throw Error('Invalid listening settings predecessor');
+    if(expectedData!==null)canonicalJson(expectedData);
+    const next=canonicalRow(settings,{room,data}).data;
+    const value=mark(2)+(pg?'::jsonb':''),projection=' RETURNING room,CAST(data AS TEXT) AS data';
+    const sql=expectedData===null?'INSERT INTO '+settings+'(room,data) VALUES ('+mark(1)+','+value+') ON CONFLICT(room) DO NOTHING'+projection:
+      'UPDATE '+settings+' SET data='+value+' WHERE room='+mark(1)+' AND CAST(data AS TEXT) COLLATE '+(pg?'"C"':'BINARY')+'='+mark(3)+projection;
+    const [rows]=await execute([statement(sql,expectedData===null?[room,next]:[room,next,expectedData])]);
+    return exactListeningSettingsRow(rows,room,next);
   }
   async function clearListening(room){
     // The service serializes this operation with observed playback and checks
@@ -292,4 +314,4 @@ function createBatchOps(provider,runAtomic) {
     upsertListening,getListeningSettings,setListeningSettings,clearListening,pruneListening,exportListening,listeningStats};
 }
 
-module.exports={createBatchOps,confirmRelayCheckpoint,exactOpsPreference};
+module.exports={exactListeningSettingsRow,createBatchOps,confirmRelayCheckpoint,exactOpsPreference};

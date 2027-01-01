@@ -28,7 +28,7 @@ test('default off, legacy test overlap, and unconfirmed metadata never open a da
   const both=fixture({env:{CLOUD_TURSO_SYNTHETIC_V2_TEST:'1',CLOUD_TURSO_SYNTHETIC_TEST:'1'}});
   assert.equal((await both.runner.run()).reason,'legacy_probe_enabled');assert.equal(both.atomic(),0);
   const stale=fixture({metadata:async()=>({readyForIsolatedCheck:true,plan:'free',overages:'disabled',accountScopeVerified:true,checkedAt:at-61000})});
-  assert.equal((await stale.runner.run()).reason,'metadata_unconfirmed');assert.equal(stale.atomic(),0);
+  assert.equal((await stale.runner.run()).reason,'metadata_stale');assert.equal(stale.atomic(),0);
 });
 test('one admin attempt is coalesced, bounded and logs only fixed sanitized fields',async()=>{
   const f=fixture(),p=f.runner.run();assert(f.runner.active());const r=await Promise.all([p,f.runner.run()]);
@@ -74,4 +74,44 @@ test('explicit stored evidence mode cannot create or modify a proof; logs only e
   assert.equal(hostile.configurationRepair.stage,'unknown');assert.equal(hostile.configurationRepair.patchStatus,'unknown');
   assert.equal(hostile.configurationRepair.initial.allowAttach,'unknown');assert(!JSON.stringify(hostile).includes('private'));
   assert.equal(result.cleanup,'verified');assert.equal(f.used(),1);assert(!JSON.stringify(f.logs).includes('not logged'));assert.equal(f.logs[0][0],'Turso isolated v2 stored evidence');
+});
+
+test('actual local preflight configuration errors and organization denial pass through fixed codes without proof/data-plane access or retries',async()=>{
+  const {preflightV2}=require('./turso-isolated-preflight');
+  const valid={TURSO_DATABASE_URL:'libsql://synthetic.turso.io',TURSO_ORG_SLUG:'synthetic',TURSO_API_TOKEN:'synthetic-token',CLOUD_TURSO_SYNTHETIC_V2_TEST:'1'};
+  for(const [changes,reason] of [
+    [{TURSO_DATABASE_URL:''},'live_database_url_missing'],[{TURSO_DATABASE_URL:'https://secret.invalid'},'live_database_url_invalid'],
+    [{TURSO_ORG_SLUG:''},'organization_slug_missing'],[{TURSO_ORG_SLUG:'synthetic/private'},'organization_slug_invalid'],
+    [{TURSO_API_TOKEN:''},'management_token_missing'],[{TURSO_API_TOKEN:'secret token'},'management_token_invalid']
+  ]){
+    const env={...valid,...changes};let requests=0;
+    const f=fixture({env,metadata:()=>preflightV2(env,{now:()=>at,fetchImpl:()=>{requests++;throw Error('unexpected provider call');}})});
+    const report=await f.runner.run();assert.equal(report.reason,reason);assert.equal(report.eligible,false);
+    assert.equal(requests+f.atomic()+f.proofs()+f.used(),0);assert.equal((await f.runner.run()).reason,'already_checked');
+    assert.doesNotMatch(JSON.stringify(f.logs),/secret|synthetic-token|synthetic\.turso|synthetic\/private/);
+  }
+  let calls=0;const f=fixture({env:valid,metadata:()=>preflightV2(valid,{now:()=>at,fetchImpl:async()=>{calls++;return new Response('private provider body',{status:403});}})});
+  const report=await f.runner.run();assert.equal(report.reason,'organization_denied');assert.equal(calls,1);
+  assert.equal(f.atomic()+f.proofs()+f.used(),0);assert.equal((await f.runner.run()).reason,'already_checked');
+  assert.equal(calls,1);assert.doesNotMatch(JSON.stringify(f.logs),/private provider body|synthetic-token|synthetic\.turso/);
+});
+test('blocked metadata preserves only billing and group enum subchecks; no unrelated provider contents or resume authority',async()=>{
+  const base={readyForIsolatedCheck:false,plan:'free',overages:'disabled',accountScopeVerified:true,liveGroupVerified:false,checkedAt:at,
+    planEvidence:{catalogStatus:'available',subscriptionStatus:'available',verified:true,check:'billing_verified',timelineEvidence:'not_applicable',raw:'secret-body'},
+    groupEvidence:{databaseStatus:'available',groupStatus:'available',inventoryStatus:'denied',check:'group_inventory_unconfirmed',groupName:'secret-group',inventoryGroups:99}};
+  for(const reason of ['existing_group_unconfirmed','free_plan_catalog_or_subscription_unconfirmed','ambiguous_inventory','candidate_name_unconfirmed','candidate_absence_unconfirmed','invalid_nonce']){
+    const f=fixture({metadata:async()=>({...base,reason})});
+    const result=await f.runner.run();assert.equal(result.reason,reason);assert.equal(result.metadataFailure.billing.check,'billing_verified');
+    assert.equal(result.metadataFailure.group.check,'group_inventory_unconfirmed');assert.equal(result.metadataFailure.group.inventoryStatus,'denied');
+    assert.equal(result.metadataFailure.accountScopeVerified,'yes');assert.equal(result.metadataFailure.liveGroupVerified,'no');
+    assert.equal(f.atomic()+f.proofs()+f.used(),0);assert.equal(result.eligible,false);
+    assert.doesNotMatch(JSON.stringify(f.logs),/secret|inventoryGroups|99/);
+    assert.equal((await f.runner.run()).reason,'already_checked');
+  }
+  const unsafe=safeReport({status:'blocked',reason:'secret-private',metadataFailure:{plan:'private-plan',overages:'private',accountScopeVerified:1,liveGroupVerified:'yes',
+    planEvidence:{catalogStatus:'secret',subscriptionStatus:'secret',verified:'yes',check:'private',timelineEvidence:'private'},
+    groupEvidence:{databaseStatus:'secret',groupStatus:'private',check:'private',inventoryStatus:'private'}}});
+  assert.equal(unsafe.reason,'other_blocked');assert.equal(unsafe.metadataFailure.billing.check,'unknown');assert.equal(unsafe.metadataFailure.group.check,'unknown');
+  assert.equal(unsafe.metadataFailure.accountScopeVerified,'unknown');assert.doesNotMatch(JSON.stringify(unsafe),/private|secret/);
+  assert.equal(safeReport({status:'verified',metadataFailure:base}).metadataFailure,undefined);
 });

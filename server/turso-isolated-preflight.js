@@ -545,4 +545,44 @@ function lifecycleV3(env,{fetchImpl,now=Date.now,nonce,claimAttempt,allowV3=fals
       finally{active=false;}
     }},MAX_V3_BATCHES);
 }
-module.exports={preflight,preflightV2,lifecycle,lifecycleV2,lifecycleV3,references,MAX_BATCHES,MAX_SIZE};
+// Partial authenticated management identity only, not transport/scope proof.
+// No production caller, default credential, SQL or arbitrary URL.
+function tursoNativeResourceDigests(org,database){
+  if(!slug(org)||!uuid(database))throw Error('Invalid candidate identity');
+  const hash=x=>createHash('sha256').update(x).digest('hex');
+  return {accountDigest:hash('ytmr-native-turso-account-v1\0'+org),databaseDigest:hash('ytmr-native-turso-database-v1\0'+org+'\0'+database)};
+}
+function createTursoNativeMetadataObserver({org,database,excludedDatabases,token,reserve,fetchImpl=globalThis.fetch,now=Date.now}={}){
+  if(!database||typeof database!=='object'||Array.isArray(database)||Object.keys(database).length!==4||!['Name','DbId','Hostname','group'].every(k=>Object.hasOwn(database,k))||!safeDb(database)||!slug(org)||
+     !Array.isArray(excludedDatabases)||excludedDatabases.length<1||excludedDatabases.length>100||!Array.from({length:excludedDatabases.length},(_,i)=>Object.hasOwn(excludedDatabases,i)&&uuid(excludedDatabases[i])).every(Boolean)||new Set(excludedDatabases).size!==excludedDatabases.length||excludedDatabases.includes(database.DbId)||!secret(token)||/\s/.test(token)||typeof reserve!=='function'||typeof fetchImpl!=='function'||typeof now!=='function')throw Error('Candidate metadata scope unavailable');
+  const expected=Object.freeze({...database}),{accountDigest,databaseDigest}=tursoNativeResourceDigests(org,expected.DbId);
+  const excluded=Object.freeze(excludedDatabases.map(x=>tursoNativeResourceDigests(org,x).databaseDigest));
+  const hash=x=>createHash('sha256').update(x).digest('hex');
+  const descriptorFields=['provider','contract','accountDigest','databaseDigest','deploymentDigest','bindingDigest','principalScopeDigest','regionDigest','adapterDigest','transportDigest','schemaDigest'];
+  const valid=({provider,candidate,signal}={})=>provider==='Turso'&&candidate?.provider===provider&&candidate.contract==='hrana-v2:pipeline-begin-immediate-v3'&&Object.keys(candidate).length===descriptorFields.length&&descriptorFields.every(k=>Object.hasOwn(candidate,k))&&descriptorFields.slice(2).every(k=>typeof candidate[k]==='string'&&/^[a-f0-9]{64}$/.test(candidate[k]))&&candidate.accountDigest===accountDigest&&candidate.databaseDigest===databaseDigest&&signal instanceof AbortSignal&&!signal.aborted;
+  const reserved=new WeakMap(),reserving=new WeakSet(),observing=new WeakSet();
+  const descriptorPin=candidate=>JSON.stringify(descriptorFields.map(k=>candidate[k]));
+  return Object.freeze({
+    async reserve(request){
+      if(!valid(request)||reserved.has(request.signal)||reserving.has(request.signal)||observing.has(request.signal))return false;
+      const signal=request.signal,pin=descriptorPin(request.candidate);reserving.add(signal);
+      try{if(await reserve(request)!==true||!valid(request)||request.signal!==signal||descriptorPin(request.candidate)!==pin)return false;reserved.set(signal,pin);return true;}
+      catch{return false;}finally{reserving.delete(signal);}
+    },
+    async observe(request){
+      if(!valid(request))return null;
+      const {signal}=request,pin=reserved.get(signal);reserved.delete(signal);
+      if(!pin||!Array.isArray(request.excludedLiveResourceDigests)||!excluded.every(x=>request.excludedLiveResourceDigests.includes(x)))return null;
+      const candidate=Object.freeze({...request.candidate}),started=now();
+      if(!valid({provider:request.provider,candidate,signal})||descriptorPin(candidate)!==pin||!Number.isSafeInteger(started)||started<=0)return null;
+      observing.add(signal);try{
+        const response=await fetchImpl(ROOT+'/organizations/'+org+'/databases/'+expected.Name,{method:'GET',redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),headers:{Authorization:'Bearer '+token,Accept:'application/json'}});
+        if(response.redirected||!response.ok||signal.aborted)return null;
+        const body=await bounded(response),row=safeDb(body?.database),at=now();
+        if(!row||fingerprint(row)!==fingerprint(expected)||!Number.isSafeInteger(at)||at<started||signal.aborted)return null;
+        return {status:'partial',source:'authenticated_provider_metadata',observedAt:at,descriptor:{...candidate},metadataDigest:hash(JSON.stringify({accountDigest,databaseDigest,identity:fingerprint(row)})),inventoryDigest:hash('unconfirmed-turso-inventory'),nativeBindingVerified:false,principalScopeVerified:false,noUnrelatedAccess:false,freePlanVerified:false};
+      }catch{return null;}finally{observing.delete(signal);}
+    }
+  });
+}
+module.exports={preflight,preflightV2,lifecycle,lifecycleV2,lifecycleV3,references,MAX_BATCHES,MAX_SIZE,tursoNativeResourceDigests,createTursoNativeMetadataObserver};

@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {prepareD1HostedRehearsal,runD1HostedRehearsal,compareD1HostedCleanup} from './d1-v3-hosted-rehearsal.mjs';
+import {prepareD1HostedRehearsal,runD1HostedRehearsal,compareD1HostedCleanup,assessD1HostedNamedCoverage} from './d1-v3-hosted-rehearsal.mjs';
 import {createD1V3FixtureWorker,d1V3FixturePath} from '../cloud-d1-v3-fixture-worker.mjs';
 const ns='a'.repeat(64),gen='b'.repeat(64),key='c'.repeat(64),account='d'.repeat(64);
+const sampleNames=['insertDevice','lookupDevice','saveCalendar','readHostCalendarSnapshots','appendActivity','readActivity','createShare','readShare',
+  'putCompanionBackup','getCompanionBackup','saveLayout','loadLayout','setListeningSettings','getListeningSettings','startRelay','readRelaySession','setOpsPreferences','getOpsPreferences'].sort();
 const roles=['app','control','authority'];
 const ids=roles.map((_r,i)=>`${String(i+1).repeat(8)}-1111-4111-8111-111111111111`);
 const original='99999999-1111-4111-8111-111111111111';
@@ -26,6 +28,10 @@ async function fixture(t){
 test('fixed rehearsal manifest and nine service driver runs only in synthetic scoped SQLite Worker, keeps production eligibility false',async t=>{
   const f=await fixture(t),p=f.args.plan;assert.equal(p.descriptor.checkpoint.tables,18);assert.deepEqual(await prepareD1HostedRehearsal({namespace:ns,generation:gen}),p);
   const report=await runD1HostedRehearsal(f.args);assert.equal(report.productionEligible,false);assert.equal(report.hostedQualificationComplete,false);assert.equal(report.checks.length,11);assert.equal(report.workerRequests,24);assert.equal(report.cleanupRequired,true);assert.deepEqual(report.cleanup.databases,ids);assert.equal(f.counts().activations,1);assert.equal(f.counts().fetches,24);
+  assert.deepEqual(report.namedOperationCoverage,assessD1HostedNamedCoverage(sampleNames,24));
+  assert.equal(report.namedOperationCoverage.sampledNamedOperations,18);
+  assert.equal(report.namedOperationCoverage.missingMethods.length,50);
+  assert.equal(report.namedOperationCoverage.completeNamedCoverage,false);
 });
 test('unapproved, substituted bundle, overlapping live identity, wrong bound database or quota reject before any transport mutation',async t=>{
   const f=await fixture(t);
@@ -72,4 +78,35 @@ test('separate claimed phases require exact pending receipt and independent synt
  // Actual fixed CAS in isolated authority DB, separate from driver.
  assert.equal(await f.args.activateSyntheticAuthority(f.args.plan.activation,ids[2]),true);
  const report=await runD1HostedRehearsal(args);assert.equal(report.checks.length,11);assert.equal(report.workerRequests,24);assert.equal(f.counts().fetches,24);
+  assert.deepEqual(report.namedOperationCoverage,assessD1HostedNamedCoverage(sampleNames,24));
+  assert.equal(report.namedOperationCoverage.sampledNamedOperations,18);
+  assert.equal(report.namedOperationCoverage.missingMethods.length,50);
+  assert.equal(report.namedOperationCoverage.completeNamedCoverage,false);
+});
+
+test('offline exact inventory budget denies full coverage and never promotes 18/68 sample to certification',()=>{
+  const c=assessD1HostedNamedCoverage(sampleNames,24),future=c.futureLowerBoundNotAuthorized;
+  assert.deepEqual(c.sampledMethods,sampleNames);
+  assert.equal(c.requiredNamedOperations,68);assert.equal(c.sampledNamedOperations,18);assert.equal(c.missingMethods.length,50);
+  assert(c.missingMethods.includes('saveLayoutIfCurrent'));assert(c.missingMethods.includes('revokeShare'));
+  assert.equal(c.reservedNativeBatchUnits,768);assert.equal(c.productionEligible,false);assert.equal(c.completeNamedCoverage,false);
+  assert.deepEqual(future,{workerRequests:74,nativeBatchUnits:2368,interRequestSpacingMs:657000,excludesAdditionalFaultTests:true,excludesSetupAndNetworkTime:true,
+    fitsCurrentRequestCap:false,fitsCurrentNativeReserve:false,fitsSingleWorkflowSpacing:false});
+  assert.throws(()=>assessD1HostedNamedCoverage([...sampleNames,...c.missingMethods],74),/unconfirmed/);
+  assert.throws(()=>assessD1HostedNamedCoverage([...sampleNames,...c.missingMethods],32),/unconfirmed/);
+  assert.throws(()=>assessD1HostedNamedCoverage([...sampleNames,'notApplicationOperation'],25),/unconfirmed/);
+  assert.throws(()=>assessD1HostedNamedCoverage([...sampleNames,sampleNames[0]],25),/unconfirmed/);
+  assert.throws(()=>assessD1HostedNamedCoverage(sampleNames,23),/unconfirmed/);
+  assert.throws(()=>assessD1HostedNamedCoverage(sampleNames,33),/unconfirmed/);
+  const sparse=[...sampleNames];delete sparse[0];assert.throws(()=>assessD1HostedNamedCoverage(sparse,24),/unconfirmed/);
+  Object.setPrototypeOf(sparse,Object.assign(Object.create(Array.prototype),{0:sampleNames[0]}));assert.throws(()=>assessD1HostedNamedCoverage(sparse,24),/unconfirmed/);
+});
+test('a lost named readback ACK after actual isolated named write cannot yield completed coverage or replay',async t=>{
+  const f=await fixture(t);let namedCalls=0;
+  await assert.rejects(runD1HostedRehearsal({...f.args,fetchImpl:async(u,init)=>{
+    const request=JSON.parse(init.body);const response=await f.args.fetchImpl(u,init);
+    if(request.op==='invoke'){namedCalls++;if(request.name==='lookupDevice')throw Error('synthetic readback acknowledgement lost');}
+    return response;
+  }}));
+  assert.equal(namedCalls,2);assert.equal(f.counts().fetches,6);assert.equal(f.counts().activations,1);
 });

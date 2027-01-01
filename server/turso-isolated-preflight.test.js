@@ -929,3 +929,25 @@ for(const hanging of [false,true])test('v3 delayed or hung permit stops before p
   const result=await life.validate();assert.equal(result.status,'blocked');assert.equal(result.cleanup,'verified');assert.equal(permits,1);assert.equal(signal.aborted,true);
   assert.equal(f.calls.filter(([,host])=>host===newHost).length,0);assert.equal(f.exists(),false);
 });
+
+test('Turso partial native observer uses one reserved exact read-only metadata GET without inferring capability',async()=>{
+ const {createTursoNativeMetadataObserver:make,tursoNativeResourceDigests:digests}=require('./turso-isolated-preflight');
+ const database={Name:db.Name,DbId:db.DbId,Hostname:db.Hostname,group:db.group};
+ const candidate={provider:'Turso',contract:'hrana-v2:pipeline-begin-immediate-v3',...digests(org,liveId),deploymentDigest:'1'.repeat(64),bindingDigest:'2'.repeat(64),principalScopeDigest:'3'.repeat(64),regionDigest:'4'.repeat(64),adapterDigest:'5'.repeat(64),transportDigest:'6'.repeat(64),schemaDigest:'7'.repeat(64)};
+ const excludedLiveResourceDigests=[digests(org,testId).databaseDigest],controller=new AbortController();
+ const request={provider:'Turso',candidate,excludedLiveResourceDigests,signal:controller.signal};let calls=0,reserves=0,clock=at,resultRow={...db},allowed=true,http=200,wait=false,unblock;
+ const config={org,database,excludedDatabases:[testId],token:platform,reserve:async()=>{reserves++;return allowed;},now:()=>clock,fetchImpl:async(address,init)=>{
+  calls++;assert.equal(address,'https://api.turso.tech/v1/organizations/'+org+'/databases/'+original);assert.equal(init.method,'GET');assert.equal(init.redirect,'error');assert.equal(init.body,undefined);assert.equal(init.headers.Authorization,'Bearer '+platform);assert.equal(init.signal.aborted,false);if(wait)await new Promise(r=>unblock=r);return http===200?ok({database:resultRow}):httpError(http);}};
+ const o=make(config);assert.equal(await o.observe(request),null);assert.equal(calls,0);
+ assert.deepEqual((await Promise.all([o.reserve(request),o.reserve(request)])).sort(),[false,true]);assert.equal(reserves,1);
+ const result=await o.observe(request);assert.equal(calls,1);assert.equal(result.status,'partial');assert.deepEqual(result.descriptor,candidate);for(const k of ['nativeBindingVerified','principalScopeVerified','noUnrelatedAccess','freePlanVerified'])assert.equal(result[k],false);for(const v of [org,platform,liveId,liveHost])assert(!JSON.stringify(result).includes(v));assert.equal(await o.observe(request),null);assert.equal(calls,1);
+ for(const invalid of [{...db,DbId:testId},{...db,Hostname:newHost},{...db,group:'wrong-group'},{...db,Name:'wrong-name'}]){resultRow=invalid;assert.equal(await o.reserve(request),true);assert.equal(await o.observe(request),null);}
+ resultRow={...db};http=403;assert.equal(await o.reserve(request),true);assert.equal(await o.observe(request),null);http=200;
+ const before=calls;allowed=false;assert.equal(await o.reserve(request),false);assert.equal(await o.observe(request),null);allowed=true;
+ assert.equal(await o.reserve({...request,candidate:{...candidate,extra:'private'}}),false);assert.equal(await o.reserve({...request,candidate:{...candidate,databaseDigest:'8'.repeat(64)}}),false);assert.equal(calls,before);
+ wait=true;assert.equal(await o.reserve(request),true);const pending=o.observe(request);assert.equal(typeof unblock,'function');assert.equal(await o.reserve(request),false);unblock();assert.equal((await pending).status,'partial');wait=false;
+ assert.equal(await o.reserve(request),true);assert.equal((await o.observe(request)).status,'partial');assert.equal(calls,before+2);
+ assert.equal(await o.reserve(request),true);assert.equal(await o.observe({...request,candidate:{...candidate,adapterDigest:'8'.repeat(64)}}),null);assert.equal(await o.observe(request),null);assert.equal(calls,before+2);
+ assert.equal(await o.reserve(request),true);controller.abort();assert.equal(await o.observe(request),null);assert.equal(calls,before+2);
+ const ids=[testId,groupId];delete ids[1];assert.throws(()=>make({...config,excludedDatabases:ids}),/Candidate metadata scope unavailable/);const proto=Object.create(Array.prototype);proto[1]=groupId;Object.setPrototypeOf(ids,proto);assert.throws(()=>make({...config,excludedDatabases:ids}),/Candidate metadata scope unavailable/);
+});

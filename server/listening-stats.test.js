@@ -31,7 +31,8 @@ assert.equal(grouped.length,2);assert.equal(grouped[0].segments,2);assert.equal(
   const query=async(q,p=[])=>{
     if(q.startsWith('CREATE')||q.startsWith('ALTER TABLE'))return [];
     if(q.startsWith('SELECT room,data'))return [...prefs].map(([room,data])=>({room,data}));
-    if(q.startsWith('INSERT INTO ytmr_listening_settings')){prefs.set(p[0],p[1]);return [];}
+    if(q.startsWith('INSERT INTO ytmr_listening_settings')){if(prefs.has(p[0]))return [];prefs.set(p[0],p[1]);return [{room:p[0],data:p[1]}];}
+    if(q.startsWith('UPDATE ytmr_listening_settings')){if(prefs.get(p[0])!==p[2])return [];prefs.set(p[0],p[1]);return [{room:p[0],data:p[1]}];}
     if(q.startsWith('INSERT INTO ytmr_listening_sessions')){
       if(fail)throw Error('test offline');
       for(const r of JSON.parse(p[0]))db.set(r.room+':'+r.id+':'+r.day,r);
