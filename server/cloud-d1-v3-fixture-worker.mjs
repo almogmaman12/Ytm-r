@@ -56,17 +56,31 @@ export const d1V3AuthorityFixtureDDL=Object.freeze([AUTH_MARKER,AUTH_RECORD]);
 const literal=x=>"'"+String(x).replace(/'/g,"''")+"'";
 const and=parts=>parts.length===1?parts[0]:'('+and(parts.slice(0,Math.ceil(parts.length/2)))+' AND '+and(parts.slice(Math.ceil(parts.length/2)))+')';
 const metadata="NOT(type='table' AND name=tbl_name AND (name='_cf_KV' OR (name='_cf_METADATA' AND sql="+literal('CREATE TABLE _cf_METADATA (\n        key INTEGER PRIMARY KEY,\n        value BLOB\n      )')+")))";
-function schemaGuard(ddl){
-  // The balanced exact conjunction avoids D1 expression-depth limits.
-  const rows=ddl.map(sql=>{
+function schemaRows(ddl){
+  return ddl.map(sql=>{
     const m=/^CREATE (TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? (?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);if(!m)throw invalid();
     const type=m[1].toLowerCase(),name=m[2]||m[3];
     const on=type==='table'?name:/(?:\sON\s)(?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);
     if(!on)throw invalid();const table=type==='table'?on:on[1]||on[2];
     return {type,name,table,sql:sql.replace(' IF NOT EXISTS','')};
   });
+}
+function schemaGuard(ddl){
+  // The balanced exact conjunction avoids D1 expression-depth limits.
+  const rows=schemaRows(ddl);
   return and([`(SELECT COUNT(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND ${metadata})=${rows.length}`,
     ...rows.map(r=>`EXISTS(SELECT 1 FROM sqlite_schema WHERE type=${literal(r.type)} AND name=${literal(r.name)} AND tbl_name=${literal(r.table)} AND sql=${literal(r.sql)})`)]);
+}
+// Exact equivalent for the fixed grouped protocol: one scan of sqlite_schema.
+// DISTINCT expected ordinal + exact total proves every expected row appears
+// once. Missing, duplicate and unexpected rows all fail, even if an engine
+// ever exposed duplicate schema rows. Existing provider metadata exception
+// is unchanged. No digest/approximate schema comparison.
+function singleScanSchemaGuard(ddl){
+  const rows=schemaRows(ddl);
+  if(rows.length<1||new Set(rows.map(r=>JSON.stringify([r.type,r.name,r.table,r.sql]))).size!==rows.length||rows.some(r=>r.name.startsWith('sqlite_')||r.name==='_cf_KV'||r.name==='_cf_METADATA'))throw invalid();
+  const cases=rows.map((r,i)=>'WHEN type='+literal(r.type)+' AND name='+literal(r.name)+' AND tbl_name='+literal(r.table)+' AND sql='+literal(r.sql)+' THEN '+(i+1)).join(' ');
+  return '(SELECT COUNT(*)='+rows.length+' AND COUNT(DISTINCT CASE '+cases+' ELSE NULL END)='+rows.length+' FROM sqlite_schema WHERE name NOT GLOB '+literal('sqlite_*')+' AND '+metadata+')';
 }
 const appShape=schemaGuard(sqliteV3FixtureSchema('d1',{generationBound:true}).filter(x=>x.sql.startsWith('CREATE ')).map(x=>x.sql));
 const controlShape=schemaGuard(d1V3ControlFixtureDDL),authorityShape=schemaGuard(d1V3AuthorityFixtureDDL);
@@ -103,7 +117,7 @@ async function authenticate(request,c,at,path){
   if(JSON.stringify(body)!==raw)return null; // duplicate fields/noncanonical input
   return {body,nonce,key,stamp:Number(stamp)};
 }
-function requestBatches(c,clock,requestStarted,monoStarted,{isolatedControlShape=controlShape}={}){
+function requestBatches(c,clock,requestStarted,monoStarted,{isolatedControlShape=controlShape,isolatedAppShape=appShape,isolatedAuthorityShape=authorityShape}={}){
   let count=0;
   function time(){const at=clock(),elapsed=performance.now()-monoStarted;if(!positive(at)||at<c.start||at>=c.end||at<requestStarted||at-requestStarted>=MAX_REQUEST_MS||!Number.isFinite(elapsed)||elapsed<0||elapsed>=MAX_REQUEST_MS)throw invalid();return at;}
   function remaining(){const at=time();return Math.floor(Math.min(MAX_REQUEST_MS-(at-requestStarted),MAX_REQUEST_MS-(performance.now()-monoStarted),c.end-at));}
@@ -115,8 +129,8 @@ function requestBatches(c,clock,requestStarted,monoStarted,{isolatedControlShape
     time();if(rows[0]?.length!==1||Number(rows[0][0].valid)!==1||rows.slice(1).reduce((n,x)=>n+x.length,0)>MAX_BATCH_ROWS||SIZE(rows)>MAX_BATCH_BYTES)throw invalid();
     return rows.slice(1);
   };
-  return {app:run(c.app,appShape,appIdentity,[c.namespace,c.generation]),control:run(c.control,isolatedControlShape,controlIdentity,[c.namespace,c.generation]),
-    authority:run(c.authority,authorityShape,authorityIdentity,[c.namespace,c.generation]),time,remaining};
+  return {app:run(c.app,isolatedAppShape,appIdentity,[c.namespace,c.generation]),control:run(c.control,isolatedControlShape,controlIdentity,[c.namespace,c.generation]),
+    authority:run(c.authority,isolatedAuthorityShape,authorityIdentity,[c.namespace,c.generation]),time,remaining};
 }
 async function admit(run,nonce,at){
   // No cleanup or nonce reuse during the bounded fixture window. This
@@ -212,7 +226,7 @@ export default createD1V3FixtureWorker();
 // These primitives are shared only with the separately compiled, exact-plan
 // disposable fixed group Worker. They do not introduce a new legacy route.
 export const d1V3IsolatedPrimitives=Object.freeze({
-  config,authenticate,requestBatches,schemaGuard,controlIdentity,appShape,appIdentity,authorityShape,authorityIdentity,
+  config,authenticate,requestBatches,schemaGuard,singleScanSchemaGuard,controlIdentity,appShape,appIdentity,authorityShape,authorityIdentity,
   readAuthorityRaw,parseAuthority,claim,signedResponse,reply,op,exact,hex,positive,invalid,utf8,toHex,
   limits:Object.freeze({MAX_BODY,MAX_REQUEST_MS,MAX_REQUESTS,MAX_NATIVE_BATCHES,MAX_MINUTE,MAX_WINDOW,MAX_SKEW})
 });

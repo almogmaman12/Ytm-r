@@ -26,7 +26,7 @@ function scope(raw,env,now){
   if(a.githubAction==='upload')must(a.editorScope==='Individual Workers Editor'&&a.editorScopedTokenVerified===true&&a.workerFreeScriptLimitVerified===true&&uuid(a.expectedBlankVersion)&&hex(a.expectedBlankDeploymentDigest)&&!Object.hasOwn(a,'segmentIndex')&&!Object.hasOwn(a,'predecessor'));
   else{
    const i=Number(a.githubAction.slice(8));must(a.segmentIndex===i&&hex(a.segmentDigest)&&hex(a.deploymentDigest)&&!Object.hasOwn(a,'editorScope')&&!Object.hasOwn(a,'expectedBlankVersion')&&!Object.hasOwn(a,'expectedBlankDeploymentDigest'));
-   if(i===0)must(a.predecessor==='0'.repeat(64)&&!Object.hasOwn(a,'priorSegmentCompletion'));
+   if(i===0)must(a.predecessor==='0'.repeat(64)&&!Object.hasOwn(a,'priorSegmentCompletion')&&a.uploadBudgetVerified===true&&hex(a.uploadBudgetReceiptDigest)&&hex(a.uploadBudgetArchiveDigest)&&integer(a.uploadBudgetArtifactId)&&/^[1-9][0-9]{0,18}$/.test(a.uploadBudgetRunId??'')&&a.uploadBudgetReceipt&&typeof a.uploadBudgetReceipt==='object');
    else must(hex(a.predecessor)&&a.priorSegmentCompletionVerified===true&&hex(a.priorSegmentReceiptDigest)&&/^[1-9][0-9]{0,18}$/.test(a.priorSegmentRunId??'')&&integer(a.priorSegmentArtifactId)&&hex(a.priorSegmentArchiveDigest)&&a.priorSegmentCompletion&&typeof a.priorSegmentCompletion==='object');
    if(i>=1)must(a.syntheticAuthorityReadbackVerified===true&&hex(a.activationEvidenceDigest)&&hex(a.activationDigest));
   }

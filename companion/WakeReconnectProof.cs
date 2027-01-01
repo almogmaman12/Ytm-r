@@ -20,6 +20,18 @@ internal static class WakeReconnectProof
         using var k=ECDsa.Create(new ECParameters{Curve=ECCurve.NamedCurves.nistP256,Q=new ECPoint{X=raw[1..33],Y=raw[33..65]}});
         return k.VerifyData(Payload(n),Convert.FromHexString(n.Signature),HashAlgorithmName.SHA256,DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
     }
+    // A claimed nonce remains consumed even if consent changes before the
+    // optional retry is dispatched. Do not reuse stale stored enrollment.
+    internal static async Task<bool> Reconfirm(Enrollment expected,long observed,long expires,Func<Task<Enrollment?>> current,Func<long> clock)
+    {
+        try
+        {
+            long before=clock();if(!Time(before)||before<observed||before>=expires)return false;
+            if(await current()!=expected)return false;
+            long after=clock();return Time(after)&&after>=before&&after<expires;
+        }
+        catch{return false;}
+    }
     internal static async Task<bool> Accept(Notice n,Enrollment e,Func<ClaimRequest,Task<bool>> claim,Func<long> clock)
     {
         try

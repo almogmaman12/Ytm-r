@@ -684,6 +684,135 @@ async function passwordVaultRequest(ws,m,origin,guarded){
   }catch{return failure();}
 }
 
+// Real staged per-installation durable enrollment/nonce store. The default
+// path performs no IO. Only a future independently qualified internal broker
+// transport with current owner consent may construct the enabled instance.
+// No message handler, URL, token, detachment or new network path is added.
+function createAgentWakeEnrollmentStore({enabled=false,verifyCurrentAuthority,clock=Date.now,dbFactory}={}){
+  const denied=async()=>false,none=async()=>null;
+  if(enabled!==true)return Object.freeze({installVerified:denied,readCurrentEnrollment:none,claimDurably:denied,revoke:denied});
+  if(typeof verifyCurrentAuthority!=='function'||typeof clock!=='function')throw Error('Qualified wake authority is required');
+  const idb=dbFactory??globalThis.indexedDB;
+  if(!idb||typeof idb.open!=='function')throw Error('Durable wake storage unavailable');
+  const DB='ytmr-independent-wake-enrollment-v1',STORE='enrollment',CURRENT='current',INITIALIZED='initialized',MAX_NONCES=256;
+  const short=/^[a-f0-9]{32}$/,bindingHex=/^[a-f0-9]{64}$/,pub=/^04[a-f0-9]{128}$/;
+  const exact=(x,fields)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===fields.length&&fields.every(k=>Object.hasOwn(x,k));
+  const match=(x,r)=>typeof x==='string'&&r.test(x),time=x=>Number.isSafeInteger(x)&&x>=0,pos=x=>Number.isSafeInteger(x)&&x>0;
+  const enrollmentFields=['scope','instance','role','grantId','generation','issuedAt','expiresAt','publicKey'];
+  const pinFields=['binding','enrollment','qualificationDigest','qualificationExpiresAt','consentGeneration'];
+  const validEnrollment=e=>exact(e,enrollmentFields)&&['scope','instance','grantId'].every(k=>match(e[k],short))&&e.role==='agent'&&pos(e.generation)&&match(e.publicKey,pub)&&time(e.issuedAt)&&time(e.expiresAt)&&e.expiresAt>e.issuedAt&&e.expiresAt-e.issuedAt<=86400000;
+  const validPin=p=>exact(p,pinFields)&&match(p.binding,bindingHex)&&validEnrollment(p.enrollment)&&match(p.qualificationDigest,bindingHex)&&time(p.qualificationExpiresAt)&&p.qualificationExpiresAt>=p.enrollment.issuedAt&&pos(p.consentGeneration);
+  const sameEnrollment=(a,b)=>validEnrollment(a)&&validEnrollment(b)&&enrollmentFields.every(k=>a[k]===b[k]);
+  const samePin=(a,b)=>validPin(a)&&validPin(b)&&a.binding===b.binding&&a.qualificationDigest===b.qualificationDigest&&a.qualificationExpiresAt===b.qualificationExpiresAt&&a.consentGeneration===b.consentGeneration&&sameEnrollment(a.enrollment,b.enrollment);
+  const pinOf=s=>({binding:s.binding,enrollment:{...s.enrollment},qualificationDigest:s.qualificationDigest,qualificationExpiresAt:s.qualificationExpiresAt,consentGeneration:s.consentGeneration});
+  function validState(s){
+    if(!exact(s,['version',...pinFields,'active','clockHigh','nonces'])||s.version!==1||!validPin(pinOf(s))||typeof s.active!=='boolean'||!time(s.clockHigh)||!Array.isArray(s.nonces)||s.nonces.length>MAX_NONCES)return false;
+    const seen=new Set();for(const n of s.nonces){if(!exact(n,['nonce','expiresAt'])||!match(n.nonce,short)||!time(n.expiresAt)||n.expiresAt>s.enrollment.expiresAt||seen.has(n.nonce))return false;seen.add(n.nonce);}
+    return true;
+  }
+  const operationClock=()=>{let high=-1;return ()=>{const at=clock();if(!time(at)||at<high)throw Error('wake clock unconfirmed');high=at;return at;};};
+  const live=(p,at)=>validPin(p)&&time(at)&&at>=p.enrollment.issuedAt&&at<p.enrollment.expiresAt&&at<p.qualificationExpiresAt;
+  async function authority(p,phase){
+    // A true response is a trusted internal decision about this exact
+    // authenticated local installation, current owner consent and hosted pin;
+    // it MUST NOT be derived from a stored grant or availability counters.
+    return await verifyCurrentAuthority(Object.freeze({...p,enrollment:Object.freeze({...p.enrollment}),phase}))===true;
+  }
+  function open(){return new Promise((resolve,reject)=>{
+    let done=false;const finish=(value,error)=>{if(done){value?.close();return;}done=true;clearTimeout(timer);error?reject(error):resolve(value);};
+    const timer=setTimeout(()=>finish(null,Error('wake open unconfirmed')),5000);
+    let r;try{r=idb.open(DB,2);}catch{finish(null,Error('wake storage unavailable'));return;}
+    r.onupgradeneeded=event=>{
+      // Only an entirely new database may establish an unused sentinel.
+      // A v1 database lacks independent initialization evidence: neither an
+      // empty store nor an existing current record proves its replay floor.
+      // Leave it unchanged and fail closed rather than adopt/reseed it.
+      if(done||event.oldVersion!==0||r.result.objectStoreNames.length!==0){r.transaction.abort();return;}
+      r.result.createObjectStore(STORE).add({version:1,initialized:false},INITIALIZED);
+    };
+    r.onerror=()=>finish(null,Error('wake storage unavailable'));r.onblocked=()=>finish(null,Error('wake storage blocked'));
+    r.onsuccess=()=>{const d=r.result;if(d.objectStoreNames.length!==1||!d.objectStoreNames.contains(STORE)){d.close();finish(null,Error('wake schema invalid'));return;}finish(d);};
+  });}
+  async function transact(mode,apply){
+    const db=await open();
+    try{return await new Promise((resolve,reject)=>{
+      let result,tx,done=false;
+      const finish=(value,error)=>{if(done)return;done=true;clearTimeout(timer);error?reject(error):resolve(value);};
+      const timer=setTimeout(()=>{try{tx?.abort();}catch{}finish(null,Error('wake transaction unconfirmed'));},5000);
+      try{
+        // strict durability requests committed-to-disk semantics; never
+        // acknowledge from IDBRequest.onsuccess before the transaction commits.
+        tx=db.transaction(STORE,mode,{durability:'strict'});const store=tx.objectStore(STORE);
+        tx.onabort=tx.onerror=()=>finish(null,Error('wake transaction unconfirmed'));
+        tx.oncomplete=()=>finish(result);
+        if(mode==='readwrite'&&tx.durability!=='strict'||store.keyPath!==null||store.autoIncrement!==false||store.indexNames.length!==0){tx.abort();return;}
+        const count=store.count();count.onsuccess=()=>{
+          if(count.result<1||count.result>2){tx.abort();return;}
+          const markerGet=store.get(INITIALIZED);markerGet.onsuccess=()=>{
+            const marker=markerGet.result;
+            if(!exact(marker,['version','initialized'])||marker.version!==1||typeof marker.initialized!=='boolean'){tx.abort();return;}
+            const get=store.get(CURRENT);get.onsuccess=()=>{
+              try{
+                const row=get.result;
+                if(marker.initialized?(count.result!==2||!validState(row)):(count.result!==1||row!==undefined)){tx.abort();return;}
+                const next=apply(row);result=next.result;
+                if(next.write!==undefined){
+                  if(mode!=='readwrite'||!validState(next.write)){tx.abort();return;}
+                  // First installation consumes the unused sentinel atomically.
+                  // Subsequent operations may never create a missing enrollment.
+                  if(!marker.initialized)store.put({version:1,initialized:true},INITIALIZED);
+                  store.put(next.write,CURRENT);
+                }
+              }catch{tx.abort();}
+            };
+          };
+        };
+      }catch{try{tx?.abort();}catch{}finish(null,Error('wake transaction unavailable'));}
+    });}finally{db.close();}
+  }
+  const current=async (p,sample)=>transact('readonly',s=>{const at=sample();return {result:!!(s&&s.active&&samePin(pinOf(s),p)&&live(p,at)&&at>=s.clockHigh)};});
+  async function installVerified(input){try{
+    if(!validPin(input))return false;
+    const pin=structuredClone(input),sample=operationClock(),at=sample();
+    if(!live(pin,at)||!await authority(pin,'install')||!live(pin,sample()))return false;
+    const stored=await transact('readwrite',s=>{
+      const t=sample();if(!live(pin,t)||t<at||s&&t<s.clockHigh)return {result:false};
+      if(s){const old=pinOf(s);if(samePin(old,pin))return {result:false}; // no nonce reset/reinstallation
+        if(pin.consentGeneration<old.consentGeneration||pin.binding===old.binding&&pin.enrollment.generation<=old.enrollment.generation||
+          pin.binding!==old.binding&&(s.active||pin.consentGeneration<=old.consentGeneration))return {result:false};}
+      return {result:true,write:{version:1,...pin,active:true,clockHigh:t,nonces:[]}};
+    });
+    return stored===true&&await authority(pin,'installed')&&await current(pin,sample);
+  }catch{return false;}}
+  async function readCurrentEnrollment(binding){try{
+    if(!match(binding,bindingHex))return null;
+    const sample=operationClock(),pin=await transact('readonly',s=>{const at=sample();return {result:s&&s.active&&s.binding===binding&&live(pinOf(s),at)&&at>=s.clockHigh?pinOf(s):null};});
+    if(!pin||!await authority(pin,'read')||!await current(pin,sample))return null;
+    return Object.freeze({binding,active:true,enrollment:Object.freeze({...pin.enrollment})});
+  }catch{return null;}}
+  async function claimDurably(input){try{
+    if(!exact(input,['binding','enrollment','nonce','issuedAt','expiresAt','observedAt'])||!match(input.binding,bindingHex)||!validEnrollment(input.enrollment)||!match(input.nonce,short)||
+      !time(input.issuedAt)||!time(input.expiresAt)||!time(input.observedAt)||input.expiresAt<=input.issuedAt||input.expiresAt-input.issuedAt>120000||input.issuedAt<input.enrollment.issuedAt||input.expiresAt>input.enrollment.expiresAt||input.observedAt<input.issuedAt||input.observedAt>=input.expiresAt)return false;
+    const c=structuredClone(input),sample=operationClock();if(sample()<c.observedAt)return false;
+    const pin=await transact('readonly',s=>({result:s&&s.active&&s.binding===c.binding&&sameEnrollment(s.enrollment,c.enrollment)?pinOf(s):null}));
+    if(!pin||!await authority(pin,'claim'))return false;
+    const marked=await transact('readwrite',s=>{
+      const at=sample();
+      if(!s||!s.active||!samePin(pinOf(s),pin)||!live(pin,at)||at<s.clockHigh||at<c.observedAt||at<c.issuedAt||at>=c.expiresAt||s.nonces.some(n=>n.nonce===c.nonce))return {result:false};
+      const nonces=s.nonces.filter(n=>n.expiresAt>at);if(nonces.length>=MAX_NONCES)return {result:false};
+      nonces.push({nonce:c.nonce,expiresAt:c.expiresAt});return {result:true,write:{...s,clockHigh:at,nonces}};
+    });
+    // An unconfirmed or stale result consumes no reusable authorization. If
+    // commit succeeded but consent subsequently changed, nonce stays consumed.
+    return marked===true&&await authority(pin,'claimed')&&await current(pin,sample)&&sample()>=c.observedAt&&sample()<c.expiresAt;
+  }catch{return false;}}
+  async function revoke(){try{return await transact('readwrite',s=>{
+    if(!s)return {result:true};const at=clock();
+    return {result:true,write:{...s,active:false,clockHigh:time(at)?Math.max(at,s.clockHigh):s.clockHigh}};
+  })===true;}catch{return false;}}
+  return Object.freeze({installVerified,readCurrentEnrollment,claimDurably,revoke});
+}
+
 // Default-off integration seam for a future independent wake transport.
 // There is deliberately no message listener, enrollment or broker connection:
 // only trusted worker code can construct this receiver. Do not activate until
@@ -732,12 +861,37 @@ function createAgentBrokerReconnectReceiver({enabled=false,readCurrentEnrollment
     // owner consent, check durable clock high-water and mark this nonce used.
     // Unknown commit outcomes fail closed, never fall back to an in-memory set.
     const expected=Object.freeze({generation,origin,token:cfg.token,pcCode:cfg.pcCode,
+      confirm:async()=>{if(!live())return false;const fresh=await current(binding);return !!fresh&&fields.every(k=>e[k]===fresh[k])&&live();},
       claim:async()=>{if(!live())return false;
         return await claimDurably(Object.freeze({binding,enrollment:e,nonce:n.nonce,issuedAt:n.issuedAt,expiresAt:n.expiresAt,observedAt:high}))===true&&live();},live});
     // A verified notice may only request an ordinary reconnect. Existing
     // authentication, explicit disabled settings, timers and sockets win.
     return await ensureAgentExpected(expected)===true;
   }catch{return false;}};
+}
+
+// Staged composition boundary for a future qualified broker client. Enrollment
+// is admitted only while this exact normal authenticated relay is still
+// current. It cannot open a wake transport or detach a live relay socket.
+function createQualifiedAgentWakeLocal({enabled=false,verifyCurrentAuthority,clock=Date.now,dbFactory}={}){
+  if(enabled!==true)return Object.freeze({installFromAuthenticatedRelay:async()=>false,receiveNotice:async()=>false,revoke:async()=>false});
+  const store=createAgentWakeEnrollmentStore({enabled:true,verifyCurrentAuthority,clock,dbFactory});
+  const receiveNotice=createAgentBrokerReconnectReceiver({enabled:true,readCurrentEnrollment:store.readCurrentEnrollment,claimDurably:store.claimDurably,clock});
+  async function installFromAuthenticatedRelay(pin){try{
+    const generation=agentGeneration,ws=agentWs;
+    const current=()=>generation===agentGeneration&&ws&&agentWs===ws&&agentAuthed===true&&ws.readyState===1;
+    async function binding(){
+      if(!current())return null;
+      const cfg=await chrome.storage.local.get(['relayUrl','token','pcCode','agent']);
+      const origin=relayOrigin(cfg.relayUrl,false);
+      if(!current()||cfg.agent===false||!origin.startsWith('https://')||typeof cfg.token!=='string'||!cfg.token||typeof cfg.pcCode!=='string'||!cfg.pcCode||pcCodeNow!==cfg.pcCode||agentScope!==origin+'|'+cfg.token)return null;
+      const key=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['YTM_AGENT_WAKE_LOCAL_CONFIG_V1',chrome.runtime.id,origin,cfg.token,cfg.pcCode]))));
+      return current()?key:null;
+    }
+    const key=await binding();if(!key||pin?.binding!==key||!current()||!await store.installVerified(pin))return false;
+    return current()&&await binding()===key&&current();
+  }catch{return false;}}
+  return Object.freeze({installFromAuthenticatedRelay,receiveNotice,revoke:store.revoke});
 }
 
 async function ensureAgent() { return ensureAgentExpected(null); }
@@ -774,8 +928,11 @@ async function ensureAgentExpected(expected) {
     // whose storage.onChanged notification has not reached this worker yet.
     // Re-read after the claim and require the exact scope immediately before
     // local socket dispatch. An already consumed nonce remains consumed.
-    const committed=await chrome.storage.local.get(['relayUrl','token','pcCode','agent']);
-    if(expected.generation!==agentGeneration||agentRetry!==null||agentWs||!expected.live()||committed.agent===false||
+    // Check both independent stores concurrently and dispatch without an
+    // additional await. Their revocation/config transitions are not atomic
+    // with a local socket, so this remains an optional ordinary reconnect.
+    const [committed,confirmed]=await Promise.all([chrome.storage.local.get(['relayUrl','token','pcCode','agent']),expected.confirm()]);
+    if(!confirmed||expected.generation!==agentGeneration||agentRetry!==null||agentWs||!expected.live()||committed.agent===false||
       relayOrigin(committed.relayUrl,false)!==expected.origin||committed.token!==expected.token||committed.pcCode!==expected.pcCode||
       pcCodeNow!==expected.pcCode)return;
   }

@@ -841,7 +841,7 @@ function routerRequired(env){
     Boolean(env.SUPABASE_USAGE_PROJECT_REF)||env.CLOUD_PORTABLE_SHADOW_TURSO==='1'||env.CLOUD_PORTABLE_SHADOW_BOOTSTRAP==='1';
 }
 function blockedRouter(reason){
-  const code=reason==='configuration_incomplete'?'ROUTER_CONFIGURATION_INCOMPLETE':'ROUTER_CONFIGURATION_INVALID';
+  const code=reason==='independent_authority_unqualified'?'INDEPENDENT_AUTHORITY_UNQUALIFIED':reason==='configuration_incomplete'?'ROUTER_CONFIGURATION_INCOMPLETE':'ROUTER_CONFIGURATION_INVALID';
   const blocked=()=>Object.assign(Error('Cloud router configuration unavailable'),{code});
   const methods=require('./cloud-named-dispatch').methods;
   const names=new Set(),fresh=()=>({attempts:0,returned:0,mutationUnconfirmed:0,otherRejected:0});
@@ -863,6 +863,17 @@ function blockedRouter(reason){
       routes:Object.fromEntries(Object.entries(routes).map(([k,v])=>[k,{...v}])),distinctNamedOperations:names.size,totalNamedOperations:methods.length})});
 }
 function createRouter(env,stores,isActive){
+  // Explicit deployment cutover boundary, deliberately OFF by default. Once
+  // an independently retained terminal retirement has been verified, the
+  // future qualified runtime must use independent_required, never reconstruct
+  // a legacy writer from the old credentials/witness on restart. No qualified
+  // production independent factory currently ships. Preserve HTTP/protected
+  // behavior by returning a blocked router rather than null or constructing
+  // the two old Postgres pools/D1 witness.
+  if(Object.hasOwn(env,'CLOUD_AUTHORITY_MODE')){
+    if(env.CLOUD_AUTHORITY_MODE==='independent_required')return blockedRouter('independent_authority_unqualified');
+    if(env.CLOUD_AUTHORITY_MODE!=='legacy')return blockedRouter('configuration_invalid');
+  }
   if(!routerRequired(env))return null;
   if(!env.DATABASE_URL||!env.SUPABASE_REPLICA_DATABASE_URL||!env.CLOUDFLARE_ACCOUNT_ID||!env.CLOUDFLARE_D1_DATABASE_ID||!env.CLOUDFLARE_API_TOKEN)
     return blockedRouter('configuration_incomplete');

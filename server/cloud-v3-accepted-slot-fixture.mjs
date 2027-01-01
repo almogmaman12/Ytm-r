@@ -15,6 +15,8 @@ const slotPinValid=p=>exact(p,['sequence','pin','receipt'])&&pinValid(p.pin)&&p.
 const pinOf=e=>({sequence:e.sequence,receipt:e.receipt,recordDigest:e.recordDigest,decisionDigest:e.decisionDigest});
 const parse=(raw,limit)=>{if(typeof raw!=='string'||Buffer.byteLength(raw)>limit)fail();let value;try{value=JSON.parse(raw);}catch{fail();}if(JSON.stringify(value)!==raw)fail();return value;};
 const compare=(a,b)=>hex(a)&&hex(b)&&timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
+const slots=new WeakSet();
+export const isV3AcceptedSlotFixture=value=>slots.has(value);
 const ddl=`CREATE TABLE fixture_v3_accepted_slot(
  seq INTEGER PRIMARY KEY CHECK(seq>=0 AND seq<=2),
  entry TEXT NOT NULL, pin TEXT NOT NULL, previous TEXT NOT NULL, receipt TEXT NOT NULL)`;
@@ -83,5 +85,5 @@ export function createV3AcceptedSlotFixture({db,mode,config,slotKey,initialize=f
   const actual=read();if(!eq(actual.head,toPin(candidate)))fail();
   return true;
  }
- read();return Object.freeze({read,accept,productionEligible:false});
+ read();const slot=Object.freeze({read,accept,productionEligible:false});slots.add(slot);return slot;
 }

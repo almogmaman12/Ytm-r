@@ -1,8 +1,8 @@
 // Isolated synthetic full grouped Worker. Not registered in any live relay,
 // deployed workflow or production router. Only fixed phase/ordinal requests.
 import {createHash} from 'node:crypto';
-import {sqliteV3Fixture} from './cloud-sqlite-v3-fixture.mjs';
-import {d1V3ControlFixtureDDL,d1V3IsolatedPrimitives as p} from './cloud-d1-v3-fixture-worker.mjs';
+import {sqliteV3Fixture,sqliteV3FixtureSchema} from './cloud-sqlite-v3-fixture.mjs';
+import {d1V3ControlFixtureDDL,d1V3AuthorityFixtureDDL,d1V3IsolatedPrimitives as p} from './cloud-d1-v3-fixture-worker.mjs';
 import {createFixedSyntheticOperations} from './cloud-d1-fixed-synthetic-operations.mjs';
 import {verifyFixedGroupedHostedPlan,fixedGroupedHostedCaps as CAP} from './cloud-d1-fixed-grouped-hosted-plan.mjs';
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),zero='0'.repeat(64);
@@ -11,7 +11,7 @@ const PATH='/v3/isolated-d1-fixed-grouped';
 const STATE="CREATE TABLE v3_fixture_full_group_state (id INTEGER PRIMARY KEY CHECK(id=1),plan TEXT NOT NULL,next INTEGER NOT NULL,predecessor TEXT NOT NULL,pending TEXT,last_at INTEGER NOT NULL)";
 const RECEIPTS="CREATE TABLE v3_fixture_full_group_receipts (ordinal INTEGER PRIMARY KEY,receipt_digest TEXT NOT NULL UNIQUE,raw TEXT NOT NULL)";
 export const fullGroupedControlDDL=Object.freeze([...d1V3ControlFixtureDDL,STATE,RECEIPTS]);
-const controlShape=p.schemaGuard(fullGroupedControlDDL);
+const controlShape=p.singleScanSchemaGuard(fullGroupedControlDDL),appShape=p.singleScanSchemaGuard(sqliteV3FixtureSchema('d1',{generationBound:true}).filter(x=>x.sql.startsWith('CREATE ')).map(x=>x.sql)),authorityShape=p.singleScanSchemaGuard(d1V3AuthorityFixtureDDL);
 export const fullGroupedHostedPath=PATH;
 function compiled(rawPlan,rawClaim){
  const plan=verifyFixedGroupedHostedPlan(structuredClone(rawPlan)),claim=structuredClone(rawClaim);
@@ -87,7 +87,7 @@ export function createFullGroupedHostedWorker(rawPlan,rawClaim,{clock=Date.now}=
    phase=plan.phases[x.ordinal];
   }catch{return p.reply(400,{error:'Invalid request'});}
   try{
-   const native=p.requestBatches(c,clock,started,mono,{isolatedControlShape:controlShape}),at=native.time();
+   const native=p.requestBatches(c,clock,started,mono,{isolatedControlShape:controlShape,isolatedAppShape:appShape,isolatedAuthorityShape:authorityShape}),at=native.time();
    if(Math.abs(at-a.stamp)>p.limits.MAX_SKEW||at+CAP.requestTimeoutMs+CAP.marginMs>plan.pin.endAt)return p.reply(401,{error:'Expired scope'});
    let count=0;
    const bounded=run=>async batch=>{ensure(++count<=phase.nativeLimit&&count<=CAP.nativePerRequest);return run(batch);};

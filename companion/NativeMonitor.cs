@@ -58,7 +58,9 @@ internal sealed class NativeMonitor : IDisposable
     private CancellationTokenSource? signedWakeRetry;
     private long signedWakeExpiresAt;
     private long signedWakeObservedAt;
+    private WakeReconnectProof.Enrollment? signedWakeEnrollment;
     private long wakeAttempt;
+    private long wakeAuthenticatedAttempt;
     private readonly INativeWakeEnrollmentStore? wakeEnrollment;
 
     private readonly Func<object> updateSnapshot;
@@ -89,6 +91,33 @@ internal sealed class NativeMonitor : IDisposable
     internal string ConnectionStatus=>connectionStatus;
     internal void SignalResume()=>Interlocked.Exchange(ref resumeRequested,1);
     internal static bool CanAccelerateRetry(int code)=>code!=4003&&code!=4008;
+    private static string WakeLocalBinding(NativeCredentials config)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+        new[]{"YTM_NATIVE_WAKE_LOCAL_CONFIG_V1",NativeCredentials.NormalizeRelay(config.RelayUrl),config.Token,config.PcCode}))).ToLowerInvariant();
+    // The future qualified transport may enroll only during this precise
+    // ordinary authenticated session and with separately verified current
+    // owner/host authority supplied by the real local store. No detach.
+    internal async Task<bool> TryInstallWakeEnrollmentAsync(NativeWakeEnrollmentStore.Pin pin,CancellationToken ct)
+    {
+        if(wakeEnrollment is not NativeWakeEnrollmentStore store||ct.IsCancellationRequested||pin is null)return false;
+        CancellationTokenSource? generation;NativeCredentials? config;long attempt;
+        lock(wakeGate)
+        {
+            generation=wakeSession;config=wakeConfig;attempt=wakeAttempt;
+            if(generation is null||config is null||generation.IsCancellationRequested||attempt<=0||wakeAuthenticatedAttempt!=attempt||connectionStatus!="Connected")return false;
+        }
+        try
+        {
+            if(pin.Binding!=WakeLocalBinding(config))return false;
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct,generation.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));var cancellation=timeout.Token;
+            if(!await store.InstallVerifiedAsync(pin,cancellation).WaitAsync(cancellation))return false;
+            // A local re-pair or lost session during enrollment cannot
+            // authorize standby; the persisted record remains scope-bound and
+            // the trusted authority must still validate it on every read.
+            lock(wakeGate)return !cancellation.IsCancellationRequested&&ReferenceEquals(wakeSession,generation)&&ReferenceEquals(wakeConfig,config)&&
+                wakeAttempt==attempt&&wakeAuthenticatedAttempt==attempt&&connectionStatus=="Connected";
+        }catch{return false;}
+    }
     // Explicit default-off integration seam for a future independently qualified
     // wake broker. It may accelerate the ordinary authenticated reconnect only.
     // No websocket is created, moved, closed or detached here; no command or
@@ -109,8 +138,7 @@ internal sealed class NativeMonitor : IDisposable
             // Binding remains local; neither room credentials nor their digest
             // are ever sent to the independent broker. Re-pair/config edits
             // invalidate the old enrollment even at the same trusted origin.
-            string binding=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-                new[]{"YTM_NATIVE_WAKE_LOCAL_CONFIG_V1",NativeCredentials.NormalizeRelay(config.RelayUrl),config.Token,config.PcCode}))).ToLowerInvariant();
+            string binding=WakeLocalBinding(config);
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct,generation.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));var cancellation=timeout.Token;
             var enrollment=await store.ReadCurrentAsync(binding,cancellation).WaitAsync(cancellation);
@@ -127,19 +155,35 @@ internal sealed class NativeMonitor : IDisposable
                 long at=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 if(cancellation.IsCancellationRequested||!ReferenceEquals(wakeSession,generation)||!ReferenceEquals(wakeConfig,config)||
                    generation.IsCancellationRequested||wakeAttempt!=attempt||connectionStatus!="Reconnecting"||at<proofAt||at<notice.IssuedAt||at>=notice.ExpiresAt)return false;
-                signedWakeRetry=generation;signedWakeExpiresAt=notice.ExpiresAt;signedWakeObservedAt=at;return true;
+                signedWakeRetry=generation;signedWakeExpiresAt=notice.ExpiresAt;signedWakeObservedAt=at;signedWakeEnrollment=enrollment;return true;
             }
         }
         catch{return false;}
     }
-    private bool ConsumeSignedWakeRetry(CancellationToken ct)
+    private async Task<bool> ConsumeSignedWakeRetryAsync(CancellationToken ct)
     {
+        NativeCredentials? config;WakeReconnectProof.Enrollment? expected;long observed,expires,attempt;
         lock(wakeGate)
         {
             if(wakeSession is null||!ReferenceEquals(signedWakeRetry,wakeSession)||wakeSession.Token!=ct||ct.IsCancellationRequested)return false;
-            long at=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            signedWakeRetry=null;return at>=signedWakeObservedAt&&at<signedWakeExpiresAt;
+            signedWakeRetry=null;config=wakeConfig;expected=signedWakeEnrollment;signedWakeEnrollment=null;
+            observed=signedWakeObservedAt;expires=signedWakeExpiresAt;attempt=wakeAttempt;
         }
+        if(config is null||expected is null||wakeEnrollment is null)return false;
+        try
+        {
+            // Do not turn a consumed but now revoked/expired notice into a
+            // deferred reconnect. Bound the extra optional proof to 1s.
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(1));
+            long confirmedAt=-1;
+            if(!await WakeReconnectProof.Reconfirm(expected,observed,expires,()=>wakeEnrollment.ReadCurrentAsync(WakeLocalBinding(config),timeout.Token).WaitAsync(timeout.Token),()=>confirmedAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))return false;
+            lock(wakeGate)
+            {
+                long at=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                return !timeout.IsCancellationRequested&&wakeSession?.Token==ct&&ReferenceEquals(wakeConfig,config)&&wakeAttempt==attempt&&connectionStatus=="Reconnecting"&&at>=confirmedAt&&at<expires;
+            }
+        }
+        catch{return false;}
     }
 
     public void Start(string protectedConfig, bool controlsEnabled)
@@ -151,13 +195,13 @@ internal sealed class NativeMonitor : IDisposable
         try { config = NativeCredentials.Unprotect(protectedConfig); }
         catch { connectionStatus="Invalid saved credentials";return; } // damaged or other-user credentials fail closed
         var cts = new CancellationTokenSource();
-        lock(wakeGate){wakeSession=cts;wakeConfig=config;signedWakeRetry=null;signedWakeExpiresAt=0;wakeAttempt=0;}
+        lock(wakeGate){wakeSession=cts;wakeConfig=config;signedWakeRetry=null;signedWakeEnrollment=null;signedWakeExpiresAt=0;wakeAttempt=0;wakeAuthenticatedAttempt=0;}
         stop = cts;connectionStatus="Connecting";
         worker = Task.Run(() => Run(config, controlsEnabled, cts.Token));
     }
     public void Dispose()
     {
-        lock(wakeGate){wakeSession=null;wakeConfig=null;signedWakeRetry=null;}
+        lock(wakeGate){wakeSession=null;wakeConfig=null;signedWakeRetry=null;signedWakeEnrollment=null;wakeAuthenticatedAttempt=0;}
         preferenceSend=null;
         var old = stop;
         var task = worker;
@@ -181,23 +225,30 @@ internal sealed class NativeMonitor : IDisposable
         while (!ct.IsCancellationRequested)
         {
             int code=0;
-            lock(wakeGate){if(wakeSession?.Token==ct){wakeAttempt++;signedWakeRetry=null;signedWakeExpiresAt=0;}}
-            try { connectionStatus="Connecting";await Session(config,controlsEnabled,watch,ct,()=>{failures=0;connectionStatus="Connected";Interlocked.Exchange(ref resumeRequested,0);}); if(!ct.IsCancellationRequested)DiagnosticLog.Add("Relay session ended"); }
+            lock(wakeGate){if(wakeSession?.Token==ct){wakeAttempt++;wakeAuthenticatedAttempt=0;signedWakeRetry=null;signedWakeEnrollment=null;signedWakeExpiresAt=0;}}
+            try { connectionStatus="Connecting";await Session(config,controlsEnabled,watch,ct,()=>{lock(wakeGate){if(wakeSession?.Token==ct&&ReferenceEquals(wakeConfig,config))wakeAuthenticatedAttempt=wakeAttempt;}failures=0;connectionStatus="Connected";Interlocked.Exchange(ref resumeRequested,0);}); if(!ct.IsCancellationRequested)DiagnosticLog.Add("Relay session ended"); }
             catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
             catch(RelayClosedException e){code=e.Code;DiagnosticLog.Add(code==4003?"Relay authentication rejected":code==4000?"Waiting for previous connection":"Relay disconnected");}
             catch { DiagnosticLog.Add("Relay connection failed"); }
+            finally { lock(wakeGate){if(wakeSession?.Token==ct)wakeAuthenticatedAttempt=0;} }
             failures=Math.Min(6,failures+1);
             connectionStatus=code==4003||code==4008?"Authentication cooldown":"Reconnecting";
             try
             {
-                int seconds=RetrySeconds(failures,code);
+                int seconds=RetrySeconds(failures,code);bool signedAcceleration=false;
                 // Resume can accelerate a transient reconnect, never bypass a rejected-auth cooldown.
                 while(seconds-->0)
                 {
-                    if(CanAccelerateRetry(code)&&(Interlocked.Exchange(ref resumeRequested,0)==1||ConsumeSignedWakeRetry(ct)))break;
+                    if(CanAccelerateRetry(code))
+                    {
+                        if(Interlocked.Exchange(ref resumeRequested,0)==1)break;
+                        if(await ConsumeSignedWakeRetryAsync(ct)){signedAcceleration=true;break;}
+                    }
                     await Task.Delay(1000,ct);
                 }
-                await Task.Delay(Random.Shared.Next(0,750),ct);
+                // Ordinary retry/resume jitter stays unchanged. A verified signed
+                // grant is time-bound; never defer its dispatch by extra jitter.
+                if(!signedAcceleration)await Task.Delay(Random.Shared.Next(0,750),ct);
             }
             catch(OperationCanceledException){break;}
         }

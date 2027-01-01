@@ -38,6 +38,8 @@ jobs:
         env:
           PHONE_SCREENSHOTS: phone-screenshots
         run: node phone-visual.test.js
+      - name: Verify actual isolated Chromium wake enrollment durability
+        run: node ../scripts/wake-enrollment-store-browser.test.mjs
       - name: Upload phone design previews
         uses: actions/upload-artifact@v4
         with:

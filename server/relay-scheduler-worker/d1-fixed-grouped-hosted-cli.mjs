@@ -28,7 +28,7 @@ async function main(){
  const artifact=await regenerateFixedGroupedHostedArtifact(a);
  if(mode==='upload'){
    const r=await uploadFixedGroupedHostedOperator({artifact,approval:a,readToken:env.YTMR_GROUPED_READER,editorToken:env.YTMR_GROUPED_EDITOR,analyticsToken:env.YTMR_GROUPED_ANALYTICS,key:env.YTMR_GROUPED_HMAC,fetchImpl:globalThis.fetch,claimUpload:async proof=>{await syncWrite(join(real,'upload-attempt.json'),proof);await syncDir(real);return true;}});
-   await syncWrite(join(real,'scope-receipt.json'),r);console.log(JSON.stringify({productionEligible:false,verifiedWorkerArtifact:r.verifiedWorkerArtifact,artifactDigest:artifact.artifactDigest,planDigest:artifact.plan.planDigest,bundleDigest:r.bundleDigest,deploymentDigest:r.deploymentDigest,versionId:r.versionId,deploymentId:r.deploymentId,quotaDigest:r.quotaDigest,cleanupRequired:true}));return;
+   await syncWrite(join(real,'scope-receipt.json'),r);console.log(JSON.stringify({productionEligible:false,verifiedWorkerArtifact:r.verifiedWorkerArtifact,artifactDigest:artifact.artifactDigest,planDigest:artifact.plan.planDigest,bundleDigest:r.bundleDigest,deploymentDigest:r.deploymentDigest,versionId:r.versionId,deploymentId:r.deploymentId,quotaDigest:r.quotaDigest,budgetReceipt:r.budgetReceipt,cleanupRequired:true}));return;
  }
  const segmentPlan=artifact.plan.segments[a.segmentIndex];ensure(segmentPlan?.ordinals.includes(ordinal));
  const first=segmentPlan.ordinals[0],prior=ordinal===first?null:await read(join(real,'state-'+(ordinal-1)+'.json'));

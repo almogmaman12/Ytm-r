@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pgV3Fixture} from './cloud-pg-v3-fixture.mjs';
 import portable from './cloud-portable.js';
+import admission from './cloud-owner-alert-admission.js';
 import {createV3PreferenceJournalFixture,v3PreferenceFixtureOwnerMac,v3PreferenceFixtureSeedCheckpoint,compoundPreferenceContract} from './cloud-v3-preference-journal-fixture.mjs';
 const ns='a'.repeat(64),migration='b'.repeat(64),transfer='c'.repeat(64),scope='d'.repeat(64),owner='e'.repeat(64);
 const foreign='f'.repeat(64),prior='9007199254740993',epoch='9007199254740994',revision='9007199254740995';
@@ -104,10 +105,38 @@ test('V3 closed accepted preference plus immutable receipt increments exactly on
  assert(await fixture.verifyActiveDataFloor(claim,cp));
  unavailable=true;await assert.rejects(fixture.materializePreferenceFixture(claim,first.pin),/offline/);unavailable=false;
  // Native commit genuinely succeeds but application loses the acknowledgement.
- phases=[];lost=true;await assert.rejects(fixture.materializePreferenceFixture(claim,first.pin),/ACK lost/);
+ // Exercise the same route envelope that the relay now intercepts. Only
+ // isolated accepted journal/native fixture dependencies are supplied here.
+ // A separate durable claim prevents a repeated native attempt after ACK loss.
+ pinDb.exec('CREATE TABLE alert_attempt(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
+ let claims=0,allowed=true;
+ const bridge=admission.createIsolatedV3AcceptedAlertBridge({mode:'isolated',journal,
+   readAccepted:async()=>records(),readRetainedPin:async()=>JSON.parse(pinDb.prepare('SELECT body FROM retained WHERE id=1').get().body),
+   claimAttempt:async claim=>{const result=pinDb.prepare('INSERT INTO alert_attempt VALUES(?,?) ON CONFLICT DO NOTHING').run(claim.operationId,JSON.stringify(claim));
+     claims++;return {claim,firstAttempt:result.changes===1};},native:fixture});
+ assert.throws(()=>admission.createOwnerAlertJournalRoute({policy:'required',bridge}),/Unqualified/);
+ const isolated=admission.createOwnerAlertJournalRoute({policy:'required',mode:'isolated',bridge});
+ const payload={request:'ws-correlation',journalIntent:{version:1,operationId:id1,readAt:2000,expectedDigest:sha(initialRow.data)}};
+ const context={scope,verifyOwner:()=>allowed};
+ const live=admission.createOwnerAlertJournalRoute();
+ assert.equal(live.handles({request:'ordinary'}),false);assert.equal(live.handles(payload),true);
+ noAck(await live.dispatch(payload,context),'unavailable_unqualified');
+ const blocked=admission.createOwnerAlertJournalRoute({policy:'required'});
+ assert.equal(blocked.handles({request:'ordinary'}),true);
+ noAck(await blocked.dispatch({request:'ordinary'},context),'invalid_request');
+ allowed=false;noAck(await isolated.dispatch(payload,context),'admission_unconfirmed');allowed=true;
+ noAck(await isolated.dispatch(payload,{...context,scope:foreign}),'admission_unconfirmed');
+ noAck(await isolated.dispatch({...payload,journalIntent:{...payload.journalIntent,readAt:2001}},context),'pending_confirmation');
+ noAck(await isolated.dispatch({...payload,journalIntent:{...payload.journalIntent,expectedDigest:'0'.repeat(64)}},context),'pending_confirmation');
+ assert.equal(claims,0);assert(await fixture.verifyActiveDataFloor(claim,cp));
+ phases=[];lost=true;noAck(await isolated.dispatch(payload,context),'pending_confirmation');
+ assert.equal(lost,false);assert.equal(claims,1);
  assert(phases.includes('after_receipt'));assert(await fixture.verifyActiveDataFloor(claim,first.decision.proof));
  assert.equal((await fixture.inspect()).revision,first.decision.proof.revision);
  db.close();db=new DatabaseSync(path);pinDb.close();pinDb=new DatabaseSync(pinPath); // actual independent journal and pin file reopening
+ phases=[];
+ noAck(await isolated.dispatch({...payload,request:'new-correlation'},context),'pending_confirmation');
+ assert.equal(claims,1);assert.equal((await fixture.inspect()).revision,first.decision.proof.revision);
  phases=[];
  noAck(await fixture.readPreferenceReceiptFixture(claim,first.pin),'committed_fixture');
  noAck(await fixture.materializePreferenceFixture(claim,first.pin),'committed_fixture');

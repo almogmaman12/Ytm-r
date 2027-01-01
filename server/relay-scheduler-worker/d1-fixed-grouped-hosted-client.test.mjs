@@ -1,3 +1,4 @@
+import {groupedUploadBudgetReceipt,checkedGroupedBudgetAnchor} from './d1-fixed-grouped-budget.mjs';
 import {test,before} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,createHmac} from 'node:crypto';
@@ -23,7 +24,7 @@ before(async()=>{
   githubRepository:repo,githubWorkflowRef:wf,githubEnvironmentName:envName,githubEnvironmentRulesVerified:true,githubAdminBypassDisabledVerified:true,githubReviewNonce:h('9'),githubCredentialNonce:h('8'),githubEnvironmentId:1,githubReviewerId:2,githubRunAttempt:'1',githubEventName:'workflow_dispatch',githubSha:'a'.repeat(40)};
 });
 async function approve(segmentIndex=0,extra={}){
- const githubAction='segment-'+segmentIndex,raw={...base,segmentIndex,githubAction,predecessor:h('0'),...extra};
+ const githubAction='segment-'+segmentIndex,qp=extra.quotaPolicy??base.quotaPolicy,obs=qp.version===3?{version:3,storageUpperBound:{unknownCandidateFloor:qp.retiredInventoryProof.priorUnknownDiagnostic.unknownCount,unknownSampleCount:1}}:{version:2},uploadBudgetReceipt=groupedUploadBudgetReceipt({...base,quotaPolicy:qp,githubRunId:'122'},artifact.plan,base.deploymentDigest,obs,obs),raw={...base,segmentIndex,githubAction,predecessor:h('0'),...(segmentIndex===0?{uploadBudgetReceipt,uploadBudgetVerified:true,uploadBudgetReceiptDigest:digest(uploadBudgetReceipt),uploadBudgetArtifactId:97,uploadBudgetArchiveDigest:h('6'),uploadBudgetRunId:'122'}:{}),...extra};
  raw.segmentDigest=fixedGroupedSegmentReviewDigest(raw,artifact.plan);
  const env={GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:wf,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:raw.githubSha,PHASE:githubAction,YTMR_GROUPED_APPROVAL_NONCE:raw.githubReviewNonce,YTMR_GROUPED_CREDENTIAL_NONCE:raw.githubCredentialNonce,GITHUB_RUN_ID:String(123+segmentIndex)};
  const staticAuthorization=canonicalReviewAuthorization(raw),comment=makeFixedGroupedHostedReviewComment({staticAuthorization,env,now:()=>NOW});
@@ -31,12 +32,13 @@ async function approve(segmentIndex=0,extra={}){
  const approval=await verifyFixedGroupedHostedReview({staticAuthorization,env,token:github,fetchImpl,now:()=>NOW});
  return {approval,raw};
 }
-function mock(a,m,{badReceipt=false,wrongQuota=false,lost=false,badArtifact=false}={}){
+function mock(a,m,{badReceipt=false,wrongQuota=false,lost=false,badArtifact=false,badUploadArtifact=false,unknownSample=false}={}){
  let posts=0;
  const fetchImpl=async(url,init)=>{
+  if(url==='https://api.github.com/repos/'+repo+'/actions/artifacts/97')return Response.json({id:97,name:'ytmr-grouped-scope-receipt-122',expired:false,digest:'sha256:'+h(badUploadArtifact?'8':'6'),workflow_run:{id:122,head_sha:a.githubSha},size_in_bytes:3000});
   if(url==='https://api.github.com/repos/'+repo+'/actions/artifacts/98')return Response.json({id:98,name:'ytmr-grouped-completion-123',expired:false,digest:'sha256:'+h('7'),workflow_run:{id:123,head_sha:a.githubSha},size_in_bytes:6000});
   if(url==='https://api.github.com/repos/'+repo+'/actions/artifacts/99')return Response.json({id:99,name:'ytmr-grouped-attempt-'+a.githubRunId+'-'+m.ordinal,expired:false,digest:'sha256:'+h(badArtifact?'9':'8'),workflow_run:{id:Number(a.githubRunId),head_sha:a.githubSha},size_in_bytes:500});
-  if(url==='https://api.cloudflare.com/client/v4/graphql'){assert.equal(init.headers.Authorization,'Bearer '+analytics);assert(JSON.parse(init.body).query.includes('d1StorageAdaptiveGroups'));return Response.json({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:wrongQuota?4900000:1000,rowsWritten:100}}],d1StorageAdaptiveGroups:[{dimensions:{databaseId:dbs[0]},max:{databaseSizeBytes:5000}}]}]}}});}
+  if(url==='https://api.cloudflare.com/client/v4/graphql'){assert.equal(init.headers.Authorization,'Bearer '+analytics);assert(JSON.parse(init.body).query.includes('d1StorageAdaptiveGroups'));return Response.json({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:wrongQuota?4900000:1000,rowsWritten:100}}],d1StorageAdaptiveGroups:[{dimensions:{databaseId:dbs[0]},max:{databaseSizeBytes:5000}},...(unknownSample?[{dimensions:{databaseId:u('9')},max:{databaseSizeBytes:1000}}]:[])]}]}}});}
   assert.equal(url,a.url);assert.equal(init.method,'POST');posts++;if(lost)throw Error('response lost');
   const body=JSON.parse(init.body),p=artifact.plan,phase=p.phases[m.ordinal];
   assert.deepEqual(body,{version:3,op:'fixedFullGroup',planDigest:p.planDigest,ordinal:m.ordinal,predecessor:m.predecessor});
@@ -65,10 +67,34 @@ test('signed immutable ordered receipts cross segments and reject altered review
  for(let i=0;i<3;i++){const m=prepareFixedGroupedAttempt({artifact,approval:a,state,requestedOrdinal:i}),x=mock(a,m);const r=await run(a,state,m,x);assert.equal(x.posts(),1);await assert.rejects(run(a,state,m,x));assert.equal(x.posts(),1);state=r.state;}
  const priorSegmentCompletion=createGroupedSegmentCompletion({artifact,approval:a,state});
  const next={predecessor:state.receipts[2].digest,priorSegmentCompletionVerified:true,priorSegmentReceiptDigest:digest(priorSegmentCompletion),priorSegmentCompletion,priorSegmentRunId:'123',priorSegmentArtifactId:98,priorSegmentArchiveDigest:h('7'),syntheticAuthorityReadbackVerified:true,activationDigest:artifact.descriptor.activationDigest,activationEvidenceDigest:h('4')};
+ assert.equal(priorSegmentCompletion.budget.budgetDigest,a.uploadBudgetReceipt.budgetDigest);
+ assert.equal(priorSegmentCompletion.budget.uploadBudgetReceiptDigest,a.uploadBudgetReceiptDigest);
+ for(const q of [{...base.quotaPolicy,perAttempt:{...base.quotaPolicy.perAttempt,RowsRead:9999}},{...base.quotaPolicy,setupAndActivationReserve:{...base.quotaPolicy.setupAndActivationReserve,RowsRead:9999}},{...base.quotaPolicy,costEvidenceDigest:h('3')}])await assert.rejects(approve(1,{...next,quotaPolicy:q}));
  const {approval:b}=await approve(1,next);
  const {approval:wrong}=await approve(1,{...next,predecessor:h('7')});assert.throws(()=>groupedSegmentState(artifact,wrong));
  let m=prepareFixedGroupedAttempt({artifact,approval:b,requestedOrdinal:3}),x=mock(b,m,{badReceipt:true});await assert.rejects(run(b,null,m,x));assert.equal(x.posts(),1);
  m=prepareFixedGroupedAttempt({artifact,approval:b,requestedOrdinal:3});x=mock(b,m,{lost:true});await assert.rejects(run(b,null,m,x));await assert.rejects(run(b,null,m,x));assert.equal(x.posts(),1);
  m=prepareFixedGroupedAttempt({artifact,approval:b,requestedOrdinal:3});x=mock(b,m);state=(await run(b,null,m,x)).state;
  m=prepareFixedGroupedAttempt({artifact,approval:b,state,requestedOrdinal:4});x=mock(b,m);const r=await run(b,state,m,x);assert(r.receipt.proof.operations.length>0);assert.equal(r.hostedQualificationComplete,false);
+});
+
+test('upload budget artifact must be authentic; retained V3 floor never decreases on missing fresh samples or later reviews',async()=>{
+ const inv=base.quotaPolicy.inventoryProof,p={version:1,source:'independently_verified_dashboard_cleanup',accountDigest:base.accountDigest,inventoryDigest:base.inventoryDigest,inventoryProofDigest:base.quotaPolicy.inventoryProofDigest,currentInventoryObservedAt:inv.observedAt,expiresAt:inv.expiresAt,completeCleanupEvidenceVerified:true,cleanupObservationDigest:h('6'),priorUnknownDiagnostic:{independentlyVerified:true,evidenceDigest:h('7'),observedAt:NOW-4000,unknownCount:1},retired:[{databaseId:u('8'),deletedAndAbsent:true,cleanupEvidenceDigest:h('6'),deletedAt:NOW-3000,absenceObservedAt:NOW-2000}]};
+ const quotaPolicy={...base.quotaPolicy,version:3,quality:'official_billing_inventory_and_retired_upper_bounds',retiredInventoryProof:p,retiredInventoryProofDigest:digest(p)};
+ const {approval:a}=await approve(0,{quotaPolicy});assert.equal(a.uploadBudgetReceipt.retainedUnknownFloor,2);
+ let m=prepareFixedGroupedAttempt({artifact,approval:a,requestedOrdinal:0}),x=mock(a,m,{badUploadArtifact:true});
+ await assert.rejects(run(a,null,m,x));assert.equal(x.posts(),0);
+ let state=null;
+ for(let i=0;i<3;i++){
+   m=prepareFixedGroupedAttempt({artifact,approval:a,state,requestedOrdinal:i});x=mock(a,m,{unknownSample:i===0});
+   const r=await run(a,state,m,x);assert.equal(r.usageObservation.storageUpperBound.retainedUnknownFloor,2);assert.equal(r.usageObservation.storageUpperBound.accountBytes,3000000000);assert.equal(r.state.retainedUnknownFloor,2);state=r.state;
+ }
+ const c=createGroupedSegmentCompletion({artifact,approval:a,state});
+ const next={predecessor:state.receipts[2].digest,priorSegmentCompletionVerified:true,priorSegmentReceiptDigest:digest(c),priorSegmentCompletion:c,priorSegmentRunId:'123',priorSegmentArtifactId:98,priorSegmentArchiveDigest:h('7'),syntheticAuthorityReadbackVerified:true,activationDigest:artifact.descriptor.activationDigest,activationEvidenceDigest:h('4'),quotaPolicy};
+ const smaller={...p,priorUnknownDiagnostic:{...p.priorUnknownDiagnostic,unknownCount:0}};
+ await assert.rejects(approve(1,{...next,quotaPolicy:{...quotaPolicy,retiredInventoryProof:smaller,retiredInventoryProofDigest:digest(smaller)}}));
+ const {approval:b}=await approve(1,next);
+ assert.equal(checkedGroupedBudgetAnchor(b,artifact.plan).retainedUnknownFloor,2);
+ m=prepareFixedGroupedAttempt({artifact,approval:b,requestedOrdinal:3});x=mock(b,m);
+ const r=await run(b,null,m,x);assert.equal(r.state.retainedUnknownFloor,2);assert.equal(r.usageObservation.storageUpperBound.accountBytes,3000000000);
 });

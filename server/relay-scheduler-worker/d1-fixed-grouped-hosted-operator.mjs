@@ -1,6 +1,7 @@
 // Exact separately reviewed full grouped synthetic Worker operator.
 // No generic Cloudflare API, runtime operation arguments, routes, Cron,
 // production scope, resource provisioning/deletion or automatic retry.
+import {groupedUploadBudgetReceipt,groupedReviewedBudget,groupedBudgetObservation} from './d1-fixed-grouped-budget.mjs';
 import {createHash} from 'node:crypto';
 import {realpath} from 'node:fs/promises';
 import {prepareFullGroupedHostedArtifact} from './d1-fixed-grouped-hosted-bundle.mjs';
@@ -81,15 +82,15 @@ export async function uploadFixedGroupedHostedOperator({artifact,approval,readTo
  must([readToken,editorToken,analyticsToken].every(tokenOK)&&new Set([readToken,editorToken,analyticsToken]).size===3&&hex(key)&&![a.namespace,a.generation,a.githubCredentialNonce,a.githubReviewNonce].includes(key)&&typeof claimUpload==='function'&&Buffer.byteLength(f.script)<=2*1024*1024);
  const read=async blank=>{const {w,d}=await readExact(a,f,readToken,fetchImpl,now,blank);return proof(a,f,w,d,blank,now);},prior=await read(true);
  must(prior.deploymentDigest===a.expectedBlankDeploymentDigest&&prior.versionId===a.expectedBlankVersion);
- const observe=()=>observeGroupedScopeUploadQuota({approval:a,plan:f.plan,analyticsToken,fetchImpl,now});
+ const reviewed=groupedReviewedBudget(a,f.plan),observe=retainedUnknownFloor=>observeGroupedScopeUploadQuota({approval:a,plan:f.plan,analyticsToken,retainedUnknownFloor,fetchImpl,now});
  const q0=await observe();must(await claimUpload(freeze({artifactDigest:f.artifactDigest,planDigest:f.plan.planDigest,blankDeploymentDigest:prior.deploymentDigest,workerId:a.workerId,quotaDigest:q0.quotaDigest}))===true);
  const again=await read(true);must(again.deploymentDigest===prior.deploymentDigest&&again.versionId===prior.versionId);
- const q=await observe(),at=now();must(Number.isSafeInteger(at)&&at>=q.receivedAt&&q.observedAt>=q0.observedAt&&at-q.observedAt<=60000&&at+25000<=q.expiresAt&&at<a.expiresAt);
+ const q=await observe(groupedBudgetObservation(reviewed,q0)),at=now();must(Number.isSafeInteger(at)&&at>=q.receivedAt&&q.observedAt>=q0.observedAt&&at-q.observedAt<=60000&&at+25000<=q.expiresAt&&at<a.expiresAt);
  const metadata={main_module:'worker.mjs',compatibility_date:'2026-12-25',compatibility_flags:['nodejs_compat'],logpush:false,observability:{enabled:false},bindings:[...Object.entries(vars(f.plan)).map(([name,text])=>({name,type:'plain_text',text})),...roles.map((name,i)=>({name,type:'d1',id:a.databaseIds[i]})),{name:'D1_V3_HMAC_KEY',type:'secret_text',text:key}]};
  const form=new FormData();form.append('metadata',new Blob([JSON.stringify(metadata)],{type:'application/json'}));form.append('worker.mjs',new Blob([f.script],{type:'application/javascript+module'}),'worker.mjs');
  const sendAt=now();must(Number.isSafeInteger(sendAt)&&sendAt>=at&&sendAt-q.observedAt<=60000&&sendAt+25000<=q.expiresAt&&sendAt<a.expiresAt);
  const r=await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/scripts/'+a.workerName,{method:'PUT',redirect:'error',headers:{Authorization:'Bearer '+editorToken},body:form,signal:AbortSignal.timeout(10000)});
  must(r?.ok&&!r.redirected);const j=await bounded(r,1024*1024);must(j?.success===true&&now()<a.expiresAt);
  const verified=await read(false);must(verified.deploymentDigest!==prior.deploymentDigest&&verified.versionId!==prior.versionId);
- return freeze({...verified,quotaDigest:q.quotaDigest,productionEligible:false});
+ return freeze({...verified,budgetReceipt:groupedUploadBudgetReceipt(a,f.plan,verified.deploymentDigest,q0,q),quotaDigest:q.quotaDigest,productionEligible:false});
 }

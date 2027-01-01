@@ -196,6 +196,10 @@ async function agentBrokerWakeFixture(source){
   }
   const revokedDuringClaim=boot({accept:{active:true,seen:new Set(),high:at},beforeClaim:async({accept})=>{accept.active=false;}});
   assert.equal(await revokedDuringClaim.receiver(await signed({nonce:'f'.repeat(32)})),false);assert.equal(revokedDuringClaim.sockets.length,0);
+  const revokedAfterClaim=boot({accept:{active:true,seen:new Set(),high:at},hook:async({accept})=>{accept.active=false;}});
+  const revokedNotice=await signed({nonce:'f'.repeat(32)});
+  assert.equal(await revokedAfterClaim.receiver(revokedNotice),false);assert.equal(revokedAfterClaim.sockets.length,0);
+  assert.equal(revokedAfterClaim.counts().claims,1,'revoked after durable claim cannot release nonce');
   const concurrentMalformed=boot({accept:{active:true,seen:new Set(),high:at}});
   const unrelatedSocket={closed:0,close(){this.closed++;},readyState:1};
   concurrentMalformed.box.getConfig=async()=>{concurrentMalformed.box.agentWs=unrelatedSocket;return {...config,relayUrl:'bad'};};
@@ -220,7 +224,22 @@ async function agentBrokerWakeFixture(source){
   const competing=boot({accept:{active:true,seen:new Set(),high:at}});
   const concurrent=await Promise.all([competing.receiver(await signed({nonce:'5'.repeat(32)})),competing.receiver(await signed({nonce:'6'.repeat(32)}))]);
   assert.equal(concurrent.filter(Boolean).length,1);assert.equal(competing.sockets.length,1);
-  assert.equal(source.match(/createAgentBrokerReconnectReceiver\(/g).length,1,'no production invocation or activation path');
+  // The staged composition may construct the existing receiver and actual
+  // durable store, but there is still exactly one declaration and no caller
+  // of the composition. No hosted/production activation is introduced.
+  assert.equal(source.match(/createAgentBrokerReconnectReceiver\(/g).length,2,'receiver declaration and staged composition only');
+  assert.equal(source.match(/createAgentWakeEnrollmentStore\(/g).length,2,'store declaration and staged composition only');
+  assert.equal(source.match(/createQualifiedAgentWakeLocal\(/g).length,1,'no production invocation or activation path');
+  const staged=boot();let installs=0,constructs=0,race=false;
+  staged.box.createAgentWakeEnrollmentStore=()=>{constructs++;return {installVerified:async()=>{installs++;if(race)staged.cfg.token='changed';return true;},readCurrentEnrollment:async()=>null,claimDurably:async()=>false,revoke:async()=>true};};
+  const defaultLocal=staged.box.createQualifiedAgentWakeLocal({enabled:false});assert.equal(await defaultLocal.installFromAuthenticatedRelay({binding}),false);assert.equal(constructs,0);
+  const local=staged.box.createQualifiedAgentWakeLocal({enabled:true,verifyCurrentAuthority:async()=>true});
+  assert.equal(await local.installFromAuthenticatedRelay({binding}),false);assert.equal(installs,0);
+  const disconnectGuard={readyState:1,closed:0,close(){this.closed++;}};
+  staged.box.agentWs=disconnectGuard;staged.box.agentAuthed=true;staged.box.agentScope=origin+'|'+room;
+  assert.equal(await local.installFromAuthenticatedRelay({binding:'0'.repeat(64)}),false);assert.equal(installs,0);
+  assert.equal(await local.installFromAuthenticatedRelay({binding}),true);assert.equal(installs,1);
+  race=true;assert.equal(await local.installFromAuthenticatedRelay({binding}),false);assert.equal(installs,2);assert.equal(disconnectGuard.closed,0,'staged enrollment never detaches live session');
 }
 function calendarRoutineFixture(source){
   const start=source.indexOf('const CAL_TTL='),end=source.indexOf('async function saveCalendarTab(',start);

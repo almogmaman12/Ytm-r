@@ -38,11 +38,11 @@ async function bounded(r){
  try{for(;;){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;ensure(n<=262144);chunks.push(Buffer.from(value));}}catch{await reader.cancel().catch(()=>{});throw Error('Isolated billing observation unconfirmed');}finally{reader.releaseLock();}
  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-async function observeGroupedQuota({approval,plan:rawPlan,analyticsToken,metadataToken,ordinal,fetchImpl,now=Date.now}={},upload=false){
+async function observeGroupedQuota({approval,plan:rawPlan,analyticsToken,metadataToken,ordinal,retainedUnknownFloor=0,fetchImpl,now=Date.now}={},upload=false){
  ensure(isVerifiedFixedGroupedHostedReview(approval));
  const a=approval,plan=verifyFixedGroupedHostedPlan(rawPlan),q=validateGroupedReserve(a,plan),start=now();
  const segment=plan.segments.find(x=>a.githubAction==='segment-'+x.index);
- ensure(a.planDigest===plan.planDigest&&a.sourceProofDigest===plan.pin.sourceProofDigest&&a.claimDigest===plan.pin.claimDigest&&a.namespace===plan.pin.namespace&&a.generation===plan.pin.generation&&!metadataToken&&integer(start)&&(upload||start>=plan.pin.startAt)&&start+25000<=a.expiresAt&&tokenOK(analyticsToken)&&/^[a-f0-9]{32}$/.test(a.account)&&typeof fetchImpl==='function'&&Number.isInteger(ordinal)&&ordinal>=0&&ordinal<plan.requestReservation&&(upload?a.githubAction==='upload'&&ordinal===0:segment?.ordinals.includes(ordinal)));
+ ensure(a.planDigest===plan.planDigest&&a.sourceProofDigest===plan.pin.sourceProofDigest&&a.claimDigest===plan.pin.claimDigest&&a.namespace===plan.pin.namespace&&a.generation===plan.pin.generation&&!metadataToken&&integer(retainedUnknownFloor)&&retainedUnknownFloor<10&&(q.version===3||retainedUnknownFloor===0)&&integer(start)&&(upload||start>=plan.pin.startAt)&&start+25000<=a.expiresAt&&tokenOK(analyticsToken)&&/^[a-f0-9]{32}$/.test(a.account)&&typeof fetchImpl==='function'&&Number.isInteger(ordinal)&&ordinal>=0&&ordinal<plan.requestReservation&&(upload?a.githubAction==='upload'&&ordinal===0:segment?.ordinals.includes(ordinal)));
  const inventory=checkedInventory(a,q,start);if(q.version===3)checkedRetiredStorageProof(a,q,inventory,start);
  const date=new Date(start).toISOString().slice(0,10),resetAt=Date.parse(date+'T00:00:00Z')+86400000;
  ensure(resetAt-start>=60000&&plan.pin.endAt+25000<resetAt);
@@ -64,6 +64,16 @@ async function observeGroupedQuota({approval,plan:rawPlan,analyticsToken,metadat
   // cap. Never sum incomplete adaptive groups as actual account storage.
   // External data growth within these existing DBs cannot exceed the cap;
   // independently verified sole provisioning is the necessary premise.
+  if(retirement){
+   // Keep the maximum conservative unknown charge observed in the immutable
+   // chain. A temporarily omitted analytics group never releases capacity.
+   const r=retirement.retirementEvidence;
+   const retained=Math.max(retainedUnknownFloor,r.unknownCandidateFloor+r.unknownSampleCount);
+   const possible=expected.length+retained;
+   ensure(possible<inventory.freeDatabaseCountLimit);
+   retirement.accountStorageCharged=possible*limits.perDatabaseStorageBytes;
+   retirement.retirementEvidence={...r,possibleActiveCount:possible,retainedUnknownFloor:retained};
+  }
   accountStorageCharged=retirement?.accountStorageCharged??expected.length*limits.perDatabaseStorageBytes;
   biggest=Math.max(...inventory.isolatedStorageUpperBounds.map(x=>Math.max(x.upperBytes,observed.get(x.databaseId)??x.upperBytes)));
   storageUpperBound={accountBytes:accountStorageCharged,largestIsolatedInitialOrObservedBytes:biggest,accountInventoryCount:expected.length,missingStorageSampleCount:missingStorageIds.length,inventoryProofDigest:q.inventoryProofDigest,assumesNoNewProvisioning:true,...(retirement?retirement.retirementEvidence:{})};

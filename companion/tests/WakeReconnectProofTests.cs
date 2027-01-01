@@ -46,5 +46,51 @@ internal static class WakeReconnectProofTests
         Require(!await Accept(n,e,_=>{at=n.ExpiresAt;return Task.FromResult(true);},()=>at),"Expired claim accepted");
         at=1000000;int ticks=0;Require(!await Accept(n,e,_=>Task.FromResult(true),()=>++ticks==1?1000001:1000000),"Within-call clock rollback accepted");
         at=1000000;seen.Clear();var outcomes=await Task.WhenAll(Task.Run(()=>Accept(n,e,Mark,()=>at)),Task.Run(()=>Accept(n,e,Mark,()=>at)));Require(outcomes.Count(x=>x)==1,"Concurrent replay accepted");
+        Require(await Reconfirm(e,at,n.ExpiresAt,()=>Task.FromResult<Enrollment?>(e),()=>at),"Current consumed wake rejected");
+        Require(!await Reconfirm(e,at,n.ExpiresAt,()=>Task.FromResult<Enrollment?>(null),()=>at),"Revoked consumed wake accepted");
+        Require(!await Reconfirm(e,at,n.ExpiresAt,()=>Task.FromResult<Enrollment?>(e with{Generation=e.Generation+1}),()=>at),"Superseded consumed wake accepted");
+        Require(!await Reconfirm(e,at,n.ExpiresAt,()=>{at=n.ExpiresAt;return Task.FromResult<Enrollment?>(e);},()=>at),"Expired consumed wake accepted");
+        await DurableStore(e,n);
+    }
+    static async Task DurableStore(Enrollment e,Notice n)
+    {
+        string folder=Path.Combine(Path.GetTempPath(),"ytmr-wake-store-test-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            long at=n.IssuedAt;bool authorized=true;string deniedPhase="";int calls=0;
+            var pin=new NativeWakeEnrollmentStore.Pin(new string('a',64),e,new string('b',64),e.ExpiresAt,1);
+            Task<bool> Authority(NativeWakeEnrollmentStore.AuthorityCheck q,CancellationToken _){calls++;return Task.FromResult(authorized&&q.Pin.Binding==pin.Binding&&q.Phase!=deniedPhase);}
+            var disabled=new NativeWakeEnrollmentStore(false,Authority,()=>at,folder);
+            Require(!await disabled.InstallVerifiedAsync(pin,CancellationToken.None)&&await disabled.ReadCurrentAsync(pin.Binding,CancellationToken.None) is null&&!await disabled.RevokeAsync(CancellationToken.None)&&calls==0&&!Directory.Exists(folder),"Default-off store touched disk/authority");
+            var one=new NativeWakeEnrollmentStore(true,Authority,()=>at,folder);
+            using(var monitor=new NativeMonitor(()=>new object(),()=>new object(),(_,_,_)=>Task.FromResult((true,"")),wakeEnrollment:one))
+                Require(!await monitor.TryInstallWakeEnrollmentAsync(pin,CancellationToken.None)&&calls==0&&!Directory.Exists(folder),"Unstarted native monitor admitted enrollment");
+            Require(await one.ReadCurrentAsync(pin.Binding,CancellationToken.None) is null&&!Directory.Exists(folder),"Absent store created files");
+            authorized=false;Require(!await one.InstallVerifiedAsync(pin,CancellationToken.None)&&!Directory.Exists(folder),"Unverified enrollment persisted");authorized=true;
+            Require(await one.InstallVerifiedAsync(pin,CancellationToken.None),"Qualified DPAPI enrollment install failed");
+            var two=new NativeWakeEnrollmentStore(true,Authority,()=>at,folder);
+            Require(await two.ReadCurrentAsync(pin.Binding,CancellationToken.None)==e,"Independent DPAPI readback failed");
+            Require(await two.ReadCurrentAsync(new string('f',64),CancellationToken.None) is null,"Wrong credential binding accepted");
+            var claim=new ClaimRequest(e.Scope,e.Instance,e.Role,e.GrantId,e.Generation,e.PublicKey,e.IssuedAt,e.ExpiresAt,n.Nonce,n.IssuedAt,n.ExpiresAt);
+            var r=await Task.WhenAll(Task.Run(()=>one.ClaimAsync(pin.Binding,claim,CancellationToken.None)),Task.Run(()=>two.ClaimAsync(pin.Binding,claim,CancellationToken.None)));
+            Require(r.Count(x=>x)==1,"Exactly one durable claim required");
+            var reopened=new NativeWakeEnrollmentStore(true,Authority,()=>at,folder);
+            Require(!await reopened.ClaimAsync(pin.Binding,claim,CancellationToken.None),"Nonce replay after reopening");
+            Require(!await reopened.InstallVerifiedAsync(pin,CancellationToken.None),"Same enrollment reset nonce");
+            var lost=claim with{Nonce=new string('3',32)};deniedPhase="claimed";
+            Require(!await reopened.ClaimAsync(pin.Binding,lost,CancellationToken.None),"Stale postcommit owner proof accepted");
+            deniedPhase="";Require(!await one.ClaimAsync(pin.Binding,lost,CancellationToken.None),"Lost result revived consumed nonce");
+            at--;Require(await one.ReadCurrentAsync(pin.Binding,CancellationToken.None) is null,"Durable clock rollback accepted");
+            at=n.IssuedAt+1;authorized=false;Require(await one.ReadCurrentAsync(pin.Binding,CancellationToken.None) is null,"Revoked authority accepted");authorized=true;
+            Require(await one.RevokeAsync(CancellationToken.None)&&await reopened.ReadCurrentAsync(pin.Binding,CancellationToken.None) is null,"Local revoke not durable");
+            var next=pin with{Enrollment=e with{Generation=e.Generation+1,GrantId=new string('8',32)},ConsentGeneration=2};
+            Require(await one.InstallVerifiedAsync(next,CancellationToken.None),"Fresh verified generation failed");
+            Require(!await two.ClaimAsync(pin.Binding,claim,CancellationToken.None),"Superseded grant accepted");
+            var path=Path.Combine(folder,"wake-enrollment.v1.dpapi");
+            File.WriteAllBytes(path,new byte[]{1,2,3});Require(await reopened.ReadCurrentAsync(pin.Binding,CancellationToken.None) is null&&!await one.InstallVerifiedAsync(next with{Enrollment=next.Enrollment with{Generation=next.Enrollment.Generation+1}},CancellationToken.None),"Corrupt state overwritten");
+            Require(File.ReadAllBytes(path).SequenceEqual(new byte[]{1,2,3}),"Corrupt state changed");
+            File.Delete(path);Require(!await one.InstallVerifiedAsync(next,CancellationToken.None)&&!File.Exists(path),"Missing initialized state silently recreated");
+        }
+        finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
     }
 }

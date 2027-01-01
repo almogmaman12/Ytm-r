@@ -235,6 +235,20 @@ const hasAuthenticatedClient=()=>[...wss.clients].some(c=>c.joined&&c.readyState
 const {isUnconfirmedMutation}=require('./cloud-router');
 const {validLayoutExpectedVersion,isLayoutMutationUnconfirmed}=require('./phone-layout');
 const databaseRouter=require('./cloud-router').createRouter(process.env,stores,hasAuthenticatedClient);
+// Versioned alert intent boundary. No qualified hosted V3 journal adapter
+// ships in this relay generation. Even an explicitly requested policy cannot
+// enable writes until the real independent acceptance/authority factory exists.
+const ownerAlertJournalRoute=require('./cloud-owner-alert-admission').createOwnerAlertJournalRoute({
+  policy:process.env.YTMR_ALERT_JOURNAL_POLICY||'disabled'
+});
+// Explicit typed archived preference read never falls back to cached or
+// legacy data. The production bridge remains unqualified and unattached.
+const ownerArchivedPreferenceAdmission=require('./cloud-owner-archived-preference-admission').createOwnerArchivedPreferenceAdmission();
+// The separate warning-enable intent can never turn into an ordinary
+// preference mutation; no hosted V3 acceptance adapter is attached.
+const ownerWarningJournalRoute=require('./cloud-owner-warning-admission').createOwnerWarningJournalRoute({
+  policy:process.env.YTMR_WARNING_JOURNAL_POLICY||'disabled'
+});
 const legacyDatabaseUrl=!databaseRouter?process.env.DATABASE_URL:null;
 let legacyTransport;
 // Construct no connection and make no catalog request at HTTP bind. Every
@@ -1280,6 +1294,22 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
         lastOpsRead=Date.now();
         try{
           let data;
+          if(msg.cmd==='ops_overview'&&ownerArchivedPreferenceAdmission.handles(msg.value)){
+            const result=await ownerArchivedPreferenceAdmission.dispatch(msg.value,{scope:roomKey(token),
+              verifyOwner:()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&
+                databaseReady&&databaseRouter?.uncertain()===false});
+            // No qualified hosted bridge exists yet; never return synthetic
+            // preferences or ordinary cache data for an explicit read.
+            return send(ws,{type:msg.cmd,request,error:result.status==='invalid_request'?'Invalid notification preference read.':'Archived preference read requires verified owner access and independent journal availability.'});
+          }
+          if(msg.cmd==='ops_cloud'&&ownerWarningJournalRoute.handles(msg.value)){
+            const result=await ownerWarningJournalRoute.dispatch(msg.value,{scope:roomKey(token),
+              verifyOwner:()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&
+                databaseReady&&databaseRouter?.uncertain()===false});
+            return send(ws,{type:msg.cmd,request,...(result.status==='pending_confirmation'||result.status==='requires_conflict_resolution'?
+              {outcome:'pending_confirmation',error:'Cloud preference save is unconfirmed. Do not retry until verified.'}:
+              {error:result.status==='invalid_request'?'Invalid notification preference.':'Journaled preference save requires verified owner access and durable journal availability.'})});
+          }
           if(msg.cmd==='ops_cloud'){
             const {action,preferences,promotion,scheduler:settings}=msg.value||{};
             let promotionResult,schedulerResult;
@@ -1323,7 +1353,19 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
               data={primary:routing?.primary,replication:routing?.replication,promotionResult,scheduler:schedulerResult,schedulerWritable,reportUnavailable:true,partial:true,sampledAt:Date.now()};
             }
           }
-          else if(msg.cmd==='ops_mark_read')data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
+          else if(msg.cmd==='ops_mark_read'){
+            // Explicit journal intent or required mode has no legacy fallback,
+            // including malformed requests, unavailable authority and lost ACK.
+            if(ownerAlertJournalRoute.handles(msg.value)){
+              const result=await ownerAlertJournalRoute.dispatch(msg.value,{scope:roomKey(token),
+                verifyOwner:()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&
+                  databaseReady&&databaseRouter?.uncertain()===false});
+              return send(ws,{type:msg.cmd,request,...(result.status==='pending_confirmation'||result.status==='requires_conflict_resolution'?
+                {outcome:'pending_confirmation',error:'Cloud preference save is unconfirmed. Do not retry until verified.'}:
+                {error:result.status==='invalid_request'?'Invalid notification preference.':'Journaled preference save requires verified owner access and durable journal availability.'})});
+            }
+            data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
+          }
           else if(msg.cmd==='ops_push'){
             if(typeof msg.value.enabled!=='boolean')return;
             if(msg.value.enabled&&!subscriptionsFor(token).length)return send(ws,{type:msg.cmd,request,error:'Enable calendar notifications on your owner phone first.'});

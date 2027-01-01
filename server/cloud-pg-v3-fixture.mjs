@@ -8,9 +8,12 @@ import registry from './cloud-operations.js';
 import named from './cloud-named-dispatch.js';
 import atomic from './cloud-atomic.js';
 import {isolatedTransportContract} from './cloud-witness-coordinator.mjs';
+import {verifyRetiredPreferenceReadGrant} from './cloud-retired-preference-read-router-fixture.mjs';
 import {createV3PreferenceJournalFixture,v3PreferenceFixtureOwnerMac,compoundPreferenceContract,mixedPreferenceContract} from './cloud-v3-preference-journal-fixture.mjs';
 const {schemas,schemaVersion,statements,canonicalRow}=portable;
 const {operations}=registry;
+const retiredPreferenceAdapters=new WeakSet();
+export const isPgRetiredPreferenceReadFixture=value=>retiredPreferenceAdapters.has(value);
 const names=Object.keys(schemas).sort(),nameSet=new Set(names),allowed=new Set(named.methods);
 const SCHEMA='ytmr_v3_fixture',GUARD='fixture_guard',types={text:'text',int16:'smallint',int32:'integer',int64:'bigint',json:'jsonb',uuid:'uuid',date:'date',timestamp:'timestamptz',bytea:'bytea'};
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -348,7 +351,7 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
     return Object.freeze({transport:isolatedTransportContract,productionEligible:false,
       readPreferenceReceiptFixture:(c,pin)=>compoundClaim(c,pin,false),close:closeFixture});
   }
-  return Object.freeze({transport:isolatedTransportContract,productionEligible:false,inspect:()=>run(guard),
+  const normalAdapter=Object.freeze({transport:isolatedTransportContract,productionEligible:false,inspect:()=>run(guard),
     ...(compound?{materializePreferenceFixture:(c,pin)=>compoundClaim(c,pin,true),readPreferenceReceiptFixture:(c,pin)=>compoundClaim(c,pin,false)}:{}),
     verifySeal:(epoch,p)=>run(async tx=>{const g=await guard(tx);return cpValid(p)&&['standby','frozen'].includes(g.phase)&&g.epoch===epoch&&g.revision===p.revision&&g.digest===p.digest&&eq(await capture(tx,g),p);}),
     activate,freeze,invoke,
@@ -383,6 +386,24 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
         });
       }catch{return false;}
     },
+    // Isolated one-shot read grant only for the explicitly qualified compound
+    // adapter, not the ordinary adapter or persistent read-only reopen. The
+    // native source must independently agree with its own retained pin.
+    ...(compound?{readRetiredPinnedPreferencesFixture:async grant=>{
+      const proof=await verifyRetiredPreferenceReadGrant(grant,'open'),{claim,pin,floor,acceptedPin}=proof;
+      if(!validClaim(claim,namespace,provider)||!cpValid(floor)||floor.revision!==pin.revision||
+        !eq(compound.journal.binding.claim,claim)||compound.journal.binding.scope!==pin.scope||
+        !eq(await compound.readRetainedPin(),acceptedPin))throw Error('Archived preference unconfirmed');
+      const p=pinnedRow(claim,pin);
+      return run(async tx=>{
+        const g=await guard(tx);active(g,claim);
+        if(g.revision!==floor.revision||!eq(await capture(tx,g),floor))throw Error('Archived preference floor unconfirmed');
+        const observed=observedPreference(await query(tx,'SELECT scope,CASE WHEN octet_length(data::text)<=65536 THEN data::text END AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[p.scope]),p);
+        if(!eq(await guard(tx),g)||!eq(await compound.readRetainedPin(),acceptedPin)||
+           !eq(await verifyRetiredPreferenceReadGrant(grant,'confirm'),proof))throw Error('Archived preference floor unconfirmed');
+        return observed;
+      });
+    }}:{}),
     readPinnedPreferencesFixture:async(c,pin)=>{
       const claim=structuredClone(c),raw=structuredClone(pin);
       if(!validClaim(claim,namespace,provider))throw Error('Invalid claim');
@@ -404,4 +425,6 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
     corruptDigestForTest:()=>run(tx=>query(tx,'UPDATE '+q(GUARD)+" SET digest=$1 WHERE id=1",['f'.repeat(64)])),
     close:closeFixture
   });
+  if(compound)retiredPreferenceAdapters.add(normalAdapter);
+  return normalAdapter;
 }

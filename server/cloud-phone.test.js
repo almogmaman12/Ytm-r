@@ -2,7 +2,9 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readPhoneShell } = require('./phone-shell');
+const {webcrypto}=require('node:crypto');
 
+async function main(){
 const shell = readPhoneShell();
 assert.match(shell, /data-system-owner-group><h3>Database & troubleshooting<\/h3>.*?data-system-tab="cloud"/s);
 assert.match(shell, /m\.type\.startsWith\('ops_'\)\)opsReceive\(m\)/);
@@ -53,6 +55,7 @@ function element(id) {
 }
 
 const sent = [];
+let waitForSent=null;
 let ownerCode = '';
 let nextRequest = 0;
 let confirmation=false,confirmationText='',advance=0;
@@ -67,9 +70,10 @@ const context = vm.createContext({
   getToken: () => 'test-room',
   getCode: () => ownerCode,
   commandIdentity:()=>ownerCode?'test-room|'+ownerCode:'',
-  localStorage: { getItem: () => 'en' },
+  localStorage: { getItem: key=>key==='phone_language'?'en':null },
+  crypto:webcrypto,TextEncoder,
   dateTime: value => String(value),
-  rawCmd: (cmd, value) => { sent.push({ cmd, value }); return true; },
+  rawCmd: (cmd, value) => { sent.push({ cmd, value });const resolve=waitForSent;waitForSent=null;resolve?.();return true; },
   reqId: () => String(++nextRequest),
   confirm: message => { confirmationText=message; return confirmation; },
   Date: class extends Date { static now(){return Date.now()+advance;} },
@@ -405,8 +409,14 @@ assert.equal(sent.length,requestCount,'Topology links open diagnostics locally')
 
 const quota=descendants(results).find(child=>child.tag==='label'&&child.textContent.startsWith('Quota warnings')).children[1];
 assert.equal(quota.checked,false);
+const quotaSent=new Promise(resolve=>{waitForSent=resolve;});let quotaTimeout;
 quota.checked=true;quota.onchange();
 assert.equal(quota.checked,false,'The setting stays confirmed by the server while saving');
+// The real legacy toggle now proves the scoped journal marker absence
+// asynchronously with WebCrypto. Wait for its actual dispatched frame,
+// never sleep or replace the existing preference assertion.
+try{await Promise.race([quotaSent,new Promise((_,reject)=>{quotaTimeout=setTimeout(()=>reject(Error('Cloud preference frame not sent')),1000);})]);}
+finally{clearTimeout(quotaTimeout);waitForSent=null;}
 assert.equal(sent.at(-1).value.action,'preferences');
 assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1).value.preferences)),{quota:true});
 receive({...report,notifications:{...report.notifications,quota:true}});
@@ -995,3 +1005,6 @@ assert.match(retainedTile.textContent,/Account quota observations conflict; rema
 assert.match(retainedTile.textContent,/Account-wide UTC-day row totals, not filtered by current database inventory/);
 assert.match(retainedTile.textContent,/Storage covers the currently observed database inventory, not historical row charges/);
 assert.equal(descendants(retainedTile.firstElementChild).filter(n=>n.tag==='meter').length,0);
+
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

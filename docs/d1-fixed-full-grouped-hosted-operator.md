@@ -94,3 +94,25 @@ The final frozen readback independently verifies the entire fixed synthetic
 checkpoint. Even all hosted segments succeeding would constitute only the
 specific isolated baseline, not production-primary certification, full fault
 qualification, durable app ACK or authorization to switch production.
+
+Budget continuity (grouped receipt v2): actual upload scope receipt now
+contains a non-secret budgetReceipt with exact fixed policy version, plan,
+artifact, account, synthetic identity, per-attempt and setup/activation upper
+bounds, cost evidence digest, reviewed and retained unknown count. Segment 0
+requires independently reviewed uploadBudgetReceipt, uploadBudgetReceiptDigest,
+uploadBudgetVerified=true, uploadBudgetArtifactId, uploadBudgetArchiveDigest,
+uploadBudgetRunId, verified against the exact official GitHub scope artifact.
+Every subsequent completion includes the immutable budget commitment, exact
+upload anchor digest, and non-decreasing retained unknown count. Later reviews
+cannot lower previous cost bounds, substitute cost proof, change policy
+version or reduce the reviewed floor. Each phase uses the maximum previously
+retained unknown charge even if missing in later adaptive samples. Current
+unknowns are still charged in addition to the signed review floor, and the
+same full remaining operation reserve applies before every invocation.
+
+Version 1 segment completions are not accepted under this stricter protocol.
+No extension of the immutable Worker generation or deadline, no restart of
+an uncertain attempt, and no cross-day renewal are authorized by this change.
+A new review within the original fixed window can continue only from the
+exact previous completed segment and same immutable budget. If a bound no
+longer fits, stop; quarantine the scope rather than rerun an uncertain phase.

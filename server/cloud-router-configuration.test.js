@@ -25,6 +25,26 @@ test('legacy storage adjuncts alone never force a multi-cloud router',()=>{
  noIO();assert.equal(poolConstructed,0);
 });
 
+test('explicit independent authority cutover cannot construct any legacy pool, witness, raw fallback or named writer after restart',async()=>{
+ const before=poolConstructed;
+ for(const credentials of [{},{DATABASE_URL:synthetic},full]){
+  const env={...credentials,CLOUD_AUTHORITY_MODE:'independent_required'};
+  for(let reboot=0;reboot<2;reboot++){
+   const r=build(env),s=r.status();
+   assert.equal(r.configurationBlocked,true);assert.equal(r.uncertain(),true);
+   assert.equal(s.failure.code,'INDEPENDENT_AUTHORITY_UNQUALIFIED');assert.equal(s.primary,null);assert.equal(s.replication.ready,false);
+   assert.deepEqual(await r.requestPromotion({confirmation:true}),{status:'blocked',reason:'independent_authority_unqualified'});
+   await assert.rejects(r.init(),e=>e.code==='INDEPENDENT_AUTHORITY_UNQUALIFIED');
+   await assert.rejects(r.query('SELECT 1'),e=>e.code==='INDEPENDENT_AUTHORITY_UNQUALIFIED');
+   await assert.rejects(r.named().savePreferences({}),e=>e.code==='INDEPENDENT_AUTHORITY_UNQUALIFIED');
+  }
+ }
+ for(const value of ['',undefined,'typo','automatic','independent'])assert.equal(build({...full,CLOUD_AUTHORITY_MODE:value}).status().failure.code,'ROUTER_CONFIGURATION_INVALID');
+ assert.equal(poolConstructed,before);noIO();
+ assert.equal(build({DATABASE_URL:synthetic,CLOUD_AUTHORITY_MODE:'legacy'}),null);
+ const normal=build({...full,CLOUD_AUTHORITY_MODE:'legacy'});assert.equal(normal.configurationBlocked,undefined);normal.stopBackground();noIO();
+});
+
 test('explicit partial, malformed and unavailable constructor configurations fail closed without data-plane calls',async()=>{
  const invalid=[
   [{...full,DATABASE_URL:''},'ROUTER_CONFIGURATION_INCOMPLETE'],

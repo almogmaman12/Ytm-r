@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pgV3Fixture} from './cloud-pg-v3-fixture.mjs';
 import portable from './cloud-portable.js';
+import warningAdmission from './cloud-owner-warning-admission.js';
 import {createV3PreferenceJournalFixture,v3PreferenceFixtureOwnerMac,v3PreferenceFixtureSeedCheckpoint,compoundPreferenceContract,mixedPreferenceContract} from './cloud-v3-preference-journal-fixture.mjs';
 const ns='a'.repeat(64),migration='b'.repeat(64),transfer='c'.repeat(64),scope='d'.repeat(64),owner='e'.repeat(64),foreign='f'.repeat(64);
 const prior='9007199254740993',epoch='9007199254740994',revision='9007199254740995';
@@ -130,9 +131,27 @@ test('actual embedded PostgreSQL ('+provider+' logical claim) mixed V3 order '+o
    assert(await fixture.verifyActiveDataFloor(claim,floor));
    withdrawPhase='after_effect';await assert.rejects(fixture.materializePreferenceFixture(claim,accepted.pin),/retained pin/);withdrawPhase=null;badPin=null;
    assert(await fixture.verifyActiveDataFloor(claim,floor));
-   lost=true;claims=[];await assert.rejects(fixture.materializePreferenceFixture(claim,accepted.pin),/ACK lost/);
+   pinDb.exec('CREATE TABLE warning_attempt(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL)');
+   let attemptClaims=0,ownerAllowed=true;
+   const bridge=warningAdmission.createIsolatedV3AcceptedWarningBridge({mode:'isolated',journal,readAccepted:async()=>records(),
+     readRetainedPin:async()=>retained(),claimAttempt:async claim=>{const result=pinDb.prepare('INSERT INTO warning_attempt VALUES(1,?) ON CONFLICT DO NOTHING').run(JSON.stringify(claim));
+       attemptClaims++;return {claim,firstAttempt:result.changes===1};},native:fixture});
+   assert.throws(()=>warningAdmission.createOwnerWarningJournalRoute({policy:'required',bridge}),/Unqualified/);
+   const route=warningAdmission.createOwnerWarningJournalRoute({policy:'required',mode:'isolated',bridge});
+   const op=accepted.decision.operation,payload={request:'correlation',live:false,action:'preferences',preferences:{quota:true},
+     journalIntent:{version:1,type:'cloud-warning-enable',operationId:op.operationId,at:op.at,expectedDigest:op.expectedDigest,category:op.category}};
+   const ctx={scope,verifyOwner:()=>ownerAllowed};
+   ownerAllowed=false;noAck(await route.dispatch(payload,ctx),'admission_unconfirmed');ownerAllowed=true;
+   noAck(await route.dispatch({...payload,preferences:{quota:false}},ctx),'invalid_request');
+   noAck(await route.dispatch({...payload,journalIntent:{...payload.journalIntent,at:op.at+1}},ctx),'pending_confirmation');
+   noAck(await route.dispatch({...payload,journalIntent:{...payload.journalIntent,expectedDigest:'0'.repeat(64)}},ctx),'pending_confirmation');
+   assert.equal(attemptClaims,0);assert(await fixture.verifyActiveDataFloor(claim,floor));
+   lost=true;claims=[];noAck(await route.dispatch(payload,ctx),'pending_confirmation');
+   assert.equal(lost,false);assert.equal(attemptClaims,1);
    assert(claims.includes('after_receipt'));assert(await fixture.verifyActiveDataFloor(claim,accepted.decision.proof));
    db.close();db=new DatabaseSync(journalPath);pinDb.close();pinDb=new DatabaseSync(pinPath);
+   claims=[];noAck(await route.dispatch({...payload,request:'different-correlation'},ctx),'pending_confirmation');
+   assert.equal(attemptClaims,1);assert.equal((await fixture.inspect()).revision,accepted.decision.proof.revision);
    claims=[];noAck(await fixture.readPreferenceReceiptFixture(claim,accepted.pin),'committed_fixture');
    noAck(await fixture.materializePreferenceFixture(claim,accepted.pin),'committed_fixture');
    assert.deepEqual(claims,['readback','readback']); // no second native effect/receipt

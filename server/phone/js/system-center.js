@@ -260,15 +260,84 @@ function systemSelect(tab,alert=null){
   $('settingsHeading').textContent=phoneT(systemTitles[tab]);$('settingsBreadcrumb').textContent=phoneT('Settings / System Center');$('closeSettings').textContent=phoneT('Back to System Center');$('systemViewTitle').textContent=phoneT(tab==='cloud'?'Cloud overview':systemTitles[tab]);settingsBody.scrollTop=0;
   if(tab==='updates')checkAppUpdate(false);else systemRequest();
 }
-function systemRequest(live=false,action,preferences){
+// A future qualified owner reply can explicitly admit one versioned warning
+// intent. Keep only non-secret immutable operation metadata across reloads;
+// no room token, owner credential, journal record or preference document.
+function cloudWarningIntent(preferences,value){
+  const exact=(x,k)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(n=>Object.hasOwn(x,n));
+  if(!exact(value,['version','type','operationId','at','expectedDigest','category'])||value.version!==1||value.type!=='cloud-warning-enable'||
+    typeof value.operationId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[a-f0-9]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.operationId)||
+    !Number.isSafeInteger(value.at)||value.at<=0||value.at>253402300739999||typeof value.expectedDigest!=='string'||!/^[0-9a-f]{64}$/.test(value.expectedDigest)||
+    !['quota','provider','sync','routing','backup'].includes(value.category)||!exact(preferences,[value.category])||preferences[value.category]!==true)
+    throw Error('Invalid warning intent');
+  return {version:1,type:value.type,operationId:value.operationId,at:value.at,expectedDigest:value.expectedDigest,category:value.category};
+}
+async function cloudWarningScope(token){
+  const encoded=new TextEncoder().encode('ytmr-calendar-v1\0'+token);
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoded)),v=>v.toString(16).padStart(2,'0')).join('');
+}
+async function sendAdmittedWarningIntent(preferences,grant){
+  const token=getToken();
+  try{
+    if(!token||!getCode()||systemTab!=='cloud'||systemId||!grant||grant.mode!=='required'||
+      typeof grant.scope!=='string'||!/^[0-9a-f]{64}$/.test(grant.scope))throw Error();
+    const intent=cloudWarningIntent(preferences,grant.intent);
+    // Match the relay roomKey derivation; never persist the token itself.
+    const scope=await cloudWarningScope(token);
+    if(scope!==grant.scope||getToken()!==token||!getCode()||systemTab!=='cloud'||systemId)throw Error();
+    const key='ytmr:warning-journal-pending-v1:'+scope,stored=localStorage.getItem(key),raw=JSON.stringify(intent);
+    // A different unconfirmed operation must be resolved independently,
+    // not overwritten or rebound to a current row. No auto replay/expiry.
+    if(stored!==null&&stored!==raw)throw Error();
+    // Marker is non-secret and never removed just because response is lost.
+    // It also blocks accidental legacy fallback after a page reload if the
+    // server's admission capability disappears while this intent is pending.
+    localStorage.setItem('ytmr:warning-journal-ever-pending-v1','1');
+    if(localStorage.getItem('ytmr:warning-journal-ever-pending-v1')!=='1')throw Error();
+    localStorage.setItem(key,raw);
+    if(localStorage.getItem(key)!==raw)throw Error();
+    if(getToken()!==token||!getCode()||systemTab!=='cloud'||systemId)throw Error();
+    systemRequest(false,'preferences',preferences,intent);
+  }catch{opsMarkUnconfirmed();} // no legacy fallback even if storage/grant fails
+}
+function requestCloudWarningPreference(preferences,admission){
+  if(admission?.mode==='required'){
+    return sendAdmittedWarningIntent(preferences,admission);
+  }
+  // Absence must be observed, never inferred from inaccessible storage.
+  // Derive the exact room key even when the marker is absent: a surviving
+  // pending intent must still block fallback if the marker alone disappeared.
+  let marker;
+  try{marker=localStorage.getItem('ytmr:warning-journal-ever-pending-v1');}
+  catch{opsMarkUnconfirmed();return;}
+  if(marker!==null&&marker!=='1'){opsMarkUnconfirmed();return;}
+  const token=getToken();
+  return (async()=>{
+    try{
+      if(!token||!getCode()||systemTab!=='cloud'||systemId)throw Error();
+      const scope=await cloudWarningScope(token);
+      if(getToken()!==token||!getCode()||systemTab!=='cloud'||systemId||
+        localStorage.getItem('ytmr:warning-journal-pending-v1:'+scope)!==null)throw Error();
+      systemRequest(false,'preferences',preferences);
+    }catch{opsMarkUnconfirmed();}
+  })();
+}
+function systemRequest(live=false,action,preferences,journalIntent){
   if(!getToken()||!getCode()||!systemTab||systemTab==='updates')return;
   if(systemTab==='cloud'&&systemId)return;
+  let warningIntent;
+  if(journalIntent!==undefined){
+    try{
+      if(systemTab!=='cloud'||action!=='preferences'||live!==false)throw Error();
+      warningIntent=cloudWarningIntent(preferences,journalIntent);
+    }catch{opsMarkUnconfirmed();return;}
+  }
   if(systemTab==='cloud')invalidateCloudPromotion();
   opsPendingAction='';opsLive=live===true;
   clearTimeout(systemTimer);systemId=reqId();$('systemRefresh').disabled=true;
   $('systemStatus').textContent=phoneT(action==='promote'?'Checking promotion safety…':action==='preferences'?'Saving…':opsLive?'Refreshing live events…':'Loading…');
   if(!opsLive&&(systemTab!=='cloud'||!opsData))$('systemResults').textContent='';
-  const cloudParams=systemTab==='cloud'?{action,...(action==='preferences'?{preferences}:{}),...(action==='shadow_initialize'?{confirmation:preferences===true}:{}),...(action==='promote'?{promotion:preferences}:{}),...(action==='scheduler_configure'?{scheduler:preferences}:{})}:{};
+  const cloudParams=systemTab==='cloud'?{action,...(action==='preferences'?{preferences,...(warningIntent?{journalIntent:warningIntent}:{})}:{}),...(action==='shadow_initialize'?{confirmation:preferences===true}:{}),...(action==='promote'?{promotion:preferences}:{}),...(action==='scheduler_configure'?{scheduler:preferences}:{})}:{};
   if(!rawCmd(systemTab==='native'?'native_status':(['history','usage'].includes(systemTab)?'system_':'ops_')+systemTab,{request:systemId,live:opsLive,...cloudParams})){systemDisconnected();return;}
   systemTimer=setTimeout(()=>{systemId='';$('systemRefresh').disabled=false;if(action==='preferences'){opsMarkUnconfirmed();return;}$('systemStatus').textContent=phoneT(action==='promote'?'Promotion not confirmed. Refresh to verify the active database before trying again.':action==='scheduler_configure'?(phoneLocale==='he'?'שינוי לוח הזמנים לא אומת. רענן לפני ניסיון חוזר.':'Schedule change not confirmed. Refresh to verify before retrying.'):'No response. Try again.');},25000);
 }
@@ -2091,7 +2160,9 @@ function cloudDraw(root,status,data){
       const enabled=input.checked;
       // Keep the setting confirmed by the relay until the save returns.
       input.checked=data.notifications[key]!==false;
-      systemRequest(false,'preferences',{[key]:enabled});
+      // The current relay never advertises this capability. Once explicitly
+      // admitted, preserve the exact stable intent; do not go through legacy.
+      requestCloudWarningPreference({[key]:enabled},data.journalWarningAdmission);
     };
     toggle.append(sysEl('span','',phoneT(title)),input);
     notificationBody.append(toggle);
