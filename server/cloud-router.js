@@ -23,6 +23,27 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // A failed cold-start proof must not leave an internal query path usable.
   // Set only after both legacy durable guards have been independently checked.
   let coldVerified=false;
+  // One optional, process-local scheduling observer. This is a hint only;
+  // no provider call, export authority, writer capability or persistence.
+  let checkpointObserver=null,pendingCheckpointNotice=null,lastCheckpointNotice=null;
+  function observeVerifiedCheckpoint(onCheckpoint){
+    if(typeof onCheckpoint!=='function'||checkpointObserver||background.stopped())return null;
+    checkpointObserver=onCheckpoint;
+    return ()=>{if(checkpointObserver===onCheckpoint){checkpointObserver=null;lastCheckpointNotice=null;}};
+  }
+  function isVerifiedCheckpointCurrent(proof){
+    return !!proof&&proof===lastCheckpointNotice&&background.active()&&!syncing&&coldVerified&&
+      !reason&&witnessStatus==='verified'&&databaseStatus==='verified'&&sameSeal(state,proof);
+  }
+  function publishCheckpointNotice(){
+    const proof=pendingCheckpointNotice;pendingCheckpointNotice=null;
+    if(!proof||!checkpointObserver)return;
+    lastCheckpointNotice=proof;
+    if(!isVerifiedCheckpointCurrent(proof)){lastCheckpointNotice=null;return;}
+    // Not inside the router's serialization callback; never await optional
+    // work (which needs serial() itself) or propagate an observer failure.
+    try{void Promise.resolve(checkpointObserver(proof)).catch(()=>{});}catch{}
+  }
   // Observational, relay-wide and bounded. No payloads, timestamps, room
   // identities, permission changes, persistence or durable acknowledgements.
   const routeNames=new Set(require('./cloud-named-dispatch').methods);
@@ -563,6 +584,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     }else lastVerifiedCopy=null;
     observeRevision(proof.cursor);
     pendingSince=0;reason='';databaseStatus='verified';
+    pendingCheckpointNotice=sealToken(state);
     log('Cloud checkpoint verified:',state.epoch,state.tables,'incremental',stats.incremental,'full',stats.full);
   }
   // A previously verified running relay need not attempt a checkpoint into a
@@ -684,6 +706,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       if(reason){electiveCandidate=null;electiveContext=null;electiveSince=0;failures++;nextRetry=now()+Math.min(900000,30000*2**Math.min(failures-1,5));}
       else{failures=0;nextRetry=0;failure=null;}
       syncing=false;
+      publishCheckpointNotice();
     }
   }
   // Read a backup from a sealed standby while holding its database fence.
@@ -799,7 +822,8 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   }
   // Stop scheduling only; admitted transactions and final validated service
   // flushes still use the original serial/fenced database APIs.
-  return {init,start,stopBackground:background.stop,status,routeObservation,tick,named,requestPromotion,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
+  return {init,start,stopBackground:()=>{background.stop();checkpointObserver=null;pendingCheckpointNotice=null;lastCheckpointNotice=null;},
+    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,tick,named,requestPromotion,standbySnapshot,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>observeRoute('rawBatch',null,()=>execute(batch[0].sql,batch[0].params,batch)));}};

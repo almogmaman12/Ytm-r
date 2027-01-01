@@ -277,3 +277,34 @@ test('automatic shadow preflight deferrals have separate reason cooldowns before
   // The existing real-attempt floor still blocks immediate ordinary sync.
   const prior=requests;await runtime.sync();assert.equal(requests,prior);
 });
+
+test('dirty sampling cannot indefinitely postpone a sealed opportunity after the original source wait',async t=>{
+  const target=sqlite(t,'turso');let at=10_000_000,sealed=false,requests=0,captures=0,reservations=0;
+  const runtime=createShadowRuntime({enabled:true,target:{...target.adapter,run:async b=>{requests++;return target.adapter.run(b);}},
+    router:{portableSnapshot:async()=>{captures++;return null;},confirmSeal:async()=>false},
+    budget:()=>true,reserveBudget:()=>{reservations++;return true;},sourceReady:()=>sealed,now:()=>at});
+  await runtime.tick();const due=at+300000;assert.equal(runtime.status().nextCheck,due);
+  for(let minute=1;minute<=12;minute++){at+=60000;await runtime.tick();assert.equal(runtime.status().nextCheck,due);}
+  assert.equal(requests+captures+reservations,0);
+  sealed=true;await runtime.tick();assert.equal(runtime.status().phase,'unprovisioned');
+  assert.equal(runtime.status().lastAttempt,at);assert(requests>0);assert.equal(reservations,1);assert.equal(captures,0);
+  const before=requests;await runtime.tick();assert.equal(requests,before,'existing actual-attempt floor remains intact');
+});
+
+test('sealed opportunity coalesces exact ready hints, drops queued stale authority and stops without optional work',async()=>{
+  const {createCheckpointOpportunity}=require('./cloud-shadow-runtime');
+  const queue=[],seen=[];let enabled=true,latest=null,release;
+  const first={},second={},third={},fourth={},fifth={};
+  const opportunity=createCheckpointOpportunity({schedule:fn=>queue.push(fn),active:()=>enabled,
+    current:proof=>proof===latest,run:proof=>{seen.push(proof);return new Promise(r=>{release=r;});}});
+  assert.equal(opportunity.notify(first),false);assert.equal(queue.length,0);
+  latest=first;enabled=false;assert.equal(opportunity.notify(first),false);assert.equal(queue.length,0);
+  enabled=true;assert.equal(opportunity.notify(first),true);assert.equal(queue.length,1);
+  latest=second;assert.equal(opportunity.notify(second),true);assert.equal(queue.length,1);
+  queue.shift()();assert.deepEqual(seen,[second]);assert.equal(queue.length,0);
+  latest=third;assert.equal(opportunity.notify(third),false);assert.equal(queue.length,0,'new seal during admitted attempt does not schedule another attempt');
+  release();await new Promise(r=>setImmediate(r));
+  assert.equal(opportunity.notify(third),true);latest=fourth;queue.shift()();assert.deepEqual(seen,[second],'queued proof became stale');
+  assert.equal(opportunity.notify(fourth),true);assert.equal(queue.length,1);
+  opportunity.stop();queue.shift()();latest=fifth;assert.equal(opportunity.notify(fifth),false);assert.deepEqual(seen,[second]);
+});

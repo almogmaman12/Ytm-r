@@ -315,3 +315,33 @@ test('shadow advisory is included in existing status without attempting unavaila
   assert.equal(probes,2,'same normal existing report health observation');
   assert.equal(accesses,0);
 });
+
+test('manager seal notification registers only when configured, coalesces and cannot start blocked optional work or survive stop',async()=>{
+  const monitorModule=require('./cloud-monitor'),usageModule=require('./cloud-usage'),realMonitor=monitorModule.monitor,realUsage=usageModule.usage;
+  const now=()=>123456789;let io=0,subscribed=0,unsubscribed=0,receiver,current;
+  function make(enabled){
+    const handles=[];const active=new Set(),add=(fn,ms)=>{const h={fn,ms,unref(){}};handles.push(h);active.add(h);return h;};
+    const clock={setTimeout:add,setInterval:add,clearTimeout:h=>active.delete(h),clearInterval:h=>active.delete(h)};
+    const stores={};for(const key of ['redis','kv','d1','turso','supabase']){
+      const st=stores[key]=budget(key,key,100,false,now);st.access=async()=>{io++;throw Error('Unexpected provider request');};
+    }
+    const databaseRouter={observeVerifiedCheckpoint(fn){subscribed++;receiver=fn;return ()=>{unsubscribed++;};},
+      isVerifiedCheckpointCurrent:proof=>proof===current,uncertain:()=>false,status:()=>({replication:{ready:true}})};
+    monitorModule.monitor=()=>({init:()=>new Promise(()=>{}),view:()=>({backups:[]})});
+    usageModule.usage=()=>({refresh:async()=>{io++;throw Error('Unexpected provider request');}});
+    let manager;
+    try{manager=createManager({primary:{},query:async()=>{io++;throw Error('Unexpected provider request');},databaseRouter,
+      env:enabled?{CLOUD_PORTABLE_SHADOW_TURSO:'1'}:{},now,stores,backgroundClock:clock,
+      probes:{probe:async()=>{io++;throw Error('Unexpected provider request');}}});}
+    finally{monitorModule.monitor=realMonitor;usageModule.usage=realUsage;}
+    return {manager,handles,active};
+  }
+  const disabled=make(false);disabled.manager.start();assert.equal(subscribed,0);disabled.manager.stopBackground();
+  const enabled=make(true);enabled.manager.start();enabled.manager.start();assert.equal(subscribed,1);
+  const a={},b={};current=a;assert.equal(receiver(a),true);current=b;assert.equal(receiver(b),true);
+  assert.equal(enabled.handles.filter(h=>h.ms===0).length,1);const scheduled=enabled.handles.find(h=>h.ms===0);enabled.active.delete(scheduled);scheduled.fn();await flush();
+  assert.equal(io,0,'unqualified target cannot trigger archive, backup, validation, or shadow provider work');
+  current={};assert.equal(receiver(current),true);const queued=enabled.handles.filter(h=>h.ms===0).at(-1);
+  enabled.manager.stopBackground();enabled.manager.stopBackground();assert.equal(unsubscribed,1);assert.equal(enabled.active.size,0);
+  queued.fn();assert.equal(receiver(current),false);await flush();assert.equal(io,0);
+});

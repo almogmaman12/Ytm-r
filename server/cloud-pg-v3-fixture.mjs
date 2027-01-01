@@ -7,7 +7,7 @@ import registry from './cloud-operations.js';
 import named from './cloud-named-dispatch.js';
 import atomic from './cloud-atomic.js';
 import {isolatedTransportContract} from './cloud-witness-coordinator.mjs';
-import {createV3PreferenceJournalFixture,v3PreferenceFixtureOwnerMac,compoundPreferenceContract} from './cloud-v3-preference-journal-fixture.mjs';
+import {createV3PreferenceJournalFixture,v3PreferenceFixtureOwnerMac,compoundPreferenceContract,mixedPreferenceContract} from './cloud-v3-preference-journal-fixture.mjs';
 const {schemas,schemaVersion,statements,canonicalRow}=portable;
 const {operations}=registry;
 const names=Object.keys(schemas).sort(),nameSet=new Set(names),allowed=new Set(named.methods);
@@ -157,6 +157,7 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
   }
   async function invoke(c,name,args=[]){
     if(!allowed.has(name)||!Array.isArray(args))throw Error('Unknown named operation');
+    if(compound&&(name!=='loadPreferences'||args.length))throw Error('Unjournaled named operation blocked in compound fixture');
     const out=await run(async tx=>{
       const g=await guard(tx);await authority(c,'active');active(g,c);
       let wrote=false;
@@ -206,14 +207,16 @@ export async function pgV3Fixture({namespace,provider='Supabase',priorEpoch='1',
       const entries=await bounded(compound.readAccepted);
       const d=compound.journal.verify(entries,pinned);
       await readPin();
-      if(!eq(d.claim,claim)||d.contract!==compoundPreferenceContract)throw Error('Compound acceptance unavailable');
+      if(!eq(d.claim,claim)||d.contract!==compound.journal.binding.contract||
+        ![compoundPreferenceContract,mixedPreferenceContract].includes(d.contract))throw Error('Compound acceptance unavailable');
       return d;
     }
     async function prove(phase,expected){
       const observed=await accepted();
       if(!eq(observed,expected))throw Error('Compound acceptance changed');
       await bounded(()=>authority(claim,'active'));
-      const issuedAt=Date.now(),began=performance.now(),challenge={contract:compoundPreferenceContract,claim,pin:pinned,
+      const issuedAt=Date.now(),began=performance.now(),challenge={contract:expected.contract,claim,pin:pinned,
+        ...(expected.contract===mixedPreferenceContract?{effectType:expected.operation.type}:{}),
         operationId:expected.operation.operationId,reservationId:expected.operation.reservationId,phase,
         nonce:randomBytes(32).toString('hex'),issuedAt,expiresAt:issuedAt+5000};
       const fresh=()=>{const at=Date.now(),elapsed=performance.now()-began;

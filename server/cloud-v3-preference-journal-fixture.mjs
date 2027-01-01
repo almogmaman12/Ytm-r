@@ -1,4 +1,4 @@
-// Local synthetic, closed V3 mark-read decision/receipt codec. Deliberately
+// Local synthetic, closed V3 preference decision/receipt codecs. Deliberately
 // separate from all legacy typed histories and from any application route.
 // Retained keys, seed inventory and external pin are mandatory fixture inputs;
 // this proves an exact bounded history, not distributed durability/election.
@@ -25,6 +25,12 @@ const pinValid=x=>exact(x,['sequence','receipt','recordDigest','decisionDigest']
 const equalHash=(a,b)=>hex(a)&&hex(b)&&timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 const mac=(key,body)=>createHmac('sha256',key).update(JSON.stringify(body)).digest('hex');
 export const compoundPreferenceContract='v3-native-tx-predecided-alert-read-receipt-fixture-v1';
+// New explicit history model: never reinterpret or reseal the old alert-only
+// accepted ciphertext/head under a mixed effect. Both effects still use the
+// same single native UPDATE + immutable receipt INSERT + +1 transaction.
+export const mixedPreferenceContract='v3-native-tx-predecided-mixed-preferences-receipt-fixture-v1';
+const v3ReceiptPrefixes=['v3-alert-read-receipt-fixture:','v3-mixed-alert-read-receipt-fixture:','v3-mixed-warning-enable-receipt-fixture:'];
+const warningCategories=['quota','provider','sync','routing','backup'];
 function inventory(rows){
  const digests={};let count=0,bytes=0;
  for(const n of names){
@@ -69,48 +75,61 @@ function validClaim(c){
   ['Neon','Supabase'].includes(c.target)&&dec(c.epoch)&&dec(c.priorEpoch)&&BigInt(c.epoch)===BigInt(c.priorEpoch)+1n&&cpValid(c.checkpoint);
 }
 export function v3PreferenceFixtureOwnerMac(secret,challenge){
- if(!keyValid(secret))throw bad();return mac(secret,[compoundPreferenceContract,'owner-challenge',challenge]);
+ if(!keyValid(secret)||![compoundPreferenceContract,mixedPreferenceContract].includes(challenge?.contract))throw bad();
+ return mac(secret,[challenge.contract,'owner-challenge',challenge]);
 }
-export function createV3PreferenceJournalFixture({mode,claim:inputClaim,scope,owner,seed:inputSeed,seedFloor:inputFloor,key,receiptKey}={}){
- if(mode!=='fixture'||!keyValid(key)||!keyValid(receiptKey)||key.equals(receiptKey)||![scope,owner].every(hex)||scope===owner)throw bad();
+export function createV3PreferenceJournalFixture({mode,claim:inputClaim,scope,owner,seed:inputSeed,seedFloor:inputFloor,key,receiptKey,effectMode='alert-only-v1'}={}){
+ if(mode!=='fixture'||!['alert-only-v1','mixed-preferences-v1'].includes(effectMode)||!keyValid(key)||!keyValid(receiptKey)||key.equals(receiptKey)||![scope,owner].every(hex)||scope===owner)throw bad();
+ const mixed=effectMode==='mixed-preferences-v1',contract=mixed?mixedPreferenceContract:compoundPreferenceContract;
  const claim=plain(inputClaim),seed=plain(inputSeed),floor=plain(inputFloor);
  if(!validClaim(claim)||![claim.namespace,claim.migrationId,claim.transferId,scope,owner].every(hex)||
   !cpValid(floor)||BigInt(floor.revision)<BigInt(claim.checkpoint.revision)||!eq(v3PreferenceFixtureSeedCheckpoint(seed,floor.revision),floor))throw bad();
  // Do not silently mint a fresh journal genesis over earlier V3 receipts.
  // Cross-generation recovery needs separately authenticated retained lineage.
- if([...fromSeed(seed).get(receiptTable).values()].some(r=>r.name.startsWith('v3-alert-read-receipt-fixture:')))throw bad();
+ if([...fromSeed(seed).get(receiptTable).values()].some(r=>v3ReceiptPrefixes.some(prefix=>r.name.startsWith(prefix))))throw bad();
  const encryption=manager.codec(Buffer.from(key)),secret=Buffer.from(receiptKey);
- const binding={contract:compoundPreferenceContract,version:1,claim,scope,owner,floor},bindingDigest=fingerprint(binding);
- const seedDecision=fingerprint([compoundPreferenceContract,'seed-decision',bindingDigest,floor]);
- const seedRecord=fingerprint([compoundPreferenceContract,'seed-record',bindingDigest,floor]);
- const seedPin=Object.freeze({sequence:0,receipt:mac(secret,[compoundPreferenceContract,'genesis',bindingDigest,seedDecision,seedRecord]),recordDigest:seedRecord,decisionDigest:seedDecision});
+ const binding={contract:contract,version:1,claim,scope,owner,floor},bindingDigest=fingerprint(binding);
+ const seedDecision=fingerprint([contract,'seed-decision',bindingDigest,floor]);
+ const seedRecord=fingerprint([contract,'seed-record',bindingDigest,floor]);
+ const seedPin=Object.freeze({sequence:0,receipt:mac(secret,[contract,'genesis',bindingDigest,seedDecision,seedRecord]),recordDigest:seedRecord,decisionDigest:seedDecision});
  function operation(op){
-  const ks=['operationId','reservationId','scope','owner','expectedDigest','readAt','digest'];
-  if(!exact(op,ks)||!id(op.operationId)||!id(op.reservationId)||op.operationId===op.reservationId||op.scope!==scope||op.owner!==owner||!hex(op.expectedDigest)||!clock(op.readAt)||op.readAt===0)throw bad();
+  const core=['operationId','reservationId','scope','owner','expectedDigest'],type=mixed?op?.type:'alert-mark-read';
+  const warning=mixed&&type==='cloud-warning-enable';
+  if(type!=='alert-mark-read'&&!warning)throw bad();
+  const ks=[...(mixed?['type']:[]),...core,...(warning?['category','enabled','at']:['readAt']),'digest'];
+  if(!exact(op,ks)||!id(op.operationId)||!id(op.reservationId)||op.operationId===op.reservationId||op.scope!==scope||op.owner!==owner||!hex(op.expectedDigest)||
+    (warning?(!warningCategories.includes(op.category)||op.enabled!==true||!clock(op.at)||op.at===0):(!clock(op.readAt)||op.readAt===0)))throw bad();
   const unsigned=Object.fromEntries(ks.slice(0,-1).map(k=>[k,op[k]]));
-  if(op.digest!==fingerprint([compoundPreferenceContract,'operation',bindingDigest,unsigned]))throw bad();
+  if(op.digest!==fingerprint([contract,'operation',bindingDigest,unsigned]))throw bad();
   return {...unsigned,digest:op.digest};
  }
  function derive(state,input){
   const op=operation(input),prior=state.pin;
   if(BigInt(state.proof.revision)>=MAX||state.ids.has(op.operationId)||state.ids.has(op.reservationId))throw bad();
   const rows=new Map([...state.rows].map(([n,m])=>[n,new Map(m)])),m=rows.get(table),r=rows.get(receiptTable);
-  const before=m.get(JSON.stringify({scope})),name='v3-alert-read-receipt-fixture:'+op.operationId;
+  const type=mixed?op.type:'alert-mark-read',warning=type==='cloud-warning-enable';
+  const prefix=mixed?(warning?v3ReceiptPrefixes[2]:v3ReceiptPrefixes[1]):v3ReceiptPrefixes[0];
+  const before=m.get(JSON.stringify({scope})),name=prefix+op.operationId;
   if(!before||sha(before.data)!==op.expectedDigest||r.has(JSON.stringify({name})))throw bad();
   for(const prefix of ['layout-receipt:','alert-read-fixture:','layout-create-fixture:','calendar-refresh-fixture:','cloud-warning-enable-fixture:','device-connected-fixture:','ai-share-revoke-fixture:','listening-youtube-disable-fixture:','ai-schedule-snapshot-fixture:','ops-metric-refresh-fixture:','companion-backup-refresh-fixture:'])
    for(const used of [op.operationId,op.reservationId])if(r.has(JSON.stringify({name:prefix+used})))throw bad();
-  const p=prefs(before.data);if(op.readAt<=p.readAt)throw bad();
-  const after=canonicalRow(table,{scope,data:JSON.stringify({...p,readAt:op.readAt})}),revision=String(BigInt(state.proof.revision)+1n);
-  const receipt=canonicalRow(receiptTable,{name,data:JSON.stringify({contract:compoundPreferenceContract,bindingDigest,operationId:op.operationId,
+  const p=prefs(before.data);
+  // No arbitrary preference patch: a warning only flips one known existing
+  // category from false to true; no push, history, other category or readAt
+  // change. Missing cloud maps and already-enabled categories are conflicts.
+  if(warning?(!Object.hasOwn(p,'cloud')||p.cloud[op.category]!==false):op.readAt<=p.readAt)throw bad();
+  const nextPreference=warning?{...p,cloud:{...p.cloud,[op.category]:true}}:{...p,readAt:op.readAt};
+  const after=canonicalRow(table,{scope,data:JSON.stringify(nextPreference)}),revision=String(BigInt(state.proof.revision)+1n);
+  const receipt=canonicalRow(receiptTable,{name,data:JSON.stringify({contract:contract,...(mixed?{type}:{}),bindingDigest,operationId:op.operationId,
    reservationId:op.reservationId,scope,owner,requestDigest:op.digest,priorReceipt:prior.receipt,priorDecisionDigest:prior.decisionDigest,
    priorRecordDigest:prior.recordDigest,base:state.proof,revision,resultDigest:fingerprint(after)})});
   m.set(keyOf(table,after),after);r.set(keyOf(receiptTable,receipt),receipt);
-  const proof=checkpoint(rows,revision),decision={contract:compoundPreferenceContract,bindingDigest,sequence:prior.sequence+1,predecessor:prior,
+  const proof=checkpoint(rows,revision),decision={contract:contract,bindingDigest,sequence:prior.sequence+1,predecessor:prior,
    claim,operation:op,base:state.proof,proof,effect:{before,after,receipt,receiptDigest:fingerprint(receipt)}};
   return {decision,rows,proof,ids:new Set([...state.ids,op.operationId,op.reservationId])};
  }
- const context=(sequence,prior)=>compoundPreferenceContract+':'+bindingDigest+':'+sequence+':'+prior.receipt;
- const authenticate=e=>mac(secret,[compoundPreferenceContract,'accepted',bindingDigest,e.sequence,e.previousReceipt,e.recordDigest,e.decisionDigest]);
+ const context=(sequence,prior)=>contract+':'+bindingDigest+':'+sequence+':'+prior.receipt;
+ const authenticate=e=>mac(secret,[contract,'accepted',bindingDigest,e.sequence,e.previousReceipt,e.recordDigest,e.decisionDigest]);
  const head=e=>({sequence:e.sequence,receipt:e.receipt,recordDigest:e.recordDigest,decisionDigest:e.decisionDigest});
  function decode(entries){
   if(!Array.isArray(entries)||entries.length>2)throw bad();

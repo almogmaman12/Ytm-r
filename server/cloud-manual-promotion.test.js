@@ -16,7 +16,13 @@ test('manual PostgreSQL promotion requires owner confirmation, exact sealed chec
       if(typeof sql==='object')return pg.query(sql.text,sql.values);if(sql.startsWith('BEGIN;'))return pg.exec(sql);return pg.query(sql,p);
     }};}},()=>{});
   }
-  const r=router({db,witness,stores,now,log:()=>{}});await r.init();
+  const clock={setTimeout:()=>({unref(){}}),setInterval:()=>({unref(){}}),clearTimeout(){},clearInterval(){}},notices=[];
+  const r=router({db,witness,stores,now,log:()=>{},backgroundClock:clock});await r.init();
+  r.start();const unsubscribe=r.observeVerifiedCheckpoint(proof=>{
+    notices.push({proof,ready:r.status().replication.ready,current:r.isVerifiedCheckpointCurrent(proof)});
+    throw Error('Synthetic optional observer failure must not affect authority');
+  });
+  assert.equal(typeof unsubscribe,'function');assert.equal(r.observeVerifiedCheckpoint(()=>{}),null);
   // Advisory state uses only cached observations; repeated reports don't
   // need any provider read, update, election or sleep-disrupting probe.
   stores.supabase.providerCapacity=()=>({complete:false,missing:['egress','cached_egress'],limitBasis:'published_reference'});
@@ -32,8 +38,11 @@ test('manual PostgreSQL promotion requires owner confirmation, exact sealed chec
   await r.query('CREATE TABLE ytmr_manual_fixture_v1 (id text PRIMARY KEY,data jsonb NOT NULL)');
   await r.query("INSERT INTO ytmr_manual_fixture_v1 VALUES ('fixture','{}')");
   await r.tick(true);assert(state.ready);
+  assert.equal(notices.length,1);assert(notices[0].ready);assert(notices[0].current);
+  assert(Object.isFrozen(notices[0].proof));assert(r.isVerifiedCheckpointCurrent(notices[0].proof));
+  assert.equal(r.isVerifiedCheckpointCurrent({...notices[0].proof}),false,'a copied hint is not a current process notification');
   assert.equal(r.status().manualPromotion.reason,'cooldown');
-  at+=310000;await r.tick(true);let report=r.status().manualPromotion;
+  at+=310000;await r.tick(true);assert.equal(notices.length,1,'ordinary health check on same seal is not a new event');let report=r.status().manualPromotion;
   assert.equal(report.eligible,true);assert.equal(report.target,'Supabase');
   const request={source:report.source,target:report.target,epoch:report.epoch,cursor:report.cursor,confirmation:true};
   const old=structuredClone(state);
@@ -48,10 +57,14 @@ test('manual PostgreSQL promotion requires owner confirmation, exact sealed chec
   flipTarget=true;assert.equal((await r.requestPromotion(request)).reason,'quota_reserved');assert.deepEqual(state,old);pressure='normal';
   assert.deepEqual(await r.requestPromotion(request),{status:'promoted',reason:'checkpoint_pending',target:'Supabase'});
   assert.equal(state.source,'Supabase');assert.equal(state.epoch,old.epoch+1);assert.equal(state.ready,false);
+  assert.equal(notices.length,1);assert.equal(r.isVerifiedCheckpointCurrent(notices[0].proof),false);
   assert.equal((await r.requestPromotion(request)).reason,'stale_checkpoint');
   assert.equal((await r.query("SELECT id FROM ytmr_manual_fixture_v1"))[0].id,'fixture');
   await assert.rejects(engines.Neon.query("DELETE FROM ytmr_manual_fixture_v1"),/fenced/);
   at+=60000;await r.tick(true);assert(state.ready);
+  assert.equal(notices.length,2);assert(notices[1].ready);assert(notices[1].current);
+  assert.equal(r.isVerifiedCheckpointCurrent(notices[0].proof),false);
+  r.stopBackground();unsubscribe();assert.equal(r.isVerifiedCheckpointCurrent(notices[1].proof),false);
   report=r.status().manualPromotion;assert.equal(report.eligible,false);assert.equal(report.reason,'cooldown');
 });
 

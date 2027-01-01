@@ -80,6 +80,30 @@ function shadowAdvisory({shadow,now,stopped=false,authorityVerified=false,replic
   return report(neverAttempted?'awaiting_first_attempt':'awaiting_scheduler');
 }
 
+// Coalesce transient, exact sealed hints into at most one optional
+// background callback. No timer/poll of its own; caller owns cancellation.
+// Drops a new hint during an admitted attempt (the ordinary schedule remains
+// responsible for retries). Rechecking current is pure, not a new authority.
+function createCheckpointOpportunity({schedule,current,active,run}={}){
+  if([schedule,current,active,run].some(fn=>typeof fn!=='function'))throw Error('Invalid checkpoint opportunity');
+  let latest=null,queued=false,running=false,stopped=false;
+  function acceptable(proof){try{return !stopped&&!!proof&&active()===true&&current(proof)===true;}catch{return false;}}
+  function notify(proof){
+    if(running||!acceptable(proof))return false;
+    latest=proof;
+    if(queued)return true;
+    queued=true;
+    try{schedule(()=>{
+      queued=false;const candidate=latest;latest=null;
+      if(running||!acceptable(candidate))return;
+      running=true;
+      try{void Promise.resolve(run(candidate)).catch(()=>{}).finally(()=>{running=false;});}
+      catch{running=false;}
+    });}catch{queued=false;latest=null;return false;}
+    return true;
+  }
+  return Object.freeze({notify,stop(){stopped=true;latest=null;queued=false;}});
+}
 function createShadowRuntime({enabled=false,target,router,budget=()=>false,reserveBudget=()=>true,sourceReady=()=>true,now=Date.now,log=()=>{},mirrorCaptured=opts=>mirror({...opts,sourceInventory:opts.from})}={}){
   let phase=enabled?'pending':'disabled',reason='',lastAttempt=null,preflightRetryAt=null,lastVerified=null,flight=null,progress={},checkpoint,sourceAdvanced=false,attemptMetrics={targetBatches:0,sourcePages:0};
   function defer(cause,preflight=false){
@@ -87,7 +111,10 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,reser
     // A declined automatic preflight is distinct from an actual copy
     // attempt. Respect the existing reason delay even before the first
     // attempt, without incrementing provider/job metrics.
-    if(preflight)preflightRetryAt=now()+delay();
+    // A still-dirty observation is not a failed copy attempt. Do not slide
+    // the original five-minute source wait on each maintenance sample; an
+    // already-due subsequent sealed opportunity should remain eligible.
+    if(preflight&&(cause!=='source_not_sealed'||changed||preflightRetryAt===null))preflightRetryAt=now()+delay();
     if(changed)log('Portable shadow deferred:',cause);
   }
   const ready=enabled&&['d1','turso'].includes(target?.provider)&&router&&typeof router.portableSnapshot==='function'&&typeof router.confirmSeal==='function'&&typeof mirrorCaptured==='function';
@@ -182,4 +209,4 @@ function createShadowRuntime({enabled=false,target,router,budget=()=>false,reser
     phase,reason,busy:!!flight,sourceAdvanced,lastAttempt,lastVerified,nextCheck:preflightRetryAt===null&&lastAttempt===null?null:Math.max(preflightRetryAt??0,lastAttempt===null?0:lastAttempt+delay()),
     ...(checkpoint?{checkpoint:{...checkpoint}}:{}),progress:{...progress},attemptMetrics:{...attemptMetrics}})};
 }
-module.exports={schemaState,provisionEmpty,createShadowRuntime,shadowAdvisory,MAX_TARGET_BATCHES_PER_RUN};
+module.exports={schemaState,provisionEmpty,createShadowRuntime,shadowAdvisory,createCheckpointOpportunity,MAX_TARGET_BATCHES_PER_RUN};

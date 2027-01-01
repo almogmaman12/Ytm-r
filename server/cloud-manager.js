@@ -236,7 +236,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   const shadowWitnessBudget=()=>{
     return stores.d1.witnessRowsReserveReady?.()===true;
   };
-  const {createShadowRuntime,shadowAdvisory,MAX_TARGET_BATCHES_PER_RUN}=require('./cloud-shadow-runtime');
+  const {createShadowRuntime,shadowAdvisory,createCheckpointOpportunity,MAX_TARGET_BATCHES_PER_RUN}=require('./cloud-shadow-runtime');
   const shadow=createShadowRuntime({enabled:shadowEnabled,target:shadowTarget,router:databaseRouter,now,
     budget:()=>validationReport.status==='verified'&&shadowWitnessBudget()&&tursoBudget(1,true),
     reserveBudget:count=>validationReport.status==='verified'&&shadowWitnessBudget()&&tursoBudget(count,true),sourceReady:()=>databaseRouter?.status()?.replication?.ready===true,log:(...args)=>console.log(...args)});
@@ -249,18 +249,34 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     return now()-quietSealSince>=120000;
   }
   const deferReplicaWork=()=>databaseRouter?.uncertain?.()===true||databaseRouter?.status()?.replication?.reason==='replica_unavailable';
-  async function maintainShadow(){
+  // Optional scheduling hint only: avoid starting any other maintenance
+  // from a seal callback. A due archive keeps the existing timer path and
+  // priority, without spending provider requests from this observer.
+  const checkpointOpportunity=createCheckpointOpportunity({
+    active:()=>background.active()&&shadowEnabled,
+    current:proof=>databaseRouter?.isVerifiedCheckpointCurrent?.(proof)===true,
+    schedule:fn=>background.timeout(fn,0),
+    run:proof=>maintainShadow(proof)
+  });
+  let removeCheckpointObserver=null;
+  async function maintainShadow(checkpointHint=null){
     if(background.stopped()||deferReplicaWork())return;
     if(v2Admin.active()||secondaryArchiveFlight||appFlight||backupFlight)return;
-    // Give a due archive one bounded attempt before another optional shadow
-    // copy. Its hourly retry floor leaves the next cycle available to shadow.
-    if(ensureSecondaryArchive())return;
+    if(checkpointHint){
+      if(!background.active()||databaseRouter?.isVerifiedCheckpointCurrent?.(checkpointHint)!==true||
+        validationFlight||validationReport.status!=='verified'||shadow.status().phase==='unprovisioned'||
+        primaryBackupDue()||secondaryArchiveReady())return;
+    }else{
+      // Give a due archive one bounded attempt before another optional
+      // shadow copy. Its hourly retry floor leaves the next cycle available.
+      if(ensureSecondaryArchive())return;
+    }
     // The explicit deployment bootstrap gate expresses the owner's existing
     // authorization to make a copy. It never provisions a mixed schema and
     // never grants election rights. Live provider validation and quota reserve
     // remain mandatory for every attempt.
     await shadow.tick({quietSeal:sourceQuiet()});
-    if(!background.stopped()&&!deferReplicaWork()&&shadowBootstrap&&shadow.status().phase==='unprovisioned')await shadow.initialize();
+    if(!checkpointHint&&!background.stopped()&&!deferReplicaWork()&&shadowBootstrap&&shadow.status().phase==='unprovisioned')await shadow.initialize();
   }
   const monitor=require('./cloud-monitor').monitor({env,crypt,stores,now,notify,usage});
   const replicas=['redis','kv','d1','turso'].map(k=>stores[k]).filter(s=>s.configured);
@@ -433,11 +449,14 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     return {status:'verified',at:now(),slot,lastVerifiedAt:now(),lastVerifiedSlot:slot,format:'v2',sourceSavedAt:result.savedAt,
       parts:result.parts,requests:result.calls,archiveBytes:result.bytes,deduplicated:result.deduplicated===true};
   }
-  function ensureSecondaryArchive(){
+  function secondaryArchiveReady(){
     if(background.stopped()||deferReplicaWork())return false;
-    if(!secondaryArchiveDue({configured:!!archiveCopier,primary:backupCopies.Supabase,secondary:backupCopies.Turso,
+    return secondaryArchiveDue({configured:!!archiveCopier,primary:backupCopies.Supabase,secondary:backupCopies.Turso,
       busy:!!(v2Admin.active()||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy),now:now(),lastAttempt:lastSecondaryArchive,
-      budget:()=>tursoBudget(4,true)}))return;
+      budget:()=>tursoBudget(4,true)});
+  }
+  function ensureSecondaryArchive(){
+    if(!secondaryArchiveReady())return;
     const slot=backupCopies.Supabase.slot;
     lastSecondaryArchive=now();
     const sourceAt=backupCopies.Supabase.at,path='snapshot-'+slot+'.gz.enc';
@@ -456,11 +475,15 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       .finally(()=>{secondaryArchiveFlight=null;});
     return secondaryArchiveFlight;
   }
+  function primaryBackupDue(manual=false){
+    if(portableArchive&&!portableArchiveConfigured)return false;
+    if(background.stopped()||deferReplicaWork())return false;
+    if(v2Admin.active()||backupStatus==='not_configured'||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy||now()-lastAttempt<1800000)return false;
+    if(!manual&&backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return false;
+    return true;
+  }
   function backup(manual=false){
-    if(portableArchive&&!portableArchiveConfigured)return backupFlight;
-    if(background.stopped()||deferReplicaWork())return backupFlight;
-    if(v2Admin.active()||backupStatus==='not_configured'||backupFlight||secondaryArchiveFlight||appFlight||shadow.status().busy||now()-lastAttempt<1800000)return backupFlight;
-    if(!manual&&backupAt&&now()-backupAt<86400000&&(backupTarget==='Supabase'||!stores.supabase.configured||now()-backupAt<21600000))return;
+    if(!primaryBackupDue(manual))return backupFlight;
     const usable=s=>s.configured&&!['budget_exhausted','cooldown'].includes(s.info().status);
     lastAttempt=now();
     if(!usable(stores.supabase)&&!usable(stores.turso)){
@@ -562,6 +585,9 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   }
   function start(){
     if(!query||!background.begin())return;
+    if(shadowEnabled&&typeof databaseRouter?.observeVerifiedCheckpoint==='function'){
+      try{removeCheckpointObserver=databaseRouter.observeVerifiedCheckpoint(checkpointOpportunity.notify);}catch{/* optional scheduling hint */}
+    }
     const tick=()=>{
       for(const [room,r] of records){
         if(now()-r.at>=3600000)records.delete(room);
@@ -653,6 +679,11 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     monitor.inspect(providers,routing,shadowReport);
     return {...monitor.view(),resilience:{...require('./cloud-resilience').resilience(routing,shadowReport),shadow:shadowReport,nativeQualification:nativeEvidence.view(),providerValidation:{D1:{...d1Validation,...(d1ValidationFlight?{status:'running'}:{})},Turso:{...validationReport,...(validationFlight?{status:'running'}:{}),isolatedPreflight:{...isolatedPreflight,...(planFlight?{status:'running'}:{})},isolatedApplication:{...isolatedApplication,...(appFlight?{status:'running'}:{})}},Redis:{...redisValidation,...(redisValidationFlight?{status:'running'}:{})}}},sampledAt:now(),providers,hits,misses,recoveries,pending,backupAt,backupTarget,backupStatus,backupCopies:structuredClone(backupCopies),nextBackup:lastAttempt+1800000,nextCheck:lastCheck+1800000,primary:query?'Neon':'Local',checkedAt:checks.at,...routing};
   }
-  return {layout,report,start,stopBackground:background.stop,backup,runIsolatedTursoV2:()=>v2Admin.run(),refreshRecovery:()=>background.stopped()?Promise.resolve():usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
+  function stopBackground(){
+    checkpointOpportunity.stop();
+    try{if(typeof removeCheckpointObserver==='function')removeCheckpointObserver();}catch{/* optional scheduling hint */}
+    removeCheckpointObserver=null;background.stop();
+  }
+  return {layout,report,start,stopBackground,backup,runIsolatedTursoV2:()=>v2Admin.run(),refreshRecovery:()=>background.stopped()?Promise.resolve():usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
 }
 module.exports={createManager,codec,snapshot,secondaryArchiveDue};

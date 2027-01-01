@@ -115,8 +115,31 @@ The test intentionally withdraws evidence or owner authority after native
 effect/receipt SQL and confirms the full native state and revision rolled
 back. Lost application acknowledgement is recovered by exact current receipt
 readback; the old operation cannot execute the mutation again. The optional
-compound-specific local adapter blocks all other mutating named operations;
-the normal legacy V3 fixture behavior is unchanged without this opt-in.
+compound-specific local adapter allows only its explicit `loadPreferences`
+synthetic named read, with no other named dispatch beside the closed compound
+effects; the normal V3 fixture behavior is unchanged without this opt-in.
+
+A separate explicit `v3-native-tx-predecided-mixed-preferences-receipt-fixture-v1`
+contract extends the bounded local history to two closed effect types:
+existing alert-read and existing cloud-warning enable (one known false
+category becomes true; no notification delivery or unrelated preference
+patch). Mixed records bind the explicit effect type in the operation, receipt
+and fresh owner challenge, use a separate encrypted history/receipt namespace,
+and cannot be admitted under the old alert-only contract. Old alert-only
+binding, seed, canonical decision, ciphertext verification and owner MAC
+remain compatible. Neither contract invents a new genesis over retained V3
+receipts of the other.
+
+Both mixed orders (alert-read then warning-enable, warning-enable then
+alert-read) execute against actual embedded PostgreSQL, one under a
+Supabase logical claim and one under a Neon logical claim (neither is a
+hosted-provider test), preserving the other preference row and fields. The warning transaction rolls back if proof
+is withdrawn after native effect or receipt SQL, requires its own fresh
+mixed-domain owner MAC, and recovers a lost committed acknowledgement by
+exact receipt readback without repeated SQL. Every successful distinct effect
+advances exactly +1 revision. The independent local journal and retained-pin
+files are reopened in both order tests. No generic preferences-write mode,
+security-sensitive delayed replay, or application ACK is supplied.
 
 **Remaining boundary:** the verifier uses local test keys, two separate local
 files and a synthetic authority callback. Its native
@@ -128,3 +151,22 @@ beyond two entries, cross-generation V3 lineage transfer, cloud-provider
 transactions and application routing/ACK admission remain unimplemented.
 No caller may infer production authority or acknowledged data durability
 from this experiment.
+
+### Physical accepted-head atomic slot (alert-only local contract)
+
+The isolated SQLite slot now commits the exact encrypted V3 alert-only
+record and authenticated accepted head together in one native transaction.
+It verifies the complete bounded encrypted prefix using a detached codec
+and a distinct slot key, checks exact predecessor CAS, and refuses a
+different ciphertext even when its logical effect is equivalent. The
+warm retained floor advances after known commit before simulated lost ACK;
+a coherent rollback before readback therefore cannot admit a fork. Reopen
+requires an independently retained exact physical head. Missing evidence
+never automatically seeds a new accepted journal.
+
+The integration reopens two separate local files (slot and retained pin)
+and proves that embedded PostgreSQL cannot materialize without the retained
+pin; committed native lost ACK is read back without replay. This is a
+local atomic slot, not a distributed quorum or provider-level durability
+guarantee. The mixed preference contract is deliberately excluded from this
+specific slot version. It has separate isolated compound transaction tests.
