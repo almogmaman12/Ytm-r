@@ -21,7 +21,7 @@ function recoveryDashboard(){
   const src=fs.readFileSync(__dirname+'/phone/js/dashboard.js','utf8');
   const nodes=new Map(),element=()=>({hidden:false,disabled:false,textContent:'',title:'',dataset:{},style:{setProperty(){}},setAttribute(){},querySelector(){return element();},parentElement:{dataset:{}}});
   function $(id){if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);}
-  const calls=[];for(const id of ['calendarBtn','recoveryCalendarBtn','siteBtn','settingsBtn'])$(id).click=()=>calls.push(id);
+  const calls=[],prompts=[],timers=new Map();let timerSequence=0;for(const id of ['calendarBtn','recoveryCalendarBtn','siteBtn','settingsBtn'])$(id).click=()=>calls.push(id);
   const cards=new Map(['music','pc','chrome','calendar','health'].map(id=>[id,{b:element(),value:element(),detail:element(),visual:element()}]));
   const actions=new Map(['toggle','next','previous','site','calendar','sync','pc','health','settings'].map(id=>[id,element()]));
   const ctx=vm.createContext({$,cards,actions,phoneLocale:'en',phonePaused:false,ws:{phoneAuthed:true,readyState:1,relayDegraded:true},
@@ -30,14 +30,14 @@ function recoveryDashboard(){
     dashboardNative:{online:true,state:{at:Date.now(),chromeOpen:true,version:'old-version'}},dashboardSocket:null,dashboardNotice:'old-notice',last:null,lastAt:0,helperOn:true,
     phoneT:v=>v,cssUrl:v=>v,phoneRead:()=> '0',calToday:()=> 'unused',calItems(){throw Error('protected dashboard extracted private calendar content')},
     chooseUpcoming(){throw Error('protected dashboard extracted private calendar content')},cmd:id=>calls.push('cmd:'+id),calendarSyncStart:()=>calls.push('sync'),
-    setView:id=>calls.push('view:'+id),phoneSettingsPage:id=>calls.push('settings:'+id),confirm:()=>{calls.push('confirm');return true},
-    rawCmd:c=>{calls.push('raw:'+c);return true},reqId:()=> 'request-1',clearTimeout(){},setTimeout(){return 1},dashboardSave(){calls.push('save-local')}});
+    setView:id=>calls.push('view:'+id),phoneSettingsPage:id=>calls.push('settings:'+id),confirm:message=>{calls.push('confirm');prompts.push(message);return true},
+    rawCmd:c=>{calls.push('raw:'+c);return true},reqId:()=> 'request-1',clearTimeout(id){timers.delete(id)},setTimeout(fn,ms){timers.set(++timerSequence,{fn,ms});return timerSequence},dashboardSave(){calls.push('save-local')}});
   ctx.dashboardSocket=ctx.ws;$('app').dataset.pc='on';
   function fn(name,next){return src.slice(src.indexOf('function '+name+'('),src.indexOf(next,src.indexOf('function '+name+'(')));}
   const start=src.slice(src.indexOf('const DASH_CARDS='),src.indexOf('let dashboardPrefs;'));
   const gates=src.slice(src.indexOf('const dashboardOwner='),src.indexOf('function dashboardResetConnection'));
-  vm.runInContext(start+'\nlet dashboardPrefs=dashboardDefaults(),dashboardCloudJob=null,dashboardCloudTimer=null;\nconst dashboardCardNodes=cards,dashboardActionNodes=actions;\n'+gates+fn('dashboardRun','const dashboardCardNodes=')+fn('dashboardDraw','function dashboardSave')+fn('dashboardCloudUI','function dashboardCloudReset')+fn('dashboardCloudRequest','function dashboardCloudReceive')+fn('dashboardCloudReset','function dashboardCloudRequest')+fn('dashboardCloudReceive',"$('dashCloudSave').onclick"),ctx);
-  return {ctx,run:code=>vm.runInContext(code,ctx),$,cards,actions,calls};
+  vm.runInContext(start+'\nlet dashboardPrefs=dashboardDefaults();\nconst dashboardCardNodes=cards,dashboardActionNodes=actions;\n'+gates+fn('dashboardRun','const dashboardCardNodes=')+fn('dashboardDraw','function dashboardSave')+src.slice(src.indexOf('let dashboardCloudJob='),src.indexOf("$('dashCloudSave').onclick")),ctx);
+  return {ctx,run:code=>vm.runInContext(code,ctx),$,cards,actions,calls,prompts,timers};
 }
 {
   const {run,$,cards,actions,calls}=recoveryDashboard();
@@ -87,3 +87,35 @@ for(const payload of ['{}','{updated:0}','{updated:Date.now(),outcome:"unknown"}
   run('dashboardCloudRequest("save");dashboardCloudReceive({request:"request-1",...'+payload+'})');
   assert.match($('dashCloudStatus').textContent,/not confirmed/);assert(!calls.includes('save-local'));
 }
+
+{
+  const {ctx,run,$,calls,prompts,timers}=recoveryDashboard();ctx.ws.relayDegraded=false;
+  run('dashboardCloudRequest("save")');const timeout=[...timers.values()][0].fn;timeout();
+  assert.match($('dashCloudStatus').textContent,/Cloud save not confirmed/);
+  ctx.ws=null;run('dashboardCloudReset(true)');assert.match($('dashCloudStatus').textContent,/earlier cloud save remains unconfirmed/i);
+  ctx.ws={phoneAuthed:true,readyState:1,relayDegraded:false};
+  ctx.confirm=text=>{prompts.push(text);return false;};run('dashboardCloudRequest("save")');
+  assert.match(prompts.at(-1),/new replacement, not a retry/);assert.equal(calls.filter(c=>c==='raw:phone_layout').length,1);
+  ctx.confirm=text=>{prompts.push(text);return true;};run('dashboardCloudRequest("load");dashboardCloudReceive({request:"request-1",layout:dashboardPrefs,updated:Date.now()})');
+  assert.match($('dashCloudStatus').textContent,/Cloud layout loaded.*earlier cloud save remains unconfirmed/i);
+  assert.equal(run('dashboardCloudHasUncertain()'),true);
+  run('dashboardCloudRequest("save");dashboardCloudReceive({request:"request-1",updated:Date.now()})');
+  assert.match($('dashCloudStatus').textContent,/Saved to cloud.*earlier cloud save remains unconfirmed/i);
+  ctx.code='new-code';run('dashboardCloudUI()');assert.equal(run('dashboardCloudHasUncertain()'),false);assert.equal($('dashCloudStatus').textContent,'');
+}
+{
+  const {ctx,run,$,calls}=recoveryDashboard();ctx.ws.relayDegraded=false;
+  run('dashboardCloudRequest("save")');ctx.ws=null;run('dashboardCloudReset(true)');ctx.ws={phoneAuthed:true,readyState:1,relayDegraded:false};
+  assert.match($('dashCloudStatus').textContent,/earlier cloud save remains unconfirmed/i);
+  run('dashboardCloudReceive({request:"request-1",updated:Date.now()})');assert.match($('dashCloudStatus').textContent,/earlier cloud save remains unconfirmed/i);
+  ctx.token='other-owner';run('dashboardCloudReset(true)');assert.equal(run('dashboardCloudHasUncertain()'),false);
+  ctx.rawCmd=()=>false;run('dashboardCloudRequest("save")');assert.equal(run('dashboardCloudHasUncertain()'),false);
+  assert.equal(calls.filter(c=>c==='raw:phone_layout').length,1);
+}
+{
+  const {ctx,run,$,timers}=recoveryDashboard();ctx.ws.relayDegraded=false;
+  run('dashboardCloudRequest("save")');ctx.code='replacement-code';[...timers.values()][0].fn();
+  assert.equal(run('dashboardCloudHasUncertain()'),false);
+  assert.equal($('dashCloudStatus').textContent,'','old timeout must not leak prior status into new credentials');
+}
+console.log('PASS: ambiguous save warning survives reconnect, blocks accidental repeats and is owner scoped, load does not prove outcome');
