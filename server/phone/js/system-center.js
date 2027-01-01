@@ -1957,7 +1957,7 @@ function cloudDraw(root,status,data){
       const source=Object.hasOwn(sources,metric.source)?sources[metric.source]:'Usage source unavailable';
       const period=metric.key==='peak_storage'?'':Object.hasOwn(periods,metric.period)?phoneT(periods[metric.period]):'';
       const scope=Object.hasOwn(scopes,metric.scope)?phoneT(scopes[metric.scope]):'';
-      const description=metric.source==='reference'?'Provider usage data unavailable':metric.quality==='hourly_provisional'?'Provisional provider quota':source;
+      const description=metric.quality==='account_counter_regressed'?'Account quota observations conflict; remaining capacity unconfirmed':metric.source==='reference'?'Provider usage data unavailable':metric.quality==='hourly_provisional'?'Provisional provider quota':source;
       note(group,[phoneT(description),metric.source==='estimate'?'':period,scope].filter(Boolean).join(' · '));
       if(metric.source==='measured'&&metric.period==='day')note(group,'This relay only, since startup or UTC midnight.');
       if(metric.source==='provider'&&metric.key==='compute'){
@@ -1965,6 +1965,15 @@ function cloudDraw(root,status,data){
       }
       if(metric.source==='estimate'&&metric.key==='compute'){
         note(group,'The estimate uses 0.25 CU and a 5-minute idle window for activity observed since relay start.');
+      }
+      if(provider.name==='Cloudflare D1'&&['rows_read','rows_written'].includes(metric.key)&&metric.scope==='account')
+        note(group,'Account-wide UTC-day row totals, not filtered by current database inventory.');
+      if(provider.name==='Cloudflare D1'&&metric.key==='account_storage'&&metric.source==='provider')
+        note(group,'Storage covers the currently observed database inventory, not historical row charges.');
+      if(metric.quality==='account_counter_regressed'&&hasNumber(metric.providerObservedUsed)&&hasNumber(metric.historicalAccountUsageFloor)){
+        row(group,'Latest provider observation',amount(metric.providerObservedUsed));
+        row(group,'Retained same-day usage peak',amount(metric.historicalAccountUsageFloor));
+        note(group,'Saved usage history is best-effort, not a complete billing ledger.');
       }
       if(hasNumber(metric.used))row(group,'Usage',amount(metric.used));
       const providerLimit=metric.limitSource==='provider';

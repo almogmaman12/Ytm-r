@@ -980,3 +980,18 @@ assert.equal(vm.runInContext('opsData.prefs.push',context),true);
   identity=true;proto.phonePaused=true;assert.equal(proto.rawCmd('connection_check',{request:'r'}),false);
   assert.equal(sentFrames.length,n);
 }
+
+// Regressed D1 account observations cannot render a low-usage bar or fake
+// allowance. Distinguish the latest observed value from retained same-day
+// peak and the currently listed database storage inventory.
+context.systemSelect('cloud');vm.runInContext('cloudOpenCards.clear()',context);
+const retainedD1=structuredClone(report);
+retainedD1.providers.push({name:'Cloudflare D1',role:'Witness',status:'connected',deferred:true,providerPressure:'watch',metrics:[
+  {key:'rows_written',unit:'rows',limit:100000,used:null,source:'reference',scope:'account',limitScope:'account',period:'day',quality:'account_counter_regressed',providerObservedUsed:100,historicalAccountUsageFloor:90000,at:Date.now()},
+  {key:'account_storage',unit:'MB',limit:5000,used:1,source:'provider',scope:'account',limitScope:'account',period:'storage',at:Date.now()}]});
+receive(retainedD1);
+const retainedTile=descendants(results).find(n=>n.className==='cloud-provider-grid').children.at(-1);
+assert.match(retainedTile.textContent,/Account quota observations conflict; remaining capacity unconfirmed.*Latest provider observation 100 rows.*Retained same-day usage peak 90,000 rows/);
+assert.match(retainedTile.textContent,/Account-wide UTC-day row totals, not filtered by current database inventory/);
+assert.match(retainedTile.textContent,/Storage covers the currently observed database inventory, not historical row charges/);
+assert.equal(descendants(retainedTile.firstElementChild).filter(n=>n.tag==='meter').length,0);

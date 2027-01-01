@@ -27,6 +27,27 @@ function currentSample(item,at,period){
     (item.receivedAt===undefined||valid(item.receivedAt)&&item.receivedAt>=item.at&&item.receivedAt<=at)&&
     (period==='storage'||(item.resetAt?at<item.resetAt:item.at>=bounds(at,period)[0]));
 }
+// D1 row quotas belong to the entire UTC account day, including work
+// already charged on databases no longer in the live inventory. Adaptive
+// analytics can lag/revise lower. Retain the highest observed same-day
+// cumulative counter for conservation, not as a new verified billing sample.
+const d1Rows=(name,key)=>name==='d1'&&['rows_read','rows_written'].includes(key);
+const rowCounter=n=>Number.isSafeInteger(n)&&n>=0;
+function d1StoredFloor(m){
+  if(m?.source!=='provider'||m.scope!=='account'||!rowCounter(m.used)||!valid(m.at)||
+      (m.receivedAt!==undefined&&(!valid(m.receivedAt)||m.receivedAt<m.at)))return null;
+  const [start]=bounds(m.at,'day');
+  const prior=rowCounter(m.accountDayHighWater)&&valid(m.accountDayHighWaterAt)&&m.accountDayHighWaterAt>=start&&m.accountDayHighWaterAt<=m.at?m.accountDayHighWater:0;
+  // Recover the retained floor from existing durable metric history even
+  // for earlier releases which did not yet persist a dedicated watermark.
+  const history=Array.isArray(m.history)?m.history.filter(p=>rowCounter(p?.value)&&valid(p.at)&&p.at>=start&&p.at<=m.at).map(p=>p.value):[];
+  return Math.max(m.used,prior,...history);
+}
+function d1AccountFloor(name,key,m,at){
+  if(!d1Rows(name,key)||!currentSample(m,at,'day')||bounds(m.at,'day')[0]!==bounds(at,'day')[0])return null;
+  return d1StoredFloor(m);
+}
+function d1CounterRegressed(name,key,m,at){const floor=d1AccountFloor(name,key,m,at);return floor!==null&&(floor>m.used||m.accountCounterConflict===true);}
 function bounds(at,period){
   if(period==='day'){const start=Math.floor(at/DAY)*DAY;return [start,start+DAY];}
   const d=new Date(at),y=d.getUTCFullYear(),m=d.getUTCMonth();
@@ -138,7 +159,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       if(!currentSample(m,at,period)||m.at<=after||at-m.at>=2*HOUR||m.scope!==metricScope(name,key)||
         (m.source!=='provider'&&!(m.source==='measured'&&key==='storage'&&m.scope==='database')))continue;
       const capacity=m.limit||limit;
-      if(valid(capacity)&&capacity>0)known.push({key,ratio:m.used/capacity,provider:m.source==='provider'&&m.quality!=='hourly_provisional'});
+      if(valid(capacity)&&capacity>0)known.push({key,ratio:Math.max(m.used,d1AccountFloor(name,key,m,at)??0)/capacity,provider:m.source==='provider'&&m.quality!=='hourly_provisional'&&!d1CounterRegressed(name,key,m,at)});
     }
     if(known.some(m=>m.ratio>=.95))return 'critical';
     if(known.some(m=>m.ratio>=.8))return 'watch';
@@ -150,7 +171,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   // These predicates only consume the existing fresh account telemetry.
   function strictHeadroom(name,key){
     const [published,,period]=references[name][key],at=now(),m=samples[name+'.'+key];
-    if(!published||!currentSample(m,at,period)||at-m.at>=2*HOUR||m.scope!==metricScope(name,key)||m.quality==='hourly_provisional')return false;
+    if(!published||!currentSample(m,at,period)||at-m.at>=2*HOUR||m.scope!==metricScope(name,key)||(m.quality==='hourly_provisional'||d1CounterRegressed(name,key,m,at)))return false;
     if(m.source!=='provider'&&!(key==='storage'&&m.source==='measured'&&m.scope==='database'))return false;
     const limit=m.limit||published;
     return valid(m.used)&&valid(limit)&&limit>0&&m.used<limit*.8;
@@ -183,6 +204,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       else if(!allowed)reason='sample_not_provider';
       else if(!currentSample(m,at,period))reason='period_unknown_or_expired';
       else if(at-m.at>=2*HOUR)reason='stale';
+      else if(d1CounterRegressed(name,key,m,at))reason='account_counter_regressed';
       else if(!valid(m.used)||!valid(m.limit||reference)||(m.limit||reference)<=0)reason='invalid_sample';
       if(reason){missing.push(key);missingReasons[key]=reason;continue;}
       const limit=m.limit||reference,official=m.limitSource==='provider'&&valid(m.limit)&&m.limit>0;
@@ -221,9 +243,17 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     const id=name+'.'+key,prev=samples[id],basis=source==='provider'?providerHistoryBasis(name,key,{...extra,at}):null;
     const compatible=prev?.source===source&&prev.scope===extra.scope&&Array.isArray(prev.history)&&
       (source!=='provider'||prev.historyBasis===basis);
+    const dailyAccount=d1Rows(name,key)&&source==='provider'&&extra.scope==='account';
+    if(dailyAccount&&!rowCounter(value))return;
+    // A rollback of our observation clock cannot erase a retained same-day
+    // provider floor. Leave prior evidence quarantined until clock catches up.
+    if(dailyAccount&&futureProvider(prev,extra.receivedAt??at))return;
+    const previousFloor=dailyAccount?d1AccountFloor(name,key,prev,extra.receivedAt??at):null;
     const history=compatible?prev.history:[];
     addPoint(history,at,value);
-    samples[id]={at,used:value,source,history,...extra,...(source==='provider'?{historyBasis:basis}:{})};
+    const floor=dailyAccount?Math.max(value,previousFloor??0):null;
+    samples[id]={at,used:value,source,history,...extra,...(source==='provider'?{historyBasis:basis}:{}),
+      ...(dailyAccount?{accountDayHighWater:floor,accountDayHighWaterAt:floor>value?prev.at:at}:{})};
   }
   function describe(name,info){
     const at=now(),history=local[name]??=[];
@@ -259,6 +289,13 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
         return m;
       }
       if(period==='day'&&['kv','d1'].includes(name))m.resetAt=bounds(at,'day')[1];
+      if(d1CounterRegressed(name,key,item,at)){
+        // Latest provider observation and the earlier retained charge are
+        // both real observations, but current remaining capacity is unknown.
+        // Do not draw a fake progress bar or a forecast from the lower value.
+        return {...m,source:'reference',used:null,quality:'account_counter_regressed',
+          providerObservedUsed:item.used,historicalAccountUsageFloor:d1AccountFloor(name,key,item,at)};
+      }
       if(item&&at-item.at<=6*HOUR&&item.source!=='estimate'){
         const window=forecastWindow(name,period,item,at);
         if(period==='storage'||window)Object.assign(m,project(item.used,m.limit,forecastHistory(name,key,item),item.at,period,window));
@@ -273,6 +310,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     // no valid reset date was ever observed, crossing midnight on the first
     // cannot by itself clear a conservative optional-work reserve. A new
     // valid low reading or an observed reset can replace this evidence.
+    const d1HistoricalReserve=name==='d1'&&['rows_read','rows_written'].some(key=>{const m=samples['d1.'+key],floor=d1AccountFloor(name,key,m,at);return floor!==null&&floor>=(m?.limit||references.d1[key][0])*reserve;});
     const conservativeHigh=Object.entries(references[name]||{}).some(([key,[reference,,period]])=>{
       const item=samples[name+'.'+key],limit=item?.limit||reference;
       // A clock rollback cannot clear a known high optional-work hold
@@ -280,9 +318,9 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       const clockRollback=valid(item?.at)&&item.at>at||valid(item?.receivedAt)&&item.receivedAt>at;
       const unknownCycle=period==='month'&&(!valid(item?.resetAt)||item.resetAt<=item.at);
       return item?.source==='provider'&&valid(item.at)&&(clockRollback||unknownCycle)&&
-        valid(item.used)&&valid(limit)&&limit>0&&item.used>=reserve*limit;
+        valid(item.used)&&valid(limit)&&limit>0&&Math.max(item.used,d1Rows(name,key)&&rowCounter(item.accountDayHighWater)?item.accountDayHighWater:0)>=reserve*limit;
     });
-    if(stores[name])stores[name].deferOptional=conservativeHigh||(name==='d1'&&info.limit>0&&info.used>=reserve*info.limit)||metrics.some(m=>m.limit>0&&m.used!==null&&
+    if(stores[name])stores[name].deferOptional=d1HistoricalReserve||conservativeHigh||(name==='d1'&&info.limit>0&&info.used>=reserve*info.limit)||metrics.some(m=>m.limit>0&&m.used!==null&&
       (m.source==='provider'||m.source==='measured')&&
       // Partial/relay observations are lower bounds. A crossing is useful
       // for conservation, but cannot be presented as an actual quota total.
@@ -323,7 +361,9 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     // continues without issuing a second request here.
     const receivedAt=now();
     if(receivedAt<requestedAt||new Date(receivedAt).toISOString().slice(0,10)!==date)return 'partial';
-    const result=r.data?.viewer?.accounts?.[0],rows=result?.[dataset];
+    const accounts=r.data?.viewer?.accounts;
+    if(d1&&(r.errors!==undefined&&!Array.isArray(r.errors)||!r.errors?.length&&(!Array.isArray(accounts)||accounts.length!==1)))throw Error('Usage unavailable');
+    const result=accounts?.[0],rows=result?.[dataset];
     const bytes=result?.kvStorageAdaptiveGroups?.[0]?.max?.byteCount;
     if(valid(bytes))emit('kv','peak_storage',bytes/1e6,'database',{sampleAt:requestedAt});
     if(!r.errors?.length&&Array.isArray(rows)&&!rows.length)return valid(bytes)?'partial':'no_samples';
@@ -333,14 +373,15 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     }
     if(d1){
       const totals=[['rowsRead','rows_read'],['rowsWritten','rows_written']].map(([field,key])=>{
-        if(!rows.every(row=>valid(row.sum?.[field])))throw Error();
+        if(!rows.every(row=>rowCounter(row.sum?.[field])))throw Error();
         const value=rows.reduce((n,row)=>n+row.sum[field],0);
-        if(!valid(value))throw Error();
+        if(!rowCounter(value))throw Error();
         return [key,value];
       });
       // Both row dimensions must validate before either replaces observed
       // evidence. A malformed half-response cannot become a new sample.
       for(const [key,value] of totals)emit(name,key,value,'account',{sampleAt:requestedAt});
+      if(totals.some(([key])=>d1CounterRegressed(name,key,samples[name+'.'+key],receivedAt)))return 'partial';
     }else{
       let found=false;
       for(const [action,key] of [['read','reads'],['write','writes'],['list','lists'],['delete','deletes']]){
@@ -384,7 +425,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
       if(['available','partial'].includes(diagnostics[name]))success[name]=now();
       const high=Object.keys(references[name]).some(key=>{
         const m=samples[name+'.'+key],limit=m?.limit||references[name][key][0];
-        return limit&&m?.source==='provider'&&(m.receivedAt??m.at)>=started&&m.used>=.8*limit;
+        return limit&&m?.source==='provider'&&(m.receivedAt??m.at)>=started&&Math.max(m.used,d1AccountFloor(name,key,m,now())??0)>=.8*limit;
       });
       due[name]=now()+(high?HOUR/4:HOUR);
     }catch(e){
@@ -414,7 +455,45 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     for(const [id,item] of Object.entries(data||{})){
       const [name,key]=id.split('.');
       if((item.source==='measured'&&key!=='storage')||!Object.hasOwn(references,name)||!Object.hasOwn(references[name],key)||item.source==='estimate'||!valid(item.used)||!Array.isArray(item.history))continue;
-      samples[id]={...item,history:item.history.slice(-48)};
+      const incoming={...item,history:item.history.slice(-48)};
+      if(d1Rows(name,key)){
+        // Existing monitor history is best-effort, not a durable commit log:
+        // persistence is intentionally deferred under high quota pressure.
+        // On restart only the surviving authenticated snapshot can preserve
+        // an earlier floor; never add a persistence write or wake D1 solely
+        // for this meter. Missing history initially grants no reserve.
+        const importedFloor=d1StoredFloor(incoming);if(importedFloor===null)continue;
+        const current=samples[id],activeFloor=d1StoredFloor(current);
+        if(activeFloor===null){
+          // A current-day relay-local counter is not authoritative, but a
+          // previous UTC day's imported row sample may not replace it.
+          if(valid(current?.at)&&bounds(current.at,'day')[0]>bounds(incoming.at,'day')[0])continue;
+          samples[id]={...incoming,accountDayHighWater:importedFloor,accountDayHighWaterAt:incoming.at};
+          diagnostics.d1='partial';delete success.d1;continue;
+        }
+        const asDay=bounds(current.at,'day')[0],isDay=bounds(incoming.at,'day')[0];
+        if(isDay<asDay)continue; // documented UTC reset, no old-day carry
+        const later=incoming.at>current.at||incoming.at===current.at&&(incoming.receivedAt??incoming.at)>(current.receivedAt??current.at);
+        const chosen=later?incoming:current;
+        if(isDay>asDay){
+          samples[id]={...incoming,accountDayHighWater:importedFloor,accountDayHighWaterAt:incoming.at};
+          diagnostics.d1='partial';delete success.d1;continue;
+        }
+        const sameTime=incoming.at===current.at&&(incoming.receivedAt??incoming.at)===(current.receivedAt??current.at);
+        const conflict=!!chosen.accountCounterConflict||sameTime&&incoming.used!==current.used;
+        // A delayed import must not overwrite a fresher live sample or
+        // lower a retained peak in the same account billing interval.
+        samples[id]={...chosen,accountDayHighWater:Math.max(activeFloor,importedFloor),accountDayHighWaterAt:chosen.at,
+          ...(conflict?{accountCounterConflict:true}:{})};
+        // A stored observation (even one newer than the local clock) is not
+        // fresh live-account evidence from this process. Any regression or
+        // equal-time contradiction is also explicitly unqualified.
+        if(later||d1CounterRegressed(name,key,samples[id],now())){
+          diagnostics.d1='partial';delete success.d1;
+        }
+        continue;
+      }
+      samples[id]=incoming;
     }
   }
   function recoveryQuota(){
@@ -450,13 +529,15 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
         // A provider's preliminary meter, lower-bound scope, or stale sample
         // may be informative to an operator but never evidence of complete
         // capacity. Use a closed vocabulary, without leaking API payloads.
-        const fresh=!!observed&&at-m.at<2*HOUR;
-        const quality=!observed?'unknown':m.source==='measured'?'local_measurement':
+        const regressed=!!observed&&d1CounterRegressed(name,key,m,at);
+        const fresh=!!observed&&!regressed&&at-m.at<2*HOUR;
+        const quality=regressed?'account_counter_regressed':!observed?'unknown':m.source==='measured'?'local_measurement':
           m.quality==='hourly_provisional'?'hourly_provisional':'provider_reported';
         const limit=scopeMatches&&m.limitSource==='provider'&&valid(m.limit)&&m.limit>0?m.limit:null;
-        result[name][key]={used:observed?m.used:null,unit,scope:observed?m.scope:expectedScope,limitScope:expectedScope,
-          partialScope:!!observed&&!scopeMatches,source:observed?m.source:'unknown',quality,observedAt:observed?m.at:null,
+        result[name][key]={used:observed&&!regressed?m.used:null,unit,scope:observed?m.scope:expectedScope,limitScope:expectedScope,
+          partialScope:!!observed&&!scopeMatches,source:observed&&!regressed?m.source:'unknown',quality,observedAt:observed?m.at:null,
           fresh,providerLimit:limit,referenceLimit,
+          ...(regressed?{providerObservedUsed:m.used,historicalAccountUsageFloor:d1AccountFloor(name,key,m,at)}:{}),
           ...(observed&&valid(m.resetAt)&&m.resetAt>at?{resetAt:m.resetAt}:{})};
       }
     }

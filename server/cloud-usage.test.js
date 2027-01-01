@@ -661,9 +661,12 @@ test('a clock rewind between a daily provider sample and its receipt does not au
   }
   assert.equal(calls,2);
   at+=HOUR;high=false;await u.refresh(true);
-  assert.equal(u.describe('d1',info).deferred,false,'fresh provider low observation replaces old high evidence');
+  assert.equal(u.describe('d1',info).deferred,true,'lower observation within the same account UTC day cannot erase prior charged usage');
   assert.equal(u.exportHistory()['d1.rows_written'].source,'provider');assert.equal(u.exportHistory()['d1.rows_written'].used,100);
-  assert(d1.witnessRowsReserveReady());assert.equal(calls,3);
+  assert.equal(u.exportHistory()['d1.rows_written'].accountDayHighWater,90000);
+  assert.equal(d1.witnessRowsReserveReady(),false);assert.equal(calls,3);
+  at=Date.parse('2026-03-03T00:01:00Z');await u.refresh(true);
+  assert.equal(u.describe('d1',info).deferred,false,'new verified UTC day clears the prior day floor');assert(d1.witnessRowsReserveReady());assert.equal(calls,4);
 });
 
 test('a future Neon endpoint observation cannot certify current capacity, quota exhaustion, or idle state',async()=>{
@@ -752,4 +755,63 @@ test('provider forecast history is bound to identical entitlement, time window a
   at+=2*HOUR;u.record('d1','rows_written',30,'provider',at,{scope:'account'});
   assert.equal(get(u.describe('d1',info),'rows_written').forecast,undefined);
   assert.equal(calls,0);
+});
+
+test('D1 account-day cumulative lower refresh retains historical charge floor across restart, not fresh capacity; only UTC reset or catch-up clears',async()=>{
+  let at=Date.parse('2027-01-01T12:00:00Z'),accounts=[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:2000,rowsWritten:55000}},{sum:{rowsRead:3000,rowsWritten:35000}}]}],fetches=0;
+  const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'fixture'};
+  const makeStore=()=>({...store(),info:()=>({used:10,limit:100,blockedUntil:0})});
+  const fetcher=async(url,options)=>{
+    fetches++;assert.equal(url,'https://api.cloudflare.com/client/v4/graphql');const q=JSON.parse(options.body);
+    assert(q.query.includes('d1AnalyticsAdaptiveGroups'));assert(!q.query.includes('databaseId'));assert.equal(q.variables.day,new Date(at).toISOString().slice(0,10));
+    return {ok:true,json:async()=>({data:{viewer:{accounts}}})};
+  };
+  let d1=makeStore(),u=usage(env,{d1},()=>at,fetcher);
+  await u.refresh();assert.equal(get(u.describe('d1',info),'rows_written').used,90000);assert.equal(d1.deferOptional,true);
+  at+=HOUR;accounts=[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:5000,rowsWritten:100}}]}];
+  await u.refresh();const m=get(u.describe('d1',info),'rows_written');
+  assert.equal(m.used,null);assert.equal(m.source,'reference');assert.equal(m.quality,'account_counter_regressed');assert.equal(m.providerObservedUsed,100);assert.equal(m.historicalAccountUsageFloor,90000);assert.equal(m.forecast,undefined);
+  assert.equal(d1.deferOptional,true);assert.equal(d1.providerPressure(),'watch');assert.equal(d1.witnessRowsReserveReady(),false);assert.equal(d1.providerCapacity().missingReasons.rows_written,'account_counter_regressed');
+  const recovered=u.recoveryMeasurements().d1.rows_written;assert.equal(recovered.used,null);assert.equal(recovered.fresh,false);assert.equal(recovered.historicalAccountUsageFloor,90000);
+  // Actual existing quota history export/import, including a dedicated floor
+  // which does not disappear when the 48-point chart history rolls over.
+  const retained=JSON.parse(JSON.stringify(u.exportHistory()));
+  d1=makeStore();u=usage(env,{d1},()=>at,fetcher);u.importHistory(retained);assert.equal(d1.witnessRowsReserveReady(),false);
+  at+=HOUR;await u.refresh();assert.equal(get(u.describe('d1',info),'rows_written').historicalAccountUsageFloor,90000);assert.equal(d1.deferOptional,true);
+  at+=HOUR;accounts=[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:5000,rowsWritten:91000}}]}];await u.refresh();
+  assert.equal(get(u.describe('d1',info),'rows_written').used,91000);assert.equal(d1.deferOptional,true);
+  at=Date.parse('2027-01-02T00:01:00Z');assert.equal(get(u.describe('d1',info),'rows_written').used,null);assert.equal(d1.witnessRowsReserveReady(),false);
+  accounts=[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:0,rowsWritten:0}}]}];await u.refresh();
+  assert.equal(get(u.describe('d1',info),'rows_written').used,0);assert.equal(d1.deferOptional,false);assert.equal(d1.witnessRowsReserveReady(),true);
+  at+=HOUR;accounts=[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:12,rowsWritten:34}}]},{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:1,rowsWritten:2}}]}];
+  await u.refresh();assert.equal(get(u.describe('d1',info),'rows_written').used,0);assert.equal(d1.witnessRowsReserveReady(),false);
+  assert.equal(fetches,6);
+});
+
+test('D1 historical import racing a fresh provider sample merges same-day peaks without granting stale/latest ambiguous capacity',async()=>{
+ const day=Date.parse('2027-01-01T00:00:00Z');let at=day+HOUR,reported=90000;
+ const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'fixture'};
+ const makeStore=()=>({...store(),info:()=>({used:10,limit:100,blockedUntil:0})});
+ const fetcher=async()=>({ok:true,json:async()=>({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:5000,rowsWritten:reported}}]}]}}})});
+ const historical=usage(env,{d1:makeStore()},()=>at,fetcher);await historical.refresh();
+ const old=JSON.parse(JSON.stringify(historical.exportHistory()));
+ at+=HOUR;reported=100;let d1=makeStore(),u=usage(env,{d1},()=>at,fetcher);
+ assert.equal(d1.witnessRowsReserveReady(),false,'cold missing history is not reserve evidence');
+ await u.refresh();assert(d1.witnessRowsReserveReady(),'fresh correctly scoped account sample under existing policy');
+ u.importHistory(old);const m=get(u.describe('d1',info),'rows_written');
+ assert.equal(m.used,null);assert.equal(m.providerObservedUsed,100);assert.equal(m.historicalAccountUsageFloor,90000);assert.equal(m.at,at,'old persisted snapshot cannot replace fresher observed timestamp');
+ assert.equal(d1.witnessRowsReserveReady(),false);assert.equal(d1.deferOptional,true);
+ // An older low snapshot cannot erase a later high provider sample.
+ at+=HOUR;reported=95000;await u.refresh();const olderLow=structuredClone(old);olderLow['d1.rows_written'].used=1;olderLow['d1.rows_written'].accountDayHighWater=1;olderLow['d1.rows_written'].history=[];
+ u.importHistory(olderLow);assert.equal(get(u.describe('d1',info),'rows_written').used,95000);assert.equal(d1.providerPressure(),'critical');
+ // Equal time contradictory snapshots are not interchangeable. Actual newer
+ // provider read resolves only when it catches up to known account floor.
+ const conflict=structuredClone(u.exportHistory());conflict['d1.rows_written'].used=5;
+ u.importHistory(conflict);assert.equal(get(u.describe('d1',info),'rows_written').quality,'account_counter_regressed');
+ at=day+24*HOUR+1000;reported=1;await u.refresh();u.importHistory(old);
+ assert.equal(get(u.describe('d1',info),'rows_written').used,1);assert.equal(d1.deferOptional,false);
+ // A later imported observation is not a fresh authenticated fetch by this
+ // process; the old successful refresh cannot qualify that stored value.
+ const newer=structuredClone(u.exportHistory());newer['d1.rows_written'].at=at+1000;newer['d1.rows_written'].receivedAt=at+1000;
+ at+=1000;u.importHistory(newer);assert.equal(d1.witnessRowsReserveReady(),false);
 });
