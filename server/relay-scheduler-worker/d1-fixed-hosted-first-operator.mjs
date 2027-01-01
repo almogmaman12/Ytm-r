@@ -203,7 +203,7 @@ export async function regenerateFixedFirstScopeUploadArtifact(approval,{now=Date
 export async function uploadFixedFirstScopeOperator({artifact,approval,readToken,editorToken,analyticsToken,metadataToken,key,fetchImpl,claimUpload,now=Date.now}={}){
  must(isVerifiedFixedFirstScopeReview(approval));
  artifact=freeze(structuredClone(artifact));const a=validatedApproval(approval,artifact,now),rebuilt=await regenerateFixedFirstArtifactInternal(a,{now});must(equal(rebuilt,artifact));
- must(a.fixedFirstScopeVersion===1&&a.githubAction==='upload'&&a.editorScope==='Individual Workers Editor'&&a.editorScopedTokenVerified===true&&[readToken,editorToken,analyticsToken,metadataToken].every(tokenOK)&&new Set([readToken,editorToken,analyticsToken,metadataToken]).size===4&&hex(key)&&key!==artifact.plan.namespace&&key!==artifact.plan.generation&&typeof claimUpload==='function'&&hex(a.expectedBlankDeploymentDigest)&&uuid(a.expectedBlankVersion)&&a.workerFreeScriptLimitVerified===true&&Buffer.byteLength(artifact.script)<=2*1024*1024);
+ must(a.fixedFirstScopeVersion===1&&a.githubAction==='upload'&&a.editorScope==='Individual Workers Editor'&&a.editorScopedTokenVerified===true&&[readToken,editorToken,analyticsToken].every(tokenOK)&&new Set([readToken,editorToken,analyticsToken]).size===3&&(a.quotaPolicy?.version===2?!metadataToken:tokenOK(metadataToken)&&![readToken,editorToken,analyticsToken].includes(metadataToken))&&hex(key)&&key!==artifact.plan.namespace&&key!==artifact.plan.generation&&typeof claimUpload==='function'&&hex(a.expectedBlankDeploymentDigest)&&uuid(a.expectedBlankVersion)&&a.workerFreeScriptLimitVerified===true&&Buffer.byteLength(artifact.script)<=2*1024*1024);
  const read=()=>readExact(artifact,a,readToken,fetchImpl,now,true),prior=await read();
  must(prior.deploymentDigest===a.expectedBlankDeploymentDigest&&prior.versionId===a.expectedBlankVersion);
  const observe=()=>observeFixedScopeUploadQuota({approval,analyticsToken,metadataToken,fetchImpl,now});
@@ -225,4 +225,50 @@ export async function uploadFixedFirstScopeOperator({artifact,approval,readToken
  const verified=await readExact(artifact,a,readToken,fetchImpl,now,false);
  must(verified.deploymentDigest!==prior.deploymentDigest&&verified.versionId!==prior.versionId);
  return freeze({...verified,quotaDigest:q.quotaDigest});
+}
+
+// Separate one-shot READ-ONLY diagnostic permission. Does not authorize
+// discover or upload and cannot alter any provider resource. Records only
+// expected field presence/type and isolation predicates; no upstream bytes,
+// names/URLs, error messages, account/production IDs, credentials or bindings.
+export async function diagnoseBlankFixedFirstScope({approval,readToken,fetchImpl,now=Date.now}={}){
+ must(isVerifiedFixedFirstScopeReview(approval));const a=approval;
+ const type=x=>x===undefined?'missing':x===null?'null':Array.isArray(x)?'array':['boolean','string','number','object'].includes(typeof x)?typeof x:'other';
+ const flag=x=>typeof x==='boolean'?x:null,empty=x=>Array.isArray(x)?x.length===0:null;
+ const auth={actionMatch:a.githubAction==='diagnose-blank'&&a.fixedFirstScopeVersion===1&&a.diagnosticOnly===true,scopeVerified:a.authorized===true&&a.independentReviewVerified===true&&a.isolatedOnly===true&&a.freeOnly===true&&a.workerScopedTokenVerified===true&&a.readScope==='Individual Workers Content Read-Only'&&a.soleWriterVerified===true&&a.noRoutesOrTriggersVerified===true&&a.blankWorkerVerified===true,
+  identityShape:id(a.account)&&a.accountDigest===hash(a.account)&&sub(a.accountSubdomain)&&a.workerName==='ytmr-v3-test-'+a.generation.slice(0,20)+'-worker'&&a.url==='https://'+a.workerName+'.'+a.accountSubdomain+'.workers.dev'+firstHostedGroupPath,
+  tokenPresent:typeof readToken==='string'&&readToken.length>0,tokenShape:tokenOK(readToken),transportReady:typeof fetchImpl==='function',unexpired:now()<a.expiresAt,evidenceDigests:hex(a.inventoryDigest)&&hex(a.routeEvidenceDigest)&&hex(a.freePlanEvidenceDigest),
+  disposableIds:Array.isArray(a.databaseIds)&&a.databaseIds.length===3&&a.databaseIds.every(uuid)&&new Set(a.databaseIds).size===3&&Array.isArray(a.excludedDatabaseIds)&&a.excludedDatabaseIds.length>0&&a.excludedDatabaseIds.every(uuid)&&a.databaseIds.every(x=>!a.excludedDatabaseIds.includes(x))};
+ const report={version:1,diagnosticOnly:true,productionEligible:false,authorizationGranted:false,verifiedBlankWorker:false,authorization:auth,checks:{}};
+ const out=()=>freeze({...report,cleanupRequired:true,observedAt:now()});
+ if(!Object.values(auth).every(x=>x===true))return out();
+ const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/';
+ const read=async(stage,path)=>{
+  if(now()>=a.expiresAt){report.checks[stage]={status:'expired'};return null;}
+  let r;try{r=await fetchImpl(base+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+readToken,Accept:'application/json'},signal:AbortSignal.timeout(10000)});}catch{report.checks[stage]={status:'transport'};return null;}
+  if(!r||r.redirected||!r.ok){report.checks[stage]={status:r?.redirected?'redirected':safeStatus(r?.status)};return null;}
+  let j;try{j=JSON.parse(await bounded(r,1024*1024));}catch{report.checks[stage]={status:'body_or_json'};return null;}
+  const details={successType:type(j?.success),success:flag(j?.success),resultType:type(j?.result)};
+  if(j?.success!==true||!j.result){report.checks[stage]={status:'result_invalid',...details};return null;}
+  report.checks[stage]={status:'ok',...details};return j.result;
+ };
+ const shape=w=>({idType:type(w?.id),idShape:id(w?.id),nameType:type(w?.name),nameMatches:w?.name===a.workerName,subdomainType:type(w?.subdomain),urlType:type(w?.subdomain?.url),urlMatches:w?.subdomain?.url===a.url.slice(0,-firstHostedGroupPath.length),enabledType:type(w?.subdomain?.enabled),enabled:flag(w?.subdomain?.enabled),previewsType:type(w?.subdomain?.previews_enabled),previewsEnabled:flag(w?.subdomain?.previews_enabled),logpushType:type(w?.logpush),logpush:flag(w?.logpush),observabilityType:type(w?.observability),observabilityEnabledType:type(w?.observability?.enabled),observabilityEnabled:flag(w?.observability?.enabled),tailType:type(w?.tail_consumers),tailEmpty:empty(w?.tail_consumers),referencesType:type(w?.references),references:Object.fromEntries(fields.map(k=>[k,{type:type(w?.references?.[k]),empty:empty(w?.references?.[k])}]))});
+ const healthy=s=>s.idShape&&s.nameMatches&&s.urlMatches&&s.enabled===true&&s.previewsEnabled===false&&s.logpush===false&&s.observabilityEnabled===false&&s.tailEmpty===true&&fields.every(k=>s.references[k].empty===true);
+ const w=await read('worker_by_name','workers/'+a.workerName);if(!w)return out();
+ const ws=shape(w);report.checks.worker_by_name.shape=ws;
+ // Exact by-name response must identify the approved Worker before following
+ // its ID. Never follow a mismatching or malformed identity.
+ if(!ws.idShape||!ws.nameMatches)return out();
+ const schedules=async stage=>{const r=await read(stage,'scripts/'+a.workerName+'/schedules');if(!r)return false;report.checks[stage].shape={schedulesType:type(r.schedules),empty:empty(r.schedules)};return Array.isArray(r.schedules)&&r.schedules.length===0;};
+ const deploy=async stage=>{const r=await read(stage,'scripts/'+a.workerName+'/deployments?page=1&per_page=1');if(!r)return null;const d=r.deployments?.[0],v=d?.versions?.[0],s={deploymentsType:type(r.deployments),singleDeployment:Array.isArray(r.deployments)&&r.deployments.length===1,deploymentIdType:type(d?.id),deploymentIdShape:uuid(d?.id),versionsType:type(d?.versions),singleVersion:Array.isArray(d?.versions)&&d.versions.length===1,percentageType:type(v?.percentage),fullTraffic:v?.percentage===100,versionIdShape:uuid(v?.version_id)};report.checks[stage].shape=s;return s.singleDeployment&&s.deploymentIdShape&&s.singleVersion&&s.fullTraffic&&s.versionIdShape?{id:d.id,version:v.version_id}:null;};
+ const cron=await schedules('schedules_initial'),d=await deploy('deployment_initial');if(!d)return out();
+ const v=await read('version_blank','workers/'+w.id+'/versions/'+d.version);if(!v)return out();
+ const vs={versionIdType:type(v.id),versionMatches:v.id===d.version,bindingsType:type(v.bindings),bindingsEmpty:empty(v.bindings)};report.checks.version_blank.shape=vs;
+ const w2=await read('worker_by_id','workers/'+w.id);if(!w2)return out();
+ const ws2=shape(w2);ws2.idMatches=w2.id===w.id;report.checks.worker_by_id.shape=ws2;
+ const d2=await deploy('deployment_recheck'),cron2=await schedules('schedules_recheck');
+ const stable=equal(d,d2);report.checks.deployment_recheck.initialMatches=stable;
+ report.verifiedBlankWorker=!!(healthy(ws)&&healthy(ws2)&&ws2.idMatches&&cron&&cron2&&stable&&vs.versionMatches&&vs.bindingsEmpty===true&&now()<a.expiresAt);
+ if(report.verifiedBlankWorker)report.verifiedDisposablePins={workerName:a.workerName,workerId:w.id,blankVersionId:d.version,blankDeploymentId:d.id,blankIdentityDigest:digest({worker:w.id,deployment:d.id,version:d.version,bindings:[]})};
+ return out();
 }

@@ -8,6 +8,7 @@ on:
         type: choice
         options:
           - discover-blank
+          - diagnose-blank
           - upload
 permissions:
   contents: read
@@ -33,10 +34,10 @@ jobs:
       - name: Install pinned compiler
         working-directory: server/relay-scheduler-worker
         run: npm ci --ignore-scripts
-      - name: Discover only exact approved blank Worker (read-only)
-        if: inputs.phase == 'discover-blank'
+      - name: Discover or diagnose only exact approved blank Worker (read-only)
+        if: inputs.phase == 'discover-blank' || inputs.phase == 'diagnose-blank'
         env:
-          PHASE: discover-blank
+          PHASE: ${{ inputs.phase }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           YTMR_SCOPE_APPROVAL: ${{ secrets.YTMR_SCOPE_APPROVAL }}
           YTMR_SCOPE_WORKER_READ_TOKEN: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}

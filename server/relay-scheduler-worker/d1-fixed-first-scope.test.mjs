@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {canonicalReviewAuthorization,makeFixedFirstScopeReviewComment,verifyFixedFirstScopeReview,verifyFixedFirstReview} from './d1-isolated-review-binding.mjs';
 import {prepareFirstHostedGroupArtifact} from './d1-fixed-hosted-first-bundle.mjs';
-import {regenerateFixedFirstScopeUploadArtifact,discoverBlankFixedFirstScope,uploadFixedFirstScopeOperator,fixedFirstDiagnostic} from './d1-fixed-hosted-first-operator.mjs';
+import {regenerateFixedFirstScopeUploadArtifact,diagnoseBlankFixedFirstScope,discoverBlankFixedFirstScope,uploadFixedFirstScopeOperator,fixedFirstDiagnostic} from './d1-fixed-hosted-first-operator.mjs';
 import {firstHostedGroupPath} from '../cloud-d1-fixed-hosted-first-worker.mjs';
 const h=x=>x.repeat(64),id=x=>x.repeat(32),u=x=>x.repeat(8)+'-'+x.repeat(4)+'-'+x.repeat(4)+'-'+x.repeat(4)+'-'+x.repeat(12),sha=x=>createHash('sha256').update(x).digest('hex'),digest=x=>sha(JSON.stringify(x));
 const NOW=1700000000000,now=()=>NOW,account=id('1'),workerId=id('2'),DBS=[u('1'),u('2'),u('3')],excluded=[u('4')];
@@ -18,24 +18,24 @@ before(async()=>{
  env={GITHUB_REPOSITORY:REPO,GITHUB_WORKFLOW_REF:workflow,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:base.githubSha,PHASE:'upload',GITHUB_RUN_ID:'123'};
 });
 async function approval(action='upload',extra={}){
- const raw={...base,...extra,githubAction:action};
- if(action==='discover-blank')for(const k of ['workerId','planDigest','artifactDigest','quotaPolicy','expectedBlankVersion','expectedBlankDeploymentDigest'])delete raw[k];
+ const raw={...base,...extra,githubAction:action};if(raw.quotaPolicy?.version===2){delete raw.metadataScope;delete raw.metadataScopeVerified;}
+ if(action==='discover-blank'||action==='diagnose-blank')for(const k of ['workerId','planDigest','artifactDigest','quotaPolicy','expectedBlankVersion','expectedBlankDeploymentDigest'])delete raw[k];
  const staticAuthorization=canonicalReviewAuthorization(raw),e={...env,PHASE:action},comment=makeFixedFirstScopeReviewComment({staticAuthorization,env:e,now});
  return verifyFixedFirstScopeReview({staticAuthorization,env:e,token:gh,now,fetchImpl:async(url,init)=>{
   assert.equal(url,'https://api.github.com/repos/'+REPO+'/actions/runs/123/approvals');assert.equal(init.method,'GET');
   return Response.json([{state:'approved',user:{id:2},environments:[{id:1,name:environment}],comment}]);
  }});
 }
-function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVersion=false,loseUpload=false}={}){
+function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVersion=false,loseUpload=false,diagnosticShapeFailure=false}={}){
  let installed=!blank,put=0,gets=0,events=[],versionReads=0,deployReads=0,quotaCalls=0;
  const d=artifact.descriptor,p=artifact.plan;
- const worker=()=>({id:workerId,name:d.worker,subdomain:{url:base.url.slice(0,-firstHostedGroupPath.length),enabled:true,previews_enabled:false},logpush:false,observability:{enabled:false},tail_consumers:[],references:{domains:[],workers:[],queues:[],durable_objects:[],dispatch_namespace_outbounds:[]}});
+ const worker=()=>({id:workerId,name:d.worker,subdomain:{url:base.url.slice(0,-firstHostedGroupPath.length),enabled:true,previews_enabled:false},logpush:false,observability:{enabled:false},...(diagnosticShapeFailure?{}:{tail_consumers:[]}),references:{domains:[],workers:[],queues:[],durable_objects:[],dispatch_namespace_outbounds:[]}});
  const deployment=()=>({deployments:[{id:installed?u('6'):u('5'),versions:[{version_id:installed?u('8'):u('7'),percentage:100}]}]});
  const version=()=>({id:installed?u('8'):u('7'),main_module:'worker.mjs',compatibility_date:'2026-12-25',compatibility_flags:['nodejs_compat'],modules:[{name:'worker.mjs',content_type:'application/javascript+module',content_base64:Buffer.from(artifact.script).toString('base64')}],bindings:installed?[
  ...Object.entries({D1_V3_ENABLED:'1',D1_V3_NAMESPACE:p.namespace,D1_V3_GENERATION:p.generation,D1_V3_AUDIENCE:d.worker,D1_V3_START_MS:String(p.startAt),D1_V3_END_MS:String(p.endAt),D1_V3_FIXED_GROUP_PLAN:wrongBinding?h('0'):p.planDigest}).map(([name,text])=>({name,type:'plain_text',text})),
  ...['D1_V3_APP_DB','D1_V3_CONTROL_DB','D1_V3_AUTHORITY_DB'].map((name,i)=>({name,type:'d1',database_id:DBS[i]})),{name:'D1_V3_HMAC_KEY',type:'secret_text'}]:[]});
  const fetchImpl=async(url,init)=>{
-  if(url==='https://api.cloudflare.com/client/v4/graphql'){quotaCalls++;assert.equal(init.headers.Authorization,'Bearer '+analyticsToken);return Response.json({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:1000,rowsWritten:50}}]}]}}});}
+  if(url==='https://api.cloudflare.com/client/v4/graphql'){quotaCalls++;assert.equal(init.headers.Authorization,'Bearer '+analyticsToken);const query=JSON.parse(init.body).query;return Response.json({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:1000,rowsWritten:50}}],...(query.includes('d1StorageAdaptiveGroups')?{d1StorageAdaptiveGroups:[]}:{})}]}}});}
   if(url==='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database?page=1&per_page=100&fields=uuid,file_size'){quotaCalls++;assert.equal(init.headers.Authorization,'Bearer '+metadataToken);return Response.json({success:true,errors:[],result:[...DBS,...excluded].map(uuid=>({uuid,file_size:5000})),result_info:{page:1,count:4,total_count:4,per_page:100}});}
   const prefix='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';assert(url.startsWith(prefix));const path=url.slice(prefix.length);events.push({method:init.method,path,token:init.headers.Authorization});
   if(init.method==='PUT'){
@@ -73,5 +73,30 @@ test('exact dynamically quota checked upload, pre/post claim observations, separ
   let claims=0;const args={artifact,approval:a,readToken,editorToken,analyticsToken,metadataToken,key:h('5'),fetchImpl:m.fetchImpl,claimUpload:async()=>{claims++;return true},now};
   if(loseUpload)await assert.rejects(uploadFixedFirstScopeOperator(args));else{const r=await uploadFixedFirstScopeOperator(args);assert(r.verifiedWorkerArtifact);assert.equal(r.versionId,u('8'));assert.match(r.quotaDigest,/^[a-f0-9]{64}$/);}
   assert.equal(m.metrics().quotaCalls,4);assert.equal(m.metrics().put,1);assert.equal(claims,1);
+ }
+});
+
+test('actual scope upload supports only Analytics Read when metadata scope absent; incomplete analytics storage stays unknown under reviewed physical caps',async()=>{
+ const m=mocked({blank:true}),disc=await approval('discover-blank',{blankWorkerVerified:true});
+ const blank=await discoverBlankFixedFirstScope({approval:disc,readToken,fetchImpl:m.fetchImpl,now});
+ const expectedBlankDeploymentDigest=digest({kind:'fixed-first-v2',worker:workerId,deployment:blank.blankDeploymentId,version:blank.blankVersionId,bundle:null,bindings:[],plan:artifact.plan.planDigest});
+ const inventoryDigest=h('2'),proof={version:1,source:'independently_verified_dashboard',complete:true,soleProvisioningVerified:true,accountDigest:sha(account),inventoryDigest,inventoryObservationDigest:h('3'),storageObservationDigest:h('4'),soleProvisioningEvidenceDigest:h('5'),freeDatabaseCountLimit:10,freePerDatabaseBytes:500000000,freeAccountBytes:5000000000,databaseIds:[...DBS,...excluded],isolatedStorageUpperBounds:DBS.map(databaseId=>({databaseId,upperBytes:1000000})),observedAt:NOW-1000,expiresAt:NOW+300000};
+ const quotaPolicy={version:2,entitlement:'verified_workers_free',quality:'official_billing_and_inventory_upper_bounds',maxAttempts:8,nativeUnitsPerAttempt:32,perAttempt:{RowsRead:10000,RowsWritten:100,StorageBytes:10000},setupAndActivationReserve:{RowsRead:10000,RowsWritten:100,StorageBytes:100000},inventoryProof:proof,inventoryProofDigest:digest(proof)};
+ const a=await approval('upload',{inventoryDigest,editorScope:'Individual Workers Editor',editorScopedTokenVerified:true,workerFreeScriptLimitVerified:true,expectedBlankDeploymentDigest,expectedBlankVersion:blank.blankVersionId,analyticsScope:'Account Analytics Read',analyticsScopeVerified:true,quotaPolicy});
+ const r=await uploadFixedFirstScopeOperator({artifact,approval:a,readToken,editorToken,analyticsToken,key:h('5'),fetchImpl:m.fetchImpl,claimUpload:async()=>true,now});
+ assert(r.verifiedWorkerArtifact);assert.equal(m.metrics().put,1);assert.equal(m.metrics().quotaCalls,2);
+});
+
+test('separately approved read-only diagnostic reports closed shape booleans, never raw values or unverified disposable IDs',async()=>{
+ for(const shapeFailure of [true,false]){
+  const a=await approval('diagnose-blank',{blankWorkerVerified:true,diagnosticOnly:true}),m=mocked({blank:true,diagnosticShapeFailure:shapeFailure});
+  const r=await diagnoseBlankFixedFirstScope({approval:a,readToken,fetchImpl:m.fetchImpl,now});
+  assert.equal(r.diagnosticOnly,true);assert.equal(r.authorizationGranted,false);assert.equal(r.verifiedBlankWorker,!shapeFailure);
+  assert.equal(r.checks.worker_by_name.shape.tailType,shapeFailure?'missing':'array');assert.equal(r.checks.worker_by_name.shape.tailEmpty,shapeFailure?null:true);
+  assert.equal(r.checks.worker_by_name.shape.nameMatches,true);assert.equal(r.checks.worker_by_name.shape.urlMatches,true);
+  const log=JSON.stringify(r);assert(!log.includes(readToken));assert(!log.includes(account));
+  if(shapeFailure){assert(!r.verifiedDisposablePins);assert(!log.includes(workerId));}
+  else assert.equal(r.verifiedDisposablePins.workerId,workerId);
+  const n=m.metrics().gets;await assert.rejects(discoverBlankFixedFirstScope({approval:a,readToken,fetchImpl:m.fetchImpl,now}));assert.equal(m.metrics().gets,n);assert.equal(m.metrics().put,0);
  }
 });

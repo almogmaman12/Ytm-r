@@ -16,7 +16,8 @@ inputs:
   analytics-token:
     required: true
   metadata-token:
-    required: true
+    required: false
+    default: ''
   hmac:
     required: true
 runs:

@@ -21,7 +21,7 @@ before(async()=>{
    githubRepository:repo,githubWorkflowRef:wf,githubEnvironmentName:envName,githubEnvironmentRulesVerified:true,githubAdminBypassDisabledVerified:true,githubReviewNonce:h('9'),githubEnvironmentId:1,githubReviewerId:2,githubRunAttempt:'1',githubEventName:'workflow_dispatch',githubSha:'a'.repeat(40)};
 });
 async function approve(segment='before-activation',extra={}){
- const raw={...base,segment,githubAction:segment,predecessor:h('0'),...extra};raw.segmentDigest=fixedFirstSegmentReviewDigest(raw);
+ const raw={...base,segment,githubAction:segment,predecessor:h('0'),...extra};if(raw.quotaPolicy.version===2){delete raw.metadataScope;delete raw.metadataScopeVerified;}raw.segmentDigest=fixedFirstSegmentReviewDigest(raw);
  const env={GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:wf,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:raw.githubSha,PHASE:segment,GITHUB_RUN_ID:segment==='before-activation'?'123':'124'};
  const staticAuthorization=canonicalReviewAuthorization(raw),comment=makeFixedFirstSegmentReviewComment({staticAuthorization,env,now:()=>NOW});
  const fetchImpl=async(url,init)=>{assert.equal(init.method,'GET');return Response.json([{state:'approved',user:{id:2},environments:[{id:1,name:envName}],comment}]);};
@@ -33,7 +33,7 @@ function mock(a,m,{badArtifact=false,badRows=false,badStorage=false,lost=false,q
  const fetchImpl=async(url,init)=>{
   requests.push([url,init.method]);
   if(url==='https://api.github.com/repos/'+repo+'/actions/artifacts/99')return Response.json({id:99,name:'ytmr-fixed-attempt-'+a.githubRunId+'-'+m.ordinal,expired:false,digest:'sha256:'+h(badArtifact?'9':'8'),workflow_run:{id:Number(a.githubRunId),head_sha:a.githubSha},size_in_bytes:500});
-  if(url==='https://api.cloudflare.com/client/v4/graphql'){assert.equal(init.headers.Authorization,'Bearer '+analytics);const req=JSON.parse(init.body);assert.equal(req.variables.account,account);assert.equal(req.variables.day,new Date(NOW).toISOString().slice(0,10));return Response.json({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:badRows?[]:[{sum:{rowsRead:1000,rowsWritten:100}}]}]}}});}
+  if(url==='https://api.cloudflare.com/client/v4/graphql'){assert.equal(init.headers.Authorization,'Bearer '+analytics);const req=JSON.parse(init.body);assert.equal(req.variables.account,account);if(a.quotaPolicy.version===2)assert(req.query.includes('d1StorageAdaptiveGroups'));assert.equal(req.variables.day,new Date(NOW).toISOString().slice(0,10));return Response.json({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:badRows?[]:[{sum:{rowsRead:1000,rowsWritten:100}}],...(a.quotaPolicy.version===2?{d1StorageAdaptiveGroups:[{dimensions:{databaseId:badStorage?u('9'):dbs[0]},max:{databaseSizeBytes:5000}}]}:{})}]}}});}
   if(url==='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database?page=1&per_page=100&fields=uuid,file_size'){
    assert.equal(init.headers.Authorization,'Bearer '+metadata);clock+=quotaDelay;const list=[...dbs,...excluded].map(uuid=>({uuid,file_size:5000}));
    return Response.json({success:true,errors:[],result:badStorage?list.slice(0,3):list,result_info:{page:1,count:4,total_count:4,per_page:100}});
@@ -73,4 +73,19 @@ test('failed artifact, missing billing rows, incomplete inventory, stale receipt
   await assert.rejects(run(a,null,m,x));assert.equal(x.posts(),options.lost?1:0);
   if(options.lost){await assert.rejects(run(a,null,m,x));assert.equal(x.posts(),1);}
  }
+});
+
+test('Analytics-only storage policy: complete independently reviewed dashboard inventory; missing samples unknown, physical cap upper bound, no Metadata token/SQL',async()=>{
+ const inventoryDigest=h('2'),proof={version:1,source:'independently_verified_dashboard',complete:true,soleProvisioningVerified:true,accountDigest:sha(account),inventoryDigest,inventoryObservationDigest:h('3'),storageObservationDigest:h('4'),soleProvisioningEvidenceDigest:h('5'),freeDatabaseCountLimit:10,freePerDatabaseBytes:500000000,freeAccountBytes:5000000000,databaseIds:[...dbs,...excluded],isolatedStorageUpperBounds:dbs.map(databaseId=>({databaseId,upperBytes:1000000})),observedAt:NOW-1000,expiresAt:NOW+300000};
+ const quotaPolicy={...base.quotaPolicy,version:2,quality:'official_billing_and_inventory_upper_bounds',inventoryProof:proof,inventoryProofDigest:digest(proof)};
+ const {approval:a}=await approve('before-activation',{inventoryDigest,quotaPolicy});
+ const m=prepareFixedFirstSegmentAttempt({artifact,approval:a,requestedOrdinal:0}),x=mock(a,m);
+ const q=await observeFixedSegmentQuota({approval:a,analyticsToken:analytics,ordinal:0,fetchImpl:x.fetchImpl,now:x.now});
+ assert.equal(q.version,2);assert.equal(q.used.StorageBytes,undefined);assert.equal(q.storageUpperBound.accountBytes,2000000000);
+ assert.equal(q.storageObservations[dbs[0]],5000);assert.equal(q.storageObservations[dbs[1]],null);assert.equal(q.missingStorageIds.length,3);
+ assert.equal(q.storageUpperBound.largestIsolatedInitialOrObservedBytes,1000000);assert.equal(x.requests.length,1);assert.equal(x.posts(),0);
+ const unexpected=mock(a,m,{badStorage:true});await assert.rejects(observeFixedSegmentQuota({approval:a,analyticsToken:analytics,ordinal:0,fetchImpl:unexpected.fetchImpl,now:unexpected.now}));
+ await assert.rejects(observeFixedSegmentQuota({approval:a,analyticsToken:analytics,metadataToken:metadata,ordinal:0,fetchImpl:x.fetchImpl,now:x.now}));
+ const incomplete={...proof,databaseIds:[...dbs]},badPolicy={...quotaPolicy,inventoryProof:incomplete,inventoryProofDigest:digest(incomplete)};
+ await assert.rejects(approve('before-activation',{inventoryDigest,quotaPolicy:badPolicy}));
 });

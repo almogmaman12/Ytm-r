@@ -3,6 +3,7 @@
 // is authenticated in the same invocation before any Cloudflare request.
 import {createHash,timingSafeEqual} from 'node:crypto';
 const REPO='almogmaman12/Ytm-r',WF=REPO+'/.github/workflows/wake-isolated-version-readback.yml@refs/heads/main',ENV='isolated-wake-version-readback';
+const FUNCTION_WF=REPO+'/.github/workflows/wake-isolated-functional.yml@refs/heads/main',FUNCTION_ENV='isolated-wake-functional';
 const hex=(x,n)=>typeof x==='string'&&x.length===n&&/^[a-f0-9]+$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const name=x=>typeof x==='string'&&/^ytmr-wake-qualification-[a-z0-9][a-z0-9-]{0,39}$/.test(x);
@@ -27,8 +28,8 @@ export const canonicalWakeReviewPlan=canonical;
 function secureOrigin(x){try{const u=new URL(x);return u.protocol==='https:'&&u.origin===x&&!u.username&&!u.password&&!u.port;}catch{return false;}}
 function plan(raw,env,t){
  must(typeof raw==='string'&&Buffer.byteLength(raw)<=32768&&positive(t));
- const a=JSON.parse(raw);
- must(exact(a,fields)&&raw===canonical(a)&&a.format==='ytmr-wake-version-readback-v1'&&a.scope==='Individual Workers Content Read-Only'&&
+ const a=JSON.parse(raw),functional=env?.GITHUB_WORKFLOW_REF===FUNCTION_WF,workflow=functional?FUNCTION_WF:WF,environment=functional?FUNCTION_ENV:ENV;
+ must(exact(a,functional?[...fields,'soleWriterVerified']:fields)&&(!functional||a.soleWriterVerified===true)&&raw===canonical(a)&&a.format==='ytmr-wake-version-readback-v1'&&a.scope==='Individual Workers Content Read-Only'&&
  ['isolatedOnly','freeOnly','syntheticOnly','scopedTokenVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified'].every(k=>a[k]===true)&&
  hex(a.reviewNonce,64)&&[a.account,a.workerId,a.namespaceId].every(x=>hex(x,32))&&new Set([a.account,a.workerId,a.namespaceId]).size===3&&
  name(a.workerName)&&typeof a.accountSubdomain==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(a.accountSubdomain)&&uuid(a.versionId)&&uuid(a.deploymentId)&&
@@ -40,9 +41,9 @@ function plan(raw,env,t){
  [v.OWNER,v.BROKER,v.ISSUER].every(x=>hex(x,130)&&x.startsWith('04'))&&new Set([v.OWNER,v.BROKER,v.ISSUER]).size===3&&
  /^[A-Za-z0-9_-]{1,1400}$/.test(v.CREDENTIAL)&&/^[A-Za-z0-9_-]{1,512}$/.test(v.PASSKEY));
  must(Array.isArray(a.modules)&&a.modules.length>=1&&a.modules.length<=12&&a.modules.every(m=>exact(m,['name','sha256'])&&typeof m.name==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.(?:js|mjs)$/.test(m.name)&&hex(m.sha256,64))&&new Set(a.modules.map(m=>m.name)).size===a.modules.length&&a.modules.some(m=>m.name===a.mainModule));
- must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===WF&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===a.sha&&typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID));
- const comment='ytmr-wake-v1:'+sha(canonical({domain:'YTM-WAKE-ISOLATED-REVIEW-V1',documentDigest:sha(raw),repo:REPO,workflow:WF,environment:ENV,run:env.GITHUB_RUN_ID,attempt:'1',sha:a.sha,environmentId:a.environmentId,reviewerId:a.reviewerId,expiry:a.expiresAt}));
- return {a,comment};
+ must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===workflow&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===a.sha&&typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID));
+ const comment='ytmr-wake-v1:'+sha(canonical({domain:functional?'YTM-WAKE-FUNCTIONAL-REVIEW-V1':'YTM-WAKE-ISOLATED-REVIEW-V1',documentDigest:sha(raw),repo:REPO,workflow,environment,run:env.GITHUB_RUN_ID,attempt:'1',sha:a.sha,environmentId:a.environmentId,reviewerId:a.reviewerId,expiry:a.expiresAt}));
+ return {a,comment,environment};
 }
 export function makeWakeVersionReviewComment({staticPlan,env,now=Date.now}={}){
  try{return plan(staticPlan,env,now()).comment;}catch{throw deny();}
@@ -78,7 +79,7 @@ function versionOk(v,a){
 export async function verifyWakeIsolatedVersion({staticPlan,env,githubToken,cloudToken,fetchImpl,now=Date.now,timeoutMs=10000}={}){
  let stage='review';try{
   must(typeof fetchImpl==='function'&&token(githubToken)&&token(cloudToken)&&githubToken!==cloudToken&&positive(timeoutMs)&&timeoutMs<=10000);
-  const initial=now(),{a,comment}=plan(staticPlan,env,initial);let last=initial;
+  const initial=now(),{a,comment,environment}=plan(staticPlan,env,initial);let last=initial;
   async function get(url,tok,cap){
    const at=now();must(positive(at)&&at>=last&&at<a.expiresAt);last=at;
    const ac=new AbortController();let timer;
@@ -90,7 +91,7 @@ export async function verifyWakeIsolatedVersion({staticPlan,env,githubToken,clou
   }
   const review=await get('https://api.github.com/repos/'+REPO+'/actions/runs/'+env.GITHUB_RUN_ID+'/approvals',githubToken,128*1024);
   must(Array.isArray(review)&&review.length===1);
-  const record=review[0];must(record?.state==='approved'&&record.bypass!==true&&record.bypassed!==true&&record.admin_bypass!==true&&record.user?.id===a.reviewerId&&Array.isArray(record.environments)&&record.environments.length===1&&record.environments[0]?.id===a.environmentId&&record.environments[0]?.name===ENV&&typeof record.comment==='string'&&record.comment.length===comment.length&&timingSafeEqual(Buffer.from(record.comment),Buffer.from(comment)));
+  const record=review[0];must(record?.state==='approved'&&record.bypass!==true&&record.bypassed!==true&&record.admin_bypass!==true&&record.user?.id===a.reviewerId&&Array.isArray(record.environments)&&record.environments.length===1&&record.environments[0]?.id===a.environmentId&&record.environments[0]?.name===environment&&typeof record.comment==='string'&&record.comment.length===comment.length&&timingSafeEqual(Buffer.from(record.comment),Buffer.from(comment)));
   // This is the first point at which the provider token is used.
   const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/';
   const cf=async(p,cap=256*1024)=>{const r=await get(base+p,cloudToken,cap);must(r?.success===true&&!!r.result);return r.result;};

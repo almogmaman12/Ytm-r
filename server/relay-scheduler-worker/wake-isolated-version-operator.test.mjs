@@ -44,3 +44,12 @@ test('wrong namespace, secret data, foreign binding, artifact, Cron, version dri
   (r,n)=>{if(n===7)delete r.schedules;},
  ]){const h=harness(mutate);assert.notEqual((await h.run()).status,'ok');}
 });
+test('functional profile requires independent native approval in dedicated environment and sole writer',async()=>{
+ const fenv={...env,GITHUB_WORKFLOW_REF:repo+'/.github/workflows/wake-isolated-functional.yml@refs/heads/main'},functional=canonicalWakeReviewPlan({...a,soleWriterVerified:true});
+ const fcomment=makeWakeVersionReviewComment({staticPlan:functional,env:fenv,now:()=>tick});
+ const positive=harness((r,n)=>{if(n===0){r[0].comment=fcomment;r[0].environments[0].name='isolated-wake-functional';}},{staticPlan:functional,env:fenv});
+ assert.equal((await positive.run()).status,'ok');
+ for(const h of [harness(()=>{},{staticPlan:functional,env:fenv}),harness(()=>{},{staticPlan,env:fenv}),harness(()=>{},{staticPlan:functional})]){
+  assert.equal((await h.run()).status,'review_unconfirmed');assert(h.calls.every(c=>c.url.startsWith('https://api.github.com/')));
+ }
+});
