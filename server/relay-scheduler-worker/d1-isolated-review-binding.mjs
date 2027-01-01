@@ -83,14 +83,17 @@ function approvedContext(raw,env,now,profile=false){
     must(a.fixedFirstVersion===2&&a.fixedFirstSegmentVersion===1&&hex(a.artifactDigest)&&hex(a.reviewDigest)&&a.githubReviewNonce!==a.reviewDigest&&hex(a.segmentDigest)&&integer(a.startAt)&&integer(a.endAt)&&a.endAt>a.startAt&&a.endAt-a.startAt<=30*60000&&a.expiresAt<=a.endAt&&a.githubReviewExpiresAt===a.expiresAt&&SEGMENT_ACTIONS.has(a.githubAction)&&a.segment===a.githubAction&&hex(a.predecessor)&&!Object.hasOwn(a,'ordinal')&&!Object.hasOwn(a,'quota'));
   }
   if(fixedScope){
-    const discovery=['discover-blank','diagnose-blank','diagnose-native-review'].includes(a.githubAction);
+    const discovery=['discover-blank','diagnose-blank','diagnose-native-review','diagnose-quota'].includes(a.githubAction);
     must((discovery||a.githubAction==='upload')&&a.fixedFirstVersion===2&&a.fixedFirstScopeVersion===1,'scope_action_version');
     must(hex(a.namespace)&&hex(a.generation)&&new Set([a.githubReviewNonce,a.namespace,a.generation]).size===3,'scope_namespace_generation');
     must(a.workerName==='ytmr-v3-test-'+a.generation.slice(0,20)+'-worker','scope_exact_name');
     must(a.githubReviewExpiresAt===a.expiresAt,'scope_expiry_alignment');
-    must(a.workerScopedTokenVerified===true&&a.readScope==='Individual Workers Content Read-Only'&&a.noRoutesOrTriggersVerified===true&&a.soleWriterVerified===true,'scope_readonly_evidence');
+    must(a.noRoutesOrTriggersVerified===true&&a.soleWriterVerified===true,'scope_readonly_evidence');
+    if(a.githubAction==='diagnose-quota'){
+      must(a.analyticsScope==='Account Analytics Read'&&a.analyticsScopeVerified===true&&a.quotaDiagnostic?.version===1&&a.quotaDiagnostic.completeInventoryVerified===true&&a.quotaDiagnostic.deletedInventoryVerified===true&&!Object.hasOwn(a,'readScope')&&!Object.hasOwn(a,'editorScope')&&!Object.hasOwn(a,'metadataScope'),'scope_quota_diagnostic_evidence');
+    }else must(a.workerScopedTokenVerified===true&&a.readScope==='Individual Workers Content Read-Only','scope_readonly_evidence');
     must(!discovery||!['workerId','planDigest','artifactDigest','quotaPolicy','expectedBlankVersion','expectedBlankDeploymentDigest'].some(k=>Object.hasOwn(a,k)),'scope_discovery_fields');
-    if(['diagnose-blank','diagnose-native-review'].includes(a.githubAction))must(a.diagnosticOnly===true,'scope_diagnostic_flag');
+    if(['diagnose-blank','diagnose-native-review','diagnose-quota'].includes(a.githubAction))must(a.diagnosticOnly===true,'scope_diagnostic_flag');
     else must(!Object.hasOwn(a,'diagnosticOnly'));
     if(!discovery)must(hex(a.artifactDigest)&&hex(a.reviewDigest)&&integer(a.startAt)&&integer(a.endAt)&&a.endAt>a.startAt&&a.endAt-a.startAt<=30*60000&&a.expiresAt<=a.endAt&&a.editorScope==='Individual Workers Editor'&&a.editorScopedTokenVerified===true);
   }
@@ -100,7 +103,7 @@ function approvedContext(raw,env,now,profile=false){
   must(a.githubEnvironmentName===environment&&integer(a.githubEnvironmentId),'static_environment');
   must(integer(a.githubReviewerId),'static_reviewer');
   must(a.githubRunAttempt==='1'&&a.githubEventName==='workflow_dispatch','static_run_event_attempt');
-  must((fixedScope?['discover-blank','diagnose-blank','diagnose-native-review','upload'].includes(a.githubAction):fixedSegment?SEGMENT_ACTIONS.has(a.githubAction):fixedFirst?FIRST_ACTIONS.has(a.githubAction):versionOnly?a.githubAction==='version-readback':phases.has(a.githubAction)),'static_action');
+  must((fixedScope?['discover-blank','diagnose-blank','diagnose-native-review','diagnose-quota','upload'].includes(a.githubAction):fixedSegment?SEGMENT_ACTIONS.has(a.githubAction):fixedFirst?FIRST_ACTIONS.has(a.githubAction):versionOnly?a.githubAction==='version-readback':phases.has(a.githubAction)),'static_action');
   must(typeof a.githubSha==='string'&&/^[a-f0-9]{40}$/.test(a.githubSha),'static_sha');
   must(integer(now)&&integer(a.githubReviewExpiresAt)&&integer(a.expiresAt)&&a.githubReviewExpiresAt>now&&a.githubReviewExpiresAt<=a.expiresAt&&a.githubReviewExpiresAt-now<=30*60000,'approval_expiry');
   must(env?.GITHUB_REPOSITORY===REPO,'env_repository');
@@ -119,6 +122,8 @@ function approvedContext(raw,env,now,profile=false){
     // synthetic HMAC across upload and both segments; each review is fresh.
     must(hex(a.githubCredentialNonce)&&new Set([a.githubCredentialNonce,a.githubReviewNonce,a.namespace,a.generation,a.reviewDigest]).size===5,'credential_scope_nonce');
     must(hex(env.YTMR_D1_CREDENTIAL_NONCE)&&env.YTMR_D1_CREDENTIAL_NONCE===a.githubCredentialNonce,'env_credential_nonce');
+  }else if(fixedScope&&a.githubAction==='diagnose-quota'){
+    must(hex(a.githubCredentialNonce)&&new Set([a.githubCredentialNonce,a.githubReviewNonce,a.namespace,a.generation]).size===4&&env.YTMR_D1_CREDENTIAL_NONCE===a.githubCredentialNonce,'env_quota_diagnostic_nonce');
   }else if(fixedScope)must(!Object.hasOwn(a,'githubCredentialNonce')&&!env.YTMR_D1_CREDENTIAL_NONCE,'unexpected_credential_scope');
   must(typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID),'env_run_id');
   const payload={domain:fixedScope?'YTM-ISOLATED-FIXED-FIRST-SCOPE-V1':fixedSegment?'YTM-ISOLATED-FIXED-FIRST-SEGMENT-V1':fixedFirst?'YTM-ISOLATED-FIXED-FIRST-REVIEW-V2':versionOnly?'YTM-ISOLATED-VERSION-REVIEW-V1':'YTM-ISOLATED-GITHUB-REVIEW-V1',documentDigest:sha(raw),repository:REPO,runId:env.GITHUB_RUN_ID,attempt:'1',event:'workflow_dispatch',ref:'refs/heads/main',workflowRef:workflow,sha:a.githubSha,phase:a.githubAction,environmentId:a.githubEnvironmentId,reviewerId:a.githubReviewerId,expiry:a.githubReviewExpiresAt};

@@ -10,13 +10,14 @@ on:
           - discover-blank
           - diagnose-blank
           - diagnose-native-review
+          - diagnose-quota
           - upload
       approval_nonce:
         description: Exact 64 lowercase hex nonce matching one immutable YTMR_SCOPE_APPROVAL_<NONCE> secret
         required: true
         type: string
       credential_nonce:
-        description: Separate immutable 64 lowercase hex credential family (upload only)
+        description: Separate immutable 64 lowercase hex credential family (upload or read-only quota diagnostic)
         required: false
         type: string
         default: ''
@@ -43,7 +44,7 @@ jobs:
         run: |
           set -eu
           [[ "$APPROVAL_NONCE" =~ ^[a-f0-9]{64}$ ]]
-          if [[ "$PHASE" == upload ]]; then
+          if [[ "$PHASE" == upload || "$PHASE" == diagnose-quota ]]; then
             [[ "$CREDENTIAL_NONCE" =~ ^[a-f0-9]{64}$ && "$CREDENTIAL_NONCE" != "$APPROVAL_NONCE" ]]
           else
             [[ -z "$CREDENTIAL_NONCE" ]]
@@ -55,8 +56,19 @@ jobs:
         with:
           node-version: '24'
       - name: Install pinned compiler
+        if: inputs.phase != 'diagnose-quota'
         working-directory: server/relay-scheduler-worker
         run: npm ci --ignore-scripts
+      - name: Native-reviewed exact account Analytics diagnostic (no Worker or editor)
+        if: inputs.phase == 'diagnose-quota'
+        env:
+          PHASE: diagnose-quota
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_SCOPE_APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          YTMR_D1_CREDENTIAL_NONCE: ${{ inputs.credential_nonce }}
+          YTMR_SCOPE_APPROVAL: ${{ secrets[format('YTMR_SCOPE_APPROVAL_{0}', inputs.approval_nonce)] }}
+          YTMR_SCOPE_ANALYTICS_TOKEN: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+        run: node server/relay-scheduler-worker/d1-fixed-scope-quota-diagnostic-cli.mjs
       - name: Native review only (no provider secret)
         if: inputs.phase == 'diagnose-native-review'
         env:

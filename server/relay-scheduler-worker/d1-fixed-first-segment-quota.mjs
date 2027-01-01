@@ -13,6 +13,7 @@ const bound=Object.freeze({RowsRead:500000,RowsWritten:5000,StorageBytes:5000000
 const STORAGE_QUERY=' d1StorageAdaptiveGroups(limit:100,filter:{date_geq:$day,date_leq:$day}){dimensions {databaseId} max {databaseSizeBytes}}';
 const QUERY='query($account:string!,$day:Date!){viewer{accounts(filter:{accountTag:$account}){d1AnalyticsAdaptiveGroups(limit:100,filter:{date_geq:$day,date_leq:$day}){sum {rowsRead rowsWritten}}}}}';
 const QUERY_WITH_STORAGE=QUERY.replace('sum {rowsRead rowsWritten}}','sum {rowsRead rowsWritten}}'+STORAGE_QUERY);
+export const fixedScopeQuotaDiagnosticQuery=QUERY_WITH_STORAGE;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export const fixedSegmentQuotaReferences=limits;
 function checkedInventory(a,q,at){
