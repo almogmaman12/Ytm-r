@@ -255,7 +255,7 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
    return finish(after,found);
   });}catch(e){return result(e.code==='history_conflict'?'history_conflict':dispatched||e.code==='head_unconfirmed'?'pending_confirmation':e.code||'unavailable');}
  }
- async function capture(expectedHead){
+ async function captureCurrent(expectedHead,lastRequest=null){
   if(!validHead(expectedHead,d.binding.epoch))throw err('invalid_head');
   const pinned=JSON.parse(JSON.stringify(expectedHead));
   return boundedWork(async b=>{
@@ -283,6 +283,12 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
     if(archived||BigInt(s.head.sequence)<=BigInt(pinned.sequence))poison=true;
     throw err('head_unconfirmed');
    }
+   // The last request's physical predecessor is authenticated by the
+   // same immutable ciphertext decode that establishes the accepted head.
+   // Semantic decisions deliberately omit this physical digest; matching
+   // only the resulting decision would accept a coherently resealed request
+   // referencing a different encrypted predecessor.
+   if(lastRequest&&!same(s.history.at(-1)||{},lastRequest.type,lastRequest.time,lastRequest.operation,lastRequest.expectedHead))throw err('request_unconfirmed');
    // Closed read-only archive contract. Metrics and every future unqualified
    // effect remain blocked; a verified archive never grants authority.
    if(archived&&!s.history.every(e=>archiveTypes.has(e.type)))throw err('admission_unconfirmed');
@@ -306,6 +312,18 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
    return {head:JSON.parse(JSON.stringify(s.head)),data:inventory(s.data),decisions:s.history.map(e=>JSON.parse(JSON.stringify(e.decision))),eligible:false,applicationAck:false,authorityGranted:false,productionEligible:false};
   });
  }
- return Object.freeze({append,capture,productionEligible:false,bindingDigest:d.bindingDigest});
+ // Retain the original capture API. The separate bound-request read is
+ // deliberately read-only and validates the exact last request, including
+ // its full authenticated predecessor, without exposing history internals.
+ function capture(expectedHead){return captureCurrent(expectedHead);}
+ async function captureMetricRequest(expectedHead,request){
+  if(!validHead(expectedHead,d.binding.epoch)||!exact(request,['expectedHead','type','time','operation'])||
+   !validHead(request.expectedHead,d.binding.epoch)||BigInt(expectedHead.sequence)!==BigInt(request.expectedHead.sequence)+1n||
+   request.type!=='ops-metric-refresh'||!clock(request.time)||!uuid(request.operation?.operationId)||!hex(request.operation?.digest)||
+   request.operation.scope!==d.binding.scope||request.operation.owner!==d.binding.owner)throw err('invalid_operation');
+  const raw=JSON.stringify(request);if(typeof raw!=='string'||Buffer.byteLength(raw)>MAX_PAYLOAD)throw err('capacity');
+  return captureCurrent(expectedHead,JSON.parse(raw));
+ }
+ return Object.freeze({append,capture,captureMetricRequest,productionEligible:false,bindingDigest:d.bindingDigest});
 }
 
