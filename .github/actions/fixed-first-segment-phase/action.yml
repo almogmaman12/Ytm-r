@@ -9,6 +9,10 @@ inputs:
     required: true
   github-token:
     required: true
+  approval-nonce:
+    required: true
+  credential-nonce:
+    required: true
   approval:
     required: true
   worker-read-token:
@@ -30,6 +34,8 @@ runs:
         ORDINAL: ${{ inputs.ordinal }}
         PRIVATE_DIR: ${{ inputs.private-dir }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        YTMR_SEGMENT_APPROVAL_NONCE: ${{ inputs.approval-nonce }}
+        YTMR_D1_CREDENTIAL_NONCE: ${{ inputs.credential-nonce }}
         YTMR_SEGMENT_APPROVAL: ${{ inputs.approval }}
       run: |
         set -eu
@@ -52,6 +58,8 @@ runs:
         ORDINAL: ${{ inputs.ordinal }}
         PRIVATE_DIR: ${{ inputs.private-dir }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        YTMR_SEGMENT_APPROVAL_NONCE: ${{ inputs.approval-nonce }}
+        YTMR_D1_CREDENTIAL_NONCE: ${{ inputs.credential-nonce }}
         YTMR_SEGMENT_APPROVAL: ${{ inputs.approval }}
         YTMR_SEGMENT_WORKER_READ_TOKEN: ${{ inputs.worker-read-token }}
         YTMR_SEGMENT_ANALYTICS_TOKEN: ${{ inputs.analytics-token }}

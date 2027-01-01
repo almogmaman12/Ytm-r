@@ -1816,9 +1816,11 @@ if (require.main === module) {
     // startup dependency. Pure-memory legacy and valid explicit-router opt-ins
     // keep their prior bind-time behavior; raw legacy awaits its catalog proof.
     if(shuttingDown||adminQualificationStarted||databaseRouter?.configurationBlocked||
-      !(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1'||process.env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1'||process.env.CLOUD_TURSO_CONFIG_V3_TEST==='1'||process.env.CLOUD_TURSO_CONFIG_V3_REPORT==='1'))return;
+      !(process.env.CLOUD_TURSO_SYNTHETIC_V2_TEST==='1'||process.env.CLOUD_TURSO_SYNTHETIC_V2_REPORT==='1'||process.env.CLOUD_TURSO_CONFIG_V3_TEST==='1'||process.env.CLOUD_TURSO_CONFIG_V3_REPORT==='1'||process.env.CLOUD_TURSO_SIZE_V4_TEST==='1'||process.env.CLOUD_TURSO_SIZE_V4_REPORT==='1'))return;
     adminQualificationStarted=true;
-    if(process.env.CLOUD_TURSO_CONFIG_V3_TEST==='1'||process.env.CLOUD_TURSO_CONFIG_V3_REPORT==='1'){
+    if(process.env.CLOUD_TURSO_SIZE_V4_TEST==='1'||process.env.CLOUD_TURSO_SIZE_V4_REPORT==='1'){
+      void cloudManager.runIsolatedTursoSizeV4().catch(()=>console.warn('Turso isolated v4 size configuration qualification unconfirmed'));
+    }else if(process.env.CLOUD_TURSO_CONFIG_V3_TEST==='1'||process.env.CLOUD_TURSO_CONFIG_V3_REPORT==='1'){
       void cloudManager.runIsolatedTursoConfigV3().catch(()=>console.warn('Turso isolated v3 configuration qualification unconfirmed'));
     }else void cloudManager.runIsolatedTursoV2().catch(()=>console.warn('Turso isolated v2 qualification unconfirmed'));
   }

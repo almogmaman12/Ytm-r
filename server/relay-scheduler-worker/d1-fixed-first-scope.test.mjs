@@ -18,9 +18,9 @@ before(async()=>{
  env={GITHUB_REPOSITORY:REPO,GITHUB_WORKFLOW_REF:workflow,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:base.githubSha,PHASE:'upload',GITHUB_RUN_ID:'123'};
 });
 async function approval(action='upload',extra={}){
- const raw={...base,...extra,githubAction:action};if(raw.quotaPolicy?.version===2){delete raw.metadataScope;delete raw.metadataScopeVerified;}
+ const raw={...base,...extra,githubAction:action,...(action==='upload'?{githubCredentialNonce:h('8')}:{})};if(raw.quotaPolicy?.version===2){delete raw.metadataScope;delete raw.metadataScopeVerified;}
  if(action==='discover-blank'||action==='diagnose-blank')for(const k of ['workerId','planDigest','artifactDigest','quotaPolicy','expectedBlankVersion','expectedBlankDeploymentDigest'])delete raw[k];
- const staticAuthorization=canonicalReviewAuthorization(raw),e={...env,PHASE:action,YTMR_SCOPE_APPROVAL_NONCE:raw.githubReviewNonce},comment=makeFixedFirstScopeReviewComment({staticAuthorization,env:e,now});
+ const staticAuthorization=canonicalReviewAuthorization(raw),e={...env,PHASE:action,YTMR_SCOPE_APPROVAL_NONCE:raw.githubReviewNonce,...(action==='upload'?{YTMR_D1_CREDENTIAL_NONCE:raw.githubCredentialNonce}:{})},comment=makeFixedFirstScopeReviewComment({staticAuthorization,env:e,now});
  return verifyFixedFirstScopeReview({staticAuthorization,env:e,token:gh,now,fetchImpl:async(url,init)=>{
   assert.equal(url,'https://api.github.com/repos/'+REPO+'/actions/runs/123/approvals');assert.equal(init.method,'GET');
   return Response.json([{state:'approved',user:{id:2},environments:[{id:1,name:environment}],comment}]);

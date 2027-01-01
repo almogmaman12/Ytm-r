@@ -68,21 +68,29 @@ function config(env){
   if(!live)return {reason:'live_database_url_invalid'};
   return {org,platform,live};
 }
-function client(c,fetchImpl){
+// The diagnostics mode is only used by the separately-authorized V4 probe.
+// It preserves fixed transport classifications and status integers, never
+// provider body text, response headers, identifiers or credentials.
+function client(c,fetchImpl,diagnostics=false){
   const base=ROOT+'/organizations/'+c.org;
   return async(method,path,body)=>{
+    const signal=AbortSignal.timeout(6000);
+    let httpStatus=null;
+    const output=(status,kind,payload)=>({status,...(payload===undefined?{}:{body:payload}),...(diagnostics?{diagnostic:{httpStatus,kind}}:{})});
     try{
-      const response=await fetchImpl(base+path,{method,redirect:'error',signal:AbortSignal.timeout(6000),
+      const response=await fetchImpl(base+path,{method,redirect:'error',signal,
         headers:{Authorization:'Bearer '+c.platform,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},
         ...(body?{body:JSON.stringify(body)}:{})});
-      if(response.redirected)return {status:'unknown'};
-      if(response.status===404)return {status:'not_found'};
-      if([401,403].includes(response.status))return {status:'denied'};
-      if(response.status===409)return {status:'conflict'};
-      if(response.status===429)return {status:'rate_limited'};
-      if(!response.ok)return {status:'unknown'};
-      return {status:'available',body:await bounded(response)};
-    }catch{return {status:'unknown'};}
+      if(Number.isSafeInteger(response.status)&&response.status>=100&&response.status<=599)httpStatus=response.status;
+      if(response.redirected)return output('unknown','redirect');
+      if(response.status===404)return output('not_found','http_error');
+      if([401,403].includes(response.status))return output('denied','http_error');
+      if(response.status===409)return output('conflict','http_error');
+      if(response.status===429)return output('rate_limited','http_error');
+      if(!response.ok)return output('unknown','http_error');
+      try{return output('available','json',await bounded(response));}
+      catch(error){return output('unknown',signal.aborted?'timeout':error instanceof SyntaxError?'invalid_json':error?.message==='Response limit'?'body_limit':error?.message==='Missing response'?'missing_body':'body_unconfirmed');}
+    }catch{return output('unknown',signal.aborted?'timeout':'network_or_redirect');}
   };
 }
 // Provider account catalog corroborates exact subscribed plan ID and price.
@@ -316,7 +324,7 @@ function validToken(token,at){
 function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>randomBytes(16).toString('hex'),
   claimAttempt=async()=>false,allowCreate=false,runSynthetic,scopeMode='legacy',permitMutation}={},batchLimit=MAX_BATCHES){
   const c=config(env);let flight=null,spent=false,report={status:'not_run',eligible:false};
-  const permitted=()=>{if(scopeMode!=='configuration')return true;try{return permitMutation?.()===true;}catch{return false;}};
+  const permitted=()=>{if(!['configuration','size_configuration'].includes(scopeMode))return true;try{return permitMutation?.()===true;}catch{return false;}};
   const status=()=>structuredClone(report);
   async function validate(){
     if(flight){await flight;return status();}
@@ -326,7 +334,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         report={status:'deferred',reason:'creation_not_authorized',eligible:false};return status();
       }
       if(c.reason){report={status:'blocked',reason:c.reason,plan:'unknown',overages:'unknown',eligible:false,readyForIsolatedCheck:false};return status();}
-      const request=client(c,fetchImpl),snapshot=await inspect(c,request,now,scopeMode==='v3'?300000:batchLimit===36?100000:0);
+      const request=client(c,fetchImpl,scopeMode==='size_configuration'),snapshot=await inspect(c,request,now,scopeMode==='v3'?300000:batchLimit===36?100000:0);
       if(!snapshot.report.readyForIsolatedCheck){report=snapshot.report;return status();}
       const suffix=nonce();
       if(typeof suffix!=='string'||!/^[0-9a-f]{32}$/.test(suffix)){report={status:'blocked',reason:'invalid_nonce',eligible:false};return status();}
@@ -339,13 +347,15 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
       const path='/databases/'+name,absent=await request('GET',path);
       if(absent.status!=='not_found'){report={status:'blocked',reason:'candidate_absence_unconfirmed',eligible:false};return status();}
       let claimed=false;
-      try{claimed=await claimAttempt({operation:scopeMode==='configuration'?"turso-isolated-v3-configuration":scopeMode==='v3'?"turso-isolated-v3-validation":"turso-isolated-validation",attemptId:suffix})===true;}catch{}
+      try{claimed=await claimAttempt({operation:scopeMode==='size_configuration'?"turso-isolated-v4-size-configuration":scopeMode==='configuration'?"turso-isolated-v3-configuration":scopeMode==='v3'?"turso-isolated-v3-validation":"turso-isolated-validation",attemptId:suffix})===true;}catch{}
       if(!claimed){report={status:'deferred',reason:'durable_attempt_unavailable',eligible:false};return status();}
       spent=true;
       if(now()<snapshot.report.checkedAt||now()-snapshot.report.checkedAt>60000){
         report={status:'blocked',reason:'metadata_stale',eligible:false};return status();
       }
       let expected=null,cleanup='unconfirmed',reason='creation_unconfirmed',batches=0,open=false,batchOutcomeUnknown=false,candidateConfiguration,configurationRepair;
+      const managementEvidence=scopeMode==='size_configuration'?{}:null;
+      const observe=(kind,response)=>{if(managementEvidence)managementEvidence[kind]=response.diagnostic;return response;};
       const pending=new Set();
       try{
         const groupBefore=await request('GET','/groups/'+snapshot.live.group);
@@ -355,7 +365,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         // Precisely one create request. No seed, branch, new group or paid
         // configuration. An ambiguous response is never retried/adopted.
         if(!permitted()){reason='authorization_window_invalid';cleanup='not_requested';return;}
-        const created=await request('POST','/databases',{name,group:snapshot.live.group,size_limit:String(MAX_SIZE)});
+        const created=observe('create',await request('POST','/databases',{name,group:snapshot.live.group,size_limit:scopeMode==='size_configuration'?'1mb':String(MAX_SIZE)}));
         if(created.status!=='available'){
           reason=created.status==='denied'?'creation_denied':created.status==='conflict'?'creation_conflict':'creation_unconfirmed';
           return;
@@ -398,13 +408,13 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         if(!host(expected.Hostname)){reason='candidate_host_unconfirmed';return;}
         // Verify the server accepted the size bound and did not enable
         // ATTACH (a database token must never reach unrelated databases).
-        const cfg=await request('GET',path+'/configuration');
+        const cfg=observe('initialConfiguration',await request('GET',path+'/configuration'));
         candidateConfiguration=configurationEvidence(cfg);
         // Preserve closed, sanitized observations from each already-required
         // step. The final report must distinguish a rejected repair from
         // a successful PATCH whose independent verification failed.
         configurationRepair={initial:candidateConfiguration,stage:'not_needed'};
-        if(scopeMode==='configuration'||!safeTestConfiguration(candidateConfiguration)){
+        if(scopeMode==='configuration'||(scopeMode==='size_configuration'?candidateConfiguration.sizeWithinTestLimit!=='within':!safeTestConfiguration(candidateConfiguration))){
           reason='test_database_configuration_unconfirmed';
           configurationRepair.stage='ineligible_initial';
           // Only an exact fresh disposable identity may receive the bounded
@@ -420,15 +430,23 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
           if(!await exactCandidate())return;
           if(!permitted()){reason='authorization_window_invalid';return;}
           configurationRepair.stage='patch_unconfirmed';
-          const repaired=await request('PATCH',path+'/configuration',{size_limit:String(MAX_SIZE),allow_attach:false});
+          const repaired=observe('patch',await request('PATCH',path+'/configuration',scopeMode==='size_configuration'?{size_limit:'1mb'}:{size_limit:String(MAX_SIZE),allow_attach:false}));
           configurationRepair.patchStatus=repaired.status;
-          if(repaired.status!=='available')return;
-          configurationRepair.stage='post_patch_identity_unconfirmed';
+          if(repaired.status!=='available'&&scopeMode!=='size_configuration')return;
+          // For V4 only, one independently identity-checked readback after
+          // an ambiguous/denied PATCH is diagnostic evidence, never a retry
+          // or verified settlement. No further cloud mutation except cleanup.
+          if(repaired.status==='available')configurationRepair.stage='post_patch_identity_unconfirmed';
           if(!await exactCandidate())return;
-          configurationRepair.stage='readback_unconfirmed';
-          candidateConfiguration=configurationEvidence(await request('GET',path+'/configuration'));
-          if(!safeTestConfiguration(candidateConfiguration))return;
+          if(repaired.status==='available')configurationRepair.stage='readback_unconfirmed';
+          candidateConfiguration=configurationEvidence(observe('readback',await request('GET',path+'/configuration')));
+          if(repaired.status!=='available')return;
+          if(scopeMode==='size_configuration'?candidateConfiguration.sizeWithinTestLimit!=='within':!safeTestConfiguration(candidateConfiguration))return;
           configurationRepair.stage='verified';
+        }
+        if(scopeMode==='size_configuration'){
+          reason=safeTestConfiguration(candidateConfiguration)?'':candidateConfiguration.sizeWithinTestLimit==='within'&&candidateConfiguration.allowAttach!=='false'?'attachment_control_unconfirmed':'test_database_configuration_unconfirmed';
+          return;
         }
         if(scopeMode==='configuration'){reason='';return;}
         const token=await request('POST',path+'/auth/tokens?expiration=5m&authorization=full-access');
@@ -505,7 +523,7 @@ function buildLifecycle(env,{fetchImpl=globalThis.fetch,now=Date.now,nonce=()=>r
         // owned by this run. Never attempt cleanup based solely on name.
         report={status:!reason&&cleanup==='verified'?'verified':'blocked',
           reason:cleanup==='verified'?reason||undefined:reason||'cleanup_unconfirmed',cleanup,
-          batches,...(candidateConfiguration?{candidateConfiguration}:{}),...(configurationRepair?{configurationRepair}:{}),checkedAt:now(),eligible:false};
+          batches,...(candidateConfiguration?{candidateConfiguration}:{}),...(configurationRepair?{configurationRepair}:{}),...(managementEvidence?{managementEvidence}:{}),checkedAt:now(),eligible:false};
       }
     })();
     try{await flight;return status();}finally{flight=null;}
@@ -535,6 +553,14 @@ function lifecycleConfigurationV3(env,{fetchImpl,now,nonce,claimAttempt,permitMu
   return buildLifecycle(env,{fetchImpl,now,nonce,claimAttempt,permitMutation,scopeMode:'configuration',
     allowCreate:allowConfigurationV3===true&&typeof claimAttempt==='function'&&typeof permitMutation==='function',
     runSynthetic:async()=>{throw Error('Configuration-only qualification cannot run SQL');}},0);
+}
+// One separately authorized size-only request path. No deprecated attachment
+// mutation; an explicit false attachment flag is still required to verify
+// complete configuration. No candidate token or SQL can run in this mode.
+function lifecycleSizeConfigurationV4(env,{fetchImpl,now,nonce,claimAttempt,permitMutation,allowConfigurationV4=false}={}){
+  return buildLifecycle(env,{fetchImpl,now,nonce,claimAttempt,permitMutation,scopeMode:'size_configuration',
+    allowCreate:allowConfigurationV4===true&&typeof claimAttempt==='function'&&typeof permitMutation==='function',
+    runSynthetic:async()=>{throw Error('Size configuration-only qualification cannot run SQL');}},0);
 }
 function lifecycleV3(env,{fetchImpl,now=Date.now,nonce,claimAttempt,allowV3=false,permitBatch,runSynthetic}={}){
   return buildLifecycle(env,{fetchImpl,now,nonce,claimAttempt,scopeMode:'v3',
@@ -595,4 +621,4 @@ function createTursoNativeMetadataObserver({org,database,excludedDatabases,token
     }
   });
 }
-module.exports={preflight,preflightV2,lifecycle,lifecycleV2,lifecycleV3,lifecycleConfigurationV3,references,MAX_BATCHES,MAX_SIZE,tursoNativeResourceDigests,createTursoNativeMetadataObserver};
+module.exports={preflight,preflightV2,lifecycle,lifecycleV2,lifecycleV3,lifecycleConfigurationV3,lifecycleSizeConfigurationV4,references,MAX_BATCHES,MAX_SIZE,tursoNativeResourceDigests,createTursoNativeMetadataObserver};

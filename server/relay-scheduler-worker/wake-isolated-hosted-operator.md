@@ -22,16 +22,25 @@ create a short-lived **Individual Workers Content Read-Only** token for ONLY the
 verified disposable Worker. This phase can discover the full immutable Worker
 ID from the exact approved name even where the dashboard abbreviates version IDs.
 
-Create protected GitHub environment `isolated-wake-discovery`: main branch only,
-required trusted reviewer, no self-review or administrative bypass. Inspect
-the environment/reviewer IDs independently and create its environment secrets:
+Create a **new** protected GitHub environment `isolated-wake-discovery`: main
+branch only, required genuine owner reviewer, disable administrative bypass.
+This deliberately narrow read-only discovery policy permits native approval by
+the same verified repository owner who dispatched the run, where platform
+configuration allows it. It is not independent human approval: user explicitly
+authorized the isolated read-only scope and another specialist reviewed code.
+Do not remove or bypass any existing environment's prevent-self-review rule.
+If that existing protection applies, this same-actor discovery profile must not
+be used. Inspect exact environment/reviewer/dispatch actor IDs independently
+and create its environment secrets:
 
 - `YTMR_WAKE_SCOPED_CLOUD_TOKEN`: the individual read-only Cloudflare token.
 - `YTMR_WAKE_RECEIPT_KEY`: random 32-byte lowercase hex AES key, retain securely.
 - `YTMR_WAKE_HOST_PLAN`: exact canonical JSON generated using
   `canonicalWakeReviewPlan(plan)`. Plan field names and synthetic example are
   in `wake-isolated-deploy-operator.test.mjs`. Required operation is `discover`,
-  scope is `Individual Workers Content Read-Only`; every true assertion must be
+  scope is `Individual Workers Content Read-Only`, and reviewPolicy is exactly
+  `owner-native-read-only` (native dispatch actor ID equals pinned reviewer ID).
+  Every true assertion must be
   independently verified, especially blank status, free headroom, scope and
   no external routes. Include exact account, disposable name,
   accountSubdomain, current reviewed main SHA, environment/reviewer IDs, fresh
@@ -41,10 +50,13 @@ the environment/reviewer IDs independently and create its environment secrets:
 Dispatch `wake-isolated-deploy.yml` operation `discover` on main. Observe pending
 run ID and approved exact commit/workflow. Calculate one exact approval comment
 via `makeWakeHostedReviewComment({staticPlan,env})`, supplying observed GitHub
-context and `WAKE_OPERATION=discover`. Comment must be entered in the actual
+context, actual `GITHUB_ACTOR_ID`, and `WAKE_OPERATION=discover`. Comment must be entered in the actual
 native required-reviewer approval; it alone is not a credential. The operator
 fetches the authenticated review record before any Cloudflare token use. It
-may use seven GETs only, returning no raw IDs in logs. Only the sealed receipt
+may use seven GETs (ten when modern bindings and env are both omitted),
+returning no raw IDs in logs. Modern omission is not evidence: the documented
+legacy script/version settings GET must explicitly report empty bindings,
+flanked by matching exact latest-version IDs and unchanged active deployment. Only the sealed receipt
 contains exact worker/version/deployment identity. Decrypt locally in a private
 workspace, not in logs or source:
 
@@ -63,7 +75,10 @@ Any failure or changed identity is a stop, not permission to widen token scope.
 
 Create a separately scoped **Individual Workers Editor** token for the same
 exact disposable Worker (no ability to create additional Workers). Use a second
-protected environment `isolated-wake-upload` with reviewed protections as above.
+protected environment `isolated-wake-upload` with required trusted reviewer,
+prevent-self-review and disabled administrative bypass. This mutation profile
+never accepts the read-only same-owner reviewPolicy; retain separate authorized
+dispatch/review actors and genuine native approval.
 Replace the plan with operation `deploy`, correct scope, exact discovered
 `workerId`, `blankVersionId`, `blankDeploymentId` and public `vars`, and
 `modules` in exact `wakeReviewModuleInputs` order with SHA-256 of the six
@@ -100,8 +115,9 @@ quarantine and reconcile exact isolated identity before cleanup; do not replay.
 
 ## 3. Actual hosted functional test (not local simulation)
 
-Create protected environment `isolated-wake-functional` with the same native
-review protections. Use the **read-only** token, not deployment Editor. Reuse the
+Create protected environment `isolated-wake-functional` with the stricter
+mutation native review protections (prevent-self-review, no administrative
+bypass, distinct authorized actors). Use the **read-only** token, not deployment Editor. Reuse the
 immutable synthetic Worker pin config from deployment and exact source hashes,
 physical namespace ID, active version/deployment IDs in the existing
 `ytmr-wake-version-readback-v1` plan plus `soleWriterVerified:true`; update

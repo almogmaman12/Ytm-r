@@ -18,11 +18,11 @@ before(async()=>{
    artifactDigest:artifact.artifactDigest,planDigest:p.planDigest,reviewDigest:p.reviewDigest,namespace:p.namespace,generation:p.generation,startAt:p.startAt,endAt:p.endAt,expiresAt:NOW+300000,githubReviewExpiresAt:NOW+300000,
    account,accountDigest:sha(account),workerName:d.worker,accountSubdomain:'isolated',url:'https://'+d.worker+'.isolated.workers.dev'+firstHostedGroupPath,databaseIds:dbs,excludedDatabaseIds:excluded,deploymentDigest:h('d'),
    analyticsScope:'Account Analytics Read',metadataScope:'D1 Metadata Read',analyticsScopeVerified:true,metadataScopeVerified:true,quotaPolicy:{version:1,entitlement:'verified_workers_free',quality:'official_billing_observations_with_margin',maxAttempts:8,nativeUnitsPerAttempt:32,perAttempt:{RowsRead:10000,RowsWritten:100,StorageBytes:10000},setupAndActivationReserve:{RowsRead:10000,RowsWritten:100,StorageBytes:100000}},
-   githubRepository:repo,githubWorkflowRef:wf,githubEnvironmentName:envName,githubEnvironmentRulesVerified:true,githubAdminBypassDisabledVerified:true,githubReviewNonce:h('9'),githubEnvironmentId:1,githubReviewerId:2,githubRunAttempt:'1',githubEventName:'workflow_dispatch',githubSha:'a'.repeat(40)};
+   githubRepository:repo,githubWorkflowRef:wf,githubEnvironmentName:envName,githubEnvironmentRulesVerified:true,githubAdminBypassDisabledVerified:true,githubReviewNonce:h('9'),githubCredentialNonce:h('8'),githubEnvironmentId:1,githubReviewerId:2,githubRunAttempt:'1',githubEventName:'workflow_dispatch',githubSha:'a'.repeat(40)};
 });
 async function approve(segment='before-activation',extra={}){
  const raw={...base,segment,githubAction:segment,predecessor:h('0'),...extra};if(raw.quotaPolicy.version===2){delete raw.metadataScope;delete raw.metadataScopeVerified;}raw.segmentDigest=fixedFirstSegmentReviewDigest(raw);
- const env={GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:wf,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:raw.githubSha,PHASE:segment,GITHUB_RUN_ID:segment==='before-activation'?'123':'124'};
+ const env={GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:wf,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:raw.githubSha,PHASE:segment,YTMR_SEGMENT_APPROVAL_NONCE:raw.githubReviewNonce,YTMR_D1_CREDENTIAL_NONCE:raw.githubCredentialNonce,GITHUB_RUN_ID:segment==='before-activation'?'123':'124'};
  const staticAuthorization=canonicalReviewAuthorization(raw),comment=makeFixedFirstSegmentReviewComment({staticAuthorization,env,now:()=>NOW});
  const fetchImpl=async(url,init)=>{assert.equal(init.method,'GET');return Response.json([{state:'approved',user:{id:2},environments:[{id:1,name:envName}],comment}]);};
  const approval=await verifyFixedFirstSegmentReview({staticAuthorization,env,token:github,fetchImpl,now:()=>NOW});
@@ -50,7 +50,11 @@ function mock(a,m,{badArtifact=false,badRows=false,badStorage=false,lost=false,q
 }
 function run(a,state,m,x,extra={}){return runFixedFirstSegmentAttempt({artifact,approval:a,state,marker:m,artifactId:'99',artifactDigest:h('8'),githubToken:github,analyticsToken:analytics,metadataToken:metadata,key,readScope:x.readScope,claimDispatch:async()=>true,fetchImpl:x.fetchImpl,now:x.now,...extra});}
 test('separate exact segment native review, fixed order/anchors and old grant denied',async()=>{
- const a=await approve();await assert.rejects(verifyFixedFirstReview({staticAuthorization:a.staticAuthorization,env:a.env,token:github,fetchImpl:a.fetchImpl,now:()=>NOW}));
+ const a=await approve();
+ for(const fields of [{YTMR_SEGMENT_APPROVAL_NONCE:'0'.repeat(64)},{YTMR_D1_CREDENTIAL_NONCE:'0'.repeat(64)},{YTMR_D1_CREDENTIAL_NONCE:undefined}]){
+  await assert.rejects(verifyFixedFirstSegmentReview({staticAuthorization:a.staticAuthorization,env:{...a.env,...fields},token:github,fetchImpl:async()=>{throw Error('must not fetch')},now:()=>NOW}));
+ }
+ await assert.rejects(verifyFixedFirstReview({staticAuthorization:a.staticAuthorization,env:a.env,token:github,fetchImpl:a.fetchImpl,now:()=>NOW}));
  assert.throws(()=>prepareFixedFirstSegmentAttempt({artifact,approval:structuredClone(a.approval),requestedOrdinal:0}));
  assert.throws(()=>prepareFixedFirstSegmentAttempt({artifact,approval:a.approval,requestedOrdinal:1}));
  assert.throws(()=>fixedFirstSegmentReviewDigest({...a.raw,githubAction:'after-activation',segment:'after-activation'}));

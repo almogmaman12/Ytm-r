@@ -113,6 +113,13 @@ function approvedContext(raw,env,now,profile=false){
   // Exact per-run immutable secret lookup. No fallback to a previously
   // edited or retained approval environment secret.
   if(fixedScope)must(hex(env.YTMR_SCOPE_APPROVAL_NONCE)&&env.YTMR_SCOPE_APPROVAL_NONCE===a.githubReviewNonce,'env_approval_nonce');
+  if(fixedSegment)must(hex(env.YTMR_SEGMENT_APPROVAL_NONCE)&&env.YTMR_SEGMENT_APPROVAL_NONCE===a.githubReviewNonce,'env_approval_nonce');
+  if(fixedSegment||(fixedScope&&a.githubAction==='upload')){
+    // A separate immutable generation credential family carries the exact
+    // synthetic HMAC across upload and both segments; each review is fresh.
+    must(hex(a.githubCredentialNonce)&&new Set([a.githubCredentialNonce,a.githubReviewNonce,a.namespace,a.generation,a.reviewDigest]).size===5,'credential_scope_nonce');
+    must(hex(env.YTMR_D1_CREDENTIAL_NONCE)&&env.YTMR_D1_CREDENTIAL_NONCE===a.githubCredentialNonce,'env_credential_nonce');
+  }else if(fixedScope)must(!Object.hasOwn(a,'githubCredentialNonce')&&!env.YTMR_D1_CREDENTIAL_NONCE,'unexpected_credential_scope');
   must(typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID),'env_run_id');
   const payload={domain:fixedScope?'YTM-ISOLATED-FIXED-FIRST-SCOPE-V1':fixedSegment?'YTM-ISOLATED-FIXED-FIRST-SEGMENT-V1':fixedFirst?'YTM-ISOLATED-FIXED-FIRST-REVIEW-V2':versionOnly?'YTM-ISOLATED-VERSION-REVIEW-V1':'YTM-ISOLATED-GITHUB-REVIEW-V1',documentDigest:sha(raw),repository:REPO,runId:env.GITHUB_RUN_ID,attempt:'1',event:'workflow_dispatch',ref:'refs/heads/main',workflowRef:workflow,sha:a.githubSha,phase:a.githubAction,environmentId:a.githubEnvironmentId,reviewerId:a.githubReviewerId,expiry:a.githubReviewExpiresAt};
   return {a,comment:(fixedScope?'ytmr-fixed-scope-v1:':fixedSegment?'ytmr-fixed-segment-v1:':fixedFirst?'ytmr-fixed-first-v2:':versionOnly?'ytmr-version-v1:':'ytmr-isolated-v1:')+sha(canonical(payload))};

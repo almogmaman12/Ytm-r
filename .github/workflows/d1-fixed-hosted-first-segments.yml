@@ -9,6 +9,14 @@ on:
         options:
           - before-activation
           - after-activation
+      approval_nonce:
+        description: Exact 64 lowercase hex native review nonce
+        required: true
+        type: string
+      credential_nonce:
+        description: Exact separate generation credential family nonce
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -24,6 +32,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
+      - name: Validate both immutable secret suffixes before secret use
+        env:
+          APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          CREDENTIAL_NONCE: ${{ inputs.credential_nonce }}
+        run: |
+          set -eu
+          [[ "$APPROVAL_NONCE" =~ ^[a-f0-9]{64}$ && "$CREDENTIAL_NONCE" =~ ^[a-f0-9]{64}$ && "$APPROVAL_NONCE" != "$CREDENTIAL_NONCE" ]]
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -50,11 +65,13 @@ jobs:
           ordinal: '0'
           private-dir: ${{ steps.private.outputs.dir }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
-          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
-          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
-          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
-          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_SEGMENT_APPROVAL_{0}', inputs.approval_nonce)] }}
+          worker-read-token: ${{ secrets[format('YTMR_D1_FIXED_READER_{0}', inputs.credential_nonce)] }}
+          analytics-token: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          metadata-token: ${{ secrets[format('YTMR_D1_FIXED_METADATA_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_D1_FIXED_HMAC_{0}', inputs.credential_nonce)] }}
       - name: Fixed phase 1
         if: success() && inputs.phase == 'before-activation'
         uses: ./.github/actions/fixed-first-segment-phase
@@ -63,11 +80,13 @@ jobs:
           ordinal: '1'
           private-dir: ${{ steps.private.outputs.dir }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
-          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
-          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
-          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
-          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_SEGMENT_APPROVAL_{0}', inputs.approval_nonce)] }}
+          worker-read-token: ${{ secrets[format('YTMR_D1_FIXED_READER_{0}', inputs.credential_nonce)] }}
+          analytics-token: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          metadata-token: ${{ secrets[format('YTMR_D1_FIXED_METADATA_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_D1_FIXED_HMAC_{0}', inputs.credential_nonce)] }}
       - name: Fixed phase 2
         if: success() && inputs.phase == 'before-activation'
         uses: ./.github/actions/fixed-first-segment-phase
@@ -76,11 +95,13 @@ jobs:
           ordinal: '2'
           private-dir: ${{ steps.private.outputs.dir }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
-          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
-          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
-          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
-          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_SEGMENT_APPROVAL_{0}', inputs.approval_nonce)] }}
+          worker-read-token: ${{ secrets[format('YTMR_D1_FIXED_READER_{0}', inputs.credential_nonce)] }}
+          analytics-token: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          metadata-token: ${{ secrets[format('YTMR_D1_FIXED_METADATA_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_D1_FIXED_HMAC_{0}', inputs.credential_nonce)] }}
       - name: Fixed phase 3
         if: success() && inputs.phase == 'after-activation'
         uses: ./.github/actions/fixed-first-segment-phase
@@ -89,11 +110,13 @@ jobs:
           ordinal: '3'
           private-dir: ${{ steps.private.outputs.dir }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
-          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
-          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
-          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
-          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_SEGMENT_APPROVAL_{0}', inputs.approval_nonce)] }}
+          worker-read-token: ${{ secrets[format('YTMR_D1_FIXED_READER_{0}', inputs.credential_nonce)] }}
+          analytics-token: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          metadata-token: ${{ secrets[format('YTMR_D1_FIXED_METADATA_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_D1_FIXED_HMAC_{0}', inputs.credential_nonce)] }}
       - name: Fixed phase 4
         if: success() && inputs.phase == 'after-activation'
         uses: ./.github/actions/fixed-first-segment-phase
@@ -102,11 +125,13 @@ jobs:
           ordinal: '4'
           private-dir: ${{ steps.private.outputs.dir }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
-          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
-          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
-          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
-          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_SEGMENT_APPROVAL_{0}', inputs.approval_nonce)] }}
+          worker-read-token: ${{ secrets[format('YTMR_D1_FIXED_READER_{0}', inputs.credential_nonce)] }}
+          analytics-token: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          metadata-token: ${{ secrets[format('YTMR_D1_FIXED_METADATA_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_D1_FIXED_HMAC_{0}', inputs.credential_nonce)] }}
       - name: Fixed phase 5
         if: success() && inputs.phase == 'after-activation'
         uses: ./.github/actions/fixed-first-segment-phase
@@ -115,11 +140,13 @@ jobs:
           ordinal: '5'
           private-dir: ${{ steps.private.outputs.dir }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
-          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
-          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
-          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
-          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_SEGMENT_APPROVAL_{0}', inputs.approval_nonce)] }}
+          worker-read-token: ${{ secrets[format('YTMR_D1_FIXED_READER_{0}', inputs.credential_nonce)] }}
+          analytics-token: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          metadata-token: ${{ secrets[format('YTMR_D1_FIXED_METADATA_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_D1_FIXED_HMAC_{0}', inputs.credential_nonce)] }}
       - name: Fixed phase 6
         if: success() && inputs.phase == 'after-activation'
         uses: ./.github/actions/fixed-first-segment-phase
@@ -128,11 +155,13 @@ jobs:
           ordinal: '6'
           private-dir: ${{ steps.private.outputs.dir }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
-          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
-          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
-          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
-          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_SEGMENT_APPROVAL_{0}', inputs.approval_nonce)] }}
+          worker-read-token: ${{ secrets[format('YTMR_D1_FIXED_READER_{0}', inputs.credential_nonce)] }}
+          analytics-token: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          metadata-token: ${{ secrets[format('YTMR_D1_FIXED_METADATA_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_D1_FIXED_HMAC_{0}', inputs.credential_nonce)] }}
       - name: Fixed phase 7
         if: success() && inputs.phase == 'after-activation'
         uses: ./.github/actions/fixed-first-segment-phase
@@ -141,11 +170,13 @@ jobs:
           ordinal: '7'
           private-dir: ${{ steps.private.outputs.dir }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          approval: ${{ secrets.YTMR_SEGMENT_APPROVAL }}
-          worker-read-token: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
-          analytics-token: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
-          metadata-token: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
-          hmac: ${{ secrets.YTMR_SEGMENT_HMAC }}
+          approval-nonce: ${{ inputs.approval_nonce }}
+          credential-nonce: ${{ inputs.credential_nonce }}
+          approval: ${{ secrets[format('YTMR_SEGMENT_APPROVAL_{0}', inputs.approval_nonce)] }}
+          worker-read-token: ${{ secrets[format('YTMR_D1_FIXED_READER_{0}', inputs.credential_nonce)] }}
+          analytics-token: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          metadata-token: ${{ secrets[format('YTMR_D1_FIXED_METADATA_{0}', inputs.credential_nonce)] }}
+          hmac: ${{ secrets[format('YTMR_D1_FIXED_HMAC_{0}', inputs.credential_nonce)] }}
       - name: Publish exact completed segment receipt
         if: success() && steps.private.outputs.dir != ''
         uses: actions/upload-artifact@v4

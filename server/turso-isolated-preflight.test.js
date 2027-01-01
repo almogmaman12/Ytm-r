@@ -1034,3 +1034,82 @@ test('configuration V3 expiry before actual create or patch denies new mutation,
   assert.equal(f.calls.filter(([m,,p])=>p.includes('/auth/tokens')||p.includes('/pipeline')).length,0);
  }
 });
+
+test('V4 documented 1mb create and size-only PATCH never treat missing attachment proof as safe',async()=>{
+ const {lifecycleSizeConfigurationV4}=require('./turso-isolated-preflight');
+ const good={size_limit:'1mb',allow_attach:false,block_reads:false,block_writes:false,delete_protection:false};
+ for(const mode of ['initial_safe','initial_absent_attach','patch_safe','patch_absent_attach','patch_null_attach','patch_over_limit','patch_denied','patch_bad_request','patch_500','patch_bad_json','patch_no_content','patch_network','expired_create','expired_patch']){
+  let patches=0,reads=0,checks=0,creates=0;
+  const f=fixture({handle:({u,init,exists,setExists})=>{
+    if(init.method==='POST'&&u.pathname.endsWith('/databases')){
+      creates++;assert.deepEqual(JSON.parse(init.body),{name,group:'default',size_limit:'1mb'});assert(!exists);setExists(true);return ok({database:created});
+    }
+    if(u.pathname.endsWith('/databases/'+name+'/configuration')){
+      if(init.method==='PATCH'){
+        patches++;assert.deepEqual(JSON.parse(init.body),{size_limit:'1mb'});
+        if(mode==='patch_denied')return httpError(403);
+        if(mode==='patch_bad_request')return httpError(400);
+        if(mode==='patch_500')return httpError(500);
+        if(mode==='patch_bad_json')return new Response('private response',{status:200});
+        if(mode==='patch_no_content')return new Response(null,{status:204});
+        if(mode==='patch_network')throw Error(platform);
+        return ok(good);
+      }
+      reads++;
+      if(mode==='initial_safe')return ok(good);
+      if(mode==='initial_absent_attach')return ok({...good,allow_attach:undefined});
+      if(reads===1)return ok({...good,size_limit:'unlimited',allow_attach:undefined});
+      return ok(mode==='patch_absent_attach'?{...good,allow_attach:undefined}:mode==='patch_null_attach'?{...good,allow_attach:null}:mode==='patch_over_limit'?{...good,size_limit:'2mb'}:good);
+    }
+  },dataPlane:()=>assert.fail('candidate SQL prohibited')});
+  const opts={...f.testConfig,claimAttempt:async v=>{assert.equal(v.operation,'turso-isolated-v4-size-configuration');return f.testConfig.claimAttempt();},
+    allowConfigurationV4:true,permitMutation:()=>{checks++;return mode!=='expired_create'&&!(mode==='expired_patch'&&checks===2);}};
+  const runner=lifecycleSizeConfigurationV4(env,opts),r=await runner.validate();
+  assert.equal(r.status,['initial_safe','patch_safe'].includes(mode)?'verified':'blocked',mode);assert.equal(r.eligible,false);assert.equal(r.batches,0);
+  assert.equal(creates,mode==='expired_create'?0:1,mode);assert.equal(patches,mode.startsWith('initial')||mode.startsWith('expired')?0:1,mode);
+  assert.equal(r.cleanup,mode==='expired_create'?'not_requested':'verified',mode);assert(!f.exists());
+  if(['initial_absent_attach','patch_absent_attach','patch_null_attach'].includes(mode)){assert.equal(r.reason,'attachment_control_unconfirmed');assert.equal(r.candidateConfiguration.sizeWithinTestLimit,'within');assert.notEqual(r.candidateConfiguration.allowAttach,'false');}
+  if(mode==='patch_over_limit')assert.equal(r.candidateConfiguration.sizeWithinTestLimit,'exceeds');
+  const patchErrors={patch_denied:[403,'http_error'],patch_bad_request:[400,'http_error'],patch_500:[500,'http_error'],patch_bad_json:[200,'invalid_json'],patch_no_content:[204,'missing_body'],patch_network:[null,'network_or_redirect']};
+  if(patchErrors[mode]){assert.deepEqual(r.managementEvidence.patch,{httpStatus:patchErrors[mode][0],kind:patchErrors[mode][1]},mode);assert.equal(r.configurationRepair.stage,'patch_unconfirmed',mode);assert.deepEqual(r.managementEvidence.readback,{httpStatus:200,kind:'json'},mode);}
+  if(mode==='patch_safe'||mode==='patch_absent_attach')assert.deepEqual(r.managementEvidence.readback,{httpStatus:200,kind:'json'});
+  assert.equal(f.calls.filter(([m,,p])=>p.includes('/auth/tokens')||p.includes('/pipeline')).length,0,mode);
+  assert(!JSON.stringify(r).includes(platform));assert(!JSON.stringify(r).includes(name));
+  const before=f.calls.length;assert.deepEqual(await runner.validate(),r);assert.equal(f.calls.length,before);
+ }
+});
+
+test('V4 actual admin plus local encrypted historical claims and real management fixture cannot certify absent attach',async t=>{
+ const {DatabaseSync}=require('node:sqlite'),{createHash}=require('node:crypto'),{codec}=require('./cloud-manager');
+ const {createAppProof,TABLE}=require('./cloud-turso-app-proof'),{createAppProofV2,TABLE_V2}=require('./cloud-turso-app-proof-v2');
+ const {createConfigurationProofV3,TABLE_V3}=require('./cloud-turso-config-proof-v3');
+ const {createTursoSizeV4Admin}=require('./cloud-turso-size-v4-admin'),{lifecycleSizeConfigurationV4}=require('./turso-isolated-preflight');
+ const proofDb=new DatabaseSync(':memory:');t.after(()=>proofDb.close());
+ const run=async batch=>{proofDb.exec('BEGIN IMMEDIATE');try{const rows=batch.map(x=>proofDb.prepare(x.sql).all(...x.params));proofDb.exec('COMMIT');return rows;}catch(e){proofDb.exec('ROLLBACK');throw e;}};
+ const crypt=codec(Buffer.alloc(32,12)),opts={run,scope:createHash('sha256').update(env.TURSO_DATABASE_URL).digest('hex'),codec:crypt,budget:()=>true,now:()=>at};
+ const blocker={status:'blocked',reason:'test_database_configuration_unconfirmed',cleanup:'verified',batches:0,eligible:false};
+ const bad={endpointStatus:'available',sizeSyntax:'invalid',sizeWithinTestLimit:'unconfirmed',allowAttach:'absent',blockReads:'false',blockWrites:'false',deleteProtection:'false'};
+ await createAppProof({...opts,makeLifecycle:claim=>({validate:async()=>{assert(await claim({operation:'turso-isolated-validation',attemptId:'1'.repeat(32)}));return blocker;}})}).check();
+ await createAppProofV2({...opts,allowV2:true,makeLifecycle:claim=>({validate:async()=>{assert(await claim({operation:'turso-isolated-validation',attemptId:'2'.repeat(32)}));return {...blocker,candidateConfiguration:bad};}})}).check();
+ await createConfigurationProofV3({...opts,allowConfigurationV3:true,makeLifecycle:claim=>({validate:async()=>{assert(await claim({operation:'turso-isolated-v3-configuration',attemptId:'3'.repeat(32)}));return {...blocker,candidateConfiguration:bad,configurationRepair:{initial:bad,stage:'patch_unconfirmed',patchStatus:'unknown'}};}})}).check();
+ const old=[TABLE,TABLE_V2,TABLE_V3].map(k=>proofDb.prepare('SELECT * FROM '+k).get());
+ let posts=0,patches=0,reads=0,sql=0,used=0,logs=[];
+ const f=fixture({handle:({u,init,setExists})=>{
+  if(init.method==='POST'&&u.pathname.endsWith('/databases')){posts++;assert.deepEqual(JSON.parse(init.body),{name,group:'default',size_limit:'1mb'});setExists(true);return ok({database:created});}
+  if(u.pathname.endsWith('/databases/'+name+'/configuration')){
+    if(init.method==='PATCH'){patches++;assert.deepEqual(JSON.parse(init.body),{size_limit:'1mb'});return ok({status:'ok'});}
+    return ok({size_limit:++reads===1?'unlimited':'1mb',block_reads:false,block_writes:false,delete_protection:false});
+  }
+ },dataPlane:()=>{sql++;throw Error('unexpected candidate SQL');}});
+ const store={configured:true,info:()=>({limit:1000,used,blockedUntil:0}),run:async fn=>{used++;return fn();}};
+ const activeEnv={...env,CLOUD_TURSO_SIZE_V4_TEST:'1',CLOUD_TURSO_SIZE_V4_AUTHORIZED_UNTIL:String(at+60000)};
+ const adminOpts={env:activeEnv,now:()=>at,store,crypt,makeAtomic:()=>run,metadata:()=>preflightV2(env,f.testConfig),makeLifecycle:(e,o)=>lifecycleSizeConfigurationV4(e,{...f.testConfig,...o}),log:(...args)=>logs.push(args)};
+ const r=await createTursoSizeV4Admin(adminOpts).run();
+ assert.equal(r.status,'blocked');assert.equal(r.reason,'attachment_control_unconfirmed');assert.equal(r.cleanup,'verified');assert(r.sizeCapVerified);assert(!r.attachmentVerified);assert(!r.applicationCertified);assert(!r.eligible);
+ assert.equal(posts,1);assert.equal(patches,1);assert.equal(reads,2);assert.equal(sql,0);assert(!f.exists());
+ assert.equal(f.calls.filter(([m,,p])=>p.includes('/auth/tokens')||p.includes('/pipeline')).length,0);
+ assert.deepEqual([TABLE,TABLE_V2,TABLE_V3].map(k=>proofDb.prepare('SELECT * FROM '+k).get()),old);
+ assert.deepEqual(await createTursoSizeV4Admin(adminOpts).run(),r);assert.equal(posts,1);
+ assert.deepEqual(await createTursoSizeV4Admin({...adminOpts,env:{...env,CLOUD_TURSO_SIZE_V4_REPORT:'1'}}).run(),r);assert.equal(posts,1);
+ assert.doesNotMatch(JSON.stringify(logs),new RegExp(platform+'|'+name+'|'+liveHost));
+});

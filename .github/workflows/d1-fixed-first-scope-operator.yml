@@ -15,6 +15,11 @@ on:
         description: Exact 64 lowercase hex nonce matching one immutable YTMR_SCOPE_APPROVAL_<NONCE> secret
         required: true
         type: string
+      credential_nonce:
+        description: Separate immutable 64 lowercase hex credential family (upload only)
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -33,9 +38,16 @@ jobs:
       - name: Validate immutable approval secret suffix before any secret lookup
         env:
           APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          CREDENTIAL_NONCE: ${{ inputs.credential_nonce }}
+          PHASE: ${{ inputs.phase }}
         run: |
           set -eu
           [[ "$APPROVAL_NONCE" =~ ^[a-f0-9]{64}$ ]]
+          if [[ "$PHASE" == upload ]]; then
+            [[ "$CREDENTIAL_NONCE" =~ ^[a-f0-9]{64}$ && "$CREDENTIAL_NONCE" != "$APPROVAL_NONCE" ]]
+          else
+            [[ -z "$CREDENTIAL_NONCE" ]]
+          fi
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -83,11 +95,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           YTMR_SCOPE_APPROVAL_NONCE: ${{ inputs.approval_nonce }}
           YTMR_SCOPE_APPROVAL: ${{ secrets[format('YTMR_SCOPE_APPROVAL_{0}', inputs.approval_nonce)] }}
-          YTMR_SCOPE_WORKER_READ_TOKEN: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
-          YTMR_SCOPE_EDITOR_TOKEN: ${{ secrets.YTMR_SCOPE_EDITOR_TOKEN }}
-          YTMR_SCOPE_ANALYTICS_TOKEN: ${{ secrets.YTMR_SEGMENT_ANALYTICS_TOKEN }}
-          YTMR_SCOPE_METADATA_TOKEN: ${{ secrets.YTMR_SEGMENT_METADATA_TOKEN }}
-          YTMR_SCOPE_HMAC: ${{ secrets.YTMR_SEGMENT_HMAC }}
+          YTMR_D1_CREDENTIAL_NONCE: ${{ inputs.credential_nonce }}
+          YTMR_SCOPE_WORKER_READ_TOKEN: ${{ secrets[format('YTMR_D1_FIXED_READER_{0}', inputs.credential_nonce)] }}
+          YTMR_SCOPE_EDITOR_TOKEN: ${{ secrets[format('YTMR_D1_FIXED_EDITOR_{0}', inputs.credential_nonce)] }}
+          YTMR_SCOPE_ANALYTICS_TOKEN: ${{ secrets[format('YTMR_D1_FIXED_ANALYTICS_{0}', inputs.credential_nonce)] }}
+          YTMR_SCOPE_METADATA_TOKEN: ${{ secrets[format('YTMR_D1_FIXED_METADATA_{0}', inputs.credential_nonce)] }}
+          YTMR_SCOPE_HMAC: ${{ secrets[format('YTMR_D1_FIXED_HMAC_{0}', inputs.credential_nonce)] }}
         run: |
           set -eu
           umask 077

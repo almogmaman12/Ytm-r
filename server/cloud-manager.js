@@ -66,12 +66,13 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
   const crypt=secret?codec(secret):null;
   const v2Admin=require('./cloud-turso-v2-admin').createTursoV2Admin({env,store:stores.turso,crypt,now});
   const configV3Admin=require('./cloud-turso-config-v3-admin').createTursoConfigV3Admin({env,store:stores.turso,crypt,now});
-  const isolatedTursoAdminActive=()=>v2Admin.active()||configV3Admin.active();
+  const sizeV4Admin=require('./cloud-turso-size-v4-admin').createTursoSizeV4Admin({env,store:stores.turso,crypt,now});
+  const isolatedTursoAdminActive=()=>v2Admin.active()||configV3Admin.active()||sizeV4Admin.active();
   const usage=require('./cloud-usage').usage(env,stores,now);
   const shadowEnabled=env.CLOUD_PORTABLE_SHADOW_TURSO==='1';
   const shadowBootstrap=shadowEnabled&&env.CLOUD_PORTABLE_SHADOW_BOOTSTRAP==='1';
   let shadowTarget,capability,validationFlight,lastValidationAttempt=null;
-  const appProbeEnabled=env.CLOUD_TURSO_SYNTHETIC_TEST==='1'&&env.CLOUD_TURSO_CONFIG_V3_TEST!=='1'&&env.CLOUD_TURSO_CONFIG_V3_REPORT!=='1';
+  const appProbeEnabled=env.CLOUD_TURSO_SYNTHETIC_TEST==='1'&&env.CLOUD_TURSO_CONFIG_V3_TEST!=='1'&&env.CLOUD_TURSO_CONFIG_V3_REPORT!=='1'&&env.CLOUD_TURSO_SIZE_V4_TEST!=='1'&&env.CLOUD_TURSO_SIZE_V4_REPORT!=='1';
   const archiveV2Enabled=env.CLOUD_TURSO_ARCHIVE_V2==='1';
   let archiveCopier,secondaryArchiveFlight,lastSecondaryArchive=null;
   let appProof,appFlight,lastAppAttempt=null,planFlight,lastPlanAttempt=null;
@@ -686,6 +687,6 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
     try{if(typeof removeCheckpointObserver==='function')removeCheckpointObserver();}catch{/* optional scheduling hint */}
     removeCheckpointObserver=null;background.stop();
   }
-  return {layout,report,start,stopBackground,backup,runIsolatedTursoV2:()=>v2Admin.run(),runIsolatedTursoConfigV3:()=>configV3Admin.run(),refreshRecovery:()=>background.stopped()?Promise.resolve():usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
+  return {layout,report,start,stopBackground,backup,runIsolatedTursoV2:()=>v2Admin.run(),runIsolatedTursoConfigV3:()=>configV3Admin.run(),runIsolatedTursoSizeV4:()=>sizeV4Admin.run(),refreshRecovery:()=>background.stopped()?Promise.resolve():usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
 }
 module.exports={createManager,codec,snapshot,secondaryArchiveDue};

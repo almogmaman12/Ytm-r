@@ -13,11 +13,11 @@ const freeze=x=>{if(x&&typeof x==='object'){Object.values(x).forEach(freeze);Obj
 const consumed=new Set();
 const ordinals=Object.freeze({'before-activation':Object.freeze([0,1,2]),'after-activation':Object.freeze([3,4,5,6,7])});
 export function fixedFirstSegmentReviewDigest(doc){
- const a=structuredClone(doc),phases=ordinals[a.segment];ensure(phases&&a.githubAction===a.segment&&hex(a.artifactDigest)&&hex(a.planDigest)&&hex(a.predecessor)&&hex(a.deploymentDigest)&&a.fixedFirstSegmentVersion===1);
+ const a=structuredClone(doc),phases=ordinals[a.segment];ensure(phases&&a.githubAction===a.segment&&hex(a.artifactDigest)&&hex(a.planDigest)&&hex(a.predecessor)&&hex(a.deploymentDigest)&&hex(a.githubCredentialNonce)&&a.fixedFirstSegmentVersion===1);
  validateSegmentReserve(a);
  if(a.segment==='before-activation')ensure(a.predecessor==='0'.repeat(64)&&!a.beforeSegmentReceiptDigest&&!a.activationEvidenceDigest);
  else ensure(a.beforeSegmentCompletionVerified===true&&a.syntheticAuthorityReadbackVerified===true&&hex(a.beforeSegmentReceiptDigest)&&hex(a.activationDigest)&&hex(a.activationEvidenceDigest));
- return digest({version:1,kind:'isolated-d1-fixed-first-segment',artifactDigest:a.artifactDigest,planDigest:a.planDigest,deploymentDigest:a.deploymentDigest,segment:a.segment,ordinals:phases,predecessor:a.predecessor,quotaPolicy:a.quotaPolicy,beforeSegmentReceiptDigest:a.beforeSegmentReceiptDigest??null,activationDigest:a.activationDigest??null,activationEvidenceDigest:a.activationEvidenceDigest??null});
+ return digest({version:1,kind:'isolated-d1-fixed-first-segment',artifactDigest:a.artifactDigest,planDigest:a.planDigest,deploymentDigest:a.deploymentDigest,credentialNonce:a.githubCredentialNonce,segment:a.segment,ordinals:phases,predecessor:a.predecessor,quotaPolicy:a.quotaPolicy,beforeSegmentReceiptDigest:a.beforeSegmentReceiptDigest??null,activationDigest:a.activationDigest??null,activationEvidenceDigest:a.activationEvidenceDigest??null});
 }
 function verifiedArtifact(artifact,approval){
  ensure(isVerifiedFixedFirstSegmentReview(approval));

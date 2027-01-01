@@ -19,15 +19,16 @@ function origin(x){try{const u=new URL(x);return u.protocol==='https:'&&u.origin
 function plan(raw,env,t){
  must(typeof raw==='string'&&Buffer.byteLength(raw)<=32768&&pos(t));const a=JSON.parse(raw),deploy=a.operation==='deploy';
  must(a?.operation==='discover'||deploy);
- must(exact(a,deploy?[...fields,'workerId','blankVersionId','blankDeploymentId','vars','modules','secretDigests']:fields)&&raw===canonicalWakeReviewPlan(a)&&a.format==='ytmr-wake-hosted-operator-v1'&&
+ must(exact(a,deploy?[...fields,'workerId','blankVersionId','blankDeploymentId','vars','modules','secretDigests']:[...fields,'reviewPolicy'])&&raw===canonicalWakeReviewPlan(a)&&a.format==='ytmr-wake-hosted-operator-v1'&&
  flags.every(k=>a[k]===true)&&a.scope===(deploy?'Individual Workers Editor':'Individual Workers Content Read-Only')&&hex(a.account,32)&&typeof a.workerName==='string'&&/^ytmr-wake-qualification-[a-z0-9][a-z0-9-]{0,39}$/.test(a.workerName)&&typeof a.accountSubdomain==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(a.accountSubdomain)&&hex(a.reviewNonce,64)&&hex(a.receiptKeyDigest,64)&&pos(a.issuedAt)&&pos(a.expiresAt)&&a.issuedAt<=t&&t<a.expiresAt&&a.expiresAt-a.issuedAt<=20*60000&&hex(a.sha,40)&&pos(a.environmentId)&&pos(a.reviewerId));
+ if(!deploy)must(a.reviewPolicy==='owner-native-read-only'&&env?.GITHUB_ACTOR_ID===String(a.reviewerId));
  if(deploy){
   must(hex(a.workerId,32)&&a.workerId!==a.account&&uuid(a.blankVersionId)&&uuid(a.blankDeploymentId)&&exact(a.vars,publicVars)&&Object.values(a.vars).every(x=>typeof x==='string'&&x.length<=2048)&&exact(a.secretDigests,secrets)&&Object.values(a.secretDigests).every(x=>hex(x,64))&&Array.isArray(a.modules)&&a.modules.length===names.length&&names.every((n,i)=>exact(a.modules[i],['name','sha256'])&&a.modules[i].name===n&&hex(a.modules[i].sha256,64)));
   const v=a.vars;must(v.WAKE_QUALIFICATION_ENABLED==='isolated-p256-v1'&&v.WAKE_QUALIFICATION_EXPIRES_AT===String(a.expiresAt)&&v.WAKE_QUALIFICATION_ORIGIN==='https://'+a.workerName+'.'+a.accountSubdomain+'.workers.dev'&&origin(v.WAKE_QUALIFICATION_ORIGIN)&&origin(v.OWNER_ORIGIN)&&v.OWNER_ORIGIN!==v.WAKE_QUALIFICATION_ORIGIN&&['native','agent'].includes(v.ROLE)&&[v.WAKE_QUALIFICATION_ID,v.SCOPE,v.INSTANCE,v.OWNER_SCOPE].every(x=>hex(x,32))&&new Set([v.WAKE_QUALIFICATION_ID,v.SCOPE,v.INSTANCE,v.OWNER_SCOPE]).size===4&&[v.OWNER,v.ISSUER,v.BROKER].every(x=>hex(x,130)&&x.startsWith('04'))&&new Set([v.OWNER,v.ISSUER,v.BROKER]).size===3&&/^[A-Za-z0-9_-]{1,1400}$/.test(v.CREDENTIAL)&&/^[A-Za-z0-9_-]{1,512}$/.test(v.PASSKEY));
  }
  must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===WF&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===a.sha&&env.WAKE_OPERATION===a.operation&&typeof env.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID));
  const environment=deploy?'isolated-wake-upload':'isolated-wake-discovery';
- const comment='ytmr-wake-host-v1:'+sha(canonicalWakeReviewPlan({domain:'YTM-WAKE-HOSTED-OPERATOR-V1',documentDigest:sha(raw),repo:REPO,workflow:WF,environment,operation:a.operation,run:env.GITHUB_RUN_ID,attempt:'1',sha:a.sha,environmentId:a.environmentId,reviewerId:a.reviewerId,expiry:a.expiresAt}));
+ const comment='ytmr-wake-host-v1:'+sha(canonicalWakeReviewPlan({domain:'YTM-WAKE-HOSTED-OPERATOR-V1',documentDigest:sha(raw),repo:REPO,workflow:WF,environment,operation:a.operation,run:env.GITHUB_RUN_ID,attempt:'1',sha:a.sha,environmentId:a.environmentId,reviewerId:a.reviewerId,expiry:a.expiresAt,...(!deploy?{reviewPolicy:a.reviewPolicy,actorId:env.GITHUB_ACTOR_ID}:{})}));
  return {a,environment,comment};
 }
 export function makeWakeHostedReviewComment({staticPlan,env,now=Date.now}={}){try{return plan(staticPlan,env,now()).comment;}catch{throw fail();}}
@@ -39,7 +40,31 @@ async function bounded(r,cap){
 }
 function refsBlank(w,a){const r=w.references;must(hex(w.id,32)&&w.name===a.workerName&&w.id!==a.account&&w.subdomain?.url==='https://'+a.workerName+'.'+a.accountSubdomain+'.workers.dev'&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&empty(w.tail_consumers)&&!!r&&['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'].every(k=>empty(r[k])));}
 function current(d){must(Array.isArray(d.deployments)&&d.deployments.length===1);const x=d.deployments[0];must(uuid(x.id)&&Array.isArray(x.versions)&&x.versions.length===1&&x.versions[0]?.percentage===100&&uuid(x.versions[0]?.version_id));return {deploymentId:x.id,versionId:x.versions[0].version_id};}
-function blank(v,pin){must(v.id===pin&&empty(v.bindings)&&!v.migration_tag&&!v.assets&&(!v.containers||empty(v.containers))&&(!v.exports||Object.values(v.exports).every(x=>x?.type==='worker')));}
+const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
+const unspecified=v=>v===undefined||v===null;
+const noTag=v=>unspecified(v)||v==='';
+function blankResourceMetadata(v){
+ // Reject positive or malformed resource metadata, even if some other
+ // response says no bindings. Explicit empty migration structure is allowed.
+ must(plain(v)&&noTag(v.migration_tag)&&unspecified(v.assets)&&(unspecified(v.containers)||empty(v.containers)));
+ if(!unspecified(v.exports))must(plain(v.exports)&&Object.values(v.exports).every(x=>plain(x)&&x.type==='worker'&&!Object.hasOwn(x,'storage')&&!Object.hasOwn(x,'state')));
+ if(!unspecified(v.migrations)){
+  must(plain(v.migrations)&&Object.entries(v.migrations).every(([k,x])=>['old_tag','new_tag'].includes(k)?noTag(x):['steps','deleted_classes','new_classes','new_sqlite_classes','renamed_classes','transferred_classes'].includes(k)&&empty(x)));
+ }
+ if(!unspecified(v.exports_reconciliation)){
+  must(plain(v.exports_reconciliation)&&Object.entries(v.exports_reconciliation).every(([k,x])=>['created','deleted','info','removable_entries','renamed','transfer_pending','transferred','updated','warnings'].includes(k)&&empty(x)));
+ }
+}
+function blankMetadata(v,pin){must(v?.id===pin);blankResourceMetadata(v);}
+function explicitEmptyVersionBindings(v){
+ // The current Worker Version API documents bindings array and env map.
+ // Missing BOTH is not evidence. Any present nonempty, NULL or malformed
+ // representation fails, even when the other representation is empty.
+ const bindings=Object.hasOwn(v,'bindings'),env=Object.hasOwn(v,'env');
+ if(bindings)must(empty(v.bindings));
+ if(env)must(v.env!==null&&typeof v.env==='object'&&!Array.isArray(v.env)&&Object.getPrototypeOf(v.env)===Object.prototype&&Object.keys(v.env).length===0);
+ return bindings||env;
+}
 function protectReceipt(receipt,key,raw){
  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',Buffer.from(key,'hex'),iv);cipher.setAAD(Buffer.from('YTM-WAKE-HOSTED-RECEIPT-V1:'+sha(raw)));
  const bytes=Buffer.concat([cipher.update(JSON.stringify(receipt),'utf8'),cipher.final()]);
@@ -85,7 +110,20 @@ export async function runWakeHostedOperator({staticPlan,env,githubToken,cloudTok
   const cf=async(p,method='GET',body,cap=256*1024)=>{const r=await request(base+p,cloudToken,method,body,cap);must(r?.success===true&&!!r.result);return r.result;};
   const depPath='scripts/'+a.workerName+'/deployments?page=1&per_page=1',cronPath='scripts/'+a.workerName+'/schedules';
   const byName='workers/'+a.workerName;stage='discovery';const w=await cf(byName);refsBlank(w,a);
-  const wp='workers/'+w.id;const d=current(await cf(depPath));blank(await cf(wp+'/versions/'+d.versionId),d.versionId);must(empty((await cf(cronPath)).schedules));
+  const wp='workers/'+w.id;const d=current(await cf(depPath)),version=await cf(wp+'/versions/'+d.versionId);
+  blankMetadata(version,d.versionId);
+  if(!explicitEmptyVersionBindings(version)){
+   // Deprecated but officially documented scoped read fallback: script and
+   // version settings, never unknown=>empty. Settings describe the script,
+   // not an immutable version; require the independently reviewed sole-writer
+   // gate, same latest ID on either side and same active deployment after.
+   const latest=wp+'/versions/latest';
+   const before=await cf(latest);blankMetadata(before,d.versionId);explicitEmptyVersionBindings(before);
+   const settings=await cf('scripts/'+a.workerName+'/settings');
+   blankResourceMetadata(settings);must(empty(settings.bindings));explicitEmptyVersionBindings(settings);
+   const after=await cf(latest);blankMetadata(after,d.versionId);explicitEmptyVersionBindings(after);
+  }
+  must(empty((await cf(cronPath)).schedules));
   const w2=await cf(wp);refsBlank(w2,a);must(w.id===w2.id&&JSON.stringify(current(await cf(depPath)))===JSON.stringify(d));
   if(a.operation==='discover')return {status:'ok',productionEligible:false,sealedReceipt:protectReceipt({workerId:w.id,...d,workerName:a.workerName},receiptKey,staticPlan),requests:calls};
   stage='upload_preflight';must(a.workerId===w.id&&a.blankVersionId===d.versionId&&a.blankDeploymentId===d.deploymentId);validateSecrets(a,secretValues);
