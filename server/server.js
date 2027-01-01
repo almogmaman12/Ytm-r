@@ -243,6 +243,10 @@ const nativeAlertReceipts=(process.env.YTMR_ALERT_JOURNAL_POLICY||'disabled')===
 // secret, purpose-separated HKDF, same aggregate receipt capacity.
 const nativeShareRevokeReceipts=process.env.YTMR_NATIVE_SHARE_REVOKE_RECEIPTS==='1'?
  require('./cloud-native-share-revoke-receipt').createNativeShareRevokeReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY,allowOrdinaryOnly:true}):null;
+// Separate native layout path, using the existing actual PG lease and key.
+const nativeLayoutReceipts=(process.env.YTMR_NATIVE_LAYOUT_RECEIPTS||'enabled')==='enabled'&&
+  !!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)?
+  require('./cloud-native-layout-receipt').createNativeLayoutReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY}):null;
 // Versioned alert intent boundary. No qualified hosted V3 journal adapter
 // ships in this relay generation. Even an explicitly requested policy cannot
 // enable writes until the real independent acceptance/authority factory exists.
@@ -304,7 +308,7 @@ const {cloudDevices,cloudCalendar,activity,aiShares,companionBackup,phoneLayout:
   }
 });
 const cloudManager=require('./cloud-manager').createManager({
-  notify:ops.cloudAlert,stores,databaseRouter,optionalActivity:hasAuthenticatedClient,primary:primaryLayout,query:cloudQuery,probes:cloudProbes,serviceHealth
+  notify:ops.cloudAlert,stores,databaseRouter,optionalActivity:hasAuthenticatedClient,primary:primaryLayout,nativeLayoutReceipts,query:cloudQuery,probes:cloudProbes,serviceHealth
 });
 const phoneLayout=cloudManager.layout;
 const relayStarted=Date.now();
@@ -800,7 +804,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
   let authed = false;
   let lastDiag=0,lastActivityRead=0,lastSystemRead=0,lastOpsRead=0;
   const actionLogged=new Map();
-  let lastPhoneLayout=0,phoneLayoutBusy=false,lastListeningRequest=0,listeningBusy=false,guestAuthInFlight=false;
+  let lastPhoneLayout=0,lastNativeLayout=0,preparedNativeLayout=false,phoneLayoutBusy=false,lastListeningRequest=0,listeningBusy=false,guestAuthInFlight=false;
   const calendarOwner = () => role === 'phone' && !viaDevice && calendarSecure();
   const calendarReader = () => role === 'phone' && mayReadCalendar(viaDevice);
   let authTimer = null;
@@ -1208,6 +1212,38 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
         return;
       }
       if(viaDevice&&!profileAllows(viaDevice,msg.cmd)){receiptReply('denied');return send(ws,{type:'status',message:'Your phone permission profile does not allow this action.'});}
+      if(msg.cmd==='phone_layout_native'){
+        if(!calendarOwner())return;
+        const v=msg.value,request=v?.request,action=v?.action;
+        if(typeof request!=='string'||!/^[a-zA-Z0-9_-]{1,32}$/.test(request)||!['prepare','save'].includes(action))return;
+        const verifyOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&!ws.dev&&room.phones.has(ws)&&databaseReady;
+        const reply=data=>{if(verifyOwner())send(ws,{type:'phone_layout_native',request,...data});};
+        const native=require('./cloud-native-layout-receipt');
+        if(!verifyOwner()||!nativeLayoutReceipts||!phoneLayout.prepareNative||!phoneLayout.saveNative||
+           Object.keys(v).length!==(action==='prepare'?2:3)||action==='save'&&!native.validLayoutIntent(v.intent))
+          return reply({outcome:'pending_confirmation',error:'Native layout receipt unavailable or unconfirmed.'});
+        // Only one immediate save following a successful read-only prepare;
+        // all other attempts keep the existing per-socket request cooldown.
+        const immediate=action==='save'&&preparedNativeLayout;preparedNativeLayout=false;
+        if(phoneLayoutBusy||!immediate&&Date.now()-lastNativeLayout<3000)return reply({outcome:'pending_confirmation',error:'Please wait before another cloud layout request.'});
+        lastNativeLayout=Date.now();phoneLayoutBusy=true;
+        try{
+          if(action==='prepare'){
+            if(!nativeLayoutReceipts.available())throw Error('Native layout base unavailable');
+            const base=await phoneLayout.prepareNative(roomKey(token),verifyOwner);
+            if(!verifyOwner())throw Error('Owner access unavailable');
+            preparedNativeLayout=true;return reply({nativeLayoutBase:base});
+          }
+          const result=await phoneLayout.saveNative(roomKey(token),v.intent,verifyOwner);
+          if(!verifyOwner())throw Error('Owner access unavailable');
+          return reply(result);
+        }catch(e){
+          const outcomes={NATIVE_LAYOUT_STALE_BASE:'not_admitted_stale_predecessor',NATIVE_LAYOUT_LEASE_BUSY:'not_admitted_lease_busy',NATIVE_LAYOUT_CAPACITY:'not_admitted_capacity'};
+          if(action==='save'&&Object.hasOwn(outcomes,e?.code)&&!isUnconfirmedMutation(e)&&verifyOwner())
+            return reply({outcome:outcomes[e.code],nativeNotAdmitted:{...native.layoutIntentProof(v.intent),scope:roomKey(token),mutationDispatched:false,independentAcceptance:false,durableJournalAck:false},error:'Native layout save was not admitted.'});
+          return reply({outcome:'pending_confirmation',error:'Native layout receipt unavailable or unconfirmed.'});
+        }finally{phoneLayoutBusy=false;}
+      }
       if(msg.cmd==='phone_layout'){
         if(!calendarOwner())return;
         const request=msg.value?.request,action=msg.value?.action;

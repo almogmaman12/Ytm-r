@@ -31,7 +31,7 @@ function secondaryArchiveDue({configured,primary,secondary,busy,now,lastAttempt,
   return budget()===true;
 }
 
-function createManager({notify=()=>{},databaseRouter,primary,query,probes,serviceHealth,optionalActivity=()=>true,
+function createManager({notify=()=>{},databaseRouter,primary,query,nativeLayoutReceipts=null,probes,serviceHealth,optionalActivity=()=>true,
   // This is only the archive acquisition boundary, not an authority or
   // application-router switch. No environment flag enables it.
   archiveMode='legacy',portableArchiveSource,nativeEvidenceConfiguration,nativeMetadataObservers,env=process.env,now=Date.now,stores=storage(env,globalThis.fetch,now),backgroundClock}){
@@ -393,6 +393,18 @@ function createManager({notify=()=>{},databaseRouter,primary,query,probes,servic
       }
     })
   };
+  if(nativeLayoutReceipts!==null){
+    if(!require('./cloud-native-layout-receipt').isNativeLayoutReceipts(nativeLayoutReceipts))throw Error('Native layout receipt adapter unavailable');
+    layout.prepareNative=(room,verifyOwner)=>serial(room,()=>nativeLayoutReceipts.prepare(room,verifyOwner));
+    layout.saveNative=(room,intent,verifyOwner)=>serial(room,async()=>{
+      // Serialize with the existing load/save replica cache. Never let
+      // a possibly committed native write serve a previous cached layout.
+      records.delete(room);
+      const at=now(),result=await nativeLayoutReceipts.apply(room,intent,{verifyOwner});
+      if(result.committedNow)remember(room,{layout:result.layout,updated:result.updated},at);
+      return {updated:result.updated,nativeReceipt:result.nativeReceipt};
+    });
+  }
   // Explicit staged service path only. Existing phone_layout callers still
   // use save(room,input). Invalidate verified replica cache before a staged
   // attempt and NEVER publish its non-ACK status as confirmed layout data.

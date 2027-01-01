@@ -24,7 +24,7 @@ function recoveryDashboard(){
   const calls=[],prompts=[],frames=[],timers=new Map();let timerSequence=0;for(const id of ['calendarBtn','recoveryCalendarBtn','siteBtn','settingsBtn'])$(id).click=()=>calls.push(id);
   const cards=new Map(['music','pc','chrome','calendar','health'].map(id=>[id,{b:element(),value:element(),detail:element(),visual:element()}]));
   const actions=new Map(['toggle','next','previous','site','calendar','sync','pc','health','settings'].map(id=>[id,element()]));
-  const ctx=vm.createContext({$,cards,actions,phoneLocale:'en',phonePaused:false,ws:{phoneAuthed:true,readyState:1,relayDegraded:true},
+  const ctx=vm.createContext({$,cards,actions,localStorage:{getItem:()=>null},phoneLocale:'en',phonePaused:false,ws:{phoneAuthed:true,readyState:1,relayDegraded:true},
     token:'owner',code:'code',getToken:()=>ctx.token,getCode:()=>ctx.code,calendarAllowed:false,calendarOwnerToken:'owner',calendarIdentity:()=>ctx.token,
     calendarProtectedSnapshot:false,canDisplay:false,calendarCanDisplay:()=>ctx.canDisplay,calendarConnected:false,calendarData:{status:'cached',at:Date.now()},
     dashboardNative:{online:true,state:{at:Date.now(),chromeOpen:true,version:'old-version'}},dashboardSocket:null,dashboardNotice:'old-notice',last:null,lastAt:0,helperOn:true,

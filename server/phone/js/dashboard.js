@@ -128,7 +128,7 @@ function dashboardCloudVersion(m,action){
 }
 function dashboardCloudObserve(job,m){
   const version=dashboardCloudVersion(m,job.action);
-  dashboardCloudBase=version===undefined?null:{sock:job.sock,identity:job.identity,code:job.code,version};
+  dashboardCloudBase=version===undefined?null:{sock:job.sock,identity:job.identity,code:job.code,version,observedAction:job.action,observedAt:Date.now()};
   dashboardCloudConflict=null;
 }
 function dashboardCloudConflictWarning(){
@@ -148,12 +148,16 @@ function dashboardCloudPriorWarning(){
 function dashboardCloudStatus(message){
   $('dashCloudStatus').textContent=message+(dashboardCloudHasUncertain()?' '+dashboardCloudPriorWarning():'');
 }
-function dashboardCloudUI(){dashboardCloudObserved();const hadConflict=!!dashboardCloudConflict,conflicted=dashboardCloudHasConflict(),hadUncertain=!!dashboardCloudUncertain,uncertain=dashboardCloudHasUncertain(),protectedMode=dashboardProtected(),disabled=!dashboardOwner()||!dashboardReady()||!!ws?.relayDegraded||!!dashboardCloudJob;$('dashCloudSave').disabled=disabled;$('dashCloudLoad').disabled=disabled;
+function dashboardCloudUI(){dashboardCloudObserved();const hadConflict=!!dashboardCloudConflict,conflicted=dashboardCloudHasConflict(),hadUncertain=!!dashboardCloudUncertain,uncertain=dashboardCloudHasUncertain(),protectedMode=dashboardProtected(),disabled=!dashboardOwner()||!dashboardReady()||!!ws?.relayDegraded||!!dashboardCloudJob;$('dashCloudSave').disabled=disabled;$('dashCloudSave').textContent=dashRecoveryText('Save without receipt','שמירה ללא קבלה');$('dashCloudLoad').disabled=disabled;$('dashCloudNativeSave').disabled=disabled;$('dashCloudNativeSave').textContent=dashRecoveryText('Save with receipt','שמירה עם קבלה');
   const status=$('dashCloudStatus');if(hadUncertain&&!uncertain||hadConflict&&!conflicted)status.textContent='';if(protectedMode){status.dataset.protected='true';status.textContent=dashRecoveryText('Cloud layout is unavailable during recovery. Local customization still works.','פריסת הענן אינה זמינה במהלך ההתאוששות. ההתאמה המקומית עדיין פועלת.');}else if(status.dataset.protected==='true'){delete status.dataset.protected;status.textContent='';}
   if(!protectedMode&&!dashboardCloudJob&&!status.textContent){if(conflicted)dashboardCloudStatus(dashboardCloudConflictWarning());else if(uncertain)status.textContent=dashboardCloudPriorWarning();}
 }
 function dashboardCloudReset(disconnected=false){if(disconnected){dashboardCloudMarkUncertain(dashboardCloudJob);dashboardCloudBase=null;}clearTimeout(dashboardCloudTimer);dashboardCloudJob=null;$('dashCloudStatus').textContent='';dashboardCloudUI();}
 function dashboardCloudRequest(action){
+  if(!dashboardOwner()||!dashboardReady()||ws?.relayDegraded||dashboardCloudJob)return;
+  return dashboardNativeGuardLegacy(action,()=>dashboardCloudRequestLegacy(action));
+}
+function dashboardCloudRequestLegacy(action){
   if(!dashboardOwner()||!dashboardReady()||ws?.relayDegraded||dashboardCloudJob)return;
   if(action==='save'&&dashboardCloudHasUncertain()&&!confirm(dashRecoveryText('An earlier cloud save may already have succeeded. Continue with a new replacement, not a retry?','שמירת ענן קודמת אולי כבר הצליחה. לבצע החלפה חדשה ולא ניסיון חוזר?')))return;
   const conflicted=dashboardCloudHasConflict(),observed=dashboardCloudObserved();
@@ -172,6 +176,7 @@ function dashboardCloudUnconfirmed(action){
 function dashboardCloudReceive(m){
   const job=dashboardCloudJob;if(!job||m.request!==job.request)return;
   if(job.sock!==ws||job.identity!==getToken()||job.code!==getCode()||!dashboardOwner()||!dashboardReady()||ws?.relayDegraded)return;
+  if(job.action==='ordinary_fallback_save'){void dashboardNativeOrdinaryReceive(job,m);return;}
   if(job.conditional&&m.expectedVersionSupported===true&&m.outcome==='conflict'&&typeof m.error==='string'&&m.error){
     dashboardCloudBase=null;dashboardCloudConflict={identity:job.identity,code:job.code};dashboardCloudReset();dashboardCloudStatus(dashboardCloudConflictWarning());return;
   }
@@ -193,7 +198,210 @@ function dashboardCloudReceive(m){
   }
   dashboardCloudStatus((job.action==='save'?'Saved to cloud':'Cloud layout loaded')+(Number.isFinite(m.updated)?' · '+new Date(m.updated).toLocaleString():'')+'.');
 }
+// Explicit native save path. Ordinary save remains available before any
+// unresolved native intent; no timeout/rollback may silently downgrade.
+const DASH_NATIVE_EVER='ytmr:native-layout-ever-v1';
+const dashboardNativeHash=value=>crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)).then(bytes=>Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join(''));
+const dashboardNativeScope=token=>dashboardNativeHash('ytmr-calendar-v1\0'+token);
+const dashboardNativeKeys=scope=>({marker:'ytmr:native-layout-marker-v1:'+scope,pending:'ytmr:native-layout-op-v1:'+scope});
+const dashboardNativeExact=(x,keys)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const dashboardNativeHashValid=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
+const dashboardNativeVersion=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,15})$/.test(x)&&BigInt(x)<=8640000000000000n;
+const dashboardNativeLease=x=>x===null||typeof x==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(x)&&Number.isFinite(Date.parse(x));
+const dashboardNativeBaseValid=x=>x.expectedVersion===null?x.expectedDigest===null&&x.expectedLease===null:dashboardNativeVersion(x.expectedVersion)&&dashboardNativeHashValid(x.expectedDigest)&&dashboardNativeLease(x.expectedLease);
+function dashboardNativeCanonical(v){
+  if(Array.isArray(v))return '['+v.map(dashboardNativeCanonical).join(',')+']';
+  if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+dashboardNativeCanonical(v[k])).join(',')+'}';
+  return JSON.stringify(v);
+}
+function dashboardNativeIntent(v){
+  if(!dashboardNativeExact(v,['version','operationId','at','expectedVersion','expectedDigest','expectedLease','layout'])||v.version!==1||
+     typeof v.operationId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[a-f0-9]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v.operationId)||
+     !Number.isSafeInteger(v.at)||v.at<=0||v.at>253402300739999||!dashboardNativeBaseValid(v))throw Error();
+  const layout=dashboardNormalize(v.layout);
+  if(dashboardNativeCanonical(v.layout)!==dashboardNativeCanonical(layout))throw Error();
+  return {version:1,operationId:v.operationId,at:v.at,expectedVersion:v.expectedVersion,expectedDigest:v.expectedDigest,expectedLease:v.expectedLease,layout};
+}
+function dashboardNativeRecord(v){
+  const confirmed=v?.phase==='confirmed',timed=['stale','capacity','ordinary_pending','ordinary_unadmitted'].includes(v?.phase);
+  if(!dashboardNativeExact(v,confirmed?['intent','phase','receiptDigest']:timed?['intent','phase','stateAt']:['intent','phase'])||
+    !['pending','lease_busy','stale','capacity','confirmed','ordinary_pending','ordinary_unadmitted','ordinary_confirmed'].includes(v.phase)||confirmed&&!dashboardNativeHashValid(v.receiptDigest)||timed&&(!Number.isSafeInteger(v.stateAt)||v.stateAt<=0))throw Error();
+  return {intent:dashboardNativeIntent(v.intent),phase:v.phase,...(confirmed?{receiptDigest:v.receiptDigest}:timed?{stateAt:v.stateAt}:{})};
+}
+function dashboardNativeStored(scope){
+  const keys=dashboardNativeKeys(scope),ever=localStorage.getItem(DASH_NATIVE_EVER),marker=localStorage.getItem(keys.marker),raw=localStorage.getItem(keys.pending);
+  if(ever!==null&&ever!=='1'||marker!==null&&marker!=='1'||(marker===null)!==(raw===null)||marker!==null&&ever!=='1')throw Error();
+  const previous=raw===null?null:dashboardNativeRecord(JSON.parse(raw));
+  if(previous&&JSON.stringify(previous)!==raw)throw Error();
+  return {keys,raw,previous};
+}
+function dashboardNativePersist(keys,record,prior){
+  const timed=['stale','capacity','ordinary_pending','ordinary_unadmitted'].includes(record.phase);
+  const raw=JSON.stringify(dashboardNativeRecord({...record,...(timed?{stateAt:Date.now()}:{} )}));
+  localStorage.setItem(DASH_NATIVE_EVER,'1');localStorage.setItem(keys.marker,'1');
+  if(localStorage.getItem(DASH_NATIVE_EVER)!=='1'||localStorage.getItem(keys.marker)!=='1'||localStorage.getItem(keys.pending)!==prior)throw Error();
+  localStorage.setItem(keys.pending,raw);if(localStorage.getItem(keys.pending)!==raw)throw Error();return raw;
+}
+function dashboardNativeLock(scope,run){
+  const locks=typeof navigator!=='undefined'?navigator.locks:null;
+  if(!locks||typeof locks.request!=='function')throw Error();
+  return locks.request('ytmr-native-layout-v1:'+scope,{mode:'exclusive',ifAvailable:true},lock=>{if(!lock)throw Error();return run();});
+}
+function dashboardNativeContext(){return {identity:getToken(),code:getCode(),sock:ws};}
+function dashboardNativeCurrent(ctx){return dashboardOwner()&&dashboardReady()&&!ws?.relayDegraded&&ctx.identity===getToken()&&ctx.code===getCode()&&ctx.sock===ws;}
+function dashboardNativeUnknown(){dashboardCloudStatus(dashRecoveryText('Native layout save is unconfirmed. Verify the same request with Save with receipt. Do not use ordinary save.','שמירת הפריסה עם קבלה טרם אומתה. בחר שוב שמירה עם קבלה כדי לבדוק את אותה בקשה. אין להשתמש בשמירה רגילה.'));}
+function dashboardNativeSend(ctx,action,extra={}){
+  const job=dashboardCloudJob={...ctx,request:reqId(),action,...extra};
+  dashboardCloudUI();$('dashCloudStatus').textContent=dashRecoveryText('Checking native layout…','בודק פריסת ענן…');
+  const payload=action==='native_save'?{request:job.request,action:'save',intent:job.intent}:{request:job.request,action:'prepare'};
+  if(!rawCmd('phone_layout_native',payload)){dashboardCloudReset();if(action==='native_save')dashboardNativeUnknown();else dashboardCloudStatus('Native layout service unavailable.');return;}
+  dashboardCloudTimer=setTimeout(()=>{if(dashboardCloudJob!==job)return;dashboardCloudReset();if(!dashboardNativeCurrent(ctx))return;if(action==='native_save')dashboardNativeUnknown();else dashboardCloudStatus(action==='ordinary_fallback_prepare'?dashRecoveryText('Could not verify a fresh base. Load the cloud layout and choose a new ordinary save.','לא ניתן לאמת בסיס עדכני. טען את פריסת הענן ובחר שמירה רגילה חדשה.'):'Native layout preparation unavailable.');},25000);
+}
+async function dashboardNativeLayoutRequest(){
+  if(!dashboardOwner()||!dashboardReady()||ws?.relayDegraded||dashboardCloudJob)return;
+  const ctx=dashboardNativeContext();
+  try{
+    const scope=await dashboardNativeScope(ctx.identity);
+    await dashboardNativeLock(scope,()=>{
+      if(!dashboardNativeCurrent(ctx)||dashboardCloudJob)throw Error();
+      const {keys,raw,previous}=dashboardNativeStored(scope);
+      if(previous?.phase==='ordinary_pending'){dashboardNativeOrdinaryUnknown();return;}
+      if(previous&&['pending','lease_busy'].includes(previous.phase)){
+        if(!confirm(dashRecoveryText('Verify the exact earlier layout request? Local edits made since then will not be included.','לבדוק את בקשת הפריסה הקודמת בדיוק? שינויים מקומיים מאז לא ייכללו.')))return;
+        const next=dashboardNativePersist(keys,{intent:previous.intent,phase:'pending'},raw);
+        dashboardNativeSend(ctx,'native_save',{scope,keys,raw:next,intent:previous.intent});return;
+      }
+      if(!confirm(dashRecoveryText('Check the current cloud layout before saving your local layout with a native receipt?','לבדוק את פריסת הענן הנוכחית לפני שמירת הפריסה המקומית עם קבלה?')))return;
+      dashboardNativeSend(ctx,'native_prepare',{scope,before:JSON.stringify(dashboardPrefs)});
+    });
+  }catch{if(dashboardNativeCurrent(ctx))dashboardNativeUnknown();}
+}
+async function dashboardNativeLayoutReceive(m){
+  const job=dashboardCloudJob;
+  if(!job||!['native_prepare','native_save','ordinary_fallback_prepare'].includes(job.action)||m.request!==job.request||!dashboardNativeCurrent(job))return;
+  clearTimeout(dashboardCloudTimer);
+  try{
+    await dashboardNativeLock(job.scope,async()=>{
+      if(dashboardCloudJob!==job||!dashboardNativeCurrent(job))throw Error();
+      const {keys,raw,previous}=dashboardNativeStored(job.scope);
+      if(job.action==='native_prepare'||job.action==='ordinary_fallback_prepare'){
+        const base=m.nativeLayoutBase;
+        if(m.error||m.outcome!==undefined||!dashboardNativeExact(base,['version','mode','scope','expectedVersion','expectedDigest','expectedLease','leaseReady'])||
+          base.version!==1||base.mode!=='native_only'||base.scope!==job.scope||!dashboardNativeBaseValid(base)||typeof base.leaseReady!=='boolean')throw Error();
+        if(previous&&['pending','lease_busy','ordinary_pending'].includes(previous.phase))throw Error();
+        if(job.action==='ordinary_fallback_prepare'&&(!previous||!['stale','capacity','ordinary_unadmitted'].includes(previous.phase)||raw!==job.raw))throw Error();
+        if(job.before!==JSON.stringify(dashboardPrefs)){dashboardCloudReset();dashboardCloudStatus('Local layout changed. Prepare again.');return;}
+        if(!base.leaseReady){dashboardCloudReset();dashboardCloudStatus(dashRecoveryText('Cloud layout has an active lease. Wait six seconds and try again.','פריסת הענן תפוסה. המתן שש שניות ונסה שוב.'));return;}
+        if(job.action==='ordinary_fallback_prepare'){
+          dashboardNativeOrdinaryDispatch(job,job.scope,keys,raw,previous,base.expectedVersion,job.before);return;
+        }
+        if(!confirm(dashRecoveryText('Save this exact local layout against the verified cloud version? This replaces the saved cloud layout.','לשמור את הפריסה המקומית המדויקת מול גרסת הענן שאומתה? פעולה זו מחליפה את פריסת הענן השמורה.'))){dashboardCloudReset();return;}
+        const offset=Number.isFinite(ws?.serverOffset)?Math.round(ws.serverOffset):0,intent=dashboardNativeIntent({version:1,operationId:crypto.randomUUID(),at:Date.now()+offset,expectedVersion:base.expectedVersion,expectedDigest:base.expectedDigest,expectedLease:base.expectedLease,layout:JSON.parse(job.before)});
+        const next=dashboardNativePersist(keys,{intent,phase:'pending'},raw);
+        dashboardNativeSend(job,'native_save',{scope:job.scope,keys,raw:next,intent});return;
+      }
+      if(!previous||previous.phase!=='pending'||raw!==job.raw)throw Error();
+      const intent=job.intent,digest=await dashboardNativeHash(dashboardNativeCanonical(intent.layout));
+      if(dashboardCloudJob!==job||!dashboardNativeCurrent(job)||localStorage.getItem(keys.pending)!==raw)throw Error();
+      const matches=r=>r&&r.version===1&&r.scope===job.scope&&r.operationId===intent.operationId&&r.at===intent.at&&r.expectedVersion===intent.expectedVersion&&r.expectedDigest===intent.expectedDigest&&r.expectedLease===intent.expectedLease&&r.layoutDigest===digest&&r.independentAcceptance===false&&r.durableJournalAck===false;
+      const terminal={not_admitted_stale_predecessor:'stale',not_admitted_lease_busy:'lease_busy',not_admitted_capacity:'capacity'}[m.outcome];
+      if(terminal){
+        const r=m.nativeNotAdmitted;if(!dashboardNativeExact(r,['version','scope','operationId','at','expectedVersion','expectedDigest','expectedLease','layoutDigest','mutationDispatched','independentAcceptance','durableJournalAck'])||!matches(r)||r.mutationDispatched!==false||typeof m.error!=='string'||!m.error)throw Error();
+        dashboardNativePersist(keys,{intent,phase:terminal},raw);dashboardCloudReset();dashboardCloudBase=null;
+        dashboardCloudStatus(terminal==='lease_busy'?dashRecoveryText('Cloud layout lease is busy. Wait six seconds and verify the same request.','פריסת הענן תפוסה. המתן שש שניות ובדוק שוב את אותה בקשה.'):terminal==='capacity'?dashRecoveryText('Native receipt journal is full; no layout was saved. You may explicitly prepare a fresh Save without receipt.','יומן הקבלות מלא; לא נשמרה פריסה. אפשר להכין במפורש שמירה חדשה ללא קבלה.'):dashRecoveryText('Cloud layout changed; this request was not applied. Prepare a fresh save with or without receipt.','פריסת הענן השתנתה; הבקשה לא בוצעה. הכן שמירה חדשה עם קבלה או בלעדיה.'));
+        return;
+      }
+      const r=m.nativeReceipt;
+      if(m.error||m.outcome!==undefined||!dashboardNativeExact(r,['version','kind','operation','scope','operationId','at','expectedVersion','expectedDigest','expectedLease','layoutDigest','appliedVersion','receiptDigest','verified','independentAcceptance','durableJournalAck'])||!matches(r)||r.kind!=='legacy-native-only'||r.operation!=='phone-layout'||r.verified!==true||
+        !dashboardNativeVersion(r.appliedVersion)||intent.expectedVersion!==null&&BigInt(r.appliedVersion)<=BigInt(intent.expectedVersion)||!dashboardNativeHashValid(r.receiptDigest)||
+        !Number.isSafeInteger(m.updated)||m.updated<Number(r.appliedVersion)||m.updated>8640000000000000)throw Error();
+      dashboardNativePersist(keys,{intent,phase:'confirmed',receiptDigest:r.receiptDigest},raw);dashboardCloudReset();dashboardCloudBase=null;
+      dashboardCloudStatus(m.updated>Number(r.appliedVersion)?dashRecoveryText('Earlier native receipt verified; cloud layout has since changed.','הקבלה הקודמת אומתה; פריסת הענן השתנתה מאז.'):dashRecoveryText('Layout saved with verified native receipt.','הפריסה נשמרה עם קבלה מקומית מאומתת.'));
+    });
+  }catch{if(dashboardCloudJob===job){dashboardCloudReset();if(dashboardNativeCurrent(job))job.action==='native_save'?dashboardNativeUnknown():dashboardCloudStatus(job.action==='ordinary_fallback_prepare'?dashRecoveryText('Could not verify a fresh base. Load the cloud layout and explicitly choose a new ordinary save.','לא ניתן לאמת בסיס עדכני. טען את פריסת הענן ובחר במפורש שמירה רגילה חדשה.'):'Native layout preparation unavailable.');}}
+}
+function dashboardNativeOrdinaryUnknown(){
+  dashboardCloudStatus(dashRecoveryText('The ordinary save has no verified receipt and may have succeeded. Load the current cloud layout before choosing a new save; do not repeat the earlier request.','השמירה הרגילה לא אומתה וייתכן שהצליחה. טען את פריסת הענן הנוכחית לפני בחירת שמירה חדשה; אין לחזור על הבקשה הקודמת.'));
+}
+function dashboardNativeOrdinaryDispatch(ctx,scope,keys,raw,previous,expectedVersion,before){
+  if(!dashboardNativeCurrent(ctx)||!previous||!['stale','capacity','ordinary_unadmitted','ordinary_pending'].includes(previous.phase)||
+     !(expectedVersion===null||dashboardNativeVersion(expectedVersion))||before!==JSON.stringify(dashboardPrefs))throw Error();
+  const unknown=previous.phase==='ordinary_pending';
+  if(!confirm(unknown?dashRecoveryText('The prior ordinary save may have succeeded. You loaded the current layout. Create a new conditional replacement WITHOUT a receipt, not a retry?','ייתכן שהשמירה הרגילה הקודמת הצליחה. טענת את הפריסה הנוכחית. ליצור החלפה מותנית חדשה ללא קבלה, לא ניסיון חוזר?'):
+    dashRecoveryText('The prior native request was not admitted. Save this exact local layout WITHOUT a receipt against the freshly verified cloud version?','הבקשה הקודמת עם קבלה לא בוצעה. לשמור את הפריסה המקומית המדויקת ללא קבלה, מול גרסת הענן שאומתה כעת?'))){
+    dashboardCloudReset();return;
+  }
+  // No implicit downgrade: fresh owner click/confirmation and exact
+  // version CAS on the ordinary route, preserving its six-second lease.
+  // Persist uncertainty before dispatch, even though this path has no
+  // durable native receipt to prove the ordinary ACK on reconnect.
+  const stored=dashboardNativePersist(keys,{intent:previous.intent,phase:'ordinary_pending'},raw);
+  dashboardCloudBase=null;dashboardCloudConflict=null;
+  const job=dashboardCloudJob={...ctx,request:reqId(),action:'ordinary_fallback_save',scope,keys,raw:stored,expectedVersion,conditional:true,before};
+  dashboardCloudUI();$('dashCloudStatus').textContent=dashRecoveryText('Saving without receipt…','שומר ללא קבלה…');
+  if(!rawCmd('phone_layout',{request:job.request,action:'save',layout:JSON.parse(before),expectedVersion})){
+    dashboardCloudReset();dashboardNativeOrdinaryUnknown();return;
+  }
+  dashboardCloudTimer=setTimeout(()=>{if(dashboardCloudJob!==job)return;dashboardCloudReset();if(dashboardNativeCurrent(job))dashboardNativeOrdinaryUnknown();},25000);
+}
+async function dashboardNativeOrdinaryReceive(job,m){
+  clearTimeout(dashboardCloudTimer);
+  try{
+    await dashboardNativeLock(job.scope,()=>{
+      if(dashboardCloudJob!==job||!dashboardNativeCurrent(job))throw Error();
+      const {keys,raw,previous}=dashboardNativeStored(job.scope);
+      if(!previous||previous.phase!=='ordinary_pending'||raw!==job.raw)throw Error();
+      const conflict=m.expectedVersionSupported===true&&m.outcome==='conflict'&&typeof m.error==='string'&&m.error;
+      const success=m.expectedVersionSupported===true&&m.outcome===undefined&&!m.error&&Number.isSafeInteger(m.updated)&&m.updated>0&&
+        m.updated<=8640000000000000&&(job.expectedVersion===null||BigInt(String(m.updated))>BigInt(job.expectedVersion));
+      if(!conflict&&!success)throw Error();
+      dashboardNativePersist(keys,{intent:previous.intent,phase:conflict?'ordinary_unadmitted':'ordinary_confirmed'},raw);
+      dashboardCloudReset();dashboardCloudBase=null;
+      if(conflict)dashboardCloudStatus(dashRecoveryText('Cloud layout changed or is busy. No ordinary save was admitted. Prepare a fresh choice.','פריסת הענן השתנתה או תפוסה. לא בוצעה שמירה רגילה. הכן בחירה חדשה.'));
+      else dashboardCloudStatus(dashRecoveryText('Layout saved without a native receipt.','הפריסה נשמרה ללא קבלה מקומית.'));
+    });
+  }catch{if(dashboardCloudJob===job){dashboardCloudReset();if(dashboardNativeCurrent(job))dashboardNativeOrdinaryUnknown();}}
+}
+// Legacy entrypoint: while any unresolved native record exists for this
+// scope, even a separate old-style Save button cannot downgrade it. The
+// Web Lock covers the storage check and the ordinary dispatch.
+function dashboardNativeGuardLegacy(action,run){
+  if(action!=='save')return run();
+  const ctx=dashboardNativeContext();
+  const fail=()=>{if(dashboardNativeCurrent(ctx))dashboardNativeUnknown();};
+  try{
+    const marker=localStorage.getItem(DASH_NATIVE_EVER),locks=typeof navigator!=='undefined'?navigator.locks:null;
+    if(marker!==null&&marker!=='1')throw Error();
+    if(!locks||typeof locks.request!=='function'){
+      if(marker!==null)throw Error();
+      // Verify no surviving scoped record if crypto exists. No native
+      // operation can be allocated by this browser without Web Locks.
+      if(typeof crypto!=='undefined'&&crypto.subtle)
+        return dashboardNativeScope(ctx.identity).then(scope=>{if(!dashboardNativeCurrent(ctx)||dashboardCloudJob)throw Error();if(dashboardNativeStored(scope).previous)throw Error();return run();}).catch(fail);
+      return run();
+    }
+    return dashboardNativeScope(ctx.identity).then(scope=>dashboardNativeLock(scope,()=>{
+      if(!dashboardNativeCurrent(ctx)||dashboardCloudJob)throw Error();
+      const {keys,raw,previous}=dashboardNativeStored(scope);
+      if(!previous||['confirmed','ordinary_confirmed'].includes(previous.phase))return run();
+      if(['pending','lease_busy'].includes(previous.phase))throw Error();
+      const observed=dashboardCloudObserved();
+      // A deliberate load after the terminal/unknown result is an
+      // alternate fresh base when strict optional read is unavailable.
+      // The current version is still compared by the actual legacy write.
+      if(observed?.observedAction==='load'&&Number.isSafeInteger(observed.observedAt)&&observed.observedAt>previous.stateAt){
+        return dashboardNativeOrdinaryDispatch(ctx,scope,keys,raw,previous,observed.version,JSON.stringify(dashboardPrefs));
+      }
+      if(previous.phase==='ordinary_pending'){dashboardNativeOrdinaryUnknown();return;}
+      if(!['stale','capacity','ordinary_unadmitted'].includes(previous.phase))throw Error();
+      if(!confirm(dashRecoveryText('The native request was not admitted. Check the current cloud layout before choosing an ordinary save without receipt?','הבקשה עם קבלה לא בוצעה. לבדוק את פריסת הענן הנוכחית לפני בחירת שמירה רגילה ללא קבלה?')))return;
+      dashboardNativeSend(ctx,'ordinary_fallback_prepare',{scope,raw,before:JSON.stringify(dashboardPrefs)});
+      return;
+    })).catch(fail);
+  }catch{fail();}
+}
 $('dashCloudSave').onclick=()=>dashboardCloudRequest('save');
+$('dashCloudNativeSave').onclick=()=>dashboardNativeLayoutRequest();
 $('dashCloudLoad').onclick=()=>dashboardCloudRequest('load');
 function dashboardEditOpen(){dashboardEditDraw();dashboardCloudUI();$('dashboardEditor').showModal();}
 $('dashEdit').onclick=dashboardEditOpen;

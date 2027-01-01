@@ -216,6 +216,7 @@ function connect() {
     else if (m.type === 'pair_code') showPairCode(m);
     else if (m.type === 'devices') renderDevices(m.list);
     else if(m.type==='phone_layout')dashboardCloudReceive(m);
+    else if(m.type==='phone_layout_native')dashboardNativeLayoutReceive(m);
     else if(m.type==='listening_stats')listeningReceive(m,sock);
     else if(m.type==='relay_health')relayHealthReceive(m);
     else if(m.type==='native_status'){if(!dashboardReceive(m)&&!calendarSyncReceive(m)&&!chromeProfileReceive(m))nativeReceive(m);}
