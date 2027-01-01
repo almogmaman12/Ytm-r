@@ -26,7 +26,7 @@ async function approval(action='upload',extra={}){
   return Response.json([{state:'approved',user:{id:2},environments:[{id:1,name:environment}],comment}]);
  }});
 }
-function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVersion=false,loseUpload=false,diagnosticShapeFailure=false}={}){
+function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVersion=false,loseUpload=false,diagnosticShapeFailure=false,omitBindings=false,settingsMissing=false,settingsWrong=false,latestMismatch=false,envContradiction=false}={}){
  let installed=!blank,put=0,gets=0,events=[],versionReads=0,deployReads=0,quotaCalls=0;
  const d=artifact.descriptor,p=artifact.plan;
  const worker=()=>({id:workerId,name:d.worker,subdomain:{url:base.url.slice(0,-firstHostedGroupPath.length),enabled:true,previews_enabled:false},logpush:false,observability:{enabled:false},...(diagnosticShapeFailure?{}:{tail_consumers:[]}),references:{domains:[],workers:[],queues:[],durable_objects:[],dispatch_namespace_outbounds:[]}});
@@ -47,7 +47,11 @@ function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVer
   if(path==='workers/'+workerId||path==='workers/'+d.worker)return Response.json({success:true,result:worker()});
   if(path==='scripts/'+d.worker+'/schedules')return Response.json({success:true,result:{schedules:cron?[{cron:'* * * * *'}]:[]}});
   if(path==='scripts/'+d.worker+'/deployments?page=1&per_page=1'){deployReads++;const r=deployment();if(changed&&deployReads>1)r.deployments[0].id=u('9');return Response.json({success:true,result:r});}
-  if(path.startsWith('workers/'+workerId+'/versions/')){versionReads++;if(denyVersion)return new Response('private error body',{status:403});return Response.json({success:true,result:version()});}
+  if(path==='scripts/'+d.worker+'/settings'){
+   const r=version();if(settingsWrong)r.bindings=[{name:'unexpected',type:'plain_text',text:'private'}];if(settingsMissing)delete r.bindings;
+   return Response.json({success:true,result:r});
+  }
+  if(path.startsWith('workers/'+workerId+'/versions/')){versionReads++;if(denyVersion)return new Response('private error body',{status:403});const r=version();if(omitBindings)delete r.bindings;if(envContradiction)r.env={unexpected:{type:'plain_text',text:'private'}};if(latestMismatch&&path.endsWith('/latest'))r.id=u('9');return Response.json({success:true,result:r});}
   throw Error('Unexpected API');
  };
  return {fetchImpl,metrics:()=>({put,gets,events,versionReads,deployReads,quotaCalls})};
@@ -64,7 +68,7 @@ test('separately reviewed exact-name blank discovery returns full UUIDs, no arti
 });
 test('exact dynamically quota checked upload, pre/post claim observations, separate scopes; lost PUT no retry',async()=>{
  for(const loseUpload of [false,true]){
-  const m=mocked({blank:true,loseUpload}),disc=await approval('discover-blank',{blankWorkerVerified:true});
+  const m=mocked({blank:true,loseUpload,omitBindings:true}),disc=await approval('discover-blank',{blankWorkerVerified:true});
   const blank=await discoverBlankFixedFirstScope({approval:disc,readToken,fetchImpl:m.fetchImpl,now});
   const expectedBlankDeploymentDigest=digest({kind:'fixed-first-v2',worker:workerId,deployment:blank.blankDeploymentId,version:blank.blankVersionId,bundle:null,bindings:[],plan:artifact.plan.planDigest});
   const quotaPolicy={version:1,entitlement:'verified_workers_free',quality:'official_billing_observations_with_margin',maxAttempts:8,nativeUnitsPerAttempt:32,perAttempt:{RowsRead:10000,RowsWritten:100,StorageBytes:10000},setupAndActivationReserve:{RowsRead:10000,RowsWritten:100,StorageBytes:100000}};
@@ -98,5 +102,18 @@ test('separately approved read-only diagnostic reports closed shape booleans, ne
   if(shapeFailure){assert(!r.verifiedDisposablePins);assert(!log.includes(workerId));}
   else assert.equal(r.verifiedDisposablePins.workerId,workerId);
   const n=m.metrics().gets;await assert.rejects(discoverBlankFixedFirstScope({approval:a,readToken,fetchImpl:m.fetchImpl,now}));assert.equal(m.metrics().gets,n);assert.equal(m.metrics().put,0);
+ }
+});
+
+test('missing modern binding array requires explicit authoritative settings, same latest and active version, and no contradictory env',async()=>{
+ const disc=await approval('discover-blank',{blankWorkerVerified:true}),diag=await approval('diagnose-blank',{blankWorkerVerified:true,diagnosticOnly:true});
+ for(const [options,ok] of [[{},true],[{settingsMissing:true},false],[{settingsWrong:true},false],[{latestMismatch:true},false],[{envContradiction:true},false],[{changed:true},false]]){
+  const m=mocked({blank:true,omitBindings:true,...options});
+  const args={approval:disc,readToken,fetchImpl:m.fetchImpl,now};
+  if(ok){const r=await discoverBlankFixedFirstScope(args);assert.equal(r.blankVersionId,u('7'));assert.equal(m.metrics().gets,10);}
+  else await assert.rejects(discoverBlankFixedFirstScope(args));
+  const d=mocked({blank:true,omitBindings:true,...options});const report=await diagnoseBlankFixedFirstScope({approval:diag,readToken,fetchImpl:d.fetchImpl,now});
+  assert.equal(report.verifiedBlankWorker,ok);assert.equal(!!report.verifiedDisposablePins,ok);assert(!JSON.stringify(report).includes('private'));
+  assert.equal(m.metrics().put,0);assert.equal(d.metrics().put,0);
  }
 });

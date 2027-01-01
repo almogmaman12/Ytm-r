@@ -67,7 +67,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           YTMR_SCOPE_APPROVAL_NONCE: ${{ inputs.approval_nonce }}
           YTMR_SCOPE_APPROVAL: ${{ secrets[format('YTMR_SCOPE_APPROVAL_{0}', inputs.approval_nonce)] }}
-          YTMR_SCOPE_WORKER_READ_TOKEN: ${{ secrets.YTMR_SEGMENT_WORKER_READ_TOKEN }}
+          YTMR_SCOPE_WORKER_READ_TOKEN: ${{ secrets[format('YTMR_SCOPE_WORKER_READ_TOKEN_{0}', inputs.approval_nonce)] }}
         run: |
           set -eu
           umask 077

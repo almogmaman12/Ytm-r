@@ -45,6 +45,40 @@ export async function regenerateFixedFirstArtifact(approval,{now=Date.now}={}){
 function plainVars(p){
  const x=p.plan;return {D1_V3_ENABLED:'1',D1_V3_NAMESPACE:x.namespace,D1_V3_GENERATION:x.generation,D1_V3_AUDIENCE:p.descriptor.worker,D1_V3_START_MS:String(x.startAt),D1_V3_END_MS:String(x.endAt),D1_V3_FIXED_GROUP_PLAN:x.planDigest};
 }
+// The modern version API may omit bindings. Never interpret omission as
+// empty. The documented legacy script/version settings GET can provide an
+// explicit binding array with the same individual Content Read scope. Since
+// settings is not a version-addressed resource, bracket it with exact latest
+// version and active deployment checks; sole-writer review remains mandatory.
+function bindingsMatch(v,expected){
+ if(v.bindings!==undefined&&(!Array.isArray(v.bindings)||!expected(v.bindings)))return false;
+ if(v.env!==undefined){
+  if(!v.env||typeof v.env!=='object'||Array.isArray(v.env))return false;
+  const entries=Object.entries(v.env);
+  if(!entries.every(([name,b])=>b&&typeof b==='object'&&!Array.isArray(b)&&(!Object.hasOwn(b,'name')||b.name===name)))return false;
+  if(!expected(entries.map(([name,b])=>({...b,name}))))return false;
+ }
+ return true;
+}
+async function explicitVersionBindings({v,version,get,worker,workerId,expected}){
+ // A contradictory or malformed primary response is never repaired by a
+ // fallback. If primary is explicit no extra requests are necessary.
+ if(v.id!==version||!bindingsMatch(v,expected))return false;
+ if(Array.isArray(v.bindings))return true;
+ const before=await get('latest_before','workers/'+workerId+'/versions/latest');
+ if(!before||before.id!==version||!bindingsMatch(before,expected))return false;
+ const settings=await get('settings_bindings','scripts/'+worker+'/settings');
+ if(!settings||!Array.isArray(settings.bindings)||!bindingsMatch(settings,expected))return false;
+ const after=await get('latest_after','workers/'+workerId+'/versions/latest');
+ return !!after&&after.id===version&&bindingsMatch(after,expected);
+}
+function fixedBindings(p,a,bindings){
+ const vars=plainVars(p);
+ if(bindings.length!==Object.keys(vars).length+4||!bindings.every(b=>b&&typeof b==='object'&&!Array.isArray(b)&&typeof b.name==='string')||new Set(bindings.map(x=>x.name)).size!==bindings.length)return false;
+ for(const [name,text] of Object.entries(vars)){const b=bindings.find(x=>x.name===name);if(b?.type!=='plain_text'||b.text!==text)return false;}
+ for(let i=0;i<names.length;i++){const b=bindings.find(x=>x.name===names[i]);if(b?.type!=='d1'||(b.database_id??b.id)!==a.databaseIds[i]||(b.id!==undefined&&b.id!==a.databaseIds[i])||(b.database_id!==undefined&&b.database_id!==a.databaseIds[i]))return false;}
+ return bindings.find(x=>x.name==='D1_V3_HMAC_KEY')?.type==='secret_text';
+}
 function newApi(p,a,token,fetchImpl,now){
  must(tokenOK(token)&&typeof fetchImpl==='function');
  const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/',worker=p.descriptor.worker;
@@ -69,20 +103,15 @@ function newApi(p,a,token,fetchImpl,now){
   must(Array.isArray(r.deployments)&&r.deployments.length===1&&uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0].percentage===100&&uuid(d.versions[0].version_id));
   return {id:d.id,version:d.versions[0].version_id};
  };
- return {workerRead,deployment,version:(d,modules)=>get('version','workers/'+a.workerId+'/versions/'+d.version+(modules?'?include=modules':'')),base};
+ return {workerRead,deployment,version:(d,modules)=>get('version','workers/'+a.workerId+'/versions/'+d.version+(modules?'?include=modules':'')),get,base};
 }
 async function readExact(p,a,token,fetchImpl,now,blank=false){
  const api=newApi(p,a,token,fetchImpl,now),w=await api.workerRead(),deployment=await api.deployment(),v=await api.version(deployment,!blank);
- must(v.id===deployment.version&&Array.isArray(v.bindings));
- if(blank){must(v.bindings.length===0);}
- else{
+ must(await explicitVersionBindings({v,version:deployment.version,get:api.get,worker:w.name,workerId:w.workerId,expected:blank?b=>b.length===0:b=>fixedBindings(p,a,b)}));
+ if(!blank){
   must(v.main_module==='worker.mjs'&&v.compatibility_date==='2026-12-25'&&equal(v.compatibility_flags,['nodejs_compat'])&&Array.isArray(v.modules)&&v.modules.length===1&&v.modules[0].name==='worker.mjs'&&v.modules[0].content_type==='application/javascript+module'&&typeof v.modules[0].content_base64==='string');
   const bytes=Buffer.from(v.modules[0].content_base64,'base64');must(bytes.toString('base64')===v.modules[0].content_base64&&hash(bytes)===p.descriptor.bundleDigest);
-  const vars=plainVars(p),bindings=v.bindings;
-  must(bindings.length===Object.keys(vars).length+4&&new Set(bindings.map(x=>x.name)).size===bindings.length);
-  for(const [name,text] of Object.entries(vars)){const b=bindings.find(x=>x.name===name);must(b?.type==='plain_text'&&b.text===text);}
-  for(let i=0;i<names.length;i++){const b=bindings.find(x=>x.name===names[i]);must(b?.type==='d1'&&(b.database_id??b.id)===a.databaseIds[i]&&(!b.id||b.id===a.databaseIds[i])&&(!b.database_id||b.database_id===a.databaseIds[i]));}
-  must(bindings.find(x=>x.name==='D1_V3_HMAC_KEY')?.type==='secret_text');
+
  }
  must(equal(await api.workerRead(),w)&&equal(await api.deployment(),deployment)&&now()<a.expiresAt);
  const deploymentDigest=digest({kind:'fixed-first-v2',worker:w.workerId,deployment:deployment.id,version:deployment.version,bundle:blank?null:p.descriptor.bundleDigest,bindings:blank?[]:a.databaseIds,plan:p.plan.planDigest});
@@ -188,7 +217,7 @@ export async function discoverBlankFixedFirstScope({approval,readToken,fetchImpl
  const schedules=async()=>{const r=await fetch('scripts/'+a.workerName+'/schedules');must(Array.isArray(r.schedules)&&r.schedules.length===0);};
  const deploy=async()=>{const r=await fetch('scripts/'+a.workerName+'/deployments?page=1&per_page=1'),d=r.deployments?.[0];must(Array.isArray(r.deployments)&&r.deployments.length===1&&uuid(d?.id)&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0].percentage===100&&uuid(d.versions[0].version_id));return {id:d.id,version:d.versions[0].version_id};};
  await schedules();const d=await deploy(),v=await fetch('workers/'+w.workerId+'/versions/'+d.version);
- must(v.id===d.version&&Array.isArray(v.bindings)&&v.bindings.length===0);
+ must(await explicitVersionBindings({v,version:d.version,get:(_stage,path)=>fetch(path),worker:w.name,workerId:w.workerId,expected:b=>b.length===0}));
  must(equal(validate(await fetch('workers/'+w.workerId)),w)&&equal(await deploy(),d));await schedules();must(now()<a.expiresAt);
  return freeze({productionEligible:false,verifiedBlankWorker:true,workerName:w.name,workerId:w.workerId,blankVersionId:d.version,blankDeploymentId:d.id,blankIdentityDigest:digest({worker:w.workerId,deployment:d.id,version:d.version,bindings:[]}),observedAt:now(),cleanupRequired:true});
 }
@@ -264,11 +293,16 @@ export async function diagnoseBlankFixedFirstScope({approval,readToken,fetchImpl
  const cron=await schedules('schedules_initial'),d=await deploy('deployment_initial');if(!d)return out();
  const v=await read('version_blank','workers/'+w.id+'/versions/'+d.version);if(!v)return out();
  const vs={versionIdType:type(v.id),versionMatches:v.id===d.version,bindingsType:type(v.bindings),bindingsEmpty:empty(v.bindings)};report.checks.version_blank.shape=vs;
+ // Reuse the strict fallback but report only field shape/equivalence,
+ // never actual binding values or latest/version identity when unverified.
+ const bindingProof=await explicitVersionBindings({v,version:d.version,worker:a.workerName,workerId:w.id,expected:b=>b.length===0,get:async(stage,path)=>{
+  const r=await read(stage,path);if(r)report.checks[stage].shape={...(stage==='settings_bindings'?{}:{versionIdType:type(r.id),versionMatches:r.id===d.version}),bindingsType:type(r.bindings),bindingsEmpty:empty(r.bindings),envType:type(r.env),envEmpty:r.env&&typeof r.env==='object'&&!Array.isArray(r.env)?Object.keys(r.env).length===0:null};return r;
+ }});
  const w2=await read('worker_by_id','workers/'+w.id);if(!w2)return out();
  const ws2=shape(w2);ws2.idMatches=w2.id===w.id;report.checks.worker_by_id.shape=ws2;
  const d2=await deploy('deployment_recheck'),cron2=await schedules('schedules_recheck');
  const stable=equal(d,d2);report.checks.deployment_recheck.initialMatches=stable;
- report.verifiedBlankWorker=!!(healthy(ws)&&healthy(ws2)&&ws2.idMatches&&cron&&cron2&&stable&&vs.versionMatches&&vs.bindingsEmpty===true&&now()<a.expiresAt);
+ report.verifiedBlankWorker=!!(healthy(ws)&&healthy(ws2)&&ws2.idMatches&&cron&&cron2&&stable&&vs.versionMatches&&bindingProof&&now()<a.expiresAt);
  if(report.verifiedBlankWorker)report.verifiedDisposablePins={workerName:a.workerName,workerId:w.id,blankVersionId:d.version,blankDeploymentId:d.id,blankIdentityDigest:digest({worker:w.id,deployment:d.id,version:d.version,bindings:[]})};
  return out();
 }
