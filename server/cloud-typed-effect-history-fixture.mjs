@@ -18,6 +18,8 @@ const err=code=>Object.assign(Error(code),{code});
 const sort=([a],[b])=>a<b?-1:a>b?1:0;
 const clock=x=>Number.isSafeInteger(x)&&x>0&&x<=253402300739999;
 const validType=t=>typeof t==='string'&&isolatedTypedEffectNames.includes(t);
+// Closed read-only archive effect allowlist, independent of the extensible registry.
+const archiveTypes=new Set(['layout-update','alert-mark-read','layout-create','calendar-refresh','cloud-warning-enable']);
 const proofValid=(p,epoch)=>exact(p,['ready','epoch','cursor','digest','schema'])&&p.ready===true&&p.epoch===epoch&&cursor(p.cursor)&&hex(p.digest)&&p.schema===schemaVersion;
 export const isolatedTypedHistoryContract='isolated-typed-effect-history-exact-cas-v1';
 function inventory(data,packed=false){
@@ -141,15 +143,15 @@ export function createIsolatedTypedHistorySlot(config,previousRaw){
   const after=checkedAfter(raw);
   return Object.freeze({identity,rawDigest:sha(raw),recordDigest:after.head.recordDigest,head:JSON.parse(JSON.stringify(after.head))});
  }
- function archiveQualified(raw){try{return !checkedAfter(raw).history.some(e=>e.type==='cloud-warning-enable');}catch{return false;}}
+ function archiveQualified(raw){try{return checkedAfter(raw).history.every(e=>archiveTypes.has(e.type));}catch{return false;}}
  function candidate(type,time,operation){if(type==='ops-metric-refresh')throw err('global_metric_slot_unqualified');const raw=d.next(before,type,time,operation);inspect(raw);return raw;}
  return Object.freeze({identity,inspect,candidate,archiveQualified,productionEligible:false});
 }
-export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,verifyMetricAdmission=null,readUnavailableArchive=null,timeoutMs=8000}={}){
+export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,verifyAdmission,verifyCapture,verifyMetricAdmission=null,readUnavailableArchive=null,verifyWarningArchive=null,timeoutMs=8000}={}){
  const d=definition(config),seed=d.decode(seedRaw);
  if(seed.history.length||!store||store.transport!==isolatedTypedHistoryContract||store.productionEligible!==false||
   store.bindingDigest!==d.bindingDigest||store.seedDigest!==sha(seedRaw)||typeof store.read!=='function'||typeof store.cas!=='function'||
-  ![verifyHead,verifyAdmission,verifyCapture].every(fn=>typeof fn==='function')||(verifyMetricAdmission!==null&&typeof verifyMetricAdmission!=='function')||(readUnavailableArchive!==null&&typeof readUnavailableArchive!=='function')||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000)throw err('invalid_store');
+  ![verifyHead,verifyAdmission,verifyCapture].every(fn=>typeof fn==='function')||(verifyMetricAdmission!==null&&typeof verifyMetricAdmission!=='function')||(readUnavailableArchive!==null&&typeof readUnavailableArchive!=='function')||(verifyWarningArchive!==null&&typeof verifyWarningArchive!=='function')||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000)throw err('invalid_store');
  const read=store.read.bind(store),cas=store.cas.bind(store),attempted=new Set();
  let observed=seed,poison=false,busy=false;
  const result=(status,extra={})=>({status,applicationAck:false,authorityGranted:false,productionEligible:false,...extra});
@@ -253,14 +255,24 @@ export function createIsolatedTypedHistory({config,seedRaw,store,verifyHead,veri
     if(archived||BigInt(s.head.sequence)<=BigInt(pinned.sequence))poison=true;
     throw err('head_unconfirmed');
    }
-   // Global metric and new warning-enable slots are not qualified by the
-   // independent certificate/archive verifier. Do not broaden fallback.
-   if(archived&&(hasMetric(s)||s.history.some(e=>e.type==='cloud-warning-enable')))throw err('admission_unconfirmed');
+   // Closed read-only archive contract. Metrics and every future unqualified
+   // effect remain blocked; a verified archive never grants authority.
+   if(archived&&!s.history.every(e=>archiveTypes.has(e.type)))throw err('admission_unconfirmed');
+   const warningArchive=archived&&s.history.some(e=>e.type==='cloud-warning-enable');
+   const checkWarningArchive=async bytes=>{
+    if(!warningArchive)return;
+    // Existing transport callback must not silently qualify a new effect.
+    // An explicit fixture verifier rechecks current exact certificate/copies.
+    if(verifyWarningArchive===null)throw err('admission_unconfirmed');
+    await requireProof(verifyWarningArchive,{...request,rawDigest:sha(bytes)},'allowed',b);
+   };
+   await checkWarningArchive(raw);
    await accept(s.head,'capture',b);await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:s.head,purpose:'capture'},'allowed',b);await metricAdmission(s,null,null,'capture',b);await accept(s.head,'capture',b);
    if(archived){
     // Re-read the exact bytes under fresh independent archive evidence;
     // a changed or withdrawn proof cannot be accepted as a confirmed read.
     const checked=await archive();if(checked!==raw){poison=true;throw err('history_conflict');}
+    await checkWarningArchive(checked);
     await requireProof(verifyCapture,{bindingDigest:d.bindingDigest,head:s.head,purpose:'capture'},'allowed',b);await accept(s.head,'capture',b);
    }
    return {head:JSON.parse(JSON.stringify(s.head)),data:inventory(s.data),decisions:s.history.map(e=>JSON.parse(JSON.stringify(e.decision))),eligible:false,applicationAck:false,authorityGranted:false,productionEligible:false};

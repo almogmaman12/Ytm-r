@@ -10,7 +10,7 @@ import checkpoint from './cloud-checkpoints.js';
 import layouts from './phone-layout.js';
 import {createAcceptedHeadReceiptFixture} from './cloud-accepted-head-receipt-fixture.mjs';
 import {createCertifiedReceiptCopiesFixture} from './cloud-certified-receipt-copies-fixture.mjs';
-import {createIsolatedTypedHistorySlot,isolatedTypedHistorySeed} from './cloud-typed-effect-history-fixture.mjs';
+import {createIsolatedTypedHistorySlot,isolatedTypedHistorySeed,createIsolatedTypedHistory,isolatedTypedHistoryContract} from './cloud-typed-effect-history-fixture.mjs';
 import {createIsolatedPersistentDecreeAcceptor,createIsolatedSingleDecree,isolatedTypedDecreeBinding} from './cloud-quorum-single-decree-fixture.mjs';
 const {schemaVersion,canonicalRow,statements,migration}=portable;
 const sha=x=>createHash('sha256').update(x).digest('hex');
@@ -90,7 +90,7 @@ test('read-only certificate verification snapshots receipt before asynchronous p
  assert.equal((await bad.propose(f.b,'3')).status,'blocked');
 });
 
-test('warning typed certificate accepts one exact effect while archives remain blocked',async t=>{
+test('warning typed certificate accepts one exact effect and only exact archives',async t=>{
  const f=await fixture(t,'cloud-warning-enable'),p=f.make(),id='32345678-1234-4234-8234-123456789abc';
  const {digest:ignored,...intent}=f.op(id);
  const sign=i=>({...i,digest:sha('isolated-cloud-warning-enable-v1\0'+JSON.stringify(i))});
@@ -102,15 +102,15 @@ test('warning typed certificate accepts one exact effect while archives remain b
  const r=await p.propose(f.a,'1');assert.equal(r.status,'decided_fixture');assert.equal(r.applicationAck,false);assert.equal(r.authorityGranted,false);assert.equal(r.productionEligible,false);
  const inspected=f.codec.inspect(f.a);assert.deepEqual(r.certificate,inspected);assert.equal(await p.verifyTypedCertificate(r),true);assert.equal(await p.verifyTypedCertificate({...r,value:f.b}),false);
  const archive={bindingDigest:f.binding.identity.bindingDigest,priorRawDigest:f.binding.identity.predecessorRawDigest,rawDigest:inspected.rawDigest,sequence:f.binding.identity.sequence,recordDigest:inspected.recordDigest};
- assert.deepEqual(await p.verifyTypedArchiveRequest(archive,r),{...archive,verified:false});
- f.reopen();const fresh=f.make();assert.equal(await fresh.verifyTypedCertificate(r),true);assert.deepEqual(await fresh.verifyTypedArchiveRequest(archive,r),{...archive,verified:false});
+ assert.deepEqual(await p.verifyTypedArchiveRequest(archive,r),{...archive,verified:true});
+ f.reopen();const fresh=f.make();assert.equal(await fresh.verifyTypedCertificate(r),true);assert.deepEqual(await fresh.verifyTypedArchiveRequest(archive,r),{...archive,verified:true});
  const adopted=await fresh.propose(f.b,'2');assert.equal(adopted.status,'conflict');assert.equal(adopted.value,f.a);assert.equal(adopted.adopted,true);assert.equal(adopted.applicationAck,false);assert.equal(await fresh.verifyTypedCertificate(adopted),true);assert.equal(await fresh.verifyTypedCertificate(r),false);
- assert.deepEqual(await fresh.verifyTypedArchiveRequest(archive,adopted),{...archive,verified:false});
+ assert.deepEqual(await fresh.verifyTypedArchiveRequest(archive,adopted),{...archive,verified:true});
  const nextCodec=createIsolatedTypedHistorySlot(f.config,f.a),otherCodec=createIsolatedTypedHistorySlot(f.config,f.b);
  const prefs=JSON.parse(f.row.data);prefs.cloud.quota=true;
  const nextAt=time+1000,a={operationId:id,scope,owner,expectedDigest:sha(portable.canonicalJson(JSON.stringify(prefs))),readAt:nextAt};
  const next=nextCodec.candidate('alert-mark-read',nextAt,{...a,digest:sha('isolated-alert-mark-read-v1\0'+JSON.stringify(a))});
- assert.equal(nextCodec.inspect(next).identity.sequence,'2');assert.throws(()=>otherCodec.inspect(next));assert.equal(nextCodec.archiveQualified(next),false);
+ assert.equal(nextCodec.inspect(next).identity.sequence,'2');assert.throws(()=>otherCodec.inspect(next));assert.equal(nextCodec.archiveQualified(next),true);
  f.holders.Supabase.offline(true);f.holders.Turso.offline(true);assert.equal(await f.make().verifyTypedCertificate(adopted),false);assert.equal((await f.make().propose(f.b,'3')).status,'blocked');
 });
 
@@ -132,7 +132,7 @@ function receiptCopies(t,f){
  }
  return stores;
 }
-for(const type of ['layout-update','alert-mark-read','layout-create','calendar-refresh']){
+for(const type of ['layout-update','alert-mark-read','layout-create','calendar-refresh','cloud-warning-enable']){
  test('native typed decree + archive exact readback: '+type,async t=>{
   const f=await fixture(t,type),stores=receiptCopies(t,f);
   const archive=p=>createCertifiedReceiptCopiesFixture({mode:'fixture',stores,verifyCertificate:p.verifyTypedArchiveRequest});
@@ -198,4 +198,45 @@ test('archive verifier binds every digest and freezes the original proof across 
  const copy=await archive.replicate({before:f.seed.raw,after:f.a,certificate:supplied});
  assert.equal(copy.verifiedCopies,3);assert(calls>1);assert.equal(copy.applicationAck,false);
  assert.equal((await archive.verify({before:f.seed.raw,after:f.a,certificate:supplied})).status,'protected');
+});
+
+test('warning capture uses exact retained owner pin and current two independent archive readbacks only',async t=>{
+ const f=await fixture(t,'cloud-warning-enable'),stores=receiptCopies(t,f),p=f.make();
+ const r=await p.propose(f.a,'1');assert.equal(r.status,'decided_fixture');
+ const input={before:f.seed.raw,after:f.a,certificate:r};
+ const makeCopies=()=>createCertifiedReceiptCopiesFixture({mode:'fixture',stores,verifyCertificate:f.make().verifyTypedArchiveRequest});
+ stores.Turso.offline(true);assert.equal((await makeCopies().replicate(input)).verifiedCopies,2);
+ const floors=Object.fromEntries(domains.map(d=>[d,stores[d].floor()]));
+ const directory=mkdtempSync(join(tmpdir(),'ytmr-warning-pin-')),path=join(directory,'retained.sqlite'),key=Buffer.alloc(32,99);
+ let pinDb=new DatabaseSync(path);t.after(()=>{pinDb.close();rmSync(directory,{recursive:true,force:true});});
+ let pin=createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key,seedRaw:f.seed.raw,initialize:true});
+ assert.equal(pin.accept(f.seed.raw,f.a),true);const retained=pin.read(),floor={sequence:retained.sequence,receipt:retained.receipt};
+ pinDb.close();pinDb=new DatabaseSync(path);pin=createAcceptedHeadReceiptFixture({mode:'fixture',db:pinDb,key,seedRaw:f.seed.raw,expected:floor});
+ f.reopen();for(const d of domains)stores[d].reopen(floors[d]);
+ let archiveCalls=0,warningChecks=0,revocationAfter=0,casCalls=0,kind='JOURNAL_TRANSPORT_UNAVAILABLE',captureAllowed=true,ownerAllowed=true,fault=null;
+ const exactHead=h=>pin.verifyHead(h,floor.receipt)&&pin.read().raw===f.a;
+ const make=()=>createIsolatedTypedHistory({config:f.config,seedRaw:f.seed.raw,store:{transport:isolatedTypedHistoryContract,bindingDigest:f.seed.bindingDigest,seedDigest:f.seed.seedDigest,productionEligible:false,
+  read:async()=>{throw Object.assign(Error('synthetic journal unavailable'),{code:kind});},cas:async()=>{casCalls++;throw Error('read only');}},
+  verifyHead:async q=>({...q,accepted:exactHead(q.head)}),verifyAdmission:async q=>({...q,allowed:false}),verifyCapture:async q=>({...q,allowed:captureAllowed&&ownerAllowed&&exactHead(q.head)}),
+  readUnavailableArchive:async q=>{archiveCalls++;if(!captureAllowed||!ownerAllowed||q.owner!==owner||q.scope!==scope||!exactHead(q.head)||q.bindingDigest!==f.seed.bindingDigest||q.purpose!=='capture')throw Error('archive unconfirmed');
+   return {...q,...(fault==='scope'?{scope:'e'.repeat(64)}:{}),raw:f.a};},
+  verifyWarningArchive:async q=>{
+   if(q.rawDigest!==sha(f.a)||q.owner!==owner||q.scope!==scope||q.bindingDigest!==f.seed.bindingDigest||!exactHead(q.head)||!captureAllowed||!ownerAllowed)return {...q,allowed:false};
+   const v=await makeCopies().verify(input);if(v.status!=='verified_fixture_copies'||v.verifiedCopies<2||v.applicationAck!==false||v.authorityGranted!==false||v.productionEligible!==false)throw Error('archive unconfirmed');
+   warningChecks++;if(fault==='revoke'&&warningChecks===revocationAfter)captureAllowed=false;return {...q,allowed:captureAllowed&&ownerAllowed&&exactHead(q.head)};
+  }});
+ const api=make(),writes=()=>Object.values(stores).reduce((n,s)=>n+s.calls(),0),beforeWrites=writes(),beforeCalls=archiveCalls;
+ const got=await api.capture(retained.head);assert.equal(got.productionEligible,false);assert.equal(got.applicationAck,false);assert.equal(got.authorityGranted,false);assert.equal(got.eligible,false);
+ assert.equal(got.decisions.length,1);assert.equal(got.decisions[0].type,'cloud-warning-enable');assert.equal(got.data.digest,retained.head.proof.digest);
+ const prefs=JSON.parse(f.row.data),after=JSON.parse(got.data.rows.get('ytmr_ops_prefs_v1').get(JSON.stringify({scope})).value.data);
+ assert.deepEqual(after,{...prefs,cloud:{...prefs.cloud,quota:true}});assert.equal(archiveCalls,beforeCalls+2);
+ assert.equal(writes(),beforeWrites);assert.equal(casCalls,0);
+ const confirmedCalls=archiveCalls;kind='generic';await assert.rejects(api.capture(retained.head),/journal unavailable/);assert.equal(archiveCalls,confirmedCalls);kind='deadline';await assert.rejects(api.capture(retained.head),/journal unavailable/);assert.equal(archiveCalls,confirmedCalls);kind='JOURNAL_TRANSPORT_UNAVAILABLE';
+ await assert.rejects(api.capture(f.seed.head),/head_unconfirmed/);assert.equal(archiveCalls,confirmedCalls);
+ captureAllowed=false;await assert.rejects(api.capture(retained.head),/admission_unconfirmed/);captureAllowed=true;ownerAllowed=false;await assert.rejects(api.capture(retained.head),/admission_unconfirmed/);ownerAllowed=true;
+ f.holders.Cloudflare.offline(true);f.holders.Supabase.offline(true);await assert.rejects(api.capture(retained.head),/archive unconfirmed/);f.holders.Cloudflare.offline(false);f.holders.Supabase.offline(false);
+ stores.Cloudflare.offline(true);await assert.rejects(api.capture(retained.head),/archive unconfirmed/);stores.Cloudflare.offline(false);
+ fault='scope';await assert.rejects(api.capture(retained.head),/archive_unconfirmed/);fault='revoke';revocationAfter=warningChecks+2;await assert.rejects(api.capture(retained.head),/admission_unconfirmed/);assert.equal(warningChecks,revocationAfter);captureAllowed=true;fault=null;
+ assert.equal(writes(),beforeWrites);assert.equal(casCalls,0);
+ stores.Turso.offline(false);assert.equal((await makeCopies().replicate(input)).verifiedCopies,3);const afterWrites=writes();stores.Turso.corrupt();await assert.rejects(api.capture(retained.head),/archive unconfirmed/);assert.equal(writes(),afterWrites);assert.equal(casCalls,0);
 });
