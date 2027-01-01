@@ -40,18 +40,41 @@ const identityDDL=op('CREATE TABLE '+ID+' (id INTEGER PRIMARY KEY CHECK(id=1),na
 const generationDDL=provider=>op('CREATE TABLE '+GENERATION+' (id INTEGER PRIMARY KEY CHECK(id=1),namespace TEXT NOT NULL,generation TEXT NOT NULL CHECK(length(generation)=64)'+(provider==='turso'?',database_digest TEXT NOT NULL CHECK(length(database_digest)=64)':'')+')');
 const receiptDDL=op('CREATE TABLE '+RECEIPT+' (id INTEGER PRIMARY KEY CHECK(id=1),raw TEXT NOT NULL CHECK(json_valid(raw)))');
 // Explicit synthetic schema bootstrap helper; not called by adapter.
-export function sqliteV3FixtureSchema(provider,{generationBound=false}={}){
-  if(!['d1','turso'].includes(provider)||typeof generationBound!=='boolean')throw Error('Invalid fixture provider');
-  return [...migration(schemaVersion,provider),...fenceMigration(),identityDDL,receiptDDL,...(generationBound?[generationDDL(provider)]:[])];
+// Grouped D1 console setup is an exact source-level one-line DDL profile.
+// Never normalize schema SQL returned by a provider. Only these generated
+// CREATE statements are converted before setup, with line breaks forbidden
+// inside SQL literal/identifier values and no comment syntax permitted.
+function groupedOneLineDDL(statement){
+  const sql=statement.sql;
+  if(!/^CREATE (?:TABLE|INDEX|TRIGGER)\b/.test(sql))return statement;
+  if(/\r|\t|--|\/\*|\*\//.test(sql))throw Error('Unconfirmed grouped fixture DDL');
+  let quote=null,output='';
+  for(let i=0;i<sql.length;i++){
+    const c=sql[i];
+    if(quote){
+      if(c==='\n')throw Error('Line break in grouped fixture literal');
+      if(c===quote){if(sql[i+1]===quote){output+=c+sql[++i];continue;}quote=null;}
+    }else if(c==="'"||c==='"')quote=c;
+    else if(c==='\x60'||c==='['||c===']')throw Error('Unexpected grouped fixture quoting');
+    output+=c==='\n'?' ':c;
+  }
+  if(quote)throw Error('Unclosed grouped fixture literal');
+  return {...statement,sql:output};
 }
-export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,captureLimits={},fixtureGeneration=null,fixtureDatabaseDigest=null}={}){
+export function sqliteV3FixtureSchema(provider,{generationBound=false,oneLineDDL=false}={}){
+  if(!['d1','turso'].includes(provider)||typeof generationBound!=='boolean'||typeof oneLineDDL!=='boolean'||oneLineDDL&&(provider!=='d1'||!generationBound))throw Error('Invalid fixture provider');
+  const statements=[...migration(schemaVersion,provider),...fenceMigration(),identityDDL,receiptDDL,...(generationBound?[generationDDL(provider)]:[])];
+  return oneLineDDL?statements.map(groupedOneLineDDL):statements;
+}
+export function sqliteV3Fixture({namespace,provider,runAtomic,readAuthority,captureLimits={},fixtureGeneration=null,fixtureDatabaseDigest=null,oneLineDDL=false}={}){
   if(!hex(namespace)||!['Cloudflare D1','Turso'].includes(provider)||typeof runAtomic!=='function'||typeof readAuthority!=='function')throw Error('Isolated fixture dependencies required');
   const dialect=provider==='Cloudflare D1'?'d1':'turso';
   const generationBound=fixtureGeneration!==null;
+  if(typeof oneLineDDL!=='boolean'||oneLineDDL&&(dialect!=='d1'||!generationBound))throw Error('Invalid fixture DDL profile');
   if(generationBound&&(!hex(fixtureGeneration)||fixtureGeneration===namespace)||generationBound&&dialect==='turso'&&!hex(fixtureDatabaseDigest)||(!generationBound||dialect!=='turso')&&fixtureDatabaseDigest!==null)throw Error('Invalid fixture generation or database identity');
   const {pageSize=128,maxPages=256,maxRows=32768,maxBytes=16*1024*1024,maxMs=30000,allowRead=()=>true,clock=()=>performance.now()}=captureLimits;
   if([[pageSize,512],[maxPages,256],[maxRows,32768],[maxBytes,16*1024*1024],[maxMs,30000]].some(([n,max])=>!Number.isSafeInteger(n)||n<1||n>max)||typeof allowRead!=='function'||typeof clock!=='function')throw Error('Invalid capture bounds');
-  const schema=new Map(sqliteV3FixtureSchema(dialect,{generationBound}).filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
+  const schema=new Map(sqliteV3FixtureSchema(dialect,{generationBound,oneLineDDL}).filter(x=>x.sql.startsWith('CREATE ')).map(({sql})=>{
     const m=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? (?:"([^"]+)"|([a-z0-9_]+))/i.exec(sql);return [m[1]||m[2],sql.replace(' IF NOT EXISTS','')];
   }));
   let tail=Promise.resolve(),observedFloor=null;

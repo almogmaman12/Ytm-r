@@ -117,20 +117,21 @@ async function authenticate(request,c,at,path){
   if(JSON.stringify(body)!==raw)return null; // duplicate fields/noncanonical input
   return {body,nonce,key,stamp:Number(stamp)};
 }
-function requestBatches(c,clock,requestStarted,monoStarted,{isolatedControlShape=controlShape,isolatedAppShape=appShape,isolatedAuthorityShape=authorityShape}={}){
+function requestBatches(c,clock,requestStarted,monoStarted,{isolatedControlShape=controlShape,isolatedAppShape=appShape,isolatedAuthorityShape=authorityShape,isolatedNativeTransport=null}={}){
   let count=0;
   function time(){const at=clock(),elapsed=performance.now()-monoStarted;if(!positive(at)||at<c.start||at>=c.end||at<requestStarted||at-requestStarted>=MAX_REQUEST_MS||!Number.isFinite(elapsed)||elapsed<0||elapsed>=MAX_REQUEST_MS)throw invalid();return at;}
   function remaining(){const at=time();return Math.floor(Math.min(MAX_REQUEST_MS-(at-requestStarted),MAX_REQUEST_MS-(performance.now()-monoStarted),c.end-at));}
-  const run=(binding,shape,identity,params)=>async batch=>{
+  const run=(binding,shape,identity,params,role)=>async batch=>{
     time();if(++count>MAX_NATIVE_BATCHES||!Array.isArray(batch)||batch.length<1||batch.length>99)throw invalid();
     // Native D1 batch proves scope and exact schema inside each operation,
     // not merely during a separate preflight. No caller controls this SQL.
-    const rows=await atomic.d1(binding)([assertion(shape,identity,params),...batch]);
+    const transport=isolatedNativeTransport?isolatedNativeTransport(binding,role):atomic.d1(binding);
+    const rows=await transport([assertion(shape,identity,params),...batch]);
     time();if(rows[0]?.length!==1||Number(rows[0][0].valid)!==1||rows.slice(1).reduce((n,x)=>n+x.length,0)>MAX_BATCH_ROWS||SIZE(rows)>MAX_BATCH_BYTES)throw invalid();
     return rows.slice(1);
   };
-  return {app:run(c.app,isolatedAppShape,appIdentity,[c.namespace,c.generation]),control:run(c.control,isolatedControlShape,controlIdentity,[c.namespace,c.generation]),
-    authority:run(c.authority,isolatedAuthorityShape,authorityIdentity,[c.namespace,c.generation]),time,remaining};
+  return {app:run(c.app,isolatedAppShape,appIdentity,[c.namespace,c.generation],'app'),control:run(c.control,isolatedControlShape,controlIdentity,[c.namespace,c.generation],'control'),
+    authority:run(c.authority,isolatedAuthorityShape,authorityIdentity,[c.namespace,c.generation],'authority'),time,remaining};
 }
 async function admit(run,nonce,at){
   // No cleanup or nonce reuse during the bounded fixture window. This
@@ -152,8 +153,8 @@ function parseAuthority(raw,namespace){
   const s=validateAuthorityRecord(raw,namespace);
   if(s.phase==='migration_read_only')throw invalid();return s;
 }
-async function signedResponse(result,c,a,path){
-  const body=JSON.stringify({version:1,op:a.body.op,nonce:a.nonce,result:result===undefined?null:result,productionEligible:false});
+async function signedResponse(result,c,a,path,nativeMeter=undefined){
+  const body=JSON.stringify({version:1,op:a.body.op,nonce:a.nonce,result:result===undefined?null:result,...(nativeMeter===undefined?{}:{nativeMeter}),productionEligible:false});
   const bytes=utf8.encode(body);if(bytes.byteLength>MAX_RESPONSE)throw invalid();
   const digest=toHex(await crypto.subtle.digest('SHA-256',bytes));
   const signature=toHex(await crypto.subtle.sign('HMAC',a.key,utf8.encode(d1V3ResponseCanonical(c.audience,c.namespace,c.generation,a.nonce,digest,path))));

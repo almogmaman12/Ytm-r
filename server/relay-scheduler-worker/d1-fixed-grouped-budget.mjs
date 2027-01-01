@@ -10,7 +10,9 @@ export function groupedReviewedBudget(a,plan){
  ensure([2,3].includes(q?.version)&&q.maxAttempts===plan.requestReservation&&q.nativeUnitsPerAttempt===32&&q.costBoundVerified===true&&hex(q.costEvidenceDigest)&&keys.every(k=>integer(q.perAttempt?.[k])&&q.perAttempt[k]>0&&integer(q.setupAndActivationReserve?.[k])&&q.setupAndActivationReserve[k]>0));
  const floor=q.version===3?q.retiredInventoryProof?.priorUnknownDiagnostic?.unknownCount:0;
  ensure(integer(floor)&&floor<10);
- const immutable={version:1,kind:'isolated-d1-grouped-fixed-budget',artifactDigest:a.artifactDigest,planDigest:plan.planDigest,accountDigest:a.accountDigest,namespace:a.namespace,generation:a.generation,quotaPolicyVersion:q.version,maxAttempts:q.maxAttempts,nativeUnitsPerAttempt:q.nativeUnitsPerAttempt,perAttempt:normalized(q.perAttempt),setupAndActivationReserve:normalized(q.setupAndActivationReserve),costEvidenceDigest:q.costEvidenceDigest};
+ const initialStorageUpperBytes=Math.max(...q.inventoryProof.isolatedStorageUpperBounds.map(x=>x.upperBytes));
+ ensure(integer(initialStorageUpperBytes)&&initialStorageUpperBytes>0&&initialStorageUpperBytes<=500000000);
+ const immutable={version:2,kind:'isolated-d1-grouped-fixed-budget',artifactDigest:a.artifactDigest,planDigest:plan.planDigest,accountDigest:a.accountDigest,namespace:a.namespace,generation:a.generation,quotaPolicyVersion:q.version,maxAttempts:q.maxAttempts,nativeUnitsPerAttempt:q.nativeUnitsPerAttempt,perAttempt:normalized(q.perAttempt),setupAndActivationReserve:normalized(q.setupAndActivationReserve),initialStorageUpperBytes,costEvidenceDigest:q.costEvidenceDigest};
  ensure([immutable.artifactDigest,immutable.planDigest,immutable.accountDigest,immutable.namespace,immutable.generation].every(hex));
  return freeze({immutable,budgetDigest:digest(immutable),reviewedUnknownFloor:floor});
 }

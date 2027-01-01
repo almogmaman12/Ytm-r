@@ -52,13 +52,13 @@ export async function exactSourceProof(root,expectedSha){
 function render({sql,params}){
   must(typeof sql==='string'&&Array.isArray(params));let n=0;
   const text=params.length?sql.replace(/\?/g,()=>{const x=params[n++];if(typeof x==='string')return "'"+x.replaceAll("'","''")+"'";if(Number.isSafeInteger(x))return String(x);if(x===null)return 'NULL';throw fail();}):sql;
-  must(n===params.length);return text+';';
+  must(n===params.length&&!/[\r\n]/.test(text));return text+';';
 }
 export function makeGroupedSyntheticOutput(artifact,pin,sourceProof){
   const {plan,claim,descriptor,script,setup,activation}=artifact;
   verifyFixedGroupedHostedPlan(plan);must(digest(claim)===plan.pin.claimDigest&&artifact.executionAuthorized===false);
   const {planDigest,...planBody}=plan,prefix='ytmr-v3-test-'+pin.generation.slice(0,20);
-  must(descriptor.kind==='isolated-d1-fixed-full-grouped-artifact-v1'&&descriptor.productionEligible===false&&plan.kind==='isolated-d1-fixed-full-grouped-plan-v1'&&plan.productionEligible===false&&plan.executionAuthorized===false&&plan.namedOperations===68&&plan.requestReservation<=32&&plan.nativeReservation<=1024&&plan.segments.length===5&&plan.pin.namespace===pin.namespace&&plan.pin.generation===pin.generation&&plan.pin.startAt===pin.startAt&&plan.pin.endAt===pin.endAt&&plan.pin.reviewDigest===pin.reviewDigest&&sourceProof.sourceSha===pin.sourceSha&&hex(sourceProof.sourceProofDigest,64)&&plan.pin.sourceProofDigest===sourceProof.sourceProofDigest&&descriptor.sourceProofDigest===sourceProof.sourceProofDigest);
+  must(descriptor.kind==='isolated-d1-fixed-full-grouped-artifact-v1'&&descriptor.schemaProfile==='d1-grouped-one-line-exact-v1'&&descriptor.nativeMeterProfile==='d1-native-meta-retry-v2'&&descriptor.productionEligible===false&&plan.kind==='isolated-d1-fixed-full-grouped-plan-v1'&&plan.productionEligible===false&&plan.executionAuthorized===false&&plan.namedOperations===68&&plan.requestReservation<=32&&plan.nativeReservation<=1024&&plan.segments.length===5&&plan.pin.namespace===pin.namespace&&plan.pin.generation===pin.generation&&plan.pin.startAt===pin.startAt&&plan.pin.endAt===pin.endAt&&plan.pin.reviewDigest===pin.reviewDigest&&sourceProof.sourceSha===pin.sourceSha&&hex(sourceProof.sourceProofDigest,64)&&plan.pin.sourceProofDigest===sourceProof.sourceProofDigest&&descriptor.sourceProofDigest===sourceProof.sourceProofDigest);
   must(hex(planDigest,64)&&digest(planBody)===planDigest&&descriptor.plan===planDigest&&hex(artifact.artifactDigest,64)&&digest(descriptor)===artifact.artifactDigest&&hex(descriptor.basePlanDigest,64));
   must(typeof script==='string'&&Buffer.byteLength(script)>0&&Buffer.byteLength(script)<=2*1024*1024&&sha(script)===descriptor.bundleDigest&&digest(setup)===descriptor.setupDigest&&digest(activation)===descriptor.activationDigest);
   must(descriptor.worker===prefix+'-worker'&&descriptor.names&&Object.keys(descriptor.names).join(',')===roles.join(',')&&roles.every(role=>descriptor.names[role]===prefix+'-'+role)&&setup&&Object.keys(setup).join(',')===roles.join(',')&&roles.every(role=>Array.isArray(setup[role])&&setup[role].length>0));

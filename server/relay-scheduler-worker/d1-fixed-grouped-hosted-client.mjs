@@ -1,5 +1,6 @@
 // Protected closed full grouped client. No generic method/SQL arguments,
 // arbitrary URLs, automatic retries, production authority or application ACK.
+import {checkGroupedNativeMeter,checkGroupedNativeCompletion} from '../cloud-d1-grouped-native-meter.mjs';
 import {checkedGroupedBudgetAnchor,groupedCompletionBudget,groupedBudgetObservation} from './d1-fixed-grouped-budget.mjs';
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {isVerifiedFixedGroupedHostedReview} from './d1-fixed-grouped-hosted-review.mjs';
@@ -23,19 +24,20 @@ export function fixedGroupedSegmentReviewDigest(a,rawPlan){
  const budget=checkedGroupedBudgetAnchor(a,p);
  if(s.index===0)ensure(a.predecessor===ZERO&&!a.priorSegmentReceiptDigest&&!a.priorSegmentCompletion&&!a.activationEvidenceDigest);
  else ensure(a.priorSegmentCompletionVerified===true&&nonzero(a.predecessor)&&nonzero(a.priorSegmentReceiptDigest)&&a.syntheticAuthorityReadbackVerified===true&&nonzero(a.activationDigest)&&nonzero(a.activationEvidenceDigest)&&runIdOK(a.priorSegmentRunId)&&idOK(a.priorSegmentArtifactId)&&nonzero(a.priorSegmentArchiveDigest)&&a.priorSegmentReceiptDigest===digest(a.priorSegmentCompletion));
- return digest({version:2,kind:'isolated-d1-fixed-full-grouped-segment',artifactDigest:a.artifactDigest,planDigest:p.planDigest,sourceProofDigest:p.pin.sourceProofDigest,deploymentDigest:a.deploymentDigest,credentialNonce:a.githubCredentialNonce,segment:s.index,ordinals:s.ordinals,predecessor:a.predecessor,quotaPolicy:a.quotaPolicy,budgetDigest:budget.budgetDigest,uploadBudgetReceiptDigest:budget.uploadBudgetReceiptDigest,retainedUnknownFloor:budget.retainedUnknownFloor,priorSegmentReceiptDigest:a.priorSegmentReceiptDigest??null,priorSegmentRunId:a.priorSegmentRunId??null,priorSegmentArtifactId:a.priorSegmentArtifactId??null,priorSegmentArchiveDigest:a.priorSegmentArchiveDigest??null,activationDigest:a.activationDigest??null,activationEvidenceDigest:a.activationEvidenceDigest??null});
+ return digest({version:4,kind:'isolated-d1-fixed-full-grouped-segment',artifactDigest:a.artifactDigest,planDigest:p.planDigest,sourceProofDigest:p.pin.sourceProofDigest,deploymentDigest:a.deploymentDigest,credentialNonce:a.githubCredentialNonce,segment:s.index,ordinals:s.ordinals,predecessor:a.predecessor,quotaPolicy:a.quotaPolicy,budgetDigest:budget.budgetDigest,uploadBudgetReceiptDigest:budget.uploadBudgetReceiptDigest,retainedUnknownFloor:budget.retainedUnknownFloor,priorSegmentReceiptDigest:a.priorSegmentReceiptDigest??null,priorSegmentRunId:a.priorSegmentRunId??null,priorSegmentArtifactId:a.priorSegmentArtifactId??null,priorSegmentArchiveDigest:a.priorSegmentArchiveDigest??null,activationDigest:a.activationDigest??null,activationEvidenceDigest:a.activationEvidenceDigest??null});
 }
 export function verifyGroupedArtifact(artifact,approval){
  ensure(isVerifiedFixedGroupedHostedReview(approval));
  const a=approval,f=freeze(structuredClone(artifact)),p=verifyFixedGroupedHostedPlan(f.plan),d=f.descriptor;
- ensure(d.kind==='isolated-d1-fixed-full-grouped-artifact-v1'&&d.productionEligible===false&&f.executionAuthorized===false&&d.plan===p.planDigest&&d.sourceProofDigest===p.pin.sourceProofDigest&&f.artifactDigest===digest(d)&&hash(f.script)===d.bundleDigest&&digest(f.setup)===d.setupDigest&&digest(f.activation)===d.activationDigest&&digest(f.claim)===p.pin.claimDigest&&a.artifactDigest===f.artifactDigest&&a.planDigest===p.planDigest&&a.sourceProofDigest===p.pin.sourceProofDigest&&a.claimDigest===p.pin.claimDigest&&a.setupDigest===d.setupDigest&&a.workerName===d.worker&&a.reviewDigest===p.pin.reviewDigest&&a.namespace===p.pin.namespace&&a.generation===p.pin.generation&&a.startAt===p.pin.startAt&&a.endAt===p.pin.endAt&&a.soleWriterVerified===true&&a.noRoutesOrTriggersVerified===true&&a.freeOnly===true&&a.isolatedOnly===true&&a.independentReviewVerified===true&&a.url==='https://'+d.worker+'.'+a.accountSubdomain+'.workers.dev'+PATH);
+ ensure(d.kind==='isolated-d1-fixed-full-grouped-artifact-v1'&&d.schemaProfile==='d1-grouped-one-line-exact-v1'&&d.nativeMeterProfile==='d1-native-meta-retry-v2'&&d.productionEligible===false&&f.executionAuthorized===false&&d.plan===p.planDigest&&d.sourceProofDigest===p.pin.sourceProofDigest&&f.artifactDigest===digest(d)&&hash(f.script)===d.bundleDigest&&digest(f.setup)===d.setupDigest&&digest(f.activation)===d.activationDigest&&digest(f.claim)===p.pin.claimDigest&&a.artifactDigest===f.artifactDigest&&a.planDigest===p.planDigest&&a.sourceProofDigest===p.pin.sourceProofDigest&&a.claimDigest===p.pin.claimDigest&&a.setupDigest===d.setupDigest&&a.workerName===d.worker&&a.reviewDigest===p.pin.reviewDigest&&a.namespace===p.pin.namespace&&a.generation===p.pin.generation&&a.startAt===p.pin.startAt&&a.endAt===p.pin.endAt&&a.soleWriterVerified===true&&a.noRoutesOrTriggersVerified===true&&a.freeOnly===true&&a.isolatedOnly===true&&a.independentReviewVerified===true&&a.url==='https://'+d.worker+'.'+a.accountSubdomain+'.workers.dev'+PATH);
  if(a.githubAction.startsWith('segment-')){ensure(a.segmentDigest===fixedGroupedSegmentReviewDigest(a,p));if(a.segmentIndex>0){ensure(a.activationDigest===d.activationDigest);validatePriorCompletion(a,f);}}
  return f;
 }
-export function validateGroupedReceipt(r,phase,previous,plan,claim){
+export function validateGroupedReceipt(r,phase,previous,plan,claim,caps){
  const base=BigInt(claim.checkpoint.revision)+BigInt(plan.phases.slice(0,phase.ordinal).flatMap(x=>x.operations).filter(x=>x.mode==='write').length);
  let revision=base;
- ensure(exact(r,['planDigest','ordinal','phase','previous','nonce','proof','productionEligible','applicationAck','digest'])&&r.planDigest===plan.planDigest&&r.ordinal===phase.ordinal&&r.phase===phase.id&&r.previous===previous&&nonzero(r.nonce)&&r.productionEligible===false&&r.applicationAck===false);
+ ensure(exact(r,['planDigest','ordinal','phase','previous','nonce','proof','nativeMeterPrefix','productionEligible','applicationAck','digest'])&&r.planDigest===plan.planDigest&&r.ordinal===phase.ordinal&&r.phase===phase.id&&r.previous===previous&&nonzero(r.nonce)&&r.productionEligible===false&&r.applicationAck===false);
+ checkGroupedNativeMeter(r.nativeMeterPrefix,caps,phase);
  const q=r.proof,final=phase.id==='inspect-frozen';
  ensure(exact(q,final?['revision','operations','freezeDigest']:['revision','operations'])&&dense(q.operations)&&q.operations.length===phase.operations.length&&(!final||nonzero(q.freezeDigest)));
  for(let i=0;i<q.operations.length;i++){const a=q.operations[i],o=phase.operations[i];if(o.mode==='write')revision++;ensure(exact(a,['ordinal','operationId','resultDigest','revision'])&&a.ordinal===o.ordinal&&a.operationId===o.operationId&&nonzero(a.resultDigest)&&a.revision===String(revision));}
@@ -43,24 +45,49 @@ export function validateGroupedReceipt(r,phase,previous,plan,claim){
  const {digest:rd,...body}=r;ensure(nonzero(rd)&&rd===digest(body));
  return true;
 }
+const nativeCaps=anchor=>({budgetDigest:anchor.budgetDigest,maxRowsRead:anchor.immutable.perAttempt.RowsRead,maxRowsWritten:anchor.immutable.perAttempt.RowsWritten,initialStorageUpperBytes:anchor.immutable.initialStorageUpperBytes,setupStorageBytes:anchor.immutable.setupAndActivationReserve.StorageBytes,maxStorageGrowthBytes:anchor.immutable.perAttempt.StorageBytes});
+const observedZero=()=>({RowsRead:0,RowsWritten:0,ChargedRowsRead:0,ChargedRowsWritten:0});
+const observedCounts=x=>exact(x,['RowsRead','RowsWritten','ChargedRowsRead','ChargedRowsWritten'])&&integer(x.RowsRead)&&integer(x.RowsWritten)&&integer(x.ChargedRowsRead)&&integer(x.ChargedRowsWritten)&&x.ChargedRowsRead>=x.RowsRead&&x.ChargedRowsWritten>=x.RowsWritten;
+function meterState(prior,receipts,meters,phases,plan,caps){
+ ensure(observedCounts(prior)&&dense(meters)&&meters.length===receipts.length);
+ const cumulative={...prior};
+ for(let i=0;i<meters.length;i++){
+  const r=receipts[i],m=meters[i];ensure(exact(m,['receiptDigest','nativeMeter','responseDigest','responseSignature'])&&m.receiptDigest===r.digest&&nonzero(m.responseDigest)&&hex(m.responseSignature)&&hash(json({version:1,op:'fixedFullGroup',nonce:r.nonce,result:r,nativeMeter:m.nativeMeter,productionEligible:false}))===m.responseDigest);
+  checkGroupedNativeCompletion(r.nativeMeterPrefix,m.nativeMeter,caps,plan.phases[phases[i]]);
+  cumulative.RowsRead+=m.nativeMeter.rowsRead;cumulative.RowsWritten+=m.nativeMeter.rowsWritten;cumulative.ChargedRowsRead+=m.nativeMeter.chargedRowsRead;cumulative.ChargedRowsWritten+=m.nativeMeter.chargedRowsWritten;
+  ensure(observedCounts(cumulative));
+ }
+ return cumulative;
+}
+function verifyRetainedMeterSignatures(s,f,a,key){
+ for(let i=0;i<s.meterReceipts.length;i++){
+  const r=s.receipts[i],m=s.meterReceipts[i],expected=createHmac('sha256',Buffer.from(key,'hex')).update(d1V3ResponseCanonical(f.descriptor.worker,a.namespace,a.generation,r.nonce,m.responseDigest,PATH)).digest('hex');
+  ensure(timingSafeEqual(Buffer.from(m.responseSignature,'hex'),Buffer.from(expected,'hex')));
+ }
+}
 function validatePriorCompletion(a,f){
  const c=a.priorSegmentCompletion,p=f.plan,prior=p.segments[a.segmentIndex-1];
- ensure(exact(c,['version','kind','segmentIndex','segmentDigest','artifactDigest','planDigest','deploymentDigest','runId','predecessor','state','budget','productionEligible','hostedQualificationComplete'])&&c.version===2&&c.kind==='isolated-d1-fixed-full-grouped-completion'&&c.segmentIndex===prior.index&&nonzero(c.segmentDigest)&&c.artifactDigest===f.artifactDigest&&c.planDigest===p.planDigest&&c.deploymentDigest===a.deploymentDigest&&c.runId===a.priorSegmentRunId&&hex(c.predecessor)&&(prior.index===0?c.predecessor===ZERO:nonzero(c.predecessor))&&c.productionEligible===false&&c.hostedQualificationComplete===false&&digest(c)===a.priorSegmentReceiptDigest);
- const s=c.state;ensure(exact(s,['version','segmentDigest','receipts','retainedUnknownFloor'])&&s.retainedUnknownFloor===c.budget.retainedUnknownFloor&&s.version===2&&s.segmentDigest===c.segmentDigest&&dense(s.receipts)&&s.receipts.length===prior.ordinals.length);
+ ensure(exact(c,['version','kind','segmentIndex','segmentDigest','artifactDigest','planDigest','deploymentDigest','runId','predecessor','state','budget','productionEligible','hostedQualificationComplete'])&&c.version===4&&c.kind==='isolated-d1-fixed-full-grouped-completion'&&c.segmentIndex===prior.index&&nonzero(c.segmentDigest)&&c.artifactDigest===f.artifactDigest&&c.planDigest===p.planDigest&&c.deploymentDigest===a.deploymentDigest&&c.runId===a.priorSegmentRunId&&hex(c.predecessor)&&(prior.index===0?c.predecessor===ZERO:nonzero(c.predecessor))&&c.productionEligible===false&&c.hostedQualificationComplete===false&&digest(c)===a.priorSegmentReceiptDigest);
+ const s=c.state;ensure(exact(s,['version','segmentDigest','receipts','retainedUnknownFloor','meterPrior','meterReceipts','cumulativeObserved'])&&s.retainedUnknownFloor===c.budget.retainedUnknownFloor&&s.version===4&&s.segmentDigest===c.segmentDigest&&dense(s.receipts)&&s.receipts.length===prior.ordinals.length);
+ const caps=nativeCaps(checkedGroupedBudgetAnchor(a,p));
+ ensure(equal(meterState(s.meterPrior,s.receipts,s.meterReceipts,prior.ordinals,p,caps),s.cumulativeObserved));
+ if(prior.index===0)ensure(equal(s.meterPrior,observedZero()));
+ ensure(s.meterPrior.ChargedRowsRead<=prior.ordinals[0]*caps.maxRowsRead&&s.meterPrior.ChargedRowsWritten<=prior.ordinals[0]*caps.maxRowsWritten);
  let predecessor=c.predecessor;const used=new Set();
- for(let i=0;i<s.receipts.length;i++){const r=s.receipts[i];validateGroupedReceipt(r,p.phases[prior.ordinals[i]],predecessor,p,f.claim);ensure(!used.has(r.nonce));used.add(r.nonce);predecessor=r.digest;}
+ for(let i=0;i<s.receipts.length;i++){const r=s.receipts[i];validateGroupedReceipt(r,p.phases[prior.ordinals[i]],predecessor,p,f.claim,caps);ensure(!used.has(r.nonce));used.add(r.nonce);predecessor=r.digest;}
  ensure(predecessor===a.predecessor);
 }
 export function createGroupedSegmentCompletion({artifact,approval,state}={}){
  const a=approval,s=groupedSegmentState(artifact,a,state);ensure(s.complete);
- return freeze({version:2,kind:'isolated-d1-fixed-full-grouped-completion',segmentIndex:a.segmentIndex,segmentDigest:a.segmentDigest,artifactDigest:a.artifactDigest,planDigest:a.planDigest,deploymentDigest:a.deploymentDigest,runId:a.githubRunId,predecessor:a.predecessor,state:s.state,budget:groupedCompletionBudget(checkedGroupedBudgetAnchor(a,artifact.plan),s.state.retainedUnknownFloor),productionEligible:false,hostedQualificationComplete:false});
+ return freeze({version:4,kind:'isolated-d1-fixed-full-grouped-completion',segmentIndex:a.segmentIndex,segmentDigest:a.segmentDigest,artifactDigest:a.artifactDigest,planDigest:a.planDigest,deploymentDigest:a.deploymentDigest,runId:a.githubRunId,predecessor:a.predecessor,state:s.state,budget:groupedCompletionBudget(checkedGroupedBudgetAnchor(a,artifact.plan),s.state.retainedUnknownFloor),productionEligible:false,hostedQualificationComplete:false});
 }
 export function groupedSegmentState(artifact,approval,state=null){
  const f=verifyGroupedArtifact(artifact,approval),a=approval,p=f.plan,phases=p.segments[a.segmentIndex].ordinals;
- const anchor=checkedGroupedBudgetAnchor(a,p),s=state===null?{version:2,segmentDigest:a.segmentDigest,receipts:[],retainedUnknownFloor:anchor.retainedUnknownFloor}:freeze(structuredClone(state));
- ensure(exact(s,['version','segmentDigest','receipts','retainedUnknownFloor'])&&integer(s.retainedUnknownFloor)&&s.retainedUnknownFloor>=anchor.retainedUnknownFloor&&s.retainedUnknownFloor<10&&s.version===2&&s.segmentDigest===a.segmentDigest&&dense(s.receipts)&&s.receipts.length<=phases.length);
+ const anchor=checkedGroupedBudgetAnchor(a,p),caps=nativeCaps(anchor),meterPrior=a.segmentIndex===0?observedZero():a.priorSegmentCompletion.state.cumulativeObserved;
+ const s=state===null?{version:4,segmentDigest:a.segmentDigest,receipts:[],retainedUnknownFloor:anchor.retainedUnknownFloor,meterPrior,meterReceipts:[],cumulativeObserved:meterPrior}:freeze(structuredClone(state));
+ ensure(exact(s,['version','segmentDigest','receipts','retainedUnknownFloor','meterPrior','meterReceipts','cumulativeObserved'])&&integer(s.retainedUnknownFloor)&&s.retainedUnknownFloor>=anchor.retainedUnknownFloor&&s.retainedUnknownFloor<10&&s.version===4&&s.segmentDigest===a.segmentDigest&&dense(s.receipts)&&s.receipts.length<=phases.length&&equal(s.meterPrior,meterPrior)&&equal(meterState(meterPrior,s.receipts,s.meterReceipts,phases,p,caps),s.cumulativeObserved));
  let prior=a.predecessor;const used=new Set();
- for(let i=0;i<s.receipts.length;i++){const r=s.receipts[i];validateGroupedReceipt(r,p.phases[phases[i]],prior,p,f.claim);ensure(!used.has(r.nonce));used.add(r.nonce);prior=r.digest;}
+ for(let i=0;i<s.receipts.length;i++){const r=s.receipts[i];validateGroupedReceipt(r,p.phases[phases[i]],prior,p,f.claim,caps);ensure(!used.has(r.nonce));used.add(r.nonce);prior=r.digest;}
  return freeze({state:s,ordinal:phases[s.receipts.length]??null,predecessor:prior,complete:s.receipts.length===phases.length});
 }
 export function prepareFixedGroupedAttempt({artifact,approval,state=null,requestedOrdinal}={}){
@@ -96,6 +123,8 @@ export async function runFixedGroupedAttempt({artifact,approval,state=null,marke
  const f=verifyGroupedArtifact(artifact,approval),a=approval,p=f.plan,d=f.descriptor,s=groupedSegmentState(f,a,state),m=freeze(structuredClone(marker)),t=now();
  ensure(integer(t)&&t>=p.pin.startAt&&t+requestCapacity<=a.expiresAt&&t+requestCapacity<=p.pin.endAt&&!s.complete&&m?.version===1&&m.kind==='isolated-d1-fixed-full-grouped-attempt'&&m.productionEligible===false&&m.runId===a.githubRunId&&m.segmentDigest===a.segmentDigest&&m.artifactDigest===a.artifactDigest&&m.planDigest===a.planDigest&&m.deploymentDigest===a.deploymentDigest&&m.ordinal===s.ordinal&&m.predecessor===s.predecessor&&nonzero(m.nonce)&&m.stateDigest===digest(s.state)&&m.workerRequests===1&&m.nativeBatches===32&&equal(m.reserved,a.quotaPolicy.perAttempt)&&nonzero(key)&&key!==p.pin.namespace&&key!==p.pin.generation&&typeof readScope==='function'&&typeof claimDispatch==='function'&&typeof fetchImpl==='function');
  const {markerDigest,...rawMarker}=m;ensure(Object.keys(m).length===16&&markerDigest===digest(rawMarker));
+ verifyRetainedMeterSignatures(s.state,f,a,key);
+ if(a.segmentIndex>0)verifyRetainedMeterSignatures(a.priorSegmentCompletion.state,f,a,key);
  if(a.segmentIndex===0&&s.state.receipts.length===0)await verifyUploadBudgetArtifact(a,githubToken,fetchImpl);
  if(a.segmentIndex>0&&s.state.receipts.length===0)await verifyPriorCompletionArtifact(a,githubToken,fetchImpl);
  const durable=await verifyDurableGroupedMarker({approval:a,marker:m,artifactId,artifactDigest,token:githubToken,fetchImpl});
@@ -105,14 +134,17 @@ export async function runFixedGroupedAttempt({artifact,approval,state=null,marke
  ensure(integer(scopeAt)&&scopeAt>=t&&scopeAt+requestCapacity<=a.expiresAt&&scope?.verifiedWorkerArtifact===true&&scope.scopeAuthorized===true&&scope.freePlanVerified===true&&scope.noUnrelatedBindings===true&&scope.noProductionRoutes===true&&scope.noRoutesOrTriggersVerified===true&&scope.bundleDigest===d.bundleDigest&&scope.deploymentDigest===a.deploymentDigest&&scope.accountDigest===a.accountDigest&&scope.url===a.url&&equal(scope.databaseIds,a.databaseIds)&&integer(scope.observedAt)&&scope.observedAt<=scopeAt&&scopeAt-scope.observedAt<=60000);
  const quota=await observeGroupedSegmentQuota({approval:a,plan:p,analyticsToken,ordinal:m.ordinal,retainedUnknownFloor:s.state.retainedUnknownFloor,fetchImpl,now});
  const stamp=now();ensure(integer(stamp)&&stamp>=quota.receivedAt&&stamp>=scopeAt&&stamp-quota.observedAt<=60000&&stamp-scope.observedAt<=60000&&stamp+requestCapacity<=quota.expiresAt&&stamp+requestCapacity<=p.pin.endAt);
- const body=json({version:3,op:'fixedFullGroup',planDigest:p.planDigest,ordinal:m.ordinal,predecessor:m.predecessor}),mac=x=>createHmac('sha256',Buffer.from(key,'hex')).update(x).digest('hex');
+ const anchor=checkedGroupedBudgetAnchor(a,p),caps=nativeCaps(anchor),body=json({version:3,op:'fixedFullGroup',planDigest:p.planDigest,ordinal:m.ordinal,predecessor:m.predecessor,...caps}),mac=x=>createHmac('sha256',Buffer.from(key,'hex')).update(x).digest('hex');
  const signature=mac(d1V3RequestCanonical(d.worker,p.pin.namespace,p.pin.generation,String(stamp),m.nonce,hash(body),PATH));
  const sendAt=now();ensure(integer(sendAt)&&sendAt>=stamp&&sendAt-quota.observedAt<=60000&&sendAt-scope.observedAt<=60000&&sendAt+requestCapacity<=quota.expiresAt&&sendAt+requestCapacity<=p.pin.endAt);
  const r=await fetchImpl(a.url,{method:'POST',redirect:'error',headers:{'content-type':'application/json','x-ytmr-timestamp':String(stamp),'x-ytmr-nonce':m.nonce,'x-ytmr-signature':signature},body,signal:AbortSignal.timeout(CAP.requestTimeoutMs)});
  const text=await bounded(r,4096),sig=r.headers.get('x-ytmr-response-signature'),expected=mac(d1V3ResponseCanonical(d.worker,p.pin.namespace,p.pin.generation,m.nonce,hash(text),PATH));
  const received=now();ensure(integer(received)&&received>=sendAt&&received<=a.expiresAt&&received<=p.pin.endAt&&hex(sig)&&timingSafeEqual(Buffer.from(sig,'hex'),Buffer.from(expected,'hex')));
  const envelope=JSON.parse(text),receipt=envelope.result;
- ensure(equal(envelope,{version:1,op:'fixedFullGroup',nonce:m.nonce,result:receipt,productionEligible:false})&&receipt?.nonce===m.nonce&&validateGroupedReceipt(receipt,p.phases[m.ordinal],m.predecessor,p,f.claim));
- const anchor=checkedGroupedBudgetAnchor(a,p),nextState=freeze({version:2,segmentDigest:a.segmentDigest,receipts:[...s.state.receipts,receipt],retainedUnknownFloor:groupedBudgetObservation(anchor,quota,s.state.retainedUnknownFloor)});
- return freeze({state:nextState,receipt,durableAttempt:durable,quotaDigest:quota.quotaDigest,usageObservation:quota,complete:groupedSegmentState(f,a,nextState).complete,productionEligible:false,hostedQualificationComplete:false});
+ const nativeMeter=envelope.nativeMeter;
+ ensure(equal(envelope,{version:1,op:'fixedFullGroup',nonce:m.nonce,result:receipt,nativeMeter,productionEligible:false})&&receipt?.nonce===m.nonce&&validateGroupedReceipt(receipt,p.phases[m.ordinal],m.predecessor,p,f.claim,caps));
+ checkGroupedNativeCompletion(receipt.nativeMeterPrefix,nativeMeter,caps,p.phases[m.ordinal]);
+ const meters=[...s.state.meterReceipts,{receiptDigest:receipt.digest,nativeMeter,responseDigest:hash(text),responseSignature:sig}],receipts=[...s.state.receipts,receipt];
+ const nextState=freeze({version:4,segmentDigest:a.segmentDigest,receipts,retainedUnknownFloor:groupedBudgetObservation(anchor,quota,s.state.retainedUnknownFloor),meterPrior:s.state.meterPrior,meterReceipts:meters,cumulativeObserved:meterState(s.state.meterPrior,receipts,meters,p.segments[a.segmentIndex].ordinals,p,caps)});
+ return freeze({state:nextState,receipt,durableAttempt:durable,quotaDigest:quota.quotaDigest,usageObservation:quota,nativeMeter,cumulativeObserved:nextState.cumulativeObserved,complete:groupedSegmentState(f,a,nextState).complete,productionEligible:false,hostedQualificationComplete:false});
 }

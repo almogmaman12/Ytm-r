@@ -32,7 +32,7 @@ async function approve(segmentIndex=0,extra={}){
  const approval=await verifyFixedGroupedHostedReview({staticAuthorization,env,token:github,fetchImpl,now:()=>NOW});
  return {approval,raw};
 }
-function mock(a,m,{badReceipt=false,wrongQuota=false,lost=false,badArtifact=false,badUploadArtifact=false,unknownSample=false}={}){
+function mock(a,m,{badReceipt=false,wrongQuota=false,lost=false,badArtifact=false,badUploadArtifact=false,unknownSample=false,missingMeter=false,excessMeter=false}={}){
  let posts=0;
  const fetchImpl=async(url,init)=>{
   if(url==='https://api.github.com/repos/'+repo+'/actions/artifacts/97')return Response.json({id:97,name:'ytmr-grouped-scope-receipt-122',expired:false,digest:'sha256:'+h(badUploadArtifact?'8':'6'),workflow_run:{id:122,head_sha:a.githubSha},size_in_bytes:3000});
@@ -41,13 +41,15 @@ function mock(a,m,{badReceipt=false,wrongQuota=false,lost=false,badArtifact=fals
   if(url==='https://api.cloudflare.com/client/v4/graphql'){assert.equal(init.headers.Authorization,'Bearer '+analytics);assert(JSON.parse(init.body).query.includes('d1StorageAdaptiveGroups'));return Response.json({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:wrongQuota?4900000:1000,rowsWritten:100}}],d1StorageAdaptiveGroups:[{dimensions:{databaseId:dbs[0]},max:{databaseSizeBytes:5000}},...(unknownSample?[{dimensions:{databaseId:u('9')},max:{databaseSizeBytes:1000}}]:[])]}]}}});}
   assert.equal(url,a.url);assert.equal(init.method,'POST');posts++;if(lost)throw Error('response lost');
   const body=JSON.parse(init.body),p=artifact.plan,phase=p.phases[m.ordinal];
-  assert.deepEqual(body,{version:3,op:'fixedFullGroup',planDigest:p.planDigest,ordinal:m.ordinal,predecessor:m.predecessor});
+  const anchor=checkedGroupedBudgetAnchor(a,p),caps={budgetDigest:anchor.budgetDigest,maxRowsRead:anchor.immutable.perAttempt.RowsRead,maxRowsWritten:anchor.immutable.perAttempt.RowsWritten,initialStorageUpperBytes:anchor.immutable.initialStorageUpperBytes,setupStorageBytes:anchor.immutable.setupAndActivationReserve.StorageBytes,maxStorageGrowthBytes:anchor.immutable.perAttempt.StorageBytes};
+  assert.deepEqual(body,{version:3,op:'fixedFullGroup',planDigest:p.planDigest,ordinal:m.ordinal,predecessor:m.predecessor,...caps});
   let revision=BigInt(artifact.claim.checkpoint.revision)+BigInt(p.phases.slice(0,m.ordinal).flatMap(x=>x.operations).filter(x=>x.mode==='write').length);
   const operations=phase.operations.map(o=>{if(o.mode==='write')revision++;return {ordinal:o.ordinal,operationId:o.operationId,resultDigest:h('3'),revision:String(revision)};});
   const proof={revision:badReceipt?'99999':String(revision),operations};
   if(phase.id==='inspect-frozen')proof.freezeDigest=h('9');
-  const receipt={planDigest:p.planDigest,ordinal:m.ordinal,phase:phase.id,previous:m.predecessor,nonce:m.nonce,proof,productionEligible:false,applicationAck:false};
-  const text=JSON.stringify({version:1,op:'fixedFullGroup',nonce:m.nonce,result:{...receipt,digest:digest(receipt)},productionEligible:false});
+  const nativeMeterPrefix={version:2,...caps,storageLimit:caps.initialStorageUpperBytes+caps.setupStorageBytes+(phase.ordinal+1)*caps.maxStorageGrowthBytes,nativeBatches:3,statements:8,rowsRead:200,rowsWritten:5,chargedRowsRead:500,chargedRowsWritten:42,observedAttemptCount:8,attemptsUnknownStatements:0,sizeAfterUnknownStatements:0,sizeAfterMaxByRole:{app:10000,control:20000,authority:10000}},nativeMeter={...nativeMeterPrefix,nativeBatches:4,statements:11,rowsRead:excessMeter?caps.maxRowsRead+1:250,rowsWritten:7,chargedRowsRead:1012,chargedRowsWritten:84,observedAttemptCount:11};
+  const receipt={planDigest:p.planDigest,ordinal:m.ordinal,phase:phase.id,previous:m.predecessor,nonce:m.nonce,proof,nativeMeterPrefix,productionEligible:false,applicationAck:false};
+  const text=JSON.stringify({version:1,op:'fixedFullGroup',nonce:m.nonce,result:{...receipt,digest:digest(receipt)},...(missingMeter?{}:{nativeMeter}),productionEligible:false});
   const sig=createHmac('sha256',Buffer.from(key,'hex')).update(d1V3ResponseCanonical(artifact.descriptor.worker,a.namespace,a.generation,m.nonce,sha(text),PATH)).digest('hex');
   return new Response(text,{status:200,headers:{'x-ytmr-response-signature':sig}});
  };
@@ -87,7 +89,7 @@ test('upload budget artifact must be authentic; retained V3 floor never decrease
  let state=null;
  for(let i=0;i<3;i++){
    m=prepareFixedGroupedAttempt({artifact,approval:a,state,requestedOrdinal:i});x=mock(a,m,{unknownSample:i===0});
-   const r=await run(a,state,m,x);assert.equal(r.usageObservation.storageUpperBound.retainedUnknownFloor,2);assert.equal(r.usageObservation.storageUpperBound.accountBytes,3000000000);assert.equal(r.state.retainedUnknownFloor,2);state=r.state;
+   const r=await run(a,state,m,x);assert.equal(r.usageObservation.storageUpperBound.retainedUnknownFloor,2);assert.equal(r.usageObservation.storageUpperBound.accountBytes,3000000000);assert.equal(r.state.retainedUnknownFloor,2);assert.equal(r.state.cumulativeObserved.RowsRead,(i+1)*250);state=r.state;
  }
  const c=createGroupedSegmentCompletion({artifact,approval:a,state});
  const next={predecessor:state.receipts[2].digest,priorSegmentCompletionVerified:true,priorSegmentReceiptDigest:digest(c),priorSegmentCompletion:c,priorSegmentRunId:'123',priorSegmentArtifactId:98,priorSegmentArchiveDigest:h('7'),syntheticAuthorityReadbackVerified:true,activationDigest:artifact.descriptor.activationDigest,activationEvidenceDigest:h('4'),quotaPolicy};
@@ -96,5 +98,14 @@ test('upload budget artifact must be authentic; retained V3 floor never decrease
  const {approval:b}=await approve(1,next);
  assert.equal(checkedGroupedBudgetAnchor(b,artifact.plan).retainedUnknownFloor,2);
  m=prepareFixedGroupedAttempt({artifact,approval:b,requestedOrdinal:3});x=mock(b,m);
- const r=await run(b,null,m,x);assert.equal(r.state.retainedUnknownFloor,2);assert.equal(r.usageObservation.storageUpperBound.accountBytes,3000000000);
+ const r=await run(b,null,m,x);assert.equal(r.state.retainedUnknownFloor,2);assert.deepEqual(r.state.cumulativeObserved,{RowsRead:1000,RowsWritten:28,ChargedRowsRead:4048,ChargedRowsWritten:336});assert.equal(r.usageObservation.storageUpperBound.accountBytes,3000000000);
+});
+
+test('missing or excessive signed native metadata rejects phase ACK and does not retry',async()=>{
+ const {approval:a}=await approve();
+ for(const opts of [{missingMeter:true},{excessMeter:true}]){
+  const m=prepareFixedGroupedAttempt({artifact,approval:a,requestedOrdinal:0}),x=mock(a,m,opts);
+  await assert.rejects(run(a,null,m,x));assert.equal(x.posts(),1);
+  await assert.rejects(run(a,null,m,x));assert.equal(x.posts(),1);
+ }
 });

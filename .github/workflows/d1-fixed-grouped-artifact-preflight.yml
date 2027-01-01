@@ -45,7 +45,7 @@ jobs:
         working-directory: server/relay-scheduler-worker
         run: npm ci --ignore-scripts --audit=false --fund=false
       - name: Verify preflight contract
-        run: node --test server/cloud-d1-fixed-grouped-hosted-plan.test.mjs server/cloud-d1-fixed-grouped-hosted-worker.test.mjs server/relay-scheduler-worker/d1-fixed-grouped-artifact-preflight.test.mjs server/relay-scheduler-worker/d1-fixed-grouped-hosted-operator.test.mjs server/relay-scheduler-worker/d1-fixed-grouped-hosted-client.test.mjs server/relay-scheduler-worker/d1-fixed-storage-retirement-proof.test.mjs
+        run: node --test server/cloud-d1-fixed-grouped-hosted-plan.test.mjs server/cloud-d1-fixed-grouped-hosted-worker.test.mjs server/relay-scheduler-worker/d1-fixed-grouped-artifact-preflight.test.mjs server/relay-scheduler-worker/d1-fixed-grouped-hosted-operator.test.mjs server/relay-scheduler-worker/d1-fixed-grouped-hosted-client.test.mjs server/relay-scheduler-worker/d1-fixed-storage-retirement-proof.test.mjs server/relay-scheduler-worker/d1-grouped-canonical-seed-runtime.test.mjs
       - name: Build exact no-provider synthetic artifact
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}

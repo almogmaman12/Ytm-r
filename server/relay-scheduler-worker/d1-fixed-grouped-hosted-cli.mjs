@@ -43,7 +43,7 @@ async function main(){
   ensure(reader!==analytics);
   const result=await runFixedGroupedAttempt({artifact,approval:a,state:prior,marker,artifactId:env.YTMR_ATTEMPT_ARTIFACT_ID,artifactDigest:env.YTMR_ATTEMPT_ARTIFACT_DIGEST,githubToken:env.GITHUB_TOKEN,analyticsToken:analytics,key:env.YTMR_GROUPED_HMAC,readScope:()=>readFixedGroupedHostedOperator({artifact,approval:a,readToken:reader,fetchImpl:globalThis.fetch}),claimDispatch:async proof=>{await syncWrite(join(real,'dispatched-'+ordinal+'.json'),proof);await syncDir(real);return true;},fetchImpl:globalThis.fetch});
   await syncWrite(join(real,'state-'+ordinal+'.json'),result.state);await syncWrite(join(real,'confirmed-'+ordinal+'.json'),{at:Date.now(),receiptDigest:result.receipt.digest});await syncDir(real);
-  console.log(JSON.stringify({productionEligible:false,segmentIndex:a.segmentIndex,segmentDigest:a.segmentDigest,ordinal,receipt:result.receipt,quotaDigest:result.quotaDigest,complete:result.complete,cleanupRequired:true}));
+  console.log(JSON.stringify({productionEligible:false,segmentIndex:a.segmentIndex,segmentDigest:a.segmentDigest,ordinal,receipt:result.receipt,quotaDigest:result.quotaDigest,nativeMeter:result.nativeMeter,cumulativeObserved:result.cumulativeObserved,complete:result.complete,cleanupRequired:true}));
   if(result.complete){const c=createGroupedSegmentCompletion({artifact,approval:a,state:result.state});await syncWrite(join(real,'segment-completion.json'),c);}
  }
 }

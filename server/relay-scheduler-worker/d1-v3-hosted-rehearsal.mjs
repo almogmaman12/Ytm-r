@@ -5,7 +5,7 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {buildD1V3QualificationArtifacts} from './d1-v3-fixture-artifacts.mjs';
-import {sqliteV3Fixture} from '../cloud-sqlite-v3-fixture.mjs';
+import {sqliteV3Fixture,sqliteV3FixtureSchema} from '../cloud-sqlite-v3-fixture.mjs';
 import {createD1V3FixtureClient} from '../cloud-d1-v3-fixture-client.mjs';
 import {d1V3FixturePath} from '../cloud-d1-v3-fixture-worker.mjs';
 import namedDispatch from '../cloud-named-dispatch.js';
@@ -46,12 +46,12 @@ export function assessD1HostedNamedCoverage(sampledMethods,workerRequests){
       fitsCurrentNativeReserve:minimumNativeBatchReserve<=limits.nativeBatches,fitsSingleWorkflowSpacing:minimumSpacingMs<=workflowTimeoutMs}});
 }
 
-export async function prepareD1HostedRehearsal({namespace=randomBytes(32).toString('hex'),generation=randomBytes(32).toString('hex')}={}){
-  ensure(hex(namespace)&&hex(generation)&&namespace!==generation);
+export async function prepareD1HostedRehearsal({namespace=randomBytes(32).toString('hex'),generation=randomBytes(32).toString('hex'),oneLineDDL=false}={}){
+  ensure(hex(namespace)&&hex(generation)&&namespace!==generation&&typeof oneLineDDL==='boolean');
   const artifacts=await buildD1V3QualificationArtifacts();
   const prefix='ytmr-v3-test-'+generation.slice(0,20),worker=prefix+'-worker';
   const names=Object.fromEntries(ROLE_KEYS.map(role=>[role,prefix+'-'+role]));
-  const app=JSON.parse(artifacts.files['app-schema.json'].content),control=JSON.parse(artifacts.files['control-schema.json'].content).map(sql=>op(sql)),authority=JSON.parse(artifacts.files['authority-schema.json'].content).map(sql=>op(sql));
+  const app=oneLineDDL?sqliteV3FixtureSchema('d1',{generationBound:true,oneLineDDL:true}):JSON.parse(artifacts.files['app-schema.json'].content),appSchemaDigest=oneLineDDL?sha(JSON.stringify(app)):artifacts.files['app-schema.json'].digest,control=JSON.parse(artifacts.files['control-schema.json'].content).map(sql=>op(sql)),authority=JSON.parse(artifacts.files['authority-schema.json'].content).map(sql=>op(sql));
   app.push(op('INSERT INTO ytmr_v3_fixture_identity VALUES(1,?,?)',[namespace,'Cloudflare D1']),op('INSERT INTO ytmr_v3_fixture_generation VALUES(1,?,?)',[namespace,generation]),op('UPDATE '+GUARD+' SET epoch=CAST(? AS INTEGER),revision=10',[PRIOR]));
   control.push(op('INSERT INTO v3_fixture_control_identity VALUES(1,?,?,?)',['ytmr-d1-v3-control-fixture',namespace,generation]));
   authority.push(op('INSERT INTO v3_fixture_authority_identity VALUES(1,?,?,?)',['ytmr-d1-v3-authority-fixture',namespace,generation]));
@@ -59,7 +59,7 @@ export async function prepareD1HostedRehearsal({namespace=randomBytes(32).toStri
   const db=new DatabaseSync(':memory:');let checkpoint;
   try{
     for(const x of app)db.prepare(x.sql).run(...x.params);
-    const native=sqliteV3Fixture({namespace,provider:'Cloudflare D1',fixtureGeneration:generation,readAuthority:async()=>null,runAtomic:async rows=>rows.map(x=>db.prepare(x.sql).all(...x.params))});
+    const native=sqliteV3Fixture({namespace,provider:'Cloudflare D1',fixtureGeneration:generation,oneLineDDL,readAuthority:async()=>null,runAtomic:async rows=>rows.map(x=>db.prepare(x.sql).all(...x.params))});
     checkpoint=(await native.captureFixtureCheckpoint()).p;
   }finally{db.close();}
   app.push(op('UPDATE '+GUARD+' SET digest=?',[checkpoint.digest]));
@@ -72,7 +72,7 @@ export async function prepareD1HostedRehearsal({namespace=randomBytes(32).toStri
   const setup={app,control,authority};
   const activation=op('UPDATE v3_fixture_authority_record SET raw=? WHERE id=1 AND raw=?',[state('active'),state('pending')]);
   const descriptor={version:1,kind:'isolated-d1-v3-hosted-rehearsal-plan',productionEligible:false,namespace,generation,worker,names,limits,
-    bundleDigest:artifacts.files['raw-fixture-worker.mjs'].digest,schemaDigests:Object.fromEntries(ROLE_KEYS.map(role=>[role,artifacts.files[role+'-schema.json'].digest])),
+    bundleDigest:artifacts.files['raw-fixture-worker.mjs'].digest,schemaDigests:Object.fromEntries(ROLE_KEYS.map(role=>[role,role==='app'?appSchemaDigest:artifacts.files[role+'-schema.json'].digest])),
     setupDigest:sha(JSON.stringify(setup)),activationDigest:sha(JSON.stringify(activation)),checkpoint};
   return freeze({descriptor,planDigest:sha(JSON.stringify(descriptor)),setup,activation,claim,script:artifacts.files['raw-fixture-worker.mjs'].content});
 }
