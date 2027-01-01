@@ -1,5 +1,6 @@
 'use strict';
 const {trackSuccessful,createOperationTrace,noteFixtureNativeBatch}=require('./cloud-operation-coverage-fixture');
+const {localWireAtomic}=require('./cloud-local-named-wire-fixture');
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const {PGlite}=require('@electric-sql/pglite');
@@ -33,12 +34,13 @@ async function postgres(){
     });}
   };
 }
-function sqlite(){
+function sqlite(wireProvider=null){
   const db=new DatabaseSync(':memory:');
   for(const {sql} of migration()) db.exec(sql);
   return {
     close:()=>db.close(),q:(sql,params=[])=>db.prepare(sql).all(...params),
     async atomic(batch,failAt){
+      if(wireProvider)return localWireAtomic(wireProvider,db,{failAt:()=>failAt})(batch);
       noteFixtureNativeBatch('local_sqlite_transaction');db.exec('BEGIN');
       try{
         const rows=batch.map(({sql,params},i)=>{
@@ -55,14 +57,13 @@ function sqlite(){
   };
 }
 
-test('portable system, operations and listening batches match across four isolated adapters', {skip:!DatabaseSync}, async t=>{
-  const providers=['postgres','postgres','d1','turso'];
+async function exerciseBatches(t,providers){
   let expected;
-  for(const provider of providers){
-    const backend=provider==='postgres'?await postgres():sqlite();
+  for(const [provider,wire] of providers){
+    const backend=provider==='postgres'?await postgres():sqlite(wire?provider:null);
     t.after(()=>backend.close());
     let failAt;
-    const trace=createOperationTrace(provider,'batches',batch=>backend.atomic(batch,failAt),provider==='postgres'?'local_postgres_transaction':'local_sqlite_transaction');
+    const trace=createOperationTrace(provider,'batches',batch=>backend.atomic(batch,failAt),provider==='postgres'?'local_postgres_transaction':!wire?'local_sqlite_transaction':provider==='d1'?'local_mock_d1_primary_batch':'local_mock_turso_hrana_pipeline',{enabled:!wire&&process.env.YTMR_LOCAL_NAMED_COST_TRACE==='1'});
     const tracked=trackSuccessful(createBatchOps(provider,trace.run),'batches',trace),adapter=tracked.api;
     await adapter.startRelay('test',100);
     const request={
@@ -70,7 +71,7 @@ test('portable system, operations and listening batches match across four isolat
       totals:[{day:at,calls:'9007199254740993',errors:1,ms:22}],checkpoint:{observed:135,ended:null}
     };
     failAt=1;
-    await assert.rejects(adapter.flushSystem(request),/synthetic transaction loss/);
+    await assert.rejects(adapter.flushSystem(request),wire?/D1 transaction rolled back|Turso batch not confirmed/:/synthetic transaction loss/);
     assert.equal((await backend.q("SELECT id FROM ytmr_connections_v1 WHERE id='conn'")).length,0);
     failAt=undefined;
     await adapter.flushSystem(request);
@@ -120,7 +121,9 @@ test('portable system, operations and listening batches match across four isolat
     assert.deepEqual((await adapter.exportListening(room,'2000-01-01','9999-12-31')).rows.map(row=>row.day),['9999-12-31']);
     tracked.verify();
   }
-});
+}
+test('portable system, operations and listening batches match across four isolated adapters',{skip:!DatabaseSync},t=>exerciseBatches(t,[['postgres',false],['postgres',false],['d1',false],['turso',false]]));
+test('portable system, operations and listening batches also match over local D1/Hrana wire envelopes',{skip:!DatabaseSync},t=>exerciseBatches(t,[['d1',true],['turso',true]]));
 
 test('portable listening export keyset crosses the page boundary without missing rows', {skip:!DatabaseSync},async t=>{
   const backend=sqlite();

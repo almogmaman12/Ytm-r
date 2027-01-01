@@ -90,7 +90,7 @@ function confirmRelayCheckpoint(rows,boot,observed,ended){
 }
 function exactOpsPreference(rows,scope,raw=false){
   if(Array.isArray(rows)&&rows.length===0)return null;
-  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  const row=Array.isArray(rows)&&rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
   if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==2||
      !Object.hasOwn(row,'scope')||!Object.hasOwn(row,'data')||row.scope!==scope||typeof row.data!=='string')
     throw Error('Notification preference outcome unconfirmed');

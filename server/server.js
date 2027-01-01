@@ -262,7 +262,7 @@ function relayAvailability(){
 }
 const rawQuery=databaseRouter?databaseRouter.query:legacyCatalog?.query||null;
 const rawNamedOps=databaseRouter?databaseRouter.named():null;
-const {ops,system}=createTelemetryServices({query:rawQuery,operations:rawNamedOps,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
+const {ops,system}=createTelemetryServices({query:rawQuery,operations:rawNamedOps,onAlert:(scope,event)=>{if(!accessCode())return;for(const [token,room] of rooms){if((scope!=='*'&&roomKey(token)!==scope)||!ops.cloudDeliveryEnabled(roomKey(token),event.kind))continue;for(const p of room.phones)if(p.joined&&!p.dev)send(p,{type:'ops_alert',event});}}});
 const cloudQuery=system.query?async(q,p)=>{const at=Date.now();let ok=false;try{const r=await system.query(q,p);ok=true;return r;}finally{ops.measure(q,Date.now()-at,ok);}}:null;
 const serviceHealth=createServiceHealth(cloudQuery,{routedStatus:databaseRouter?()=>({...databaseRouter.status(),ready:databaseReady&&!databaseRouter.uncertain()}):null});
 // Migrate live application callsites incrementally onto the named operation

@@ -8,7 +8,10 @@ function budget(name,role,limit,configured,now){
   let day=null,firstAt=0,used=0,blockedUntil=0,failures=0,verifiedAt=0,latency=null;
   function reset(at){
     const today=Math.floor(at/DAY);
-    if(today!==day){day=today;firstAt=at;used=0;latency=null;}
+    // Local counters are process-scoped estimates, but a clock rewind
+    // must not hand optional work another reset of this process's allowance.
+    if(day===null||today>day){day=today;firstAt=at;used=0;latency=null;}
+    return today===day;
   }
   function recordLatency(ms){
     if(Number.isFinite(ms)&&ms>=0){
@@ -25,14 +28,13 @@ function budget(name,role,limit,configured,now){
   // open the data-plane circuit breaker.
   async function meter(fn){
     const status=info();
-    if(!configured||status.pressure==='critical'||status.used>=limit)throw Error('No analytics budget');
+    if(!configured||status.clockRollback||status.pressure==='critical'||status.used>=limit)throw Error('No analytics budget');
     observe();
     return fn();
   }
   async function run(fn){
-    const start=now();
-    reset(start);
-    if(!configured||start<blockedUntil||used>=limit)throw Error('Provider paused');
+    const start=now(),current=reset(start);
+    if(!configured||!current||start<blockedUntil||used>=limit)throw Error('Provider paused');
     used++;
     try{
       const value=await fn();
@@ -48,18 +50,22 @@ function budget(name,role,limit,configured,now){
     }
   }
   function info(status){
-    const at=now();
-    reset(at);
+    const at=now(),current=reset(at);
     // Extrapolate to UTC midnight. A minimum sample window avoids predicting
     // a full day's traffic from the requests immediately after startup.
     const remaining=Math.max(0,(day+1)*DAY-at);
-    const forecast=Math.ceil(used+used*remaining/Math.max(3*HOUR,at-firstAt));
-    const pressure=forecast>=limit||blockedUntil>at?'critical':forecast>=limit*.75?'watch':'normal';
+    const forecast=current?Math.ceil(used+used*remaining/Math.max(3*HOUR,at-firstAt)):used;
+    const safetyUntil=current?blockedUntil:Math.max(blockedUntil,day*DAY);
+    // A clock safety pause is not evidence that the current data provider
+    // is critically exhausted. The router consumes 'critical' as a possible
+    // quota failover trigger; keep this local accounting fault at watch and
+    // block optional transports explicitly instead.
+    const pressure=!current?'watch':forecast>=limit||blockedUntil>at?'critical':forecast>=limit*.75?'watch':'normal';
     if(!configured)status='not_configured';
     else if(used>=limit)status='budget_exhausted';
-    else if(blockedUntil>at)status='cooldown';
+    else if(safetyUntil>at)status='cooldown';
     else if(verifiedAt&&(!status||status==='connected'))status='verified';
-    return {name,role,limit,used,forecast,pressure,latency:latency===null?null:Math.round(latency),blockedUntil,verifiedAt,status:status||'pending'};
+    return {name,role,limit,used,forecast,pressure,latency:latency===null?null:Math.round(latency),blockedUntil:safetyUntil,verifiedAt:verifiedAt<=at?verifiedAt:0,clockRollback:!current,status:status||'pending'};
   }
   return {run,meter,info,observe,verify(){verifiedAt=now();},configured};
 }
@@ -91,11 +97,13 @@ function storage(env,fetchImpl,now){
   for(const store of [d1,kv]){
     let day,counts;
     store.track=values=>{
-      if(store===d1&&Number.isSafeInteger(values.size_after)&&values.size_after>0){
-        store.bytes=values.size_after;store.sizeAt=now();
+      const at=now();
+      if(store===d1&&Number.isSafeInteger(values.size_after)&&values.size_after>0&&
+        (store.sizeAt===undefined||at>=store.sizeAt)){
+        store.bytes=values.size_after;store.sizeAt=at;
       }
-      const current=Math.floor(now()/DAY);
-      if(current!==day){counts={};day=current;}
+      const current=Math.floor(at/DAY);
+      if(day===undefined||current>day){counts={};day=current;}
       for(const key of ['rows_read','rows_written','reads','writes']){
         if(Number.isSafeInteger(values[key])&&values[key]>=0)counts[key]=(counts[key]||0)+values[key];
       }

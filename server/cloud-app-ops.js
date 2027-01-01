@@ -1,7 +1,7 @@
 'use strict';
 
 const { encodeValue, canonicalJson } = require('./cloud-portable');
-const { cleanDevices, validDevice, deviceMutationScope, confirmedDeviceMutation } = require('./neon-store');
+const { cleanDevices, validDevice, deviceMutationScope, confirmedDeviceMutation, deviceImportStatements, confirmDeviceImportResults } = require('./neon-store');
 const { cleanLayout, LEGACY_LAYOUT_VERSION_MAX, validLayoutExpectedVersion, confirmLayoutSave, layoutMutationUnconfirmed, confirmLayoutRead } = require('./phone-layout');
 
 function identifier(value, pattern, description) {
@@ -261,27 +261,8 @@ function createAppOps(provider,runAtomic) {
   }
 
   async function importDevices(existing) {
-    const payload=JSON.stringify(cleanDevices(existing));
-    if (pg) {
-      await query(`WITH migration AS (
-        INSERT INTO ytmr_migrations_v1(name) VALUES ('paired-devices-file-v1')
-        ON CONFLICT DO NOTHING RETURNING name
-      )
-      INSERT INTO ytmr_devices_v1(id,data)
-      SELECT item->>'id',item FROM jsonb_array_elements($1::jsonb) AS t(item)
-      WHERE EXISTS (SELECT 1 FROM migration) ON CONFLICT(id) DO NOTHING`,[payload]);
-    } else {
-      // SQLite cannot return rows from a writable CTE. Taking the write lock
-      // for the whole batch keeps the import and its revocation guard atomic.
-      await runAtomic([
-        {sql:`INSERT INTO ytmr_devices_v1(id,data)
-          SELECT json_extract(item.value,'$.id'),item.value FROM json_each(?1) AS item
-          WHERE NOT EXISTS (SELECT 1 FROM ytmr_migrations_v1 WHERE name='paired-devices-file-v1')
-          ON CONFLICT(id) DO NOTHING`,params:[payload]},
-        {sql:`INSERT INTO ytmr_migrations_v1(name) VALUES ('paired-devices-file-v1')
-          ON CONFLICT(name) DO NOTHING`,params:[]}
-      ]);
-    }
+    const plan=deviceImportStatements(provider,cleanDevices(existing));
+    confirmDeviceImportResults(await runAtomic(plan),provider);
   }
   async function listDevices() {
     const rows=await query('SELECT CAST(data AS TEXT) AS data FROM ytmr_devices_v1',[]);

@@ -2,6 +2,7 @@
 
 const assert=require('node:assert/strict');
 const {trackSuccessful,createOperationTrace,noteFixtureNativeBatch}=require('./cloud-operation-coverage-fixture');
+const {localWireAtomic}=require('./cloud-local-named-wire-fixture');
 const {test}=require('node:test');
 const {PGlite}=require('@electric-sql/pglite');
 const {createAppOps}=require('./cloud-app-ops');
@@ -32,7 +33,7 @@ const shareRow={
   failures:'0',streak:2,saved_bytes:'0'
 };
 
-async function openProvider(provider,t) {
+async function openProvider(provider,t,wire=false) {
   if (provider==='postgres') {
     const db=new PGlite();
     t.after(()=>db.close());
@@ -64,14 +65,17 @@ async function openProvider(provider,t) {
     }
   };
   await run(migration(undefined,provider));
-  return run;
+  return wire?localWireAtomic(provider,db):run;
 }
 
-for (const provider of ['postgres','d1','turso']) {
-  test(provider+' named operations preserve leases, revocation and exact counters',
+const localVariants=[['postgres',false],['d1',false],['turso',false],['d1',true],['turso',true]];
+const traceKind=(provider,wire)=>provider==='postgres'?'local_postgres_transaction':!wire?'local_sqlite_transaction':provider==='d1'?'local_mock_d1_primary_batch':'local_mock_turso_hrana_pipeline';
+const traceOptions=wire=>({enabled:!wire&&process.env.YTMR_LOCAL_NAMED_COST_TRACE==='1'});
+for(const [provider,wire] of localVariants){
+  test(provider+(wire?' local wire':'')+' named operations preserve leases, revocation and exact counters',
     {skip:provider!=='postgres'&&!DatabaseSync&&'node:sqlite requires Node 22+'},async t=>{
-      const run=await openProvider(provider,t);
-      const trace=createOperationTrace(provider,'appCore',run,provider==='postgres'?'local_postgres_transaction':'local_sqlite_transaction');
+      const run=await openProvider(provider,t,wire);
+      const trace=createOperationTrace(provider,'appCore',run,traceKind(provider,wire),traceOptions(wire));
       const tracked=trackSuccessful(createAppOps(provider,trace.run),'appCore',trace),ops=tracked.api;
       await ops.importDevices([device]);
       assert.deepEqual(await ops.listDevices(),[device]);
@@ -158,10 +162,10 @@ test('SQLite device import rolls back if the migration marker cannot be recorded
     assert.deepEqual(await ops.listDevices(),[device]);
   });
 
-for(const provider of ['postgres','d1','turso']){
-  test(provider+' complete share lifecycle preserves cap, CAS, link rotation and irrevocable grant tombstones',
+for(const [provider,wire] of localVariants){
+  test(provider+(wire?' local wire':'')+' complete share lifecycle preserves cap, CAS, link rotation and irrevocable grant tombstones',
     {skip:provider!=='postgres'&&!DatabaseSync&&'node:sqlite requires Node 22+'},async t=>{
-    const run=await openProvider(provider,t),trace=createOperationTrace(provider,'shareLifecycle',run,provider==='postgres'?'local_postgres_transaction':'local_sqlite_transaction'),tracked=trackSuccessful(createAppOps(provider,trace.run),'shareLifecycle',trace),ops=tracked.api;
+    const run=await openProvider(provider,t,wire),trace=createOperationTrace(provider,'shareLifecycle',run,traceKind(provider,wire),traceOptions(wire)),tracked=trackSuccessful(createAppOps(provider,trace.run),'shareLifecycle',trace),ops=tracked.api;
     const makeId=i=>i.toString(16).padStart(32,'0');
     const makeHash=i=>i.toString(16).padStart(64,'0');
     const makeCfg=(id,configVersion=version,patch={})=>JSON.stringify({source:id,mode:'document',employee:'',

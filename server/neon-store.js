@@ -1,4 +1,74 @@
 'use strict';
+// One-time legacy paired-device file migration. The marker is a revocation
+// barrier: an existing marker never reimports or inspects missing old IDs.
+// First-time import must prove every distinct intended ID exists (existing
+// authoritative row wins, no overwrite). The proof is enforced inside the
+// SQL transaction, not merely checked after a potentially partial commit.
+const marker='paired-devices-file-v1';
+function deviceImportStatements(provider,devices){
+  if(!['postgres','d1','turso'].includes(provider)||!Array.isArray(devices))throw Error('Invalid device import');
+  // Stable first occurrence matches the old ON CONFLICT DO NOTHING behavior.
+  // No additional credentials or device data are returned by the proof.
+  const distinct=new Map();
+  for(const device of devices){
+    if(!device||typeof device!=='object'||!Object.hasOwn(device,'id')||typeof device.id!=='string'||!/^[0-9a-f]{16}$/.test(device.id))
+      throw Error('Invalid device import identity');
+    if(!distinct.has(device.id))distinct.set(device.id,device);
+  }
+  const payload=JSON.stringify([...distinct.values()]);
+  if(provider==='postgres')return [{sql:`WITH migration AS (
+    INSERT INTO ytmr_migrations_v1(name) VALUES ('paired-devices-file-v1')
+    ON CONFLICT DO NOTHING RETURNING name
+  ), intended AS (
+    SELECT item->>'id' AS id,item FROM jsonb_array_elements($1::jsonb) AS t(item)
+  ), inserted AS (
+    INSERT INTO ytmr_devices_v1(id,data)
+    SELECT id,item FROM intended
+    WHERE EXISTS (SELECT 1 FROM migration WHERE name='paired-devices-file-v1')
+    ON CONFLICT(id) DO NOTHING RETURNING id
+  ), proof AS (
+    SELECT EXISTS(SELECT 1 FROM migration WHERE name='paired-devices-file-v1') AS created,
+      EXISTS(SELECT 1 FROM ytmr_migrations_v1 WHERE name='paired-devices-file-v1') AS preexisting,
+      CASE WHEN EXISTS(SELECT 1 FROM migration WHERE name='paired-devices-file-v1') THEN
+        NOT EXISTS(SELECT 1 FROM intended i
+          WHERE NOT EXISTS(SELECT 1 FROM inserted r WHERE r.id=i.id)
+          AND NOT EXISTS(SELECT 1 FROM ytmr_devices_v1 d WHERE d.id=i.id))
+        ELSE TRUE END AS complete
+  )
+  SELECT 'paired-devices-file-v1' AS marker,
+    CAST(1 / CASE WHEN (created OR preexisting) AND (NOT created OR complete) THEN 1 ELSE 0 END AS TEXT) AS verified
+  FROM proof`,params:[payload]}];
+  // D1 binding batch / Hrana BEGIN IMMEDIATE is atomic. Use the existing
+  // NOT NULL marker constraint to abort if any first-time intended ID is
+  // missing; a final SELECT assertion catches a suppressed marker insert.
+  // This is one additional bounded SQL assertion in the same provider call,
+  // not a separate read, wake, or legacy-import-on-restart.
+  return [
+    {sql:`INSERT INTO ytmr_devices_v1(id,data)
+      SELECT json_extract(item.value,'$.id'),item.value FROM json_each(?1) AS item
+      WHERE NOT EXISTS (SELECT 1 FROM ytmr_migrations_v1 WHERE name='paired-devices-file-v1')
+      ON CONFLICT(id) DO NOTHING`,params:[payload]},
+    {sql:`INSERT INTO ytmr_migrations_v1(name)
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM json_each(?1) AS item
+        WHERE NOT EXISTS(SELECT 1 FROM ytmr_devices_v1 d WHERE d.id=item.value))
+      THEN 'paired-devices-file-v1' ELSE NULL END
+      WHERE NOT EXISTS (SELECT 1 FROM ytmr_migrations_v1 WHERE name='paired-devices-file-v1')
+      ON CONFLICT(name) DO NOTHING`,params:[JSON.stringify([...distinct.keys()])]},
+    {sql:`SELECT 'paired-devices-file-v1' AS marker,
+      CASE WHEN EXISTS(SELECT 1 FROM ytmr_migrations_v1 WHERE name='paired-devices-file-v1')
+      THEN '1' ELSE json_extract('[]','invalid-assertion-path') END AS verified`,params:[]}
+  ];
+}
+function confirmDeviceImportResults(results,provider){
+  const expected=provider==='postgres'?1:['d1','turso'].includes(provider)?3:0;
+  if(!expected||!Array.isArray(results)||results.length!==expected)throw Error('Device import outcome unconfirmed');
+  for(let i=0;i<expected;i++){
+    if(!Object.hasOwn(results,i)||!Array.isArray(results[i])||(i<expected-1&&results[i].length!==0))throw Error('Device import outcome unconfirmed');
+  }
+  const rows=results[expected-1],row=rows.length===1&&Object.hasOwn(rows,0)?rows[0]:null;
+  if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==2||
+    !Object.hasOwn(row,'marker')||!Object.hasOwn(row,'verified')||row.marker!==marker||row.verified!=='1')throw Error('Device import outcome unconfirmed');
+}
 
 // Neon SQL-over-HTTPS. No connection is held open while the relay is idle.
 // Use a private DATABASE_URL environment variable; never log it or a DB response.
@@ -65,13 +135,8 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
     if(operations){await operations.importDevices(existing);return operations.listDevices();}
     // Import the old file once, transactionally. A later restart cannot bring
     // back a revoked device from an old disk file.
-    await query(`WITH migration AS (
-      INSERT INTO ytmr_migrations_v1 (name) VALUES ('paired-devices-file-v1')
-      ON CONFLICT DO NOTHING RETURNING name
-    ) INSERT INTO ytmr_devices_v1 (id,data)
-      SELECT item->>'id',item FROM jsonb_array_elements($1::jsonb) AS t(item)
-      WHERE EXISTS (SELECT 1 FROM migration) ON CONFLICT (id) DO NOTHING`,
-      [JSON.stringify(cleanDevices(existing))]);
+    const plan=deviceImportStatements('postgres',cleanDevices(existing));
+    confirmDeviceImportResults([await query(plan[0].sql,plan[0].params)],'postgres');
     const rows = await query('SELECT data::text AS data FROM ytmr_devices_v1');
     return cleanDevices(rows.map(row => JSON.parse(row.data)));
   }
@@ -138,4 +203,4 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
   }
   return { init, initExisting, lookup, insert, remove, rename, setAccess,setProfile };
 }
-module.exports = { neonQuery, createDeviceStore, validDevice, cleanDevices, deviceMutationScope, confirmedDeviceMutation };
+module.exports = { deviceImportStatements, confirmDeviceImportResults, neonQuery, createDeviceStore, validDevice, cleanDevices, deviceMutationScope, confirmedDeviceMutation };

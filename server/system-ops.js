@@ -150,8 +150,11 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
  }
  if(operations&&['loadPreferences','getOpsPreferences','setOpsPreferences','flushOps','pruneOps','readEvents','readLatency','readOpsBreakdown'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid ops operation adapter');
  let pending=[],local=[],samples=[],metrics=new Map(),flight=null,ready=false,lastPrune=0,dbState=null,failed=false;
- const prefs=new Map(),storedPrefs=new Map(),uncertainPrefs=new Set(),states=new Map(),lastEvent=new Map(),lastSample=new Map(),boot=id();
+ const prefs=new Map(),storedPrefs=new Map(),uncertainPrefs=new Set(),verifiedPrefs=new Set(),states=new Map(),lastEvent=new Map(),lastSample=new Map(),boot=id();
+ let preferencesComplete=!raw;
  const scope=t=>t?roomKey(t):'*';
+ const validScope=key=>typeof key==='string'&&(key==='*'||/^[0-9a-f]{64}$/.test(key));
+ const preferenceStateKnown=key=>!raw||(!uncertainPrefs.has(key)&&(preferencesComplete||verifiedPrefs.has(key)));
  function cloudAlert(kind,provider){
    const variant=kind+'_'+providerNames.indexOf(provider);
    emit(null,cloudKinds.has(variant)?variant:kind);
@@ -190,13 +193,24 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
   await raw('CREATE INDEX IF NOT EXISTS ytmr_ops_latency_scope_at ON ytmr_ops_latency_v1 (scope,at_ms DESC)');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_metrics_v1 (boot text NOT NULL,day text NOT NULL,name text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day,name))');
   await raw('CREATE TABLE IF NOT EXISTS ytmr_ops_prefs_v1 (scope text PRIMARY KEY,data jsonb NOT NULL)');}
-  for(const r of operations?await operations.loadPreferences():await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1')){try{
-    const data=canonicalJson(r.data),p=JSON.parse(data);
-    if(!p||typeof p!=='object'||Array.isArray(p))throw Error('Invalid preferences');
-    // Keep the actual native predecessor for SQLite text CAS. Never
-    // manufacture it by stringifying a parsed provider object.
-    storedPrefs.set(r.scope,r.data);prefs.set(r.scope,preferenceView(p));
-  }catch{if(typeof r?.scope==='string')uncertainPrefs.add(r.scope);}}
+  const rows=operations?await operations.loadPreferences():await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1');
+  preferencesComplete=Array.isArray(rows);
+  const seen=new Set();
+  if(Array.isArray(rows))for(let i=0;i<rows.length;i++){
+    if(!Object.hasOwn(rows,i)){preferencesComplete=false;continue;}
+    const r=rows[i];
+    if(!r||typeof r!=='object'||Array.isArray(r)||!Object.hasOwn(r,'scope')||!validScope(r.scope)){preferencesComplete=false;continue;}
+    const key=r.scope;
+    try{
+      if(seen.has(key))throw Error('Duplicate preferences');
+      seen.add(key);
+      const native=exactOpsPreference([r],key,true),p=JSON.parse(canonicalJson(native));
+      if(!p||typeof p!=='object'||Array.isArray(p))throw Error('Invalid preferences');
+      storedPrefs.set(key,native);prefs.set(key,preferenceView(p));verifiedPrefs.add(key);
+    }catch{
+      storedPrefs.delete(key);prefs.delete(key);verifiedPrefs.delete(key);uncertainPrefs.add(key);
+    }
+  }
  }ready=true;emit(null,'relay_started');return flush();}
  async function flush(){if(!ready||!raw)return true;if(flight)return flight;
   const batch=pending.slice(),points=samples.slice(),counts=[...metrics.values()].filter(d=>d.saved!==d.calls||d.savedMs!==d.ms||d.savedErrors!==d.errors).map(d=>({day:d.day,name:d.name,calls:d.calls,errors:d.errors,ms:d.ms}));
@@ -266,10 +280,11 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
  async function refreshPreference(key){
    const row=operations?await operations.getOpsPreferences(key,true):
      exactOpsPreference(await raw('SELECT scope,data::text AS data FROM ytmr_ops_prefs_v1 WHERE scope=$1',[key]),key,true);
+   if(row!==null&&typeof row!=='string')throw Error('Notification preference outcome unconfirmed');
    const document=preferenceDocument(row);
    if(row===null){storedPrefs.delete(key);prefs.delete(key);}
    else{storedPrefs.set(key,row);prefs.set(key,preferenceView(document.view));}
-   uncertainPrefs.delete(key);
+   verifiedPrefs.add(key);uncertainPrefs.delete(key);
  }
  let prefTail=Promise.resolve();
  function setPreference(token,patch){
@@ -278,10 +293,13 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
      // Never retry an uncertain mutation automatically. A subsequent explicit
      // patch can first re-read its base and use exact CAS, preserving any
      // different field that the earlier request actually committed.
-     if(raw&&uncertainPrefs.has(key))await refreshPreference(key);
+     if(raw&&!preferenceStateKnown(key))await refreshPreference(key);
      const prev=preference(token),p={...prev,...patch,...(patch.cloud?{cloud:cloudPreferences({...prev.cloud,...patch.cloud})}:{})};
      if(raw){
        const expected=storedPrefs.get(key)??null,data=mergePreferenceDocument(expected,p,patch);
+       // Do not send notifications using cached permission while the native
+       // mutation could already have committed but its ACK has not arrived.
+       uncertainPrefs.add(key);
        try{
          let saved;
          if(operations)saved=await operations.setOpsPreferences(key,data,expected,true);
@@ -291,7 +309,7 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
          storedPrefs.set(key,saved);
        }catch(e){uncertainPrefs.add(key);throw e;}
      }
-     prefs.set(key,p);return p;
+     prefs.set(key,p);if(raw){verifiedPrefs.add(key);uncertainPrefs.delete(key);}return p;
    });
    prefTail=run.catch(()=>{});return run;
  }
@@ -309,9 +327,14 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
    const category=kind.startsWith('cloud_')&&cloudEvents[kind.slice(6)]?.[0];
    return !category||prefs.get(key)?.cloud?.[category]!==false;
  }
+ function cloudDeliveryEnabled(key,kind){
+   const normalized=cloudKinds.get(kind)?.kind||kind;
+   const category=normalized.startsWith('cloud_')&&cloudEvents[normalized.slice(6)]?.[0];
+   return (!category||preferenceStateKnown(key))&&cloudEnabled(key,kind);
+ }
  function recentAlerts(key,after){return local.filter(r=>r.at>after&&cloudEnabled(key,r.kind)&&(r.scope===key||r.scope==='*')&&ALERTS.has(r.kind)&&!['document_changed','calendar_reminder'].includes(r.kind));}
- function pushEnabled(key){return prefs.get(key)?.push===true;}
- function categoryEnabled(key,kind){return ['documents','calendar'].includes(kind)&&prefs.get(key)?.[kind]!==false;}
- return {cloudAlert,cloudEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
+ function pushEnabled(key){return preferenceStateKnown(key)&&prefs.get(key)?.push===true;}
+ function categoryEnabled(key,kind){return preferenceStateKnown(key)&&['documents','calendar'].includes(kind)&&prefs.get(key)?.[kind]!==false;}
+ return {cloudAlert,cloudEnabled,cloudDeliveryEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
 }
 module.exports={createOps,feature};

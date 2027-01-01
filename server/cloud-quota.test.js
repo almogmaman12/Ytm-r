@@ -60,3 +60,31 @@ test('essential traffic remains countable when optional work is capped or coolin
   await s.run(async()=>true);
   assert.equal(s.info().used,1);
 });
+
+
+test('local optional allowance cannot reset twice when the wall clock crosses UTC midnight backwards',async()=>{
+  const first=Date.parse('2026-12-23T23:59Z'),next=Date.parse('2026-12-24T00:00Z');let at=first,calls=0;
+  const s=budget('Secondary','Test workload',10,true,()=>at);
+  await s.run(async()=>{calls++;});at=next;assert.equal(s.info().used,0);
+  await s.run(async()=>{calls++;});await s.meter(async()=>{calls++;});
+  assert.equal(s.info().used,2);s.verify();
+  at=first;const hold=s.info();assert.equal(hold.clockRollback,true);assert.equal(hold.used,2);
+  assert.equal(hold.status,'cooldown');assert.equal(hold.pressure,'watch','clock safety is not a quota failover trigger');assert.equal(hold.blockedUntil,next);assert.equal(hold.verifiedAt,0);
+  await assert.rejects(s.run(async()=>{calls++;}),/paused/);
+  await assert.rejects(s.meter(async()=>{calls++;}),/budget/);
+  s.observe(5);assert.equal(s.info().used,3,'essential traffic remains counted, not blocked');
+  at=next;assert.equal(s.info().clockRollback,false);assert.equal(s.info().used,3,'catchup does not reset counted allowance');
+  await s.run(async()=>{calls++;});assert.equal(calls,4);assert.equal(s.info().used,4);
+  at=next+86400000;assert.equal(s.info().used,0,'genuinely new UTC day still resets');
+});
+
+test('D1/KV local counter rollback retains counts and does not overwrite newer measured storage',()=>{
+  const first=Date.parse('2026-12-23T23:59Z'),next=Date.parse('2026-12-24T00:00Z');let at=next;
+  const stores=storage({CLOUDFLARE_ACCOUNT_ID:'1'.repeat(32),CLOUDFLARE_API_TOKEN:'synthetic',CLOUDFLARE_D1_DATABASE_ID:'11111111-1111-1111-1111-111111111111',CLOUDFLARE_KV_NAMESPACE_ID:'2'.repeat(32)},()=>assert.fail('No provider fetch'),()=>at);
+  stores.d1.track({rows_read:10,size_after:200});stores.kv.track({reads:10});
+  at=first;stores.d1.track({rows_read:2,size_after:100});stores.kv.track({reads:2});
+  assert.deepEqual(stores.d1.counts(),{});assert.deepEqual(stores.kv.counts(),{});
+  assert.equal(stores.d1.bytes,200);assert.equal(stores.d1.sizeAt,next);
+  at=next;assert.equal(stores.d1.counts().rows_read,12);assert.equal(stores.kv.counts().reads,12);
+  at=next+86400000;assert.deepEqual(stores.d1.counts(),{});stores.d1.track({rows_read:1});assert.equal(stores.d1.counts().rows_read,1);
+});
