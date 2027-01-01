@@ -107,3 +107,94 @@ operation and receipt lineage, current native fencing and stale-writer
 exclusion, and verified legacy retirement/authority cutover. Neither a
 native encrypted receipt nor D1/Turso adapter operation coverage grants
 independent ownership or failover readiness.
+
+## Second native operation: one cloud warning toggle
+
+The same real owner-fenced receipt adapter now supports enabling or disabling
+exactly one of `quota`, `provider`, `sync`, `routing`, or `backup` via
+the distinct `ops_cloud_warning_native` command. The immutable UUID binds
+the server-derived scope, category, requested boolean, client timestamp,
+and the exact guarded predecessor digest, native revision, and prior
+category boolean. The owner report obtains these from one current native
+read-only fence transaction, with two strictly primary-confirmed D1 witness
+SELECTs. Missing primary metadata stops this optional observation, never
+executes the legacy dummy UPDATE fallback or grants legacy preference fallback.
+The original legacy ownership and receipt write/recovery paths retain their
+existing witness semantics. A missing primary metadata response does not
+itself invalidate the previously verified ordinary authority. When the
+current authenticated owner is still ready/verified, this distinct optional
+failure offers a clearly labelled, separately confirmed, ordinary
+unjournaled category action under the existing scoped phone lock and old
+native CAS semantics. It is never available after an unresolved native
+intent, capacity or stale-predecessor nonadmission, or if authority is
+unverified. This explicit ordinary action may use the already-existing
+legacy witness confirmation on the actual requested write, but the
+optional base report itself never spends a dummy D1 write.
+A missing receipt after any intervening native revision or changed base
+returns a definitive stale-predecessor nonadmission before mutation; an
+existing receipt is still read back without replay. This also prevents an
+old uncommitted toggle overwriting a newer edit that returned to its original
+value (ABA). Unrelated native writes may conservatively invalidate a base;
+refresh and explicitly choose again.
+The other preference fields, including unknown fields and exact numeric
+values, are retained. The same actual transaction changes the scoped
+preference row and inserts the receipt, checks both effects and the exact
+two-revision advance, commits, and reads back the receipt before returning.
+A historical verified toggle can have been superseded by another legitimate
+toggle; the result returns current preferences and the original operation
+receipt separately, without applying the old intent a second time.
+
+Both kinds reserve the **same physical UUID key**,
+`native-alert-receipt-v1:<UUID>`, using the existing primary-key
+uniqueness constraint. The warning kind uses the distinct versioned HKDF
+domain `ytmr-native-cloud-warning-receipt-v1` and AAD
+`native-alert-receipt-v1:cloud-warning-v1:<UUID>`. Both types share the
+same stable 32-byte service key, but not encryption subkeys or AAD names.
+Existing alert receipt encryption/format is unchanged. Attempting to load
+a warning as an alert (or vice versa) fails authenticated decryption
+without mutation, even after rollback to the original alert-only release,
+because that release observes the same physical reserved UUID. Rollback
+still counts all receipts against the same **global** 512-receipt capacity,
+not 512 per type. No receipt is silently overwritten or deleted. Prior
+versions cannot decode the new warnings but preserve them byte for byte
+in data synchronization and encrypted backup.
+
+The owner-phone app retains a scoped pending warning record across reloads,
+uses the same exclusive Web Lock for allocation and confirmation, and offers
+a dedicated "Verify same request" button for uncertainty. A different
+category click while a warning is unresolved cannot overwrite that pending
+identity. A capacity reply must prove the exact category/value/UUID/time/scope
+was not dispatched. Another explicit toggle may request a fresh native
+identity, but no warning fallback is offered: the old legacy path does not
+atomically bind the client's exact predecessor. A separately reviewed
+guarded no-receipt action may later support explicit fallback from a fresh
+authenticated base. Old clients remain unchanged. No fallback is allowed
+from ambiguity or stale predecessor. The
+independent required warning policy takes priority over native capability.
+No new secret, provider, resource, polling loop or schema migration is needed.
+The result again explicitly disclaims independent durable journal ACK.
+
+### Order and scalable retention
+
+Prioritize remaining bounded user-initiated edits: phone layout create/update,
+notification preference and push changes, device/profile metadata, document
+share create/update/revoke and authorization changes, then cached calendar
+and listening state, and finally batched telemetry, ingestion and compaction.
+Each needs typed stable identity, exact tenant/native mutation/effect matching,
+and safe replay definitions; never route arbitrary SQL through a generic
+unvalidated journal. Security-critical revocations and destructive changes
+must be independently admitted before broad failover or emergency replay.
+
+Before increasing the bounded count, design a separate append-only encrypted
+receipt log keyed by operation UUID and monotonic native sequence. Seal ordered
+size-bounded immutable segments with previous/first/last digest, operation
+count and exact scope/type/version identifiers. Verify complete readback,
+retained independent acceptance and recovery across qualified failure domains
+with a durable pinned head and index. Keep hot storage and archive index
+separate; old IDs must remain resolvable for deduplication and ambiguity even
+after compaction. Do not replace individual receipt rows until their exact
+ciphertext and lookup are independently recoverable against the pinned chain,
+and the owner separately authorizes the migration/retention policy. Until
+then no automatic deletion, and no capacity expansion disguised as an
+indefinite retention guarantee. Existing rotating snapshots alone are not
+a permanent journal archive or independently accepted log.

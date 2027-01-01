@@ -2,8 +2,9 @@
 const {Pool}=require('pg');
 const {connection}=require('./supabase-postgres');
 const crypto=require('node:crypto');
-const origins=new WeakMap(),beforeCallback=new WeakSet(),endpoints=new WeakMap();
+const origins=new WeakMap(),beforeCallback=new WeakSet(),endpoints=new WeakMap(),poolResources=new WeakMap();
 const isEndpoint=value=>{const known=value&&endpoints.get(value);return !!known&&known.name===value.name&&known.transaction===value.transaction;};
+const endpointResourceDigest=value=>isEndpoint(value)?endpoints.get(value).resourceDigest??null:null;
 const failedBeforeCallback=e=>!!e&&typeof e==='object'&&beforeCallback.has(e);
 function originOf(error){return error&&typeof error==='object'?origins.get(error):undefined;}
 function markOrigin(error,name){if(error&&typeof error==='object'&&!origins.has(error))origins.set(error,name);}
@@ -26,6 +27,11 @@ function poolFor(name,env){
   }
   const pool=new Pool({...config,max:2,idleTimeoutMillis:20000,connectionTimeoutMillis:6000,query_timeout:15000});
   pool.on('error',()=>{});
+  // Pin actual configured endpoint and restricted principal without exposing
+  // URL/password. Physical supplier/restore qualification remains external.
+  if(['Neon','Supabase'].includes(name))poolResources.set(pool,Object.freeze({name,digest:hash(JSON.stringify([
+    'ytmr-native-pg-endpoint-resource-v1',name,config.host.toLowerCase(),String(config.port||5432),config.database,config.user
+  ]))}));
   return pool;
 }
 function endpoint(name,pool,observe,store,{existing=false}={}){
@@ -84,7 +90,7 @@ function endpoint(name,pool,observe,store,{existing=false}={}){
         END $guard$`);
     });
   }
-  const api={name,transaction,init};endpoints.set(api,{name,transaction});return api;
+  const api={name,transaction,init};const resource=poolResources.get(pool);endpoints.set(api,{name,transaction,resourceDigest:resource?.name===name?resource.digest:null});return api;
 }
 async function guard(q){
   const rows=await q('SELECT epoch::text,revision::text,phase,digest FROM ytmr_writer_guard WHERE id=1 FOR UPDATE');
@@ -279,4 +285,4 @@ async function copy(source,target,epoch,revision,allowCreate,stats={}){
   await target("UPDATE ytmr_writer_guard SET phase='standby',epoch=$1,revision=$2,digest=$3 WHERE id=1",[epoch,revision,digest]);
   return {digest,tables:tables.length,cursor:revision};
 }
-module.exports={originOf,failedBeforeCallback,poolFor,endpoint,isEndpoint,guard,schemaOf,install,copy,verify};
+module.exports={originOf,failedBeforeCallback,poolFor,endpoint,isEndpoint,endpointResourceDigest,guard,schemaOf,install,copy,verify};

@@ -5,7 +5,7 @@ const {endpoint,copy}=require('./cloud-postgres');
 const {postgresRecoveryMigration}=require('./cloud-portable-recovery');
 const {ledger}=require('./cloud-ledger'),{router,isUnconfirmedMutation}=require('./cloud-router'),{budget}=require('./cloud-storage');
 const {roomKey}=require('./calendar-neon'),{canonicalJson}=require('./cloud-portable');
-const {createNativeAlertReceipts,receiptName,LIMIT}=require('./cloud-native-alert-receipt');
+const {createNativeAlertReceipts,receiptName,warningName,LIMIT}=require('./cloud-native-alert-receipt');
 const {createTelemetryServices}=require('./cloud-service-binding');
 const {snapshot,codec}=require('./cloud-manager'),{recover}=require('./cloud-recovery');
 const token='fictional-room-a',other='fictional-room-b',missing='fictional-room-c',badScopeToken='fictional-bad-scope';
@@ -16,6 +16,9 @@ const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_D1_DATABASE_ID:'aaaaa
 const source=fs.readFileSync(require.resolve('./server'),'utf8');
 const a=source.indexOf("else if(msg.cmd==='ops_mark_read_native'){"),b=source.indexOf("else if(msg.cmd==='ops_mark_read'){",a);
 assert(a>0&&b>a);
+const wa=source.indexOf("else if(msg.cmd==='ops_cloud_warning_native'){"),wb=source.indexOf("else if(msg.cmd==='ops_mark_read_native'){",wa);
+assert(wa>0&&wb>wa);
+const warningRun=new Function('deps',`return async()=>{const {msg,nativeAlertReceipts,ops,calendarOwner,ws,room,databaseReady,token,request,send,require,isUnconfirmedMutation,roomKey}=deps;let data;if(false){} ${source.slice(wa,wb)}return {type:msg.cmd,request,data};}`);
 const run=new Function('deps',`return async()=>{const {msg,nativeAlertReceipts,ops,calendarOwner,ws,room,databaseReady,token,request,send,require,isUnconfirmedMutation,roomKey}=deps;let data;if(false){} ${source.slice(a,b)}return {type:msg.cmd,request,data};}`);
 
 test('actual legacy native owner mark-read: encrypted atomic receipt, exact readback, dedup, loss recovery, cap, replica and old archive compatibility',async t=>{
@@ -45,10 +48,10 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  const witnessDB=new DatabaseSync(':memory:');t.after(()=>witnessDB.close());
  witnessDB.exec('CREATE TABLE ytmr_writer_v1(id INTEGER PRIMARY KEY,body TEXT NOT NULL)');
  witnessDB.prepare('INSERT INTO ytmr_writer_v1 VALUES(1,?)').run(JSON.stringify(initial));
- let loads=0,witnessWrites=0;
+ let loads=0,witnessWrites=0,primaryMetadata=true,omitPrimaryAt=null;
  const witness=ledger(env,()=>{},undefined,async(_url,req)=>{
   const {sql,params}=JSON.parse(req.body);if(sql.startsWith('SELECT'))loads++;else witnessWrites++;
-  return {ok:true,json:async()=>({success:true,result:[{success:true,results:witnessDB.prepare(sql).all(...params),meta:{served_by_primary:true}}]})};
+  return {ok:true,json:async()=>({success:true,result:[{success:true,results:witnessDB.prepare(sql).all(...params),meta:primaryMetadata&&loads!==omitPrimaryAt?{served_by_primary:true}:{}}]})};
  });
  const stores={neon:budget('Neon','writer',50000,true,now),supabase:budget('Supabase','writer',50000,true,now)};
  const r=router({db,witness,stores,now,log:()=>{}});
@@ -60,6 +63,9 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  const ws={joined:true,readyState:1},room={phones:new Set([ws])};
  const invoke=(intent,useToken=token,extra={})=>run({msg:{cmd:'ops_mark_read_native',value:{request:'req',nativeReceiptIntent:intent}},
   nativeAlertReceipts,ops,calendarOwner:()=>authorized,ws,room,databaseReady:true,token:useToken,request:'req',send:(_ws,v)=>v,require,isUnconfirmedMutation,roomKey,...extra})();
+ const warning=(intent,useToken=token,extra={})=>warningRun({msg:{cmd:'ops_cloud_warning_native',value:{request:'req',nativeReceiptIntent:intent}},
+  nativeAlertReceipts,ops,calendarOwner:()=>authorized,ws,room,databaseReady:true,token:useToken,request:'req',send:(_ws,v)=>v,require,isUnconfirmedMutation,roomKey,...extra})();
+ const warningOp=async(category,enabled,useToken=token)=>{const base=await ops.nativeWarningBase(useToken,person);return {version:1,operationId:crypto.randomUUID(),at:at-10,category,enabled,expectedDigest:base.expectedDigest,expectedRevision:base.expectedRevision,expectedEnabled:base.prefs.cloud?.[category]!==false};};
  const native=engines.Supabase,guard=async()=> (await native.query('SELECT epoch::text,revision::text,phase FROM ytmr_live.ytmr_writer_guard')).rows[0];
  const receipt=async id=>(await native.query('SELECT data::text AS data FROM ytmr_live.ytmr_private_config_v1 WHERE name=$1',[receiptName(id)])).rows[0]?.data;
  const pref=async key=>(await native.query('SELECT data::text AS data FROM ytmr_live.ytmr_ops_prefs_v1 WHERE scope=$1',[key])).rows[0]?.data;
@@ -67,6 +73,16 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  const first=op(at-100);
  const cold=tx;assert.equal((await invoke(first)).outcome,'pending_confirmation');assert.equal(tx,cold);
  await r.init();sqls.length=0;
+ const beforeStrict=await guard(),strictWrites=witnessWrites,strictLoads=loads;
+ primaryMetadata=false;
+ await assert.rejects(ops.nativeWarningBase(token,person),{code:'WITNESS_PRIMARY_UNCONFIRMED'});
+ assert.equal(witnessWrites,strictWrites);assert.equal(loads,strictLoads+1);assert.deepEqual(await guard(),beforeStrict);assert.equal(r.uncertain(),false);
+ primaryMetadata=true;omitPrimaryAt=loads+2;
+ await assert.rejects(ops.nativeWarningBase(token,person),{code:'WITNESS_PRIMARY_UNCONFIRMED'});
+ assert.equal(witnessWrites,strictWrites);assert.equal(loads,strictLoads+3);assert.deepEqual(await guard(),beforeStrict);assert.equal(r.uncertain(),false);
+ omitPrimaryAt=null;
+ const verifiedBase=await ops.nativeWarningBase(token,person);assert.equal(verifiedBase.expectedRevision,beforeStrict.revision);
+ assert.equal(witnessWrites,strictWrites);assert.equal(loads,strictLoads+5);
  const prior=await guard();
  const deniedTx=tx;assert.equal((await invoke(first,token,{calendarOwner:()=>false})).outcome,'pending_confirmation');assert.equal(tx,deniedTx);
  const bad=op(at-100),badRow=await pref(badScope);
@@ -132,6 +148,55 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  await ops.setPreference(token,{push:false});const later=await invoke(first);
  assert.equal(later.data.prefs.push,false);assert(later.data.prefs.readAt>first.readAt);
  assert.equal(later.data.nativeReceipt.receiptDigest,result.data.nativeReceipt.receiptDigest);
+ // Next real native operation: exact one category, including disabling.
+ const w=await warningOp('quota',true),beforeW=await guard(),beforeWP=await pref(scope),wc=ct();
+ const wresult=await warning(w);assert(wresult.data,wresult.error);
+ assert.equal(wresult.data.prefs.cloud.quota,true);assert.equal(wresult.data.nativeReceipt.operation,'cloud-warning');
+ assert.equal(wresult.data.nativeReceipt.independentAcceptance,false);assert.equal(wresult.data.nativeReceipt.durableJournalAck,false);
+ assert.equal(ct(),wc+1);assert.equal((await guard()).revision,String(BigInt(beforeW.revision)+2n));
+ const wCipher=(await native.query('SELECT data::text AS data FROM ytmr_live.ytmr_private_config_v1 WHERE name=$1',[warningName(w.operationId)])).rows[0].data;
+ assert(!wCipher.includes(scope));assert(!wCipher.includes('quota'));assert(!wCipher.includes('cloud-warning'));
+ // Original rollback release looked up exactly this same primary key,
+ // counted it using the same prefix, and authenticated using this unchanged
+ // original alert HKDF+AAD. Its decoder must reject rather than insert.
+ assert.equal(warningName(w.operationId),receiptName(w.operationId));
+ const olderKey=crypto.hkdfSync('sha256',Buffer.from('ab'.repeat(32),'hex'),'ytmr-native-alert-receipt-v1','legacy-native-receipts',32);
+ const olderBytes=Buffer.from(JSON.parse(wCipher).ciphertext,'base64');
+ const olderDecipher=crypto.createDecipheriv('aes-256-gcm',olderKey,olderBytes.subarray(0,12));
+ olderDecipher.setAAD(Buffer.from(receiptName(w.operationId)));olderDecipher.setAuthTag(olderBytes.subarray(-16));
+ olderDecipher.update(olderBytes.subarray(12,-16));assert.throws(()=>olderDecipher.final());
+
+ const expected=JSON.parse(beforeWP);expected.cloud.quota=true;
+ assert.deepEqual(JSON.parse(await pref(scope)),expected);assert((await pref(scope)).includes('9007199254740993123'));
+ assert.equal((await warning(w)).data.nativeReceipt.receiptDigest,wresult.data.nativeReceipt.receiptDigest);
+ assert.equal((await warning({...w,enabled:false,expectedEnabled:true})).outcome,'pending_confirmation');
+ assert.equal((await warning(w,other)).outcome,'pending_confirmation');
+ assert.equal((await invoke({version:1,operationId:w.operationId,readAt:w.at})).outcome,'pending_confirmation');
+ assert.equal((await warning({...w,operationId:first.operationId})).outcome,'pending_confirmation');
+ assert.equal(ct(),wc+1);
+ const wbad={...w,operationId:crypto.randomUUID()},badGuard=await guard();assert.equal((await warning(wbad,badScopeToken)).outcome,'pending_confirmation');
+ assert.deepEqual(await guard(),badGuard);assert.equal(ct(),wc+1);
+ const wl=await warningOp('quota',false);loseCommit=true;
+ assert.equal((await warning(wl)).outcome,'pending_confirmation');
+ const countLost=ct(),gLost=await guard();const wRecover=await warning(wl);assert(wRecover.data,wRecover.error);
+ assert.equal(wRecover.data.prefs.cloud.quota,false);assert.equal(ct(),countLost);assert.deepEqual(await guard(),gLost);
+ const wHistory=await warning(w);assert.equal(wHistory.data.prefs.cloud.quota,false);
+ assert.equal(wHistory.data.nativeReceipt.enabled,true);assert.equal(wHistory.data.nativeReceipt.receiptDigest,wresult.data.nativeReceipt.receiptDigest);
+ const wr=await warningOp('provider',false),wrGuard=await guard(),wrPref=await pref(scope);revokeOnCTE=true;
+ assert.equal((await warning(wr)).outcome,'pending_confirmation');
+ assert.equal(await pref(scope),wrPref);assert.deepEqual(await guard(),wrGuard);
+ assert.equal((await native.query('SELECT name FROM ytmr_live.ytmr_private_config_v1 WHERE name=$1',[warningName(wr.operationId)])).rows.length,0);
+ authorized=true;await r.query('SELECT 1');
+ // Old uncommitted disable must not replay after a newer preference edit,
+ // even when the exact category is again in the same initial state (ABA).
+ const oldDisable=await warningOp('provider',false);
+ await ops.setPreference(token,{cloud:{provider:false}});
+ await ops.setPreference(token,{cloud:{provider:true}});
+ const staleGuard=await guard(),stalePref=await pref(scope),staleCT=ct(),staleWrites=witnessWrites;
+ const stale=await warning(oldDisable);
+ assert.equal(stale.outcome,'not_admitted_stale_predecessor');assert.equal(stale.data.nativeReceiptStale.mutationDispatched,false);
+ assert.deepEqual(await guard(),staleGuard);assert.equal(await pref(scope),stalePref);assert.equal(ct(),staleCT);assert.equal(witnessWrites,staleWrites);
+ assert.equal((await native.query('SELECT name FROM ytmr_live.ytmr_private_config_v1 WHERE name=$1',[warningName(oldDisable.operationId)])).rows.length,0);
  // Existing actual 18-table checkpoint copies the exact ciphertext, with no
  // new table. Older gzip/crypto reader still recovers existing data.
  at+=61000;await r.tick(true);assert.equal(r.status().replication.ready,true);
@@ -141,6 +206,7 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  const slot='snapshot-1.gz.enc',crypt=codec('fictional-archive'),archive=JSON.parse((await recover(crypt,slot,crypt.seal(bytes,slot))).toString());
  assert.equal(Object.keys(archive).length,18);
  assert(archive.ytmr_private_config_v1.some(row=>row.name===receiptName(first.operationId)&&typeof row.data.ciphertext==='string'));
+ assert(archive.ytmr_private_config_v1.some(row=>row.name===warningName(w.operationId)&&canonicalJson(JSON.stringify(row.data))===canonicalJson(wCipher)));
  // Fill only synthetic receipts through the existing fenced route. Full
  // capacity is detected under guard BEFORE changing witness or app state.
  const existing=(await native.query("SELECT count(*)::int AS n FROM ytmr_live.ytmr_private_config_v1 WHERE name LIKE 'native-alert-receipt-v1:%'")).rows[0].n;
@@ -153,6 +219,10 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  assert.equal(ct(),mutationCount);assert.equal(await receipt(full.operationId),undefined);
  assert.deepEqual(await guard(),cappedGuard);assert.equal(await pref(scope),cappedPref);
  assert.equal(witnessWrites,cappedWrites);assert.equal(witnessDB.prepare('SELECT body FROM ytmr_writer_v1').get().body,cappedWitness);
+ const wf=await warningOp('backup',true),wfReply=await warning(wf);
+ assert.equal(wfReply.outcome,'not_admitted_capacity');assert.deepEqual(wfReply.data.nativeReceiptFull,{version:1,scope,operationId:wf.operationId,at:wf.at,category:wf.category,enabled:wf.enabled,expectedDigest:wf.expectedDigest,expectedRevision:wf.expectedRevision,expectedEnabled:wf.expectedEnabled,limit:LIMIT,mutationDispatched:false,independentAcceptance:false,durableJournalAck:false});
+ assert.equal(ct(),mutationCount);assert.deepEqual(await guard(),cappedGuard);assert.equal(await pref(scope),cappedPref);assert.equal(witnessWrites,cappedWrites);
+ assert((await warning(w)).data.nativeReceipt.verified);
  // Previously committed exact identity remains recoverable at capacity.
  assert((await invoke(first)).data.nativeReceipt.verified);
 });
@@ -214,4 +284,56 @@ test('actual phone native mark-read persists one UUID, recovers matching receipt
  t='no-lock-owner';lockAvailable=false;
  await make().requestNativeAlertMarkRead(cap());assert.equal(calls.length,0);
  await make().requestNativeAlertMarkRead(null);assert.deepEqual(calls.pop(),['mark_read']);
+});
+
+test('actual phone warning toggle stable scoped UUID, historical receipt, exclusive lock and definitive capacity without unsafe fallback',async()=>{
+ const js=fs.readFileSync(require.resolve('./phone/js/system-center.js'),'utf8');
+ const lock=js.slice(js.indexOf('function nativeAlertLock('),js.indexOf('function nativeAlertStored('));
+ assert.match(source,/e\?\.code==='WITNESS_PRIMARY_UNCONFIRMED'&&verifyOwner\(\)&&databaseRouter\?\.uncertain\(\)===false/);
+ assert.match(js,/without a native receipt\?'/);
+ const a=js.indexOf('let nativeWarningContext=null;'),b=js.indexOf('function opsAction(',a);assert(a>0&&b>a);
+ const storage=new Map(),calls=[],notices=[];let token='fictional-warning-owner',held=false,errors=0,locks=true,blocked=false;
+ const make=()=>new Function('deps',`const {getToken,getCode,crypto,cloudWarningScope,localStorage,navigator,opsAction,opsMarkUnconfirmed,validOpsPrefs,systemRequest,requestCloudWarningPreference,invalidateCloudPromotion}=deps;let systemTab='cloud',systemId='';${lock}${js.slice(a,b)}nativeWarningPendingMessage=record=>deps.note(record);return {requestNativeWarning,confirmNativeWarningReply};`)({
+  getToken:()=>token,getCode:()=>true,crypto:crypto.webcrypto,cloudWarningScope:async t=>roomKey(t),
+  localStorage:{getItem:k=>{if(blocked)throw Error();return storage.get(k)??null;},setItem:(k,v)=>storage.set(k,v)},
+  navigator:locks?{locks:{request:async(name,opts,fn)=>{assert.equal(opts.ifAvailable,true);if(held)return fn(null);held=true;try{return await fn({name});}finally{held=false;}}}}:{},
+  opsAction:(...x)=>calls.push(x),opsMarkUnconfirmed:()=>errors++,validOpsPrefs:p=>!!p&&Number.isSafeInteger(p.readAt),
+  systemRequest:(...x)=>calls.push(x),invalidateCloudPromotion:()=>{},requestCloudWarningPreference:(...x)=>calls.push(['legacy',...x]),note:r=>notices.push(r)});
+ const cap=()=>({version:1,mode:'native_only',scope:roomKey(token),expectedDigest:'12'.repeat(32),expectedRevision:'11'}),prefs={readAt:0,push:false,documents:true,calendar:true,cloud:{quota:false,provider:true,sync:true,routing:true,backup:true}};
+ const first=make();await first.requestNativeWarning({quota:true},null,null);assert.equal(calls.pop()[0],'legacy');
+ const explicit=()=>({version:1,mode:'ordinary_explicit',scope:roomKey(token)});
+ await first.requestNativeWarning({quota:true},explicit(),null);assert.equal(calls.length,0);
+ await first.requestNativeWarning({quota:true},explicit(),null,{ordinaryExplicit:true});assert.equal(calls.pop()[0],'legacy');
+ locks=false;await make().requestNativeWarning({quota:true},explicit(),null,{ordinaryExplicit:true});assert.equal(calls.length,0);locks=true;
+ await first.requestNativeWarning({quota:true},cap(),null);const sent=calls.pop(),intent=sent[1].nativeReceiptIntent;
+ assert.equal(sent[0],'cloud_warning_native');assert.equal(storage.size,2);assert(!JSON.stringify([...storage]).includes(token));
+ const reload=make();await reload.requestNativeWarning({sync:false},explicit(),null,{ordinaryExplicit:true});assert.equal(calls.length,0);await reload.requestNativeWarning({sync:false},null,null);assert.equal(calls.length,0);assert.equal(notices.at(-1).operationId,intent.operationId);
+ held=true;await reload.requestNativeWarning(null,null,null,{retry:true});held=false;assert.equal(calls.length,0);
+ await reload.requestNativeWarning(null,null,null,{retry:true});assert.deepEqual(calls.pop(),sent);
+ await reload.requestNativeWarning(null,null,null,{fallback:true});assert.equal(calls.length,0);
+ const nativeWarningBase={expectedDigest:'34'.repeat(32),expectedRevision:'13'};
+ const nativeReceipt={...intent,scope:roomKey(token),kind:'legacy-native-only',operation:'cloud-warning',verified:true,receiptDigest:'ab'.repeat(32),independentAcceptance:false,durableJournalAck:false};
+ assert.equal(await reload.confirmNativeWarningReply({data:{nativeReceipt:{...nativeReceipt,enabled:false},prefs,nativeWarningBase}}),false);
+ await reload.requestNativeWarning(null,null,null,{retry:true});assert.deepEqual(calls.pop(),sent);
+ const confirmed=await reload.confirmNativeWarningReply({data:{nativeReceipt,prefs,nativeWarningBase}});assert.equal(confirmed.phase,'confirmed');
+ // Current prefs can differ from a historic verified receipt; no stale effect displayed.
+ assert.equal(prefs.cloud.quota,false);
+ await reload.requestNativeWarning({sync:false},cap(),null);const sent2=calls.pop(),intent2=sent2[1].nativeReceiptIntent;
+ assert.notEqual(intent2.operationId,intent.operationId);
+ const full={...intent2,scope:roomKey(token),limit:512,mutationDispatched:false,independentAcceptance:false,durableJournalAck:false};
+ assert.equal(await reload.confirmNativeWarningReply({outcome:'not_admitted_capacity',data:{nativeReceiptFull:{...full,mutationDispatched:true}}}),false);
+ await reload.requestNativeWarning(null,null,null,{retry:true});assert.deepEqual(calls.pop(),sent2);
+ assert.equal((await reload.confirmNativeWarningReply({outcome:'not_admitted_capacity',data:{nativeReceiptFull:full}})).phase,'not_admitted_capacity');
+ await reload.requestNativeWarning({sync:false},explicit(),null,{ordinaryExplicit:true});assert.equal(calls.length,0);
+ await reload.requestNativeWarning(null,cap(),null,{fallback:true,expectedId:intent2.operationId});assert.equal(calls.length,0);
+ // New explicit toggle after definite nonadmission is permitted but never
+ // silently downgrades; it must obtain its own capacity reply.
+ await reload.requestNativeWarning({backup:false},cap(),null);const third=calls.pop()[1].nativeReceiptIntent;assert.equal(third.category,'backup');
+ const staleReply={...third,scope:roomKey(token),mutationDispatched:false,independentAcceptance:false,durableJournalAck:false};
+ assert.equal((await reload.confirmNativeWarningReply({outcome:'not_admitted_stale_predecessor',data:{nativeReceiptStale:staleReply}})).phase,'not_admitted_stale');
+ await reload.requestNativeWarning({backup:false},explicit(),null,{ordinaryExplicit:true});assert.equal(calls.length,0);
+ await reload.requestNativeWarning(null,cap(),null,{fallback:true,expectedId:third.operationId});assert.equal(calls.length,0);
+ await reload.requestNativeWarning({backup:false},cap(),null);assert.notEqual(calls.pop()[1].nativeReceiptIntent.operationId,third.operationId);
+ locks=false;await make().requestNativeWarning(null,null,null,{retry:true});assert.equal(calls.length,0);
+ blocked=true;await make().requestNativeWarning({quota:true},null,null);assert.equal(calls.length,0);assert(errors>=4);
 });

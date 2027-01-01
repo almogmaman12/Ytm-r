@@ -318,23 +318,35 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
  // Same preference serialization/cache and uncertain-notification rules
  // as ordinary setPreference. The adapter has no permission to mutate any
  // other preference, silently fall back or claim an independent journal ACK.
- function markReadNative(token,intent,verifyOwner){
+ function applyNativePreference(token,intent,verifyOwner,warning){
    const key=scope(token);
    const run=prefTail.then(async()=>{
      if(!nativeAlertReceipts||typeof verifyOwner!=='function'||await verifyOwner()!==true)
        throw Error('Native alert receipt unavailable');
-     const result=await nativeAlertReceipts.apply(key,intent,{verifyOwner,onMutation:()=>uncertainPrefs.add(key)});
+     const result=await nativeAlertReceipts[warning?'applyWarning':'apply'](key,intent,{verifyOwner,onMutation:()=>uncertainPrefs.add(key)});
      if(typeof result?.raw!=='string'||result.nativeReceipt?.verified!==true||
-        result.nativeReceipt.operationId!==intent.operationId||result.nativeReceipt.readAt!==intent.readAt||
+        result.nativeReceipt.operationId!==intent.operationId||(warning?(result.nativeReceipt.operation!=='cloud-warning'||result.nativeReceipt.scope!==key||result.nativeReceipt.at!==intent.at||result.nativeReceipt.category!==intent.category||result.nativeReceipt.enabled!==intent.enabled||result.nativeReceipt.expectedDigest!==intent.expectedDigest||result.nativeReceipt.expectedRevision!==intent.expectedRevision||result.nativeReceipt.expectedEnabled!==intent.expectedEnabled):result.nativeReceipt.readAt!==intent.readAt)||
         result.nativeReceipt.independentAcceptance!==false||result.nativeReceipt.durableJournalAck!==false)
        throw Error('Native receipt outcome unconfirmed');
      const document=preferenceDocument(result.raw),p=preferenceView(document.view);
-     if(p.readAt<result.nativeReceipt.appliedReadAt)throw Error('Native receipt preference unconfirmed');
+     if(!warning&&p.readAt<result.nativeReceipt.appliedReadAt)throw Error('Native receipt preference unconfirmed');
      storedPrefs.set(key,result.raw);prefs.set(key,p);verifiedPrefs.add(key);uncertainPrefs.delete(key);
-     return {prefs:p,nativeReceipt:result.nativeReceipt};
+     return {prefs:p,nativeReceipt:result.nativeReceipt,...(warning?{nativeWarningBase:result.nativeWarningBase}:{})};
    });
    prefTail=run.catch(()=>{});return run;
  }
+ async function nativeWarningBase(token,verifyOwner){
+   const key=scope(token);
+   const run=prefTail.then(async()=>{
+     const result=await nativeAlertReceipts.warningBase(key,verifyOwner);
+     const document=preferenceDocument(result.raw),p=preferenceView(document.view);
+     if(result.raw===null){storedPrefs.delete(key);prefs.delete(key);}else{storedPrefs.set(key,result.raw);prefs.set(key,p);}
+     verifiedPrefs.add(key);uncertainPrefs.delete(key);
+     return {prefs:p,expectedDigest:result.expectedDigest,expectedRevision:result.expectedRevision};
+   });prefTail=run.catch(()=>{});return run;
+ }
+ const markReadNative=(...args)=>applyNativePreference(...args,false);
+ const setCloudWarningNative=(...args)=>applyNativePreference(...args,true);
  async function analytics(token){const key=scope(token),cut=now()-DAY,before=samples.slice();let points=[];
   if(raw){const r=operations?await operations.readLatency(key,String(cut)):await raw('SELECT id,role,at_ms,ms FROM ytmr_ops_latency_v1 WHERE scope=$1 AND at_ms>$2::bigint ORDER BY at_ms DESC LIMIT 900',[key,String(cut)]);points=r.map(x=>({id:x.id,role:x.role,at:Number(x.at_ms),ms:Number(x.ms)}));}
   for(const r of [...before,...samples])if(r.scope===key&&r.at>cut)points.push(r);
@@ -357,6 +369,6 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
  function recentAlerts(key,after){return local.filter(r=>r.at>after&&cloudEnabled(key,r.kind)&&(r.scope===key||r.scope==='*')&&ALERTS.has(r.kind)&&!['document_changed','calendar_reminder'].includes(r.kind));}
  function pushEnabled(key){return preferenceStateKnown(key)&&prefs.get(key)?.push===true;}
  function categoryEnabled(key,kind){return preferenceStateKnown(key)&&['documents','calendar'].includes(kind)&&prefs.get(key)?.[kind]!==false;}
- return {cloudAlert,cloudEnabled,cloudDeliveryEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,...(nativeAlertReceipts?{markReadNative}:{}),analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
+ return {cloudAlert,cloudEnabled,cloudDeliveryEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,...(nativeAlertReceipts?{markReadNative,setCloudWarningNative,nativeWarningBase}:{}),analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
 }
 module.exports={createOps,feature,preferenceDocument};

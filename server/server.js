@@ -1291,7 +1291,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
         lastSystemRead=Date.now();
         return send(ws,{type:'native_status',request,data:nativeView(room)});
       }
-      if(['ops_cloud','ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_mark_read_native','ops_push','ops_notification_pref'].includes(msg.cmd)){
+      if(['ops_cloud','ops_overview','ops_logs','ops_security','ops_analytics','ops_optimization','ops_report','ops_mark_read','ops_mark_read_native','ops_cloud_warning_native','ops_push','ops_notification_pref'].includes(msg.cmd)){
         if(viaDevice||!accessCode())return;
         const request=String(msg.value?.request||'');if(!/^[a-zA-Z0-9_-]{1,32}$/.test(request))return;
         if(Date.now()-lastOpsRead<(msg.cmd==='ops_cloud'&&msg.value?.action==='preferences'?250:1000))return send(ws,{type:msg.cmd,request,error:'Wait a moment before refreshing.'});
@@ -1357,6 +1357,30 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
               data={primary:routing?.primary,replication:routing?.replication,promotionResult,scheduler:schedulerResult,schedulerWritable,reportUnavailable:true,partial:true,sampledAt:Date.now()};
             }
           }
+          else if(msg.cmd==='ops_cloud_warning_native'){
+            const verifyOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady;
+            const native=require('./cloud-native-alert-receipt'),intent=msg.value?.nativeReceiptIntent;
+            if((process.env.YTMR_WARNING_JOURNAL_POLICY||'disabled')!=='disabled'||!nativeAlertReceipts||!ops.setCloudWarningNative||!verifyOwner()||
+               Object.keys(msg.value).length!==2||!Object.hasOwn(msg.value,'nativeReceiptIntent')||!native.validWarningIntent(intent))
+              return send(ws,{type:msg.cmd,request,outcome:'pending_confirmation',error:'Native preference receipt is unavailable or unconfirmed. Do not use a different request.'});
+            try{
+              data=await ops.setCloudWarningNative(token,intent,verifyOwner);
+              if(!verifyOwner())throw Error('Owner access unavailable');
+            }catch(e){
+              if(e?.code==='NATIVE_WARNING_STALE_BASE'&&!isUnconfirmedMutation(e)&&verifyOwner())
+                return send(ws,{type:msg.cmd,request,outcome:'not_admitted_stale_predecessor',data:{nativeReceiptStale:{version:1,scope:roomKey(token),
+                  operationId:intent.operationId,at:intent.at,category:intent.category,enabled:intent.enabled,expectedDigest:intent.expectedDigest,
+                  expectedRevision:intent.expectedRevision,expectedEnabled:intent.expectedEnabled,mutationDispatched:false,
+                  independentAcceptance:false,durableJournalAck:false}},error:'Cloud preference changed. Refresh and choose again.'});
+              if(e?.code==='NATIVE_ALERT_RECEIPT_CAPACITY'&&!isUnconfirmedMutation(e)&&verifyOwner())
+                return send(ws,{type:msg.cmd,request,outcome:'not_admitted_capacity',data:{nativeReceiptFull:{version:1,scope:roomKey(token),
+                  operationId:intent.operationId,at:intent.at,category:intent.category,enabled:intent.enabled,expectedDigest:intent.expectedDigest,
+                  expectedRevision:intent.expectedRevision,expectedEnabled:intent.expectedEnabled,limit:native.LIMIT,
+                  mutationDispatched:false,independentAcceptance:false,durableJournalAck:false}},
+                  error:'Native receipt journal is full. No change was made.'});
+              return send(ws,{type:msg.cmd,request,outcome:'pending_confirmation',error:'Cloud preference save is unconfirmed. Do not retry until verified.'});
+            }
+          }
           else if(msg.cmd==='ops_mark_read_native'){
             // Separate command: an older relay ignores it rather than
             // interpreting a stable receipt request as ordinary mark-read.
@@ -1417,6 +1441,28 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
                ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady&&databaseRouter?.uncertain()===false)
               data.nativeAlertReceipt={version:1,mode:'native_only',scope:roomKey(token)};
 
+          }
+          if(msg.cmd==='ops_cloud'&&(process.env.YTMR_WARNING_JOURNAL_POLICY||'disabled')==='disabled'&&
+             nativeAlertReceipts&&ops.setCloudWarningNative&&calendarOwner()&&ws.joined===true&&ws.readyState===1&&
+             room.phones.has(ws)){
+            data.nativeWarningReceipt={version:1,mode:'unavailable',scope:roomKey(token)};
+            // An actual guarded preference+revision read, not a cached
+            // guess. If unavailable, do not advertise the native command.
+            const verifyOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady;
+            try{
+              if(!databaseReady||databaseRouter?.uncertain()!==false||!nativeAlertReceipts.available())throw Error('Native base unavailable');
+              const base=await ops.nativeWarningBase(token,verifyOwner);
+              if(verifyOwner()){
+                data.notifications=require('./cloud-monitor').preferences(base.prefs.cloud);
+                data.nativeWarningReceipt={version:1,mode:'native_only',scope:roomKey(token),expectedDigest:base.expectedDigest,expectedRevision:base.expectedRevision};
+              }
+            }catch(e){
+              // Only absence of *optional* primary SELECT metadata permits
+              // an explicitly labelled old-path action. No unknown fence,
+              // disconnected owner, or native pending operation is downgraded.
+              if(e?.code==='WITNESS_PRIMARY_UNCONFIRMED'&&verifyOwner()&&databaseRouter?.uncertain()===false)
+                data.nativeWarningReceipt={version:1,mode:'ordinary_explicit',scope:roomKey(token)};
+            }
           }
           return send(ws,{type:msg.cmd,request,data});
         }catch(e){

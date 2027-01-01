@@ -37,6 +37,19 @@ test('boot requires an existing witness and never seeds a missing row',async()=>
   assert.equal(restored.calls.length,2);
 });
 
+test('optional strict primary observation never issues the legacy dummy write fallback',async()=>{
+  const unavailable=database(proof,{primary:false});
+  await assert.rejects(unavailable.witness.loadReadOnly(),{code:'WITNESS_PRIMARY_UNCONFIRMED'});
+  assert.deepEqual(unavailable.calls,['SELECT body FROM ytmr_writer_v1 WHERE id=1']);
+  assert.deepEqual(await unavailable.witness.load(),proof);
+  assert.equal(unavailable.calls.length,3);assert.match(unavailable.calls[2],/^UPDATE .*RETURNING body$/);
+  const primary=database(proof);
+  assert.deepEqual(await primary.witness.loadReadOnly(),proof);
+  assert.deepEqual(primary.calls,['SELECT body FROM ytmr_writer_v1 WHERE id=1']);
+  await assert.rejects(database().witness.loadReadOnly(),{code:'WITNESS_MISSING'});
+  await assert.rejects(database(initial()).witness.loadReadOnly(),{code:'WITNESS_INVALID'});
+});
+
 test('empty seed and malformed persisted checkpoint states fail closed',async()=>{
   for(const state of [initial(),{...proof,epoch:1,source:'Supabase'},{...proof,epoch:0},{...proof,epoch:1,ready:false},
     {...proof,source:'__proto__'},{...proof,source:['Neon']},{...proof,digest:''},{...proof,cursor:9007199254740992},

@@ -862,10 +862,149 @@ function nativeAlertCapacityMessage(){
     b.dataset.nativeAlertFallback='1';
   }
 }
-function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return;systemId=reqId();opsPendingAction=command;$('systemRefresh').disabled=true;$('systemStatus').textContent='Saving…';if(!rawCmd('ops_'+command,{request:systemId,...value})){systemDisconnected();return;}clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;opsMarkUnconfirmed();},20000);}
+// A separate scoped durable pending identity for cloud-category mutations.
+// Existing independent-journal pending requests keep priority; this path
+// never substitutes a native receipt for an independently accepted intent.
+let nativeWarningContext=null;
+function nativeWarningKeys(scope){return {pending:'ytmr:native-warning-op-v1:'+scope,marker:'ytmr:native-warning-ever-v1:'+scope};}
+function nativeWarningRecord(value){
+  if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1||
+     typeof value.operationId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[a-f0-9]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.operationId)||
+     !Number.isSafeInteger(value.at)||value.at<=0||value.at>253402300739999||
+     !['quota','provider','sync','routing','backup'].includes(value.category)||typeof value.enabled!=='boolean'||
+     typeof value.expectedDigest!=='string'||!/^[a-f0-9]{64}$/.test(value.expectedDigest)||typeof value.expectedRevision!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(value.expectedRevision)||BigInt(value.expectedRevision)>9223372036854775807n||typeof value.expectedEnabled!=='boolean'||value.expectedEnabled===value.enabled||
+     !['pending','confirmed','not_admitted_capacity','not_admitted_stale'].includes(value.phase))throw Error();
+  const record={version:1,operationId:value.operationId,at:value.at,category:value.category,enabled:value.enabled,expectedDigest:value.expectedDigest,expectedRevision:value.expectedRevision,expectedEnabled:value.expectedEnabled,phase:value.phase};
+  if(value.phase==='confirmed'){if(typeof value.receiptDigest!=='string'||!/^[0-9a-f]{64}$/.test(value.receiptDigest))throw Error();record.receiptDigest=value.receiptDigest;}
+  if(Object.keys(value).length!==Object.keys(record).length||Object.keys(record).some(k=>!Object.hasOwn(value,k)))throw Error();
+  return record;
+}
+function nativeWarningStored(scope){
+  const keys=nativeWarningKeys(scope),marker=localStorage.getItem(keys.marker),stored=localStorage.getItem(keys.pending);
+  if(marker!==null&&marker!=='1'||marker!==null&&stored===null||stored!==null&&marker!=='1')throw Error();
+  const previous=stored===null?null:nativeWarningRecord(JSON.parse(stored));
+  if(previous&&JSON.stringify(previous)!==stored)throw Error();
+  return {keys,marker,stored,previous};
+}
+async function requestNativeWarning(preferences,admission,independent,options={}){
+  const token=getToken(),retry=options?.retry===true,ordinaryExplicit=options?.ordinaryExplicit===true;
+  try{
+    if(!token||!getCode()||systemTab!=='cloud'||systemId||!options||Object.keys(options).some(k=>!['retry','ordinaryExplicit'].includes(k))||retry&&ordinaryExplicit)throw Error();
+    const scope=await cloudWarningScope(token);
+    await nativeAlertLock(scope,locked=>{
+      if(getToken()!==token||!getCode()||systemTab!=='cloud'||systemId)throw Error();
+      const {keys,stored,previous}=nativeWarningStored(scope);
+      if(independent?.mode==='required'){
+        if(retry||ordinaryExplicit||previous&&previous.phase!=='confirmed')throw Error();
+        return requestCloudWarningPreference(preferences,independent);
+      }
+      const marker=localStorage.getItem('ytmr:warning-journal-ever-pending-v1');
+      if(marker!==null&&marker!=='1'||localStorage.getItem('ytmr:warning-journal-pending-v1:'+scope)!==null)throw Error();
+      // A fresh, explicit ordinary user choice is allowed only when the
+      // current owner report says the optional strict witness read lacked
+      // metadata, and there is no unresolved native intent. The old
+      // preference command retains its ordinary exact native CAS rules.
+      if(ordinaryExplicit){
+        if(!locked||!admission||Object.keys(admission).length!==3||admission.version!==1||admission.mode!=='ordinary_explicit'||admission.scope!==scope||
+           previous&&previous.phase!=='confirmed'||!preferences||Object.keys(preferences).length!==1||
+           !Object.entries(preferences).every(([k,v])=>['quota','provider','sync','routing','backup'].includes(k)&&typeof v==='boolean'))throw Error();
+        return requestCloudWarningPreference(preferences,independent);
+      }
+      if(!retry&&admission===null&&(!previous||previous.phase==='confirmed'))
+        return requestCloudWarningPreference(preferences,independent);
+      if(!locked)throw Error();
+      if(!retry&&admission!==null&&(!admission||Object.keys(admission).length!==5||admission.version!==1||admission.mode!=='native_only'||admission.scope!==scope))throw Error();
+      let intent;
+      if(previous?.phase==='pending'){
+        if(!retry){nativeWarningPendingMessage(previous);return;}
+        intent=nativeWarningRecord({...previous,phase:'pending'});
+      }else{
+        if(retry||!admission||!preferences||Object.keys(preferences).length!==1)throw Error();
+        const [category,enabled]=Object.entries(preferences)[0];
+        const offset=typeof ws!=='undefined'&&Number.isFinite(ws?.serverOffset)?Math.round(ws.serverOffset):0;
+        intent=nativeWarningRecord({version:1,operationId:crypto.randomUUID(),at:Date.now()+offset,category,enabled,expectedDigest:admission.expectedDigest,expectedRevision:admission.expectedRevision,expectedEnabled:!enabled,phase:'pending'});
+      }
+      const raw=JSON.stringify(intent);
+      localStorage.setItem(keys.marker,'1');
+      if(localStorage.getItem(keys.marker)!=='1'||localStorage.getItem(keys.pending)!==stored)throw Error();
+      localStorage.setItem(keys.pending,raw);
+      if(localStorage.getItem(keys.pending)!==raw||getToken()!==token||!getCode()||systemTab!=='cloud'||systemId)throw Error();
+      nativeWarningContext={token,scope,keys,raw,intent};
+      const {phase,...nativeReceiptIntent}=intent;
+      invalidateCloudPromotion();opsAction('cloud_warning_native',{nativeReceiptIntent});
+    });
+  }catch{opsMarkUnconfirmed();}
+}
+async function confirmNativeWarningReply(m){
+  const ctx=nativeWarningContext;nativeWarningContext=null;
+  try{
+    if(!ctx)return false;
+    return await nativeAlertLock(ctx.scope,locked=>{
+      if(!locked||getToken()!==ctx.token||!getCode()||systemTab!=='cloud'||
+         localStorage.getItem(ctx.keys.marker)!=='1'||localStorage.getItem(ctx.keys.pending)!==ctx.raw)throw Error();
+      const matches=r=>r&&r.version===1&&r.operationId===ctx.intent.operationId&&r.at===ctx.intent.at&&r.category===ctx.intent.category&&r.enabled===ctx.intent.enabled&&r.expectedDigest===ctx.intent.expectedDigest&&r.expectedRevision===ctx.intent.expectedRevision&&r.expectedEnabled===ctx.intent.expectedEnabled&&r.independentAcceptance===false&&r.durableJournalAck===false;
+      let result;
+      if(m.outcome==='not_admitted_stale_predecessor'){
+        const r=m.data?.nativeReceiptStale;
+        if(!matches(r)||Object.keys(r).length!==12||r.scope!==ctx.scope||r.mutationDispatched!==false)throw Error();
+        result=nativeWarningRecord({...ctx.intent,phase:'not_admitted_stale'});
+      }else if(m.outcome==='not_admitted_capacity'){
+        const r=m.data?.nativeReceiptFull;
+        if(!matches(r)||Object.keys(r).length!==13||r.scope!==ctx.scope||r.limit!==512||r.mutationDispatched!==false)throw Error();
+        result=nativeWarningRecord({...ctx.intent,phase:'not_admitted_capacity'});
+      }else{
+        const r=m.data?.nativeReceipt,p=m.data?.prefs;
+        if(m.error||m.outcome!==undefined||!matches(r)||r.scope!==ctx.scope||r.kind!=='legacy-native-only'||r.operation!=='cloud-warning'||r.verified!==true||
+           typeof r.receiptDigest!=='string'||!/^[a-f0-9]{64}$/.test(r.receiptDigest)||!validOpsPrefs(p)||
+           !p.cloud||!['quota','provider','sync','routing','backup'].every(k=>typeof p.cloud[k]==='boolean')||!m.data.nativeWarningBase||typeof m.data.nativeWarningBase.expectedDigest!=='string'||!/^[a-f0-9]{64}$/.test(m.data.nativeWarningBase.expectedDigest)||typeof m.data.nativeWarningBase.expectedRevision!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(m.data.nativeWarningBase.expectedRevision))throw Error();
+        result=nativeWarningRecord({...ctx.intent,phase:'confirmed',receiptDigest:r.receiptDigest});
+      }
+      const raw=JSON.stringify(result);localStorage.setItem(ctx.keys.pending,raw);
+      if(localStorage.getItem(ctx.keys.pending)!==raw)throw Error();
+      return result;
+    });
+  }catch{return false;}
+}
+function nativeWarningPendingMessage(record){
+  if(!record||record.phase==='confirmed')return;
+  const root=$('systemResults'),full=record.phase==='not_admitted_capacity',stale=record.phase==='not_admitted_stale';
+  opsMarkUnconfirmed();
+  if(opsUnconfirmedView)opsUnconfirmedView.warningOperationId=record.operationId;
+  $('systemStatus').textContent=full?(phoneLocale==='he'?'יומן הקבלות המקומי מלא (512). הבקשה לא בוצעה. אין כאן שינוי ללא קבלה.':'Native receipt journal full (512). The request was not applied. No change without a receipt is available here.'):(phoneLocale==='he'?'שינוי ההתראה טרם אומת. אפשר לבדוק את אותה בקשה.':'Cloud warning change unconfirmed. You can verify the same request.');
+  root.querySelector('[data-native-warning-retry]')?.remove();
+  if(stale){$('systemStatus').textContent=phoneLocale==='he'?'ההגדרה השתנתה. הבקשה לא בוצעה; רענן ובחר מחדש.':'Preference changed. The request was not applied; refresh and choose again.';return;}
+  if(full)return;
+  if(!root.querySelector('[data-native-warning-retry]')){
+    const retry=opsButton(root,phoneLocale==='he'?'בדוק את אותה בקשה':'Verify same request',()=>requestNativeWarning(null,opsData?.nativeWarningReceipt??null,opsData?.journalWarningAdmission,{retry:true}));retry.dataset.nativeWarningRetry='1';
+
+  }
+}
+async function restoreNativeWarningPending(){
+  try{
+    const token=getToken(),scope=await cloudWarningScope(token);
+    if(getToken()!==token||systemTab!=='cloud'||systemId)return;
+    const {previous}=nativeWarningStored(scope);
+    if(previous&&previous.phase!=='confirmed'){
+      $('systemResults').querySelectorAll('[data-native-warning-ordinary]').forEach(b=>b.disabled=true);
+      nativeWarningPendingMessage(previous);
+    }
+  }catch{opsMarkUnconfirmed();}
+}
+function opsAction(command,value={}){if(systemId||!getToken()||!getCode())return;systemId=reqId();opsPendingAction=command;$('systemRefresh').disabled=true;$('systemStatus').textContent='Saving…';if(!rawCmd('ops_'+command,{request:systemId,...value})){systemDisconnected();return;}clearTimeout(systemTimer);systemTimer=setTimeout(()=>{systemId='';opsPendingAction='';$('systemRefresh').disabled=false;opsMarkUnconfirmed();if(command==='cloud_warning_native')void restoreNativeWarningPending();},20000);}
 function validOpsPrefs(p){return !!p&&typeof p==='object'&&!Array.isArray(p)&&Number.isSafeInteger(p.readAt)&&p.readAt>=0&&['push','calendar','documents'].every(k=>typeof p[k]==='boolean');}
 async function opsReceive(m){
   if(!getToken()||(systemTab==='cloud'&&!getCode())||m.request!==systemId||m.type!=='ops_'+(opsPendingAction||systemTab))return;
+  if(opsPendingAction==='cloud_warning_native'){
+    clearTimeout(systemTimer);const result=await confirmNativeWarningReply(m);
+    if(m.request!==systemId||opsPendingAction!=='cloud_warning_native')return;
+    systemId='';opsPendingAction='';$('systemRefresh').disabled=false;
+    if(!result){opsMarkUnconfirmed();void restoreNativeWarningPending();return;}
+    if(result.phase==='not_admitted_capacity'||result.phase==='not_admitted_stale'){if(result.phase==='not_admitted_stale'&&opsData)opsData.nativeWarningReceipt={version:1,mode:'unavailable',scope:m.data.nativeReceiptStale.scope};nativeWarningPendingMessage(result);return;}
+    // Readback contains current preferences, not a stale historical effect.
+    if(opsUnconfirmedView?.warningOperationId===result.operationId)opsUnconfirmedView=null;
+    if(opsData){opsData.notifications=m.data.prefs.cloud;opsData.nativeWarningReceipt={version:1,mode:'native_only',scope:m.data.nativeReceipt.scope,...m.data.nativeWarningBase};}
+    opsDraw();return;
+  }
   if(opsPendingAction==='mark_read_native'){
     clearTimeout(systemTimer);const confirmed=await confirmNativeAlertReply(m);
     if(m.request!==systemId||opsPendingAction!=='mark_read_native')return;
@@ -2298,6 +2437,16 @@ function cloudDraw(root,status,data){
   if(!data.notifications){note(notificationBody,'Notification preferences unavailable');return;}
   for(const [key,title] of Object.entries(options)){
     const toggle=sysEl('label','cloud-toggle');
+    if(data.nativeWarningReceipt?.mode==='ordinary_explicit'){
+      const enabled=data.notifications[key]===false;
+      const label=phoneLocale==='he'?(enabled?'הפעל ללא קבלה מקומית':'כבה ללא קבלה מקומית'):(enabled?'Enable without native receipt':'Disable without native receipt');
+      toggle.append(sysEl('span','',phoneT(title)));
+      const button=opsButton(toggle,label,()=>{
+        const prompt=phoneLocale==='he'?('האם '+(enabled?'להפעיל':'לכבות')+' את '+phoneT(title)+' ללא קבלה מקומית?'):((enabled?'Enable ':'Disable ')+phoneT(title)+' without a native receipt?');
+        if(confirm(prompt))requestNativeWarning({[key]:enabled},data.nativeWarningReceipt,data.journalWarningAdmission,{ordinaryExplicit:true});
+      });
+      button.dataset.nativeWarningOrdinary='1';notificationBody.append(toggle);continue;
+    }
     const input=sysEl('input');
     input.type='checkbox';input.checked=data.notifications[key]!==false;
     input.onchange=()=>{
@@ -2306,11 +2455,12 @@ function cloudDraw(root,status,data){
       input.checked=data.notifications[key]!==false;
       // The current relay never advertises this capability. Once explicitly
       // admitted, preserve the exact stable intent; do not go through legacy.
-      requestCloudWarningPreference({[key]:enabled},data.journalWarningAdmission);
+      requestNativeWarning({[key]:enabled},data.nativeWarningReceipt??null,data.journalWarningAdmission);
     };
     toggle.append(sysEl('span','',phoneT(title)),input);
     notificationBody.append(toggle);
   }
+  void restoreNativeWarningPending();
 }
 setInterval(()=>{if(systemTab==='logs'&&!systemId&&!document.hidden&&$('settings').open&&$('systemSec').open&&!$('systemSec').hidden&&ws?.readyState===1&&getToken()&&getCode()){const active=document.activeElement;if(active&&active.matches('#systemResults input,#systemResults select'))return;systemRequest(true);}},15000);
 /* Local-only calendar preferences, upcoming event card and mix builder. */

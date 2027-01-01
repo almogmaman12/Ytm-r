@@ -109,11 +109,17 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       witnessStatus='verified';
       return live;
     }catch(e){
-      witnessStatus='uncertain';
+      // The optional read-only capability may be unavailable solely
+      // because a successful D1 SELECT omitted primary metadata. This
+      // says nothing new about existing ordinary legacy authority.
+      if(method!=='loadReadOnly'||e?.code!=='WITNESS_PRIMARY_UNCONFIRMED')witnessStatus='uncertain';
       throw e;
     }
   }
-  const witness={init:()=>witnessed('init'),load:()=>witnessed('load'),cas:(a,b)=>witnessed('cas',a,b)};
+  const witness={init:()=>witnessed('init'),load:()=>witnessed('load'),
+    loadReadOnly:()=>typeof authority.loadReadOnly==='function'?witnessed('loadReadOnly'):
+      Promise.reject(Object.assign(Error('Primary witness read unconfirmed'),{code:'WITNESS_PRIMARY_UNCONFIRMED'})),
+    cas:(a,b)=>witnessed('cas',a,b)};
   const health={Neon:'pending',Supabase:'pending'};
   const initialized=new Set();
   let standbyAudit;
@@ -568,7 +574,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         if(current.ready?row.phase!=='frozen'||!matches(row,current):
            row.phase!=='active'||row.epoch!==current.epoch||BigInt(row.revision)<BigInt(current.cursor))
           throw Error('Native receipt authority unconfirmed');
-        const live=await witness.load();
+        const live=await (attempt.readOnly===true?witness.loadReadOnly():witness.load());
         if(JSON.stringify(live)!==JSON.stringify(current))throw Error('Native receipt authority changed');
         return row;
       }
@@ -577,6 +583,12 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
         const outcome=await db[name].transaction(async q=>{
           if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
           const row=await checkedOwner(q,prior),observed=await observeRoute('rawQuery',null,()=>attempt.read(q));
+          if(attempt.readOnly===true){
+            if(!admitNew||await attempt.verifyOwner()!==true||JSON.stringify(await witness.loadReadOnly())!==JSON.stringify(prior))throw Error('Native preference base unavailable');
+            const confirmed=attempt.confirmed(observed,row.revision);
+            if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');
+            return {confirmed,revision:row.revision};
+          }
           if(observed.name!==null){
             const confirmed=attempt.confirmed(observed,row.revision);
             if(await attempt.verifyOwner()!==true)throw Error('Owner access unavailable');

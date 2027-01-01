@@ -87,11 +87,16 @@ function ledger(env,observe,onUsage,fetchImpl=globalThis.fetch){
     try{return await d1(sql,params,requirePrimary);}
     finally{observe('d1',Date.now()-start);}
   }
-  async function load(){
-    // Accept only primary-confirmed reads. Older D1 responses may omit
-    // that metadata, in which case RETURNING forces a primary round trip.
+  async function readWitness(allowFallback){
+    // Accept only primary-confirmed reads. Ordinary legacy authority
+    // retains its existing RETURNING fallback when D1 metadata is missing.
+    // Optional observation MUST NOT spend a write just to get primary proof.
     const ticket=invalidate();
-    const rows=await run('SELECT body FROM ytmr_writer_v1 WHERE id=1',[],true)??await run('UPDATE ytmr_writer_v1 SET id=id WHERE id=1 RETURNING body');
+    let rows=await run('SELECT body FROM ytmr_writer_v1 WHERE id=1',[],true);
+    if(rows===null){
+      if(!allowFallback)throw Object.assign(Error('Primary witness read unconfirmed'),{code:'WITNESS_PRIMARY_UNCONFIRMED'});
+      rows=await run('UPDATE ytmr_writer_v1 SET id=id WHERE id=1 RETURNING body');
+    }
     const [r]=rows;
     if(!r)throw Object.assign(Error('Missing witness'),{code:'WITNESS_MISSING'});
     if(typeof r.body!=='string')throw invalid();
@@ -126,6 +131,7 @@ function ledger(env,observe,onUsage,fetchImpl=globalThis.fetch){
   }
   // Boot only reconciles a provisioned witness. It never initializes an empty
   // database or interprets a missing row as a new deployment.
-  return {init:load,load,cas,observedSealedDigest};
+  const load=()=>readWitness(true),loadReadOnly=()=>readWitness(false);
+  return {init:load,load,loadReadOnly,cas,observedSealedDigest};
 }
 module.exports={ledger,transition,initial,NEXT};
