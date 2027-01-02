@@ -1,3 +1,5 @@
+import {initialTargetDigest} from './single-d1-paired-blank-discovery.mjs';
+import {isolatedTargetDigest} from './single-d1-isolated-target-pin.mjs';
 // Explicit owner-started dispatch only. Built-in repo Actions token can perform
 // one exact workflow_dispatch as its own native bot identity. This is not an
 // environment approval, provider authorization, or substitute human review.
@@ -21,7 +23,7 @@ async function body(res,cap=512*1024){
 }
 export async function dispatchIsolatedSingleD1Provision({env,fetchImpl}={}){
  const sha=env?.EXPECTED_SOURCE_SHA,digest=env?.EXPECTED_PLAN_DIGEST,token=env?.GITHUB_TOKEN;
- must(typeof fetchImpl==='function'&&hex(sha,40)&&hex(digest,64)&&typeof token==='string'&&/^[\x21-\x7e]{20,8192}$/.test(token));
+ must((hex(initialTargetDigest,64)||hex(isolatedTargetDigest,64))&&typeof fetchImpl==='function'&&hex(sha,40)&&hex(digest,64)&&typeof token==='string'&&/^[\x21-\x7e]{20,8192}$/.test(token));
  must(env.GITHUB_REPOSITORY===repo&&env.GITHUB_WORKFLOW_REF===repo+'/'+dispatcher+'@refs/heads/main'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===sha&&env.GITHUB_ACTOR===owner&&env.GITHUB_TRIGGERING_ACTOR===owner);
  let calls=0,posted=false;
  async function request(path,method='GET',payload){
@@ -36,7 +38,7 @@ export async function dispatchIsolatedSingleD1Provision({env,fetchImpl}={}){
   const main=await request('git/ref/heads/main');must(main?.ref==='refs/heads/main'&&main?.object?.sha===sha&&main?.object?.type==='commit');
  }
  await verifyMain();
- const c=await request('commits/'+sha);must(c?.sha===sha&&c?.commit?.verification?.verified===true&&c.commit.verification.reason==='valid');
+ const c=await request('git/commits/'+sha);must(c?.sha===sha&&c?.verification?.verified===true&&c.verification.reason==='valid');
  // Qualifying check must have completed on this actual immutable SHA. Do not
  // require a separate tag or branch. One successful main run is required.
  const gates=await request('actions/workflows/installation-compatibility.yml/runs?head_sha='+sha+'&event=push&status=success&per_page=10');

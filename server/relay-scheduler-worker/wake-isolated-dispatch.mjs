@@ -76,7 +76,9 @@ export async function dispatchIsolatedWake({env,fetchImpl,now=Date.now}={}){
  }
  async function verifyMain(){const main=await request('git/ref/heads/main');must(main?.ref==='refs/heads/main'&&main?.object?.sha===sha&&main?.object?.type==='commit');}
  await verifyMain();
- const c=await request('commits/'+sha);must(c?.sha===sha&&c?.commit?.verification?.verified===true&&c.commit.verification.reason==='valid');
+ // Git Data returns the same signed commit verification without the
+ // potentially huge file-patch array of the general commits endpoint.
+ const c=await request('git/commits/'+sha);must(c?.sha===sha&&c?.verification?.verified===true&&c.verification.reason==='valid');
  const gates=await request('actions/workflows/installation-compatibility.yml/runs?head_sha='+sha+'&event=push&status=success&per_page=10');
  must(Array.isArray(gates?.workflow_runs)&&gates.total_count===gates.workflow_runs.length&&gates.total_count>0&&gates.total_count<=10);
  const gate=gates.workflow_runs.find(x=>x?.head_sha===sha&&x?.head_branch==='main'&&x?.event==='push'&&x?.repository?.full_name===repo&&x?.head_repository?.full_name===repo&&pathIs(x?.path,'.github/workflows/installation-compatibility.yml')&&x?.status==='completed'&&x?.conclusion==='success'&&positive(x?.id)&&x?.run_attempt===1);

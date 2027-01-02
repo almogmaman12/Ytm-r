@@ -74,7 +74,7 @@ function checkConfiguration(config,p,profile){
  }
  return config;
 }
-function createNativeFleetAdmission({deployment,initial,validators,admissionVerificationKey,admissionVerificationKeyDigest,readAdmission,configuration,discover,serviceOptions,requestIdentity=null,hostDeviceBootstrap=null,selectionAdmission=null,clock=Date.now,elapsed=()=>performance.now()}={}){
+function createNativeFleetAdmission({deployment,initial,validators,admissionVerificationKey,admissionVerificationKeyDigest,readAdmission,configuration,discover,serviceOptions,requestIdentity=null,hostDeviceBootstrap=null,selectionAdmission=null,logicalStorageVerifier=null,clock=Date.now,elapsed=()=>performance.now()}={}){
  // Keep pins immutable and separate from the proof envelope or request body.
  // These are provisioned out of band by the host, not supplied by a client.
  const pin=deploymentPin(clone(deployment)),initialPin=validPin(clone(initial));
@@ -91,6 +91,13 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
  const bootstrapVerifierDigest=hostDeviceBootstrap===null?null:require('./cloud-native-host-device-bootstrap').hostDeviceBootstrapVerifierDigest(hostDeviceBootstrap);
  if(hostDeviceBootstrap!==null&&(!bootstrapVerifierDigest||bootstrapVerifierDigest===admissionVerificationKeyDigest||trusted.some(v=>v.id===bootstrapVerifierDigest)))throw fail();
  if(selectionAdmission!==null&&(!require('./cloud-native-selection-admission').isNativeSelectionAdmission(selectionAdmission)||!selectionAdmission.matchesDeployment(pin)||[admissionVerificationKeyDigest,bootstrapVerifierDigest,...trusted.map(x=>x.id)].includes(selectionAdmission.verificationKeyDigest)))throw fail();
+ const logical=require('./cloud-native-logical-storage-admission');
+ const logicalKey=logicalStorageVerifier===null?null:logical.logicalStorageVerifierDigest(logicalStorageVerifier);
+ const logicalClaimResource=logicalStorageVerifier===null?null:logical.logicalStorageClaimResourceDigest(logicalStorageVerifier);
+ if(logicalStorageVerifier!==null&&(!logicalKey||!logicalClaimResource||
+  !pin.profiles.some(v=>v.retentionResourceDigest===logicalClaimResource)||pin.profiles.some(v=>v.resourceDigest===logicalClaimResource)||
+  [admissionVerificationKeyDigest,bootstrapVerifierDigest,selectionAdmission?.verificationKeyDigest,
+  ...trusted.map(v=>v.id),...pin.profiles.flatMap(v=>[v.verificationKeyDigest,v.journalKeyDigest])].includes(logicalKey)))throw fail();
  const validatorSetDigest=hash(JSON.stringify(trusted.map(x=>x.id).sort()));
  const deploymentBindingDigest=hash(JSON.stringify(['ytmr-native-host-deployment-v1',...deploymentFields.slice(0,-1).map(k=>pin[k]),pin.profiles.map(digestProfile).sort(),validatorSetDigest]));
  function profileOf(p){
@@ -161,7 +168,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
   const c=certifiedConfiguration(p);
   working=p;generationToken=frozen({});
   for(const id of prechecked.keys())if(id!==digestPin(p))prechecked.delete(id);
-  return {...c,budget:()=>current(p)&&c.budget()===true,
+  return {...c,logicalStorageVerifier,budget:()=>current(p)&&c.budget()===true,
    authorize:async ctx=>{
     const state=execution.getStore();
     // The existing configured authorizer is still mandatory. This additional
@@ -299,6 +306,23 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
  async function readHostDeviceBootstrap(){if(arguments.length)throw fail();return readHostBootstrap('readHostDevices','authorize','readHostDeviceBootstrap');}
  async function readHostCalendarBootstrap(){if(arguments.length)throw fail();return readHostBootstrap('readHostCalendarSnapshots','authorizeCalendar','readHostCalendarBootstrap');}
  async function readHostPushBootstrap(){if(arguments.length)throw fail();return readHostBootstrap('readHostPushSubscriptions','authorizePush','readHostPushBootstrap');}
+ // Fixed qualification storage read; no caller arguments, user route,
+ // provider discovery, lease refresh, journal write or automatic usage scan.
+ let attemptedLogical=false;
+ async function measureQualifiedLogicalStorage(){
+  if(arguments.length||!logicalStorageVerifier||stopped||!ready||!fleet||execution.getStore()||!status().authorityVerified)throw fail();
+  const p=working,g=generationToken,h=fleet.currentCheckpoint();
+  if(!g||!h||attemptedLogical||!['Cloudflare D1','Turso'].includes(p.provider))throw fail();
+  const exactPin=frozen({...p,...h});
+  attemptedLogical=true;
+  const grant=await logicalStorageVerifier.authorize(exactPin);
+  const fresh=()=>!stopped&&ready&&working===p&&generationToken===g&&status().authorityVerified&&grant.valid()===true;
+  const check=fleet.currentCheckpoint();
+  if(!fresh()||!check||['revision','index','headDigest','digest'].some(k=>check[k]!==h[k]))throw fail();
+  const result=await execute(grant.scope,[],services=>services.system.measureQualifiedLogicalStorage(grant),null,fresh,true);
+  if(!fresh()||!logical.isLogicalStorageResult(result,grant,exactPin))throw fail();
+  return result;
+ }
  // Exact already verified retained head, not caller-selected owner or
  // new lease. Used only by the private initial layout base admission.
  function verifyCurrentLayoutBase(p){
@@ -309,7 +333,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
     ['revision','index','headDigest','digest'].every(k=>p[k]===h[k]);
   }catch{return false;}
  }
- const api=frozen({start,run,runPrepared,runRetainedRead,readHostDeviceBootstrap,readHostCalendarBootstrap,readHostPushBootstrap,verifyCurrentLayoutBase,status,currentGeneration:()=>status().authorityVerified?generationToken:null,
+ const api=frozen({start,run,runPrepared,runRetainedRead,readHostDeviceBootstrap,readHostCalendarBootstrap,readHostPushBootstrap,measureQualifiedLogicalStorage,verifyCurrentLayoutBase,status,currentGeneration:()=>status().authorityVerified?generationToken:null,
    // The token remains pinned during a guarded in-flight write; no successful
    // response may use it alone (runPrepared also requires verified status).
    currentPinnedGeneration:()=>ready&&!stopped&&current(working)?generationToken:null,

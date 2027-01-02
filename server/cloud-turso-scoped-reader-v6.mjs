@@ -5,8 +5,9 @@ import {createHash} from 'node:crypto';
 import {readFile,mkdir,lstat,realpath,open} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {resolve,join} from 'node:path';
-import {nativeClaimV6Enabled,verifyNativeClaimAuthorizationV6,nativeClaimProvenanceV6} from './cloud-turso-native-claim-v6.mjs';
+import {nativeClaimV6Enabled,nativeRunnerFreshMetadataV6Enabled,verifyNativeClaimAuthorizationV6,verifyNativeRunnerFreshAuthorizationV6,nativeClaimProvenanceV6} from './cloud-turso-native-claim-v6.mjs';
 import {fixedReaderPlanV6,readerPlanDigestV6,validatePreTokenEvidenceV6,validateStaticPlanV6,validateFinalEvidenceV6,verifyNativeChronologyV6} from './cloud-turso-native-evidence-v6.mjs';
+import {validatePriorRunnerOwnerEvidenceV6,validateRunnerFreshnessBindingV6,validateRunnerReceiverV6,openRunnerFinalMetadataV6,runnerFinalMetadataEndpointV6,runnerFinalMetadataAdmissionHeaderV6} from './cloud-turso-runner-freshness-v6.mjs';
 const fail=()=>Error('Protected Turso v6 read unconfirmed'),must=x=>{if(x!==true)throw fail();};
 const H=x=>createHash('sha256').update(x).digest('hex');
 const exact=(x,k)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(n=>Object.hasOwn(x,n));
@@ -83,6 +84,25 @@ export async function verifySyntheticFixedProbeContractV6(fetchImpl){
   return Object.freeze({status:'synthetic_fixed_probe_contract_verified',requests:progress.requests,meteredOwnRowsRead:progress.meteredOwnRowsRead,providerPermit:false,fixtureOnly:true});
  }catch{return Object.freeze({status:'synthetic_fixed_probe_contract_blocked',requests:progress.requests,meteredOwnRowsRead:progress.meteredOwnRowsRead,providerPermit:false,fixtureOnly:true});}
 }
+// One exact direct HTTPS call after genuine private native review brand.
+// No reusable request signing key, management bearer, redirects, retries,
+// arbitrary endpoint or token sent to Render. Metadata is not data-plane.
+async function retrieveRunnerFreshMetadata({binding,recipientPrivateKey,pre,prior,receipt,fetchImpl,clock,current}){
+ const native=nativeClaimProvenanceV6(receipt);
+ must(nativeRunnerFreshMetadataV6Enabled===true&&fetchImpl===globalThis.fetch&&!!native&&
+  native.freshnessProofDigest===binding.proofDigest&&native.claim.digest===binding.config.claimDigest&&native.claim.targetRunId===binding.config.targetRunId);
+ validateRunnerReceiverV6(binding,recipientPrivateKey);
+ await native.recheckMain();const ms=Math.min(18000,current()),requestStartedAt=clock();
+ must(ms>=1000);
+ const r=await fetchImpl(runnerFinalMetadataEndpointV6,{method:'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(ms),
+  headers:{'Content-Type':'application/json','Content-Length':String(Buffer.byteLength(binding.requestRaw)),[runnerFinalMetadataAdmissionHeaderV6]:binding.admissionBase64},body:binding.requestRaw});
+ must(r?.status===200&&r.redirected===false&&r.url===runnerFinalMetadataEndpointV6);
+ const reader=r.body?.getReader();must(!!reader);let size=0;const chunks=[];
+ try{for(;;){const {done,value}=await reader.read();current();if(done)break;size+=value.byteLength;must(size<=140*1024);chunks.push(Buffer.from(value));}}
+ finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+ const sealed=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+ current();return openRunnerFinalMetadataV6({binding,recipientPrivateKey,sealed,pre,prior,requestStartedAt,receivedAt:clock()});
+}
 export async function runProtectedTursoReaderV6({bundle,env,tokenA,tokenB,runnerTemp,cwd,fetchImpl=globalThis.fetch,clock=Date.now,elapsed=defaultElapsed}={}){
  const blocked=(requests=0)=>Object.freeze({status:'blocked',requests,...flags});
  // Never even read protected environment/token parameters if disarmed.
@@ -92,19 +112,23 @@ export async function runProtectedTursoReaderV6({bundle,env,tokenA,tokenB,runner
  try{
   must(fetchImpl===globalThis.fetch&&clock===Date.now&&elapsed===defaultElapsed&&env===process.env&&cwd===process.cwd()&&runnerTemp===env.RUNNER_TEMP&&typeof bundle==='string'&&Buffer.byteLength(bundle)<=256*1024&&typeof runnerTemp==='string'&&resolve(runnerTemp)===runnerTemp&&typeof cwd==='string'&&resolve(cwd)===cwd&&Number.isInteger(process.getuid?.()));
   const b=JSON.parse(bundle);
-  must(exact(b,['preTokenRaw','staticPlanRaw','finalRaw','protectionRaw'])&&JSON.stringify(b)===bundle);
+  const freshMode=exact(b,['preTokenRaw','staticPlanRaw','finalRaw','protectionRaw','freshnessRaw','recipientPrivateKey']);
+  must((exact(b,['preTokenRaw','staticPlanRaw','finalRaw','protectionRaw'])&&env.YTMR_TURSO_V6_RUNNER_FINAL_READ!=='1'&&!env.YTMR_TURSO_V6_RUNNER_FINAL_PROOF_DIGEST||freshMode&&nativeRunnerFreshMetadataV6Enabled===true&&env.YTMR_TURSO_V6_RUNNER_FINAL_READ==='1')&&JSON.stringify(b)===bundle);
   const pre=validatePreTokenEvidenceV6(b.preTokenRaw),plan=validateStaticPlanV6(b.staticPlanRaw,pre),started=clock(),monoStart=elapsed();
   must(pos(started)&&Number.isFinite(monoStart)&&plan.record.sourceSha===env.EXPECTED_SOURCE_SHA&&plan.staticPlanDigest===env.EXPECTED_PLAN_DIGEST&&
    pre.resourcePairDigest===env.EXPECTED_RESOURCE_PAIR_DIGEST&&pre.accountDigest===env.YTMR_TURSO_V6_ACCOUNT_DIGEST&&
    plan.record.environmentId===Number(env.YTMR_TURSO_V6_ENVIRONMENT_ID)&&plan.record.reviewerId===Number(env.YTMR_TURSO_V6_REVIEWER_ID));
   const digests=await Promise.all(['./cloud-turso-native-claim-v6.mjs','./cloud-turso-native-evidence-v6.mjs','./cloud-turso-scoped-reader-v6.mjs'].map(x=>readFile(new URL(x,import.meta.url)).then(H)));
   must(digests[0]===plan.record.claimSourceDigest&&digests[1]===plan.record.evidenceSourceDigest&&digests[2]===plan.record.readerSourceDigest);
-  const final=validateFinalEvidenceV6({pre,plan,finalRaw:b.finalRaw,protectionRaw:b.protectionRaw,tokenA,tokenB,at:started});
+  const evidenceArgs={pre,plan,finalRaw:b.finalRaw,protectionRaw:b.protectionRaw,tokenA,tokenB,at:started};
+  const final=freshMode?validatePriorRunnerOwnerEvidenceV6(evidenceArgs):validateFinalEvidenceV6(evidenceArgs);
   must(final.record.claimMainSha===env.YTMR_TURSO_V6_CLAIM_MAIN_SHA&&final.record.claimDigest===env.YTMR_TURSO_V6_CLAIM_DIGEST);
-  const receipt=await verifyNativeClaimAuthorizationV6({cwd,env,fetchImpl,clock,finalEvidenceDigest:final.finalEvidenceDigest,protectionEvidenceDigest:final.protectionEvidenceDigest,protectionRaw:b.protectionRaw});
+  const binding=freshMode?validateRunnerFreshnessBindingV6({raw:b.freshnessRaw,pre,plan,prior:final,claim:{digest:final.record.claimDigest,targetRunId:Number(env.YTMR_TURSO_V6_ARMED_TARGET_RUN_ID)},at:started}):null;
+  if(binding)must(binding.proofDigest===env.YTMR_TURSO_V6_RUNNER_FINAL_PROOF_DIGEST);
+  const receipt=binding?await verifyNativeRunnerFreshAuthorizationV6({cwd,env,fetchImpl,clock,binding}):await verifyNativeClaimAuthorizationV6({cwd,env,fetchImpl,clock,finalEvidenceDigest:final.finalEvidenceDigest,protectionEvidenceDigest:final.protectionEvidenceDigest,protectionRaw:b.protectionRaw});
   const native=nativeClaimProvenanceV6(receipt);
   must(!!native&&native.finalEvidenceDigest===final.finalEvidenceDigest&&native.protectionEvidenceDigest===final.protectionEvidenceDigest&&verifyNativeChronologyV6({pre,final,...native}));
-  const deadline=final.validUntil,monoDeadline=monoStart+deadline-started;
+  let deadline=binding?Math.min(binding.expiresAt,...final.record.tokens.map(t=>t.tokenExpiresAt)):final.validUntil,monoDeadline=monoStart+deadline-started;
   let high=started,mono=monoStart;
   const current=()=>{const at=clock(),m=elapsed();must(pos(at)&&at>=high&&at<deadline&&Number.isFinite(m)&&m>=mono&&m<monoDeadline);high=at;mono=m;return Math.min(deadline-at,Math.floor(monoDeadline-m));};
   // Supplemental local one-shot marker; global durability comes ONLY from
@@ -116,11 +140,17 @@ export async function runProtectedTursoReaderV6({bundle,env,tokenA,tokenB,runner
   const common={version:1,kind:'ytmr-turso-native-reader-outcome-v6',sourceSha:native.sourceSha,claimMainSha:native.mainSha,claimDigest:native.claim.digest,
    staticPlanDigest:plan.staticPlanDigest,resourcePairDigest:pre.resourcePairDigest,finalEvidenceDigest:final.finalEvidenceDigest,readerPlanDigest:readerPlanDigestV6};
   await handle.writeFile(JSON.stringify({...common,state:'claimed'})+'\n');await handle.sync();await dir.sync();current();
+  let fresh=null;
+  if(binding){
+   fresh=await retrieveRunnerFreshMetadata({binding,recipientPrivateKey:b.recipientPrivateKey,pre,prior:final,receipt,fetchImpl,clock,current});
+   b.recipientPrivateKey=null;deadline=Math.min(deadline,fresh.validUntil);monoDeadline=Math.min(monoDeadline,monoStart+deadline-started);current();
+   await handle.writeFile(JSON.stringify({state:'fresh_metadata_verified',receiptDigest:fresh.receiptDigest,observedAt:fresh.observedAt})+'\n');await handle.sync();await dir.sync();current();
+  }
   tokens=[tokenA,tokenB];
   await runFixedProbes({candidates:pre.record.candidates,tokens,tokenExpiry:final.record.tokens.map(t=>t.tokenExpiresAt),
    current,recheckMain:native.recheckMain,fetchImpl,clock,progress});
   const payload=Object.freeze({...common,status:'read_only_scope_verified_pending_dashboard_cleanup',requests:progress.requests,
-   meteredOwnRowsRead:progress.meteredOwnRowsRead,providerAccountMeterConsumptionVerified:false,checks:Object.freeze({...progress.checks}),...flags});
+   meteredOwnRowsRead:progress.meteredOwnRowsRead,providerAccountMeterConsumptionVerified:false,...(fresh?{freshMetadataReceiptDigest:fresh.receiptDigest}:{}),checks:Object.freeze({...progress.checks}),...flags});
   const result=Object.freeze({...payload,outcomeDigest:H(JSON.stringify(payload))});
   await handle.writeFile(JSON.stringify({state:'settled',result})+'\n');await handle.sync();await dir.sync();current();return result;
  }catch{return blocked(progress.requests);}

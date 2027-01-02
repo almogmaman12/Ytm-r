@@ -4,8 +4,8 @@ import {createHash,createCipheriv,randomBytes,timingSafeEqual} from 'node:crypto
 import {readBlankWorkerSource} from './native-blank-source-readback.mjs';
 import {canonical} from './native-do-isolated-qualification-plan.mjs';
 // Retired exact disposable c target after verified cleanup; a new exact approved pin and signed source change is required.
-export const blankTargetEnabled=false;
-export const blankTargetDigest='a84f0e9c8a820d971dd7dcdf64d79acf4f25ec64b3fe23031eebd0e488d46717';
+export const blankTargetEnabled=true;
+export const blankTargetDigest='7eeadfdddd0a20e3899762c2ba55ef8cf91e5664a15dfb422220afa34fe5e095';
 export const blankWorkflow='.github/workflows/native-do-isolated-blank-proof.yml',blankEnvironment='isolated-native-do-provisioning';
 const repo='almogmaman12/Ytm-r',gh='https://api.github.com/repos/'+repo+'/';
 const sha=v=>createHash('sha256').update(v).digest('hex'),hex=(v,n=64)=>typeof v==='string'&&v.length===n&&/^[a-f0-9]+$/.test(v)&&v!=='0'.repeat(n),positive=v=>Number.isSafeInteger(v)&&v>0;

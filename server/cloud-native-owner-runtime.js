@@ -11,8 +11,11 @@ const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)&&v!=='0'.repeat(64);
 const counter=v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
 const fields=['namespace','generation','authorityDigest','resourceDigest','qualificationDigest','journalResourceDigest','deploymentDigest','verificationKeyDigest','journalKeyDigest'];
 const providers=['Neon','Supabase','Cloudflare D1','Turso'];
-function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize,requestContext,settleContext=null,retainedReadLease=()=>null,budget,clock=Date.now,elapsed=()=>performance.now(),ownerLayoutWrite=null,ownerPreferenceWrite=null,requestIdentity=null}){
+function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize,requestContext,settleContext=null,retainedReadLease=()=>null,budget,clock=Date.now,elapsed=()=>performance.now(),ownerLayoutWrite=null,ownerPreferenceWrite=null,requestIdentity=null,logicalStorageVerifier=null}){
  const p=Object.freeze({...pin});
+ const logical=require('./cloud-native-logical-storage-admission');
+ const storageVerifierDigest=logicalStorageVerifier===null?null:logical.logicalStorageVerifierDigest(logicalStorageVerifier);
+ if(logicalStorageVerifier!==null&&(!storageVerifierDigest||[p.verificationKeyDigest,p.journalKeyDigest].includes(storageVerifierDigest)))throw fail();
  if(!fields.every(k=>hex(p[k]))||!providers.includes(p.provider)||!counter(p.epoch)||p.epoch==='0'||
     !counter(p.revision)||!hex(p.digest)||!hex(p.headDigest)||!counter(p.index)||p.index==='0'||
     !Number.isSafeInteger(p.uncertaintyMs)||p.uncertaintyMs<1||!Number.isSafeInteger(p.commitMarginMs)||p.commitMarginMs<1||
@@ -24,7 +27,7 @@ function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize
   if(key.asymmetricKeyType!=='ed25519'||typeof read!=='function')throw fail();
   return {key,read,id:hash(key.export({type:'spki',format:'der'}))};
  });
- if(new Set(trusted.map(x=>x.id)).size!==3||trusted.some(v=>v.id===p.verificationKeyDigest))throw fail();
+ if(new Set(trusted.map(x=>x.id)).size!==3||trusted.some(v=>v.id===p.verificationKeyDigest||v.id===storageVerifierDigest))throw fail();
  const subject=hash(JSON.stringify(['ytmr-lease-membership-v1',...fields.map(k=>p[k]),p.provider,p.epoch,
   p.uncertaintyMs,p.commitMarginMs,trusted.map(x=>x.id).sort()]));
  let high=0,mono=0,closed=false,lease=null,head=p,tail=Promise.resolve(),pending=0,dirty=false;
@@ -148,13 +151,42 @@ function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize
    dirty=true;
    return log;
   }});
+ // Exact named private qualification read through the same retained
+ // runtime serial boundary and current native adapter. No general SQL or
+ // caller-selected table/room/owner. The fixed operation consumes a signed
+ // plan/meter grant once; ordinary runtime/usage paths cannot invoke it.
+ async function readQualifiedLogicalStorage(grant){
+  const token=retainedReadLease();
+  if(!logicalStorageVerifier||!retainedReady(token))throw fail();
+  const ctx=requestContext('measureTableStorage',[['ytmr_devices_v1']]);let ok=false;
+  try{
+   const result=await serial(async()=>{
+    const currentPin=Object.freeze({...p,...head});
+    const valid=()=>retainedReady(token)&&grant?.valid()===true&&ctx.scope===grant.scope;
+    if(!valid())throw fail();
+    const proof=logical.consumeLogicalStorageGrant(grant,currentPin,logicalStorageVerifier,ctx.scope);
+    const named={lease:token,scope:ctx.scope,name:'measureTableStorage',ordinal:0,operationId:undefined,args:[proof.names]};
+    if(await authorize(named)!==true||!valid())throw fail();
+    const observedAt=time();
+    // The native guard itself sees the narrower independently signed
+    // measurement deadline (including current owner clock margin).
+    const validThrough=Math.min(token.validThrough,proof.validThrough-p.uncertaintyMs-p.commitMarginMs);
+    if(observedAt>=validThrough||validThrough<=token.validFrom)throw fail();
+    const measurementLease=Object.freeze({...token,validThrough});
+    const metric=await require('./cloud-sqlite-logical-table-measurement').measureCurrentRetainedLogicalStorage({native:provider,lease:measurementLease,names:proof.names,verifyCurrent:valid});
+    if(await authorize(named)!==true||!valid())throw fail();
+    const value=require('./cloud-sqlite-logical-storage-registry').projectQualifiedRetainedLogicalStorage(metric,observedAt);
+    return logical.markLogicalStorageResult(grant,value,currentPin,logicalStorageVerifier);
+   });ok=true;return result;
+  }finally{if(settleContext!==null)await settleContext(ctx,ok);}
+ }
  function status(){
   let usable=false;try{usable=live()&&!dirty&&!lease.recoveryOnly;}catch{}
   return Object.freeze({provider:p.provider,state:closed?'closed':usable?'verified':'protected',
    revision:head.revision,epoch:p.epoch,validThrough:usable?lease.validThrough:null,productionEligible:false});
  }
  return Object.freeze({checkpoint:()=>closed||dirty||pending?null:Object.freeze({revision:head.revision,index:head.index,digest:head.digest,headDigest:head.headDigest}),refresh:()=>serial(refresh),status,close:()=>{closed=true;lease=null;},
-  retainedLease,invoke:journal.invoke,bindServices:options=>journal.bindServices({...options,requestContext,settleContext,ownerReadAuthorized:()=>{const token=retainedReadLease();return token!==null&&retainedReady(token);},
+  retainedLease,invoke:journal.invoke,bindServices:options=>journal.bindServices({...options,requestContext,settleContext,qualifiedLogicalStorageRead:logicalStorageVerifier?readQualifiedLogicalStorage:null,ownerReadAuthorized:()=>{const token=retainedReadLease();return token!==null&&retainedReady(token);},
    verifyExistingSchema:()=>serial(async()=>{
     const token=retainedReadLease();
     if(token!==null)return retainedReady(token);

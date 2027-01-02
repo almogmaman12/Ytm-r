@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,generateKeyPairSync} from 'node:crypto';
 import {validatePreTokenEvidenceV6,validateStaticPlanV6,validateFinalEvidenceV6,verifyNativeChronologyV6,resourceIdentityV6,readerPlanDigestV6,scopedTokenCommitmentV6,fixedReaderPlanV6,supplementalHistoryProtectionV6,preexistingRulesetsV6,expectedMainRuleIdsV6} from './cloud-turso-native-evidence-v6.mjs';
 import {parseNativeClaimV6,validateFirstParentClaimSnapshots,verifyNativeClaimAuthorizationV6,nativeClaimV6Enabled,dispatchNativeTursoV6,nativeClaimProvenanceV6,nativeOwnerReviewCommentV6,verifySyntheticNativeClaimContractV6} from './cloud-turso-native-claim-v6.mjs';
 import {runProtectedTursoReaderV6,verifyScopedResponseV6,verifySyntheticFixedProbeContractV6} from './cloud-turso-scoped-reader-v6.mjs';
@@ -24,10 +24,10 @@ function observedSuite({id,beforeSha,afterSha,pushedAt,rules,receipt}){
  return {id,beforeSha,afterSha,ref:'refs/heads/main',actorId:182154130,actorName:'almogmaman12',repositoryId:1430753147,repositoryName:'Ytm-r',pushedAt,result:'pass',
   evaluations:rules.flatMap(r=>r.activeRuleTypes.map(ruleType=>({rulesetId:r.id,rulesetName:r.name,enforcement:'active',result:'pass',ruleType}))),observationReceiptDigest:receipt()};
 }
-function fixture(){
+function fixture({exactNames=false,claimForRun=0}={}){
  let i=0;const receipt=()=>h('synthetic receipt '+(++i));
- const accountUuid=id(1),groupUuid=id(2),sourceSha='a'.repeat(40),claimMainSha='b'.repeat(40),claimDigest=h('claim fixture');
- const candidates=['A','B'].map((role,i)=>({role,name:'ytmr-scope-'+role.toLowerCase()+'-fixture',id:id(4+i),host:'scope-'+role.toLowerCase()+'.turso.io',groupUuid,createdAt:at-120000+i*10000,creationReceiptDigest:receipt()}));
+ const accountUuid=id(1),groupUuid=id(2),sourceSha='a'.repeat(40),claimMainSha='b'.repeat(40);let claimDigest=h('claim fixture'),claimRaw=null;
+ const candidates=['A','B'].map((role,i)=>({role,name:'ytmr-scope-'+role.toLowerCase()+(exactNames?'-270102':'-fixture'),id:id(4+i),host:'scope-'+role.toLowerCase()+'.turso.io',groupUuid,createdAt:at-120000+i*10000,creationReceiptDigest:receipt()}));
  const before=[resourceIdentityV6(accountUuid,{id:id(3),name:'existing',host:'existing.turso.io',groupUuid})];
  const middle=[...before,resourceIdentityV6(accountUuid,candidates[0])],after=[...middle,resourceIdentityV6(accountUuid,candidates[1])];
  const quota=(count,observedAt)=>({accountUuid,source:'authenticated_provider_account',limitSource:'authenticated_provider_plan',observedAt,plan:'free',catalogZeroPrice:true,organizationOverages:false,subscriptionOverages:false,inventoryComplete:true,
@@ -39,6 +39,8 @@ function fixture(){
  const planRaw=raw({version:1,kind:'ytmr-turso-native-reader-static-plan-v6',sourceSha,claimSourceDigest:h('claim source'),evidenceSourceDigest:h('evidence source'),readerSourceDigest:h('reader source'),
   readerPlanDigest:readerPlanDigestV6,accountDigest:pre.accountDigest,resourcePairDigest:pre.resourcePairDigest,preTokenEvidenceDigest:pre.preTokenEvidenceDigest,supplementalRuleId:supplementalHistoryProtectionV6.id,activationAnchorSha:supplementalHistoryProtectionV6.anchorSha,environmentId:32967450417,reviewerId:182154130});
  const plan=validateStaticPlanV6(planRaw,pre);
+ if(claimForRun){claimRaw=raw({version:1,kind:'ytmr-turso-read-only-one-shot-claim-v6',sourceSha,staticPlanDigest:plan.staticPlanDigest,resourcePairDigest:pre.resourcePairDigest,preTokenEvidenceDigest:pre.preTokenEvidenceDigest,
+  dispatcherRunId:1,targetRunId:claimForRun,targetAttempt:1,environmentId:32967450417,reviewerId:182154130});claimDigest=parseNativeClaimV6(claimRaw).digest;}
  const rulesets=observedRules(receipt),sourceSuite=observedSuite({id:40,beforeSha:supplementalHistoryProtectionV6.anchorSha,afterSha:sourceSha,pushedAt:at-102000,rules:rulesets,receipt}),
   claimSuite=observedSuite({id:41,beforeSha:sourceSha,afterSha:claimMainSha,pushedAt:at-13000,rules:rulesets,receipt});
  const protectionRaw=raw({version:1,kind:'ytmr-turso-native-main-protection-observation-v6',sourceSha,claimMainSha,resourcePairDigest:pre.resourcePairDigest,
@@ -56,7 +58,7 @@ function fixture(){
  const args={pre,plan,finalRaw:raw(final),protectionRaw,tokenA:tokens[0],tokenB:tokens[1],at};
  const claim={sourceSha,digest:claimDigest,staticPlanDigest:plan.staticPlanDigest,resourcePairDigest:pre.resourcePairDigest,preTokenEvidenceDigest:pre.preTokenEvidenceDigest};
  const chronology={pre,claim,targetCreatedAt:at-90000,dispatcherCreatedAt:at-100000,sourcePushCompletedAt:at-101000,claimPushCompletedAt:at-12000,mainRuleIds:expectedMainRuleIdsV6};
- return {preRaw,pre,planRaw,plan,final,args,chronology,protectionRaw};
+ return {preRaw,pre,planRaw,plan,final,args,chronology,protectionRaw,claimRaw};
 }
 test('canonical pre-token exact pair and final fresh quota + scoped token commitment, genuine native chronology required',()=>{
  const f=fixture(),final=validateFinalEvidenceV6(f.args);
@@ -213,4 +215,79 @@ test('isolated exact five-request transport accepts aggregate 4096 only and reje
  const close={type:'ok',response:{type:'close'}};
  assert.equal(verifyScopedResponseV6('attach',200,{results:[{type:'error',error:{code:'SQLITE_AUTH',message:'x'.repeat(513)}},close]}),false);
  assert.equal(verifyScopedResponseV6('attach',200,{results:[{type:'error',error:{code:'UNKNOWN',message:'ATTACH not supported'}},close]}),false);
+});
+
+test('same-boot owner prior + runner final: exactly two metadata-only phases, short-lived one-shot protected bundle',async()=>{
+ const {createTursoOperatorMetadataBridge}=await import('./cloud-turso-operator-metadata-v6.js');
+ const {createRunnerFinalOperatorV6}=await import('./cloud-turso-runner-final-operator-v6.mjs');
+ const {validatePriorRunnerOwnerEvidenceV6,validateRunnerFreshnessBindingV6,openRunnerFinalMetadataV6}=await import('./cloud-turso-runner-freshness-v6.mjs');
+ const {nativeRunnerFreshMetadataV6Enabled,verifyNativeRunnerFreshAuthorizationV6}=await import('./cloud-turso-native-claim-v6.mjs');
+ const f=fixture({exactNames:true,claimForRun:81}),pre=f.pre,plan=f.plan,claim=parseNativeClaimV6(f.claimRaw);
+ let wall=at-10000,mono=0,gets=0;
+ const operator=createRunnerFinalOperatorV6({preTokenRaw:f.preRaw,staticPlanRaw:f.planRaw,claimRaw:f.claimRaw,claimMainSha:f.final.claimMainSha,clock:()=>wall,elapsed:()=>mono});
+ assert(!operator.publicConfig.includes('private')&&!operator.publicConfig.includes(f.args.tokenA));
+ const cfg=JSON.parse(operator.publicConfig),configRaw=operator.publicConfig;
+ const oldPrior=validateFinalEvidenceV6(f.args);
+ const group={name:'default',uuid:pre.record.groupUuid,locations:pre.record.groupLocations};
+ const prod={Name:'existing',DbId:id(3),Hostname:'existing.turso.io',group:'default',parent:null,delete_protection:false,block_reads:false,block_writes:false};
+ const candidates=pre.record.candidates.map(c=>({...prod,Name:c.name,DbId:c.id,Hostname:c.host})),rows=[prod,...candidates];
+ const fake=async(url,o)=>{
+  gets++;assert.equal(o.method,'GET');assert.equal(o.headers.Authorization,'Bearer fixture-never-real');
+  const p=url.slice('https://api.turso.tech/v1/organizations/almogmaman12'.length),quota=oldPrior.record.quota;
+  const values={'':{organization:{slug:'almogmaman12',plan_id:'free',overages:false,blocked_reads:false,blocked_writes:false,platform:''}},
+   '/plans':{plans:[{name:'free',price:0,prices:[{value:0}],quotas:{databases:100,storage:5000000000,rowsRead:500000000,rowsWritten:10000000,bytesSynced:3000000000,groups:1,locations:1}}]},
+   '/subscription':{subscription:{plan:'free',overages:false}},'/groups':{groups:[group]},'/groups/default':{group},'/databases':{databases:rows},
+   '/usage':{organization:{uuid:pre.record.accountUuid,usage:{...quota.usage,groups:1,locations:1},databases:rows.map(d=>({uuid:d.DbId}))}}};
+  if(p.startsWith('/databases/'))values[p]={database:candidates.find(d=>d.Name===p.slice(11))};
+  assert(values[p]);return {status:200,url,redirected:false,body:new Response(raw(values[p])).body};
+ };
+
+ const env={YTMR_TURSO_V6_METADATA_OWNER_READ:'1',TURSO_ORG_SLUG:'almogmaman12',TURSO_API_TOKEN:'fixture-never-real',TURSO_DATABASE_URL:'libsql://'+prod.Hostname,
+  RENDER_GIT_COMMIT:cfg.claimMainSha,YTMR_TURSO_V6_METADATA_OPERATOR_CONFIG:configRaw};
+ const open=extra=>createTursoOperatorMetadataBridge({env:{...env,...extra},clock:()=>wall,elapsed:()=>mono,fetchImpl:fake,canOperate:()=>true});
+ assert.equal(open({}).enabled,false);assert.equal(open({YTMR_TURSO_V6_METADATA_RUNNER_FINAL_READ:'1',RENDER_GIT_COMMIT:cfg.sourceSha}).enabled,false);assert.equal(gets,0);
+ const bridge=open({YTMR_TURSO_V6_METADATA_RUNNER_FINAL_READ:'1'});assert.equal(bridge.enabled,true);
+ async function send(msg){const permit=bridge.admitHeader(msg.admissionBase64,Buffer.byteLength(msg.requestRaw));return permit?bridge.handleAdmitted(permit,msg.requestRaw):null;}
+ const challenge=operator.challenge(),sealedChallenge=await send(challenge);
+ assert(sealedChallenge);assert.equal(gets,0);assert.equal(operator.acceptChallenge(sealedChallenge).providerPermit,false);
+ function advance(t){mono+=t-wall;wall=t;}
+ advance(at-6000);const priorRequest=operator.prior(),sealedPrior=await send(priorRequest);assert(sealedPrior);assert.equal(gets,9);
+ const observed=operator.acceptPrior(sealedPrior);assert.equal(observed.observation.phase,'prior');assert.equal(observed.providerPermit,false);
+ assert.equal(await send(priorRequest),null);assert.equal(gets,9);
+ const finalRaw=raw({...f.final,quota:observed.observation.quota,after:observed.observation.inventory,
+  inventoryReceiptDigest:observed.observation.inventoryReceiptDigest,groupReceiptDigest:observed.observation.groupReceiptDigest});
+ advance(at);const review=operator.prepare({finalRaw,protectionRaw:f.args.protectionRaw,tokenA:f.args.tokenA,tokenB:f.args.tokenB});
+ assert.match(review.nativeReviewComment,/runnerFinalMetadataOnly\":true/);assert.equal(review.priorReceiptDigest,observed.priorReceiptDigest);
+ assert(!raw(review).includes('recipientPrivateKey')&&!raw(review).includes('requestRaw')&&!raw(review).includes(f.args.tokenA));
+ const bundle=JSON.parse(operator.takeProtectedBundle(review.proofDigest));assert.equal(Object.keys(bundle).length,6);
+ assert(bundle.recipientPrivateKey&&bundle.freshnessRaw&&!raw(bundle).includes('requestPrivateKey'));assert(!raw(bundle).includes(f.args.tokenA));
+ assert.throws(()=>operator.takeProtectedBundle(review.proofDigest));assert.throws(()=>operator.challenge());
+ const now=at+70000,args={...f.args,finalRaw};
+ assert.throws(()=>validateFinalEvidenceV6({...args,at:now}));
+ const prior=validatePriorRunnerOwnerEvidenceV6({...args,at:now});
+ const binding=validateRunnerFreshnessBindingV6({raw:bundle.freshnessRaw,pre,plan,prior,claim,at:now});
+ assert.equal(binding.proofDigest,review.proofDigest);assert.equal(binding.priorReceiptDigest,observed.priorReceiptDigest);
+ assert.throws(()=>validateRunnerFreshnessBindingV6({raw:bundle.freshnessRaw,pre,plan,prior,claim:{...claim,targetRunId:82},at:now}));
+ assert.throws(()=>validateRunnerFreshnessBindingV6({raw:bundle.freshnessRaw,pre,plan,prior,claim,at:binding.expiresAt}));
+ const altered=JSON.parse(bundle.freshnessRaw),pr=JSON.parse(altered.priorReceiptRaw);pr.observation.quota.usage.rows_read++;altered.priorReceiptRaw=raw(pr);
+ assert.throws(()=>validateRunnerFreshnessBindingV6({raw:raw(altered),pre,plan,prior,claim,at:now}));
+ assert.equal(nativeRunnerFreshMetadataV6Enabled,true);let forbidden=0;
+ await assert.rejects(verifyNativeRunnerFreshAuthorizationV6({binding,env:{},fetchImpl:()=>{forbidden++;throw Error('must not');}}));assert.equal(forbidden,0);
+ advance(now);const message={requestRaw:binding.requestRaw,admissionBase64:binding.admissionBase64},sealed=await send(message);
+ assert(sealed);assert.equal(gets,18);
+ const fresh=openRunnerFinalMetadataV6({binding,recipientPrivateKey:bundle.recipientPrivateKey,sealed,pre,prior,requestStartedAt:now,receivedAt:now});
+ assert.equal(fresh.observedAt,now);assert.equal(fresh.providerPermit,false);
+ assert.throws(()=>openRunnerFinalMetadataV6({binding,recipientPrivateKey:generateKeyPairSync('x25519').privateKey.export({type:'pkcs8',format:'der'}).toString('base64url'),sealed,pre,prior,requestStartedAt:now,receivedAt:now}));
+ assert.throws(()=>openRunnerFinalMetadataV6({binding,recipientPrivateKey:bundle.recipientPrivateKey,sealed:{...sealed,tag:Buffer.alloc(16).toString('base64url')},pre,prior,requestStartedAt:now,receivedAt:now}));
+ assert.equal(await send(message),null);assert.equal(gets,18); // no sixth cleanup phase or retry
+});
+test('native job start accepts only actual whole-second precision ambiguity, rejects earlier second and late evidence',async()=>{
+ const {verifyRunnerNativeJobStartV6}=await import('./cloud-turso-native-claim-v6.mjs');
+ const base=Date.parse('2027-01-02T15:00:01Z');
+ assert.equal(verifyRunnerNativeJobStartV6('2027-01-02T15:00:01Z',base+100,base+999,base+1000),true);
+ assert.equal(verifyRunnerNativeJobStartV6('2027-01-02T15:00:01.999Z',base+100,base+999,base+1000),true);
+ assert.throws(()=>verifyRunnerNativeJobStartV6('2027-01-02T15:00:01Z',base+1000,base+999,base+2000));
+ assert.throws(()=>verifyRunnerNativeJobStartV6('2027-01-02T15:00:01.000Z',base+1,base+999,base+2000));
+ assert.throws(()=>verifyRunnerNativeJobStartV6('2027-01-02T15:00:01Z',base+100,base+999,base+998));
+ assert.throws(()=>verifyRunnerNativeJobStartV6('2027-01-02T15:00:02Z',base+100,base+999,base+999));
 });

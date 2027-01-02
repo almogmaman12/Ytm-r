@@ -17,7 +17,8 @@ function harness(change=()=>{},extras={}){
  const fetchImpl=async(url,options)=>{calls.push({url,options});assert.equal(options.method,'GET');assert.equal(options.redirect,'error');const n=i++;
  const data=n===0?review:url.endsWith('/schedules')?{schedules:[]}:url.includes('/deployments?')?deployment:url.includes('/versions/')?version:worker;
  const clone=structuredClone(data);change(clone,n,url);
- return Response.json(n===0?clone:{success:true,result:clone});};
+ const envelope=n===0?clone:{success:true,result:clone};extras.responseEnvelope?.(envelope,n,url);
+ const response=Response.json(envelope);if(extras.responseUrl)Object.defineProperty(response,'url',{value:extras.responseUrl(n,url)});return response;};
  const run=()=>verifyWakeIsolatedVersion({staticPlan,env,githubToken:'g'.repeat(24),cloudToken:'c'.repeat(24),fetchImpl,now:()=>tick,...extras});
  return {calls,run};
 }
@@ -59,4 +60,27 @@ test('bounded opaque GitHub installation token accepted; provider length and hea
  for(const [extras,status] of [[{githubToken:'g'.repeat(8193)},'review_github_token_unconfirmed'],[{githubToken:'g'.repeat(600)+'\r\n'},'review_github_token_unconfirmed'],[{cloudToken:'c'.repeat(513)},'review_provider_token_unconfirmed']]){
   const h=harness(()=>{},extras);assert.equal((await h.run()).status,status);assert.equal(h.calls.length,0);
  }
+});
+
+test('documented version metadata omitted empty flags and exact binding mirror accepted; contradictions denied',async()=>{
+ const mirror=v=>Object.fromEntries(v.bindings.map(({name,...binding})=>[name,binding]));
+ const valid=harness((r,n)=>{if(n===3){delete r.compatibility_flags;r.env=mirror(r);}});
+ assert.equal((await valid.run()).status,'ok');assert.equal(valid.calls.length,8);assert(valid.calls.every(c=>c.options.cache==='no-store'));
+ for(const mutate of [
+  r=>{r.compatibility_flags=null;},r=>{r.compatibility_flags=['nodejs_compat'];},
+  r=>{r.env=null;},r=>{r.env=mirror(r);r.env.EXTRA={type:'plain_text',text:'unknown'};},
+  r=>{r.env=mirror(r);r.env.SCOPE.text='changed';},r=>{r.env=mirror(r);r.env.WAKE_QUALIFICATION_TOKEN.value='should-not-be-exposed';},
+  r=>{r.env=mirror(r);delete r.env.WAKE_QUALIFICATION;},r=>{r.assets=false;},r=>{r.containers=false;},r=>{r.usage_model=null;},
+  r=>{r.env=mirror(r);delete r.bindings;},
+ ]){const bad=harness((r,n)=>{if(n===3)mutate(r);});assert.equal((await bad.run()).status,'version_unconfirmed');assert.equal(bad.calls.length,4);}
+});
+test('documented version transport rejects contradictory success errors and incorrect response URL',async()=>{
+ for(const errors of [null,{},[{code:10021}]]){
+  const q=harness(()=>{},{responseEnvelope:(r,n)=>{if(n===3)r.errors=errors;}});
+  assert.equal((await q.run()).status,'version_unconfirmed');assert.equal(q.calls.length,4);
+ }
+ const q=harness(()=>{},{responseUrl:(n,url)=>n===3?url+'/different':url});
+ assert.equal((await q.run()).status,'version_unconfirmed');assert.equal(q.calls.length,4);
+ const ok=harness(()=>{},{responseEnvelope:(r,n)=>{if(n>0)r.errors=[];},responseUrl:(n,url)=>url});
+ assert.equal((await ok.run()).status,'ok');assert.equal(ok.calls.length,8);
 });

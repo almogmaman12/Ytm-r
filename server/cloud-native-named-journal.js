@@ -134,7 +134,7 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog,
  // Resolve credentials inside each service operation. Background jobs
  // cannot inherit a previous caller's scope or fall through to raw queries.
  function bindServices({requestContext,settleContext=null,verifyExistingSchema,pcCode,calendarSecure,
-                        leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions=null,ownerReadAuthorized=()=>false,ownerLayoutWrite:serviceLayoutWrite=ownerLayoutWrite,ownerPreferenceWrite:servicePreferenceWrite=ownerPreferenceWrite}){
+                        leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions=null,ownerReadAuthorized=()=>false,qualifiedLogicalStorageRead=null,ownerLayoutWrite:serviceLayoutWrite=ownerLayoutWrite,ownerPreferenceWrite:servicePreferenceWrite=ownerPreferenceWrite}){
   if(typeof requestContext!=='function'||settleContext!==null&&typeof settleContext!=='function')throw fail();
   if(serviceLayoutWrite!==ownerLayoutWrite||servicePreferenceWrite!==ownerPreferenceWrite)throw fail();
   let ownerReads=null;
@@ -158,7 +158,7 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog,
    finally{if(settleContext!==null)await settleContext(context,ok);}
   }])));
   return require('./cloud-service-binding').createPortableServices({operations,
-   verifyExistingSchema,pcCode,calendarSecure,leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions:ownerReads,ownerLayoutWrite,ownerPreferenceWrite});
+   verifyExistingSchema,pcCode,calendarSecure,leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions:ownerReads,ownerLayoutWrite,ownerPreferenceWrite,qualifiedLogicalStorageRead});
  }
  return Object.freeze({invoke,bindServices,productionEligible:false,authorityGranted:false,applicationAck:false});
 }

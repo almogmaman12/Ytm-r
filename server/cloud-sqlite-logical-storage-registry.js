@@ -101,4 +101,8 @@ function projectLogicalStorageForCloudManager(result){
  if(!results.has(result))throw fail();
  return Object.freeze({supported:false,tables:Object.freeze([]),physicalBytes:null,logicalStorage:result.logicalStorage});
 }
-module.exports={createStagedLogicalStorageRegistry,projectLogicalStorageForCloudManager};
+function projectQualifiedRetainedLogicalStorage(metric,observedAt){
+ if(!require('./cloud-sqlite-logical-table-measurement').isCurrentRetainedLogicalStorage(metric))throw fail();
+ return project(metric.provider,metric,true,observedAt);
+}
+module.exports={createStagedLogicalStorageRegistry,projectLogicalStorageForCloudManager,projectQualifiedRetainedLogicalStorage};

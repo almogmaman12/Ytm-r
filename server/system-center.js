@@ -5,7 +5,7 @@ const {relayStartIdentity,confirmRelayStart,systemProofExpected,confirmSystemPro
 const DAY=86400000,TTL=30*DAY;
 const dayKey=t=>new Date(t).toISOString().slice(0,10);
 const TABLES=[['Paired devices','ytmr_devices_v1'],['Calendar cache','ytmr_calendar_v1'],['Notifications','ytmr_push_v1'],['Private configuration','ytmr_private_config_v1'],['Device activity','ytmr_device_activity_v1'],['Connection history','ytmr_connections_v1'],['Relay sessions','ytmr_relay_sessions_v1'],['Usage metrics','ytmr_usage_v1'],['Migration records','ytmr_migrations_v1'],['System logs','ytmr_ops_events_v1'],['Latency samples','ytmr_ops_latency_v1'],['Feature metrics','ytmr_ops_metrics_v1'],['Alert preferences','ytmr_ops_prefs_v1']];
-function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System metrics could not be saved; retrying.'),ownerRelaySessionPin=null}={}){
+function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System metrics could not be saved; retrying.'),ownerRelaySessionPin=null,qualifiedLogicalStorageRead=null}={}){
   if(operations&&['startRelay','flushSystem','pruneSystem','readConnections','readRelaySessions','readUsageTotals','measureTableStorage'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid system operation adapter');
   const boot=id(),started=now(),days=new Map(),events=[],memory=[],connections=new Map();
   let ready=false,startRecorded=false,flight=null,lastBeat=started,lastPrune=started,dbState=null,failed=false,lastObserved=started,ended=null,dirtySession=false,storageCache=null;
@@ -200,6 +200,15 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
     if(await verifyOwner()!==true)throw Error('Independent relay predecessor unavailable');
     return require('./cloud-native-owner-read-predecessor').stageRelayPredecessor(room,expectedRelay,rows);
   }
-  return {query,track,init,transition,observe,flush,stop,history,usage,...(expectedRelay?{readOwnerRelayPredecessor}:{})};
+  // Qualification-only logical storage lane. Existing usage() continues
+  // its physical semantics and never invokes this method automatically.
+  async function measureQualifiedLogicalStorage(grant){
+    if(!operations||typeof schemaInitializer!=='function'||typeof qualifiedLogicalStorageRead!=='function')throw Error('Qualified logical storage unavailable');
+    await schemaInitializer();
+    const result=await qualifiedLogicalStorageRead(grant);
+    if(!require('./cloud-native-logical-storage-admission').isLogicalStorageResultForGrant(result,grant))throw Error('Qualified logical storage unavailable');
+    return result;
+  }
+  return {query,track,init,transition,observe,flush,stop,history,usage,...(expectedRelay?{readOwnerRelayPredecessor}:{}),...(qualifiedLogicalStorageRead?{measureQualifiedLogicalStorage}:{})};
 }
 module.exports={createSystem};
