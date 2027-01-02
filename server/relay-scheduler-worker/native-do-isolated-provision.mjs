@@ -15,7 +15,7 @@ const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}
 const exact=(x,k)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(n=>Object.hasOwn(x,n)),empty=x=>Array.isArray(x)&&x.length===0,positive=x=>Number.isSafeInteger(x)&&x>0;
 const must=x=>{if(x!==true)throw Error('Isolated DO provisioning not confirmed');};
 const REPO='almogmaman12/Ytm-r',PATH='.github/workflows/native-do-isolated-provision.yml',ENV='isolated-native-do-provisioning',FUNCTIONAL='.github/workflows/native-do-isolated-hosted-functional.yml';
-export const isolatedTargetDigest='4f17886f08a15e40d4aae086ae04693cae3c6d652222921e0a137281c6a4ab1d';
+export const isolatedTargetDigest='c9dd3caeb27481b6a6978c76a6ce3ad599fb52183e0f80cbd4be5e36b29a9eb2';
 const targetFields=['account','workerName','accountSubdomain','blankVersion','functionalEnvironmentId','reviewerId'];
 function validatedTarget(x){
  must(blankTargetEnabled===true);must(exact(x,targetFields)&&sha(canonical(x))===isolatedTargetDigest&&hex(x.account,32)&&/^ytmr-do-qualification-[a-z0-9][a-z0-9-]{0,32}$/.test(x.workerName)&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(x.accountSubdomain)&&uuid(x.blankVersion)&&positive(x.functionalEnvironmentId)&&positive(x.reviewerId));return x;
