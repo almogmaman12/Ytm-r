@@ -19,7 +19,7 @@ const fail=()=>Error('Native service authority unconfirmed');
 function createRequestScope(identity=null){
  if(identity!==null&&!isDurableRequestIdentity(identity))throw fail();
  const local=new AsyncLocalStorage();
- function runCore(scope,effects,fn,prepared=false){
+ function runCore(scope,effects,fn,prepared=false,retainedLease=null){
   if(!/^[a-f0-9]{64}$/.test(scope)||typeof scope!=='string'||!Array.isArray(effects)||effects.length>128||
     typeof fn!=='function'||local.getStore())throw fail();
   const queue=Array.from(effects,({name,id,argsDigest:expected})=>{
@@ -28,13 +28,13 @@ function createRequestScope(identity=null){
    return {name,id,...(prepared?{expected}:{})};
   });
   if(new Set(queue.map(x=>x.id)).size!==queue.length)throw fail();
-  const state={scope,queue,active:true,prepared,pending:new Set()};
+  const state={scope,queue,active:true,prepared,retainedLease,pending:new Set()};
   return local.run(state,async()=>{
    try{
     const result=await fn();
     // A prepared work item cannot report success after swallowing an
     // argument/method mismatch or leaving a declared effect unused.
-    if(prepared&&(!state.active||state.queue.length||state.pending.size))throw fail();
+    if((prepared||retainedLease!==null)&&(!state.active||state.queue.length||state.pending.size))throw fail();
     return result;
    }finally{state.active=false;}
   });
@@ -47,26 +47,34 @@ function createRequestScope(identity=null){
   if(!isDurableRequestPlan(plan,identity))throw fail();
   return runCore(plan.scope,plan.effects,fn,true);
  }
+ function runRetainedRead(scope,lease,fn){
+  if(!lease||typeof lease!=='object')throw fail();
+  return runCore(scope,[],fn,false,lease);
+ }
+ // The token is private to the current runtime. A mode flag alone cannot
+ // authorize a retained read or request a lease.
+ const retainedReadLease=()=>local.getStore()?.retainedLease??null;
  function requestContext(name,args){
   const state=local.getStore();
   if(!state?.active)throw fail();
   // Prepared operations settle serially. A detached/parallel callback cannot
   // start another operation while an earlier outcome is unresolved.
-  if(state.prepared&&state.pending.size){state.active=false;throw fail();}
+  if((state.prepared||state.retainedLease!==null)&&state.pending.size){state.active=false;throw fail();}
   let context;
   if(!mutations.includes(name))context=Object.freeze({scope:state.scope});
   else{
+   if(state.retainedLease!==null){state.active=false;throw fail();}
    const next=state.queue[0];
    try{if(next?.name!==name||next.expected!==undefined&&argsDigest(args)!==next.expected)throw fail();}
    catch{state.active=false;throw fail();}
    context=Object.freeze({scope:state.scope,operationIds:Object.freeze([state.queue.shift().id])});
   }
-  if(state.prepared)state.pending.add(context);
+  if(state.prepared||state.retainedLease!==null)state.pending.add(context);
   return context;
  }
  function settleContext(context,ok){
   const state=local.getStore();
-  if(!state?.prepared)return;
+  if(!state||!state.prepared&&state.retainedLease===null)return;
   if(!state.pending.delete(context)){state.active=false;throw fail();}
   if(ok!==true)state.active=false;
  }
@@ -74,7 +82,7 @@ function createRequestScope(identity=null){
   const state=local.getStore();
   return state?.active===true&&state.scope===scope;
  };
- return Object.freeze({run,runPrepared,requestContext,settleContext,current});
+ return Object.freeze({run,runPrepared,runRetainedRead,retainedReadLease,requestContext,settleContext,current});
 }
 function createNativeServiceRuntime({pin,transports,validators,journal,authorize,budget,requestIdentity=null,clock=Date.now}){
  const p=Object.freeze({...pin}),owner=transports[p.provider];
@@ -110,9 +118,18 @@ function createNativeServiceRuntime({pin,transports,validators,journal,authorize
   return sql?createQuorumLog({...options,authorityNamespace,members}):
     createNativeDoWriteLog({...journal.doTransport,...options,verificationKey,retainedLatestHead:retainedHead});
  };
- const runtime=createOwnerRuntime({pin:p,provider,validators,retention,openLog,budget,clock,requestContext:scope.requestContext,settleContext:scope.settleContext,
+ const runtime=createOwnerRuntime({pin:p,provider,validators,retention,openLog,budget,clock,requestContext:scope.requestContext,settleContext:scope.settleContext,retainedReadLease:scope.retainedReadLease,
   authorize:async ctx=>scope.current(ctx.scope)&&await authorize(ctx)===true&&scope.current(ctx.scope)});
- return Object.freeze({run:scope.run,runPrepared:scope.runPrepared,bindServices:runtime.bindServices,refresh:runtime.refresh,
+ async function runRetainedRead(roomScope,fn){
+  const lease=runtime.retainedLease();
+  if(!lease)throw fail();
+  const result=await scope.runRetainedRead(roomScope,lease,fn);
+  // Do not return even a cached response under a different grant or an
+  // expired/dirty incumbent; this path never renews a grant.
+  if(runtime.retainedLease()!==lease)throw fail();
+  return result;
+ }
+ return Object.freeze({run:scope.run,runPrepared:scope.runPrepared,runRetainedRead,bindServices:runtime.bindServices,refresh:runtime.refresh,
   status:runtime.status,checkpoint:runtime.checkpoint,close:runtime.close,productionEligible:false});
 }
 module.exports={createNativeServiceRuntime,createRequestScope};

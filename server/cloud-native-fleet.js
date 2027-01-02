@@ -36,7 +36,7 @@ function createNativeFleet({initial,validators,configuration,discover,serviceOpt
  const trusted=validators.map(v=>({...v,key:crypto.createPublicKey(v.publicKey)}));
  if(trusted.length!==3||trusted.some(v=>v.key.asymmetricKeyType!=='ed25519'||typeof v.transfer!=='function')||
    new Set(trusted.map(v=>hash(v.key.export({type:'spki',format:'der'})))).size!==3)throw fail();
- let pin=Object.freeze({...initial}),host,services,closed=false,flight=null,busy=0,high=0,reviewAt=0;
+ let pin=Object.freeze({...initial}),host,services,closed=false,flight=null,busy=0,retainedBusy=false,high=0,reviewAt=0;
  function time(){
   const now=clock();
   if(closed||!Number.isSafeInteger(now)||now<=0||now<high){close();throw fail();}
@@ -88,7 +88,7 @@ function createNativeFleet({initial,validators,configuration,discover,serviceOpt
   flight=Promise.resolve().then(follow).finally(()=>{flight=null;});return flight;
  }
  async function execute(fn,dispatch){
-  const now=time();
+  const now=time();if(retainedBusy)throw fail();
   // Demand-driven review avoids idle provider traffic. Discovery cannot
   // force fallback or a second execution of an uncertain application call.
   if(!flight&&!busy&&now>=reviewAt&&host.checkpoint()){
@@ -112,6 +112,21 @@ function createNativeFleet({initial,validators,configuration,discover,serviceOpt
  }
  const run=(scope,effects,fn)=>execute(fn,(host,work)=>host.run(scope,effects,work));
  const runPrepared=(plan,fn)=>execute(fn,(host,work)=>host.runPrepared(plan,work));
- return Object.freeze({tick,run,runPrepared,status:()=>host.status(),close});
+ // Explicit continuity lane for an already verified owner only. No
+ // discovery, transfer vote, lease issuance/renewal or journal acceptance
+ // occurs. Exclusive local entry prevents concurrent write/transfer from
+ // replacing the exact retained proof before the read response is released.
+ async function runRetainedRead(scope,fn){
+  time();
+  if(closed||flight||busy||host.status().state!=='verified'||typeof fn!=='function')throw fail();
+  const h=host;retainedBusy=true;busy++;
+  try{
+   services??=h.bindServices(serviceOptions);
+   const result=await h.runRetainedRead(scope,()=>fn(services));
+   if(closed||host!==h||h.status().state!=='verified')throw fail();
+   return result;
+  }finally{retainedBusy=false;busy--;}
+ }
+ return Object.freeze({tick,run,runPrepared,runRetainedRead,status:()=>host.status(),close});
 }
 module.exports={createNativeFleet,rankSuccessors};

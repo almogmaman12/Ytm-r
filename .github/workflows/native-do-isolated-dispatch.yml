@@ -1,0 +1,52 @@
+name: Explicit isolated native DO bot dispatch (manual only)
+run-name: Isolated native DO dispatch ${{ inputs.plan_digest }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact signed current-main release SHA
+        required: true
+        type: string
+      plan_digest:
+        description: SHA256 of separately owner-approved canonical isolated plan
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: isolated-native-do-manual-dispatch
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: github.repository == 'almogmaman12/Ytm-r' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.actor == 'almogmaman12' && github.triggering_actor == 'almogmaman12'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # pinned v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # pinned v4
+        with:
+          node-version: '24'
+      - name: Dispatch only the exact isolated protected functional workflow
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --input-type=module <<'NODE'
+          import {dispatchIsolatedNativeDo} from './server/relay-scheduler-worker/native-do-isolated-dispatch.mjs';
+          try {
+            const r=await dispatchIsolatedNativeDo({env:process.env,fetchImpl:globalThis.fetch});
+            console.log('Exact isolated run waiting for independent owner approval: '+r.runId);
+          } catch {
+            // A failed or unknown POST outcome must be investigated by run title,
+            // never automatically retried. Do not print credentials/response.
+            console.error('Isolated dispatch not independently confirmed; do not retry automatically.');
+            process.exitCode=1;
+          }
+          NODE
