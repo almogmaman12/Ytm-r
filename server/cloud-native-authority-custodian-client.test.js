@@ -3,10 +3,12 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),crypto=re
 const {createNativeAuthorityCustodianClient,custodianClientIdentity,createCustodianBoundNativeFleetAdmission}=require('./cloud-native-authority-custodian-client');
 const sha=x=>crypto.createHash('sha256').update(x).digest('hex');
 const signer=()=>{const k=crypto.generateKeyPairSync('ed25519');return {...k,pem:k.publicKey.export({type:'spki',format:'pem'}),digest:sha(k.publicKey.export({type:'spki',format:'der'}))};};
-const endpoint=(mode,label,signerDigest)=>{
- const authenticationKey=crypto.randomBytes(32).toString('hex'),authenticationKeyDigest=sha(Buffer.concat([Buffer.from('ytmr-authority-custodian-auth-v1\0'),Buffer.from(authenticationKey,'hex')]));
+const endpoint=(mode,label,signerDigest,authenticationKey=crypto.randomBytes(32).toString('hex'))=>{
  const url='https://'+label+'.invalid/v1/ytmr/native-authority/'+(mode==='lease'?'lease-read':'admission-read'),scopeDigest=sha(label);
- return {url,scopeDigest,endpointDigest:sha(JSON.stringify(['ytmr-native-authority-custodian-endpoint-v1',mode,url,scopeDigest,signerDigest,authenticationKeyDigest])),authenticationKey,authenticationKeyDigest};
+ const salt=JSON.stringify(['ytmr-native-authority-custodian-pins-v2',mode,url,scopeDigest,signerDigest]);
+ const pins=crypto.pbkdf2Sync(Buffer.from(authenticationKey,'hex'),salt,600000,64,'sha256');
+ try{return {url,scopeDigest,endpointDigest:pins.subarray(32).toString('hex'),authenticationKey,authenticationKeyDigest:pins.subarray(0,32).toString('hex')};}
+ finally{pins.fill(0);}
 };
 const now=1800000000000,leaseSubject=sha('synthetic exact lease subject');
 const leaseRequest={kind:'ytmr-owner-lease-v1',subject:leaseSubject,nonce:sha('nonce'),issuedAt:now,expiresAt:now+60000};
@@ -29,7 +31,7 @@ test('real HTTPS route client uses only exact scoped authorities; transport outa
    const b=routes.find(r=>r.url===url);
    assert.equal(o.redirect,'manual');assert.equal(o.credentials,'omit');
    assert.equal(o.headers['x-ytmr-custodian-scope'],b.scopeDigest);
-   assert.equal(o.headers['x-ytmr-custodian-auth'],crypto.createHmac('sha256',Buffer.from(b.authenticationKey,'hex')).update(JSON.stringify(['ytmr-native-authority-custodian-read-v1',b.endpointDigest,b.scopeDigest,o.body])).digest('hex'));
+   assert.equal(o.headers['x-ytmr-custodian-auth'],crypto.createHmac('sha256',Buffer.from(b.authenticationKey,'hex')).update(JSON.stringify(['ytmr-native-authority-custodian-read-v2',b.endpointDigest,b.scopeDigest,o.body])).digest('hex'));
    if(mode==='outage'&&url===routes[0].url)throw new TypeError('synthetic unreachable transport');
    if(mode==='denial')return response(url,{},403);
    if(mode==='redirect')return response(url,{},302);
@@ -47,6 +49,26 @@ test('real HTTPS route client uses only exact scoped authorities; transport outa
  seen=[];await assert.rejects(client.read({...leaseRequest,subject:sha('other authority')}));assert.equal(seen.length,0);
  assert.throws(()=>createNativeAuthorityCustodianClient({...conf,endpoints:[{...routes[0],endpointDigest:sha('wrong endpoint')}]}));
  assert.throws(()=>createNativeAuthorityCustodianClient({...conf,endpoints:[routes[0],routes[0]]}));
+ assert.throws(()=>createNativeAuthorityCustodianClient({...conf,endpoints:[{...routes[0],authenticationKey:crypto.randomBytes(32).toString('hex')}]}));
+ assert.throws(()=>createNativeAuthorityCustodianClient({...conf,endpoints:[{...routes[0],url:routes[1].url}]}));
+ assert.throws(()=>createNativeAuthorityCustodianClient({...conf,endpoints:[{...routes[0],scopeDigest:routes[1].scopeDigest}]}));
+ const sameKeyOtherRoute=endpoint('lease','custodian-other',k.digest,routes[0].authenticationKey);
+ assert.notEqual(sameKeyOtherRoute.authenticationKeyDigest,routes[0].authenticationKeyDigest);
+ assert.throws(()=>createNativeAuthorityCustodianClient({...conf,endpoints:[routes[0],sameKeyOtherRoute]}));
+ const differentSigner=signer();
+ assert.throws(()=>createNativeAuthorityCustodianClient({...conf,signerPublicKey:differentSigner.pem,signerDigest:differentSigner.digest,endpoints:[routes[0]]}));
+ const {leaseSubject:ignored,...admissionConf}=conf;
+ assert.throws(()=>createNativeAuthorityCustodianClient({...admissionConf,mode:'admission',
+  admissionPin:{deploymentBindingDigest:sha('deployment'),validatorSetDigest:sha('validators'),profileDigests:[sha('profile')]},
+  endpoints:[{...routes[0],url:routes[0].url.replace('lease-read','admission-read')}]}));
+
+ // A v1 configuration cannot be reinterpreted as v2, even if its key is
+ // a well-formed 32-byte synthetic credential. Static legacy commitment
+ // for the fixed test secret (no weak hash applied by the runtime).
+ const legacy={...routes[0],authenticationKey:'ab'.repeat(32),
+  authenticationKeyDigest:'480e1ea03b59a5e13392146d9800f143ff124e860480e0eb686fe47b6fbecb8e',endpointDigest:'cd'.repeat(32)};
+ assert.throws(()=>createNativeAuthorityCustodianClient({...conf,endpoints:[legacy]}));
+
  client.close();await assert.rejects(client.read(leaseRequest));
 });
 test('independent admission client pins deployment/profile and exact challenge; fake host composition is rejected before native construction',async()=>{

@@ -17,20 +17,26 @@ function keyOf(pem,id){
  if(!hex(id)||key.type!=='public'||key.asymmetricKeyType!=='ed25519'||key.export({type:'spki',format:'pem'})!==pem||sha(key.export({type:'spki',format:'der'}))!==id)throw fail();
  return key;
 }
-function bytesOf(k,id){
- if(typeof k!=='string'||!hex(k)||!hex(id))throw fail();
- const bytes=Buffer.from(k,'hex');
- if(sha(Buffer.concat([Buffer.from('ytmr-authority-custodian-auth-v1\0'),bytes]))!==id)throw fail();
- return bytes;
-}
+// Versioned, context-bound credential commitment. The 32-byte key remains
+// a CSPRNG device secret for HMAC; the two independently derived public
+// pins are never usable as credentials. Derive only at host construction,
+// not per request. The fixed salt includes the unique scoped endpoint and
+// signer identity; old v1 SHA commitments are intentionally not accepted.
 function endpointOf(s,mode,signerDigest){
- if(!exact(s,['url','scopeDigest','endpointDigest','authenticationKey','authenticationKeyDigest'])||![s.scopeDigest,s.endpointDigest].every(hex))throw fail();
+ if(!exact(s,['url','scopeDigest','endpointDigest','authenticationKey','authenticationKeyDigest'])||
+    ![s.scopeDigest,s.endpointDigest,s.authenticationKey,s.authenticationKeyDigest].every(hex))throw fail();
  let u;try{u=new URL(s.url);}catch{throw fail();}
  if(u.protocol!=='https:'||u.username||u.password||u.port||u.search||u.hash||u.pathname!==paths[mode]||u.href!==s.url)throw fail();
- const endpointDigest=sha(JSON.stringify(['ytmr-native-authority-custodian-endpoint-v1',mode,s.url,s.scopeDigest,signerDigest,s.authenticationKeyDigest]));
- if(endpointDigest!==s.endpointDigest)throw fail();
- const auth=bytesOf(s.authenticationKey,s.authenticationKeyDigest);
- return Object.freeze({url:s.url,origin:u.origin,scopeDigest:s.scopeDigest,endpointDigest,authenticationKeyDigest:s.authenticationKeyDigest,auth});
+ const auth=Buffer.from(s.authenticationKey,'hex');
+ let derived,matched=false;
+ try{
+  const salt=Buffer.from(JSON.stringify(['ytmr-native-authority-custodian-pins-v2',mode,s.url,s.scopeDigest,signerDigest]));
+  derived=crypto.pbkdf2Sync(auth,salt,600000,64,'sha256');
+  if(!crypto.timingSafeEqual(derived.subarray(0,32),Buffer.from(s.authenticationKeyDigest,'hex'))||
+     !crypto.timingSafeEqual(derived.subarray(32,64),Buffer.from(s.endpointDigest,'hex')))throw fail();
+  matched=true;
+  return Object.freeze({url:s.url,origin:u.origin,scopeDigest:s.scopeDigest,endpointDigest:s.endpointDigest,authenticationKeyDigest:s.authenticationKeyDigest,auth});
+ }finally{derived?.fill(0);if(!matched)auth.fill(0);}
 }
 function signature(value,key,body){
  if(typeof value!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(value))throw fail();
@@ -57,13 +63,7 @@ function createNativeAuthorityCustodianClient({mode,signerPublicKey,signerDigest
  fetchImpl=globalThis.fetch,clock=Date.now,elapsed=()=>performance.now()}={}){
  if(!Object.hasOwn(paths,mode)||!Array.isArray(endpoints)||endpoints.length<1||endpoints.length>2||
    ![reserve,fetchImpl,clock,elapsed].every(x=>typeof x==='function'))throw fail();
- const key=keyOf(signerPublicKey,signerDigest),bindings=endpoints.map(s=>endpointOf(s,mode,signerDigest));
- // Multiple endpoints may carry the same signer, but they never count as
- // multiple votes. Distinct origin and scoped credentials prevent accidental
- // credential reuse across custody routes; actual supplier independence and
- // durable signer state must be proven externally, not inferred from URLs.
- if(new Set(bindings.map(b=>b.origin)).size!==bindings.length||new Set(bindings.map(b=>b.authenticationKeyDigest)).size!==bindings.length||
-    new Set(bindings.map(b=>b.scopeDigest)).size!==bindings.length)throw fail();
+ const key=keyOf(signerPublicKey,signerDigest);
  let admission;
  if(mode==='lease'){
   if(!hex(leaseSubject)||admissionPin!==undefined)throw fail();
@@ -74,6 +74,17 @@ function createNativeAuthorityCustodianClient({mode,signerPublicKey,signerDigest
     !admissionPin.profileDigests.every(hex)||new Set(admissionPin.profileDigests).size!==admissionPin.profileDigests.length)throw fail();
   admission=Object.freeze({...admissionPin,profileDigests:Object.freeze([...admissionPin.profileDigests])});
  }
+ const bindings=[];
+ try{
+  for(const s of endpoints)bindings.push(endpointOf(s,mode,signerDigest));
+  // Context-bound commitments differ even for reused credentials. Enforce
+  // actual credential separation with a timing-safe comparison, never log
+  // or expose the underlying key. Routes of one signer are still one vote.
+  if(new Set(bindings.map(b=>b.origin)).size!==bindings.length||
+     new Set(bindings.map(b=>b.authenticationKeyDigest)).size!==bindings.length||
+     new Set(bindings.map(b=>b.scopeDigest)).size!==bindings.length||
+     bindings.length===2&&crypto.timingSafeEqual(bindings[0].auth,bindings[1].auth))throw fail();
+ }catch{for(const b of bindings)b.auth.fill(0);throw fail();}
  let high=0,mono=0,closed=false,busy=false;
  function time(){
   const at=clock(),m=elapsed();
@@ -114,7 +125,7 @@ function createNativeAuthorityCustodianClient({mode,signerPublicKey,signerDigest
     valid();
     if(await reserve(Object.freeze({mode,endpointDigest:b.endpointDigest,scopeDigest:b.scopeDigest,requests:1,maxResponseBytes:maxResponse}))!==true)throw fail();
     valid();
-    const mac=crypto.createHmac('sha256',b.auth).update(JSON.stringify(['ytmr-native-authority-custodian-read-v1',b.endpointDigest,b.scopeDigest,body])).digest('hex');
+    const mac=crypto.createHmac('sha256',b.auth).update(JSON.stringify(['ytmr-native-authority-custodian-read-v2',b.endpointDigest,b.scopeDigest,body])).digest('hex');
     const ctl=new AbortController();let timer,r;
     const abort=()=>ctl.abort();signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)ctl.abort();
     const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{ctl.abort();reject(fail());},Math.max(1,deadline-mono));});

@@ -10,8 +10,20 @@ independent_required still remains closed.
 
 A trusted host must provision an exact HTTPS endpoint URL, resource-scope
 digest, scoped high-entropy authentication key and fingerprint, public
-Ed25519 signer and fingerprint for each endpoint. The exact endpoint digest
-binds all those identities. A lease client is pinned to the exact existing
+Ed25519 signer and fingerprint for each endpoint. The v2 exact endpoint and key commitment pins are derived together using
+PBKDF2-HMAC-SHA256, 600,000 iterations, 64 output bytes, with the 32-byte
+high-entropy authentication key as input and this UTF-8 canonical JSON salt:
+["ytmr-native-authority-custodian-pins-v2",mode,url,scopeDigest,signerDigest].
+The first 32 bytes encode authenticationKeyDigest as lowercase hex, the
+last 32 bytes encode endpointDigest as lowercase hex. These public pins
+are not credentials. Derive once per configured endpoint at construction
+(maximum two per client), not per request. Distinct alternate routes must
+also have distinct raw keys. HMAC requests use the v2 domain
+"ytmr-native-authority-custodian-read-v2" with the same exact endpoint,
+scope and body tuple; the real server must implement this matching contract.
+The v1 SHA commitment and old HMAC domain are not accepted. No v1 deployed
+client is known; do not change or export existing keys to migrate this
+unqualified adapter. A lease client is pinned to the exact existing
 membership/generation/owner subject. The admission client accepts only the
 pinned deployment binding and validator set, and explicit qualified provider
 profiles. The authenticated request binds the exact current challenge,

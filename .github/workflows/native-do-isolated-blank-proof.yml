@@ -1,0 +1,63 @@
+name: Isolated native DO exact blank readback (independent approval required)
+run-name: Isolated native DO blank proof ${{ inputs.plan_digest }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact signed current-main release SHA
+        required: true
+        type: string
+      plan_digest:
+        description: SHA256 of canonical Reader-only blank source plan
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: isolated-native-do-provision-one-worker
+  cancel-in-progress: false
+jobs:
+  blank-proof:
+    if: github.repository == 'almogmaman12/Ytm-r' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.actor == 'github-actions[bot]' && github.triggering_actor == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    environment: isolated-native-do-provisioning
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Execute reviewed exact Reader-only blank source proof
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+          YTMR_DO_BLANK_PLAN: ${{ secrets.YTMR_DO_BLANK_PLAN }}
+          YTMR_DO_VERSION_READ_TOKEN: ${{ secrets.YTMR_DO_VERSION_READ_TOKEN }}
+          YTMR_DO_BLANK_WRAP_KEY: ${{ secrets.YTMR_DO_BLANK_WRAP_KEY }}
+        run: |
+          set -eu
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --input-type=module <<'NODE'
+          import {mkdir,writeFile,appendFile} from 'node:fs/promises';
+          import {proveIsolatedBlankSource,sealBlankProof} from './server/relay-scheduler-worker/native-do-isolated-blank-proof.mjs';
+          const report=await proveIsolatedBlankSource({staticPlan:process.env.YTMR_DO_BLANK_PLAN,env:process.env,githubToken:process.env.GITHUB_TOKEN,readerToken:process.env.YTMR_DO_VERSION_READ_TOKEN,wrapKey:process.env.YTMR_DO_BLANK_WRAP_KEY,fetchImpl:globalThis.fetch});
+          const envelope=sealBlankProof({report,wrapKey:process.env.YTMR_DO_BLANK_WRAP_KEY,staticPlan:process.env.YTMR_DO_BLANK_PLAN,env:process.env});
+          await mkdir('isolated-native-do-blank-evidence',{recursive:true});
+          await writeFile('isolated-native-do-blank-evidence/readback.enc.json',envelope,{mode:0o600});
+          await appendFile(process.env.GITHUB_STEP_SUMMARY,'Encrypted blank-source evidence (browser-held key only):\n\n```json\n'+envelope+'\n```\n');
+          console.log(report.status);
+          if(report.status!=='blank_source_readback_review_pending')process.exitCode=1;
+          NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-native-do-blank-readback-${{ github.run_id }}
+          path: isolated-native-do-blank-evidence/readback.enc.json
+          retention-days: 1
+          if-no-files-found: error
