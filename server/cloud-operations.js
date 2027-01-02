@@ -226,7 +226,7 @@ function operations(name,runAtomic,options={}){
       const update=pg?`jsonb_set(ytmr_ops_prefs_v1.data,'{readAt}',to_jsonb(GREATEST(COALESCE(CAST(${current} AS bigint),0),${p(3,'bigint')})))`:`json_set(ytmr_ops_prefs_v1.data,'$.readAt',MAX(COALESCE(${current},0),${p(3,'bigint')}))`;
       const result=await runAtomic([stmt(`INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES (${p(1)},${p(2,'jsonb')}) ON CONFLICT(scope) DO UPDATE SET data=${update} WHERE ${doc} AND (${validPrior}) RETURNING scope,${text('data')} AS data`,value.scope,base,String(value.readAt))]);
       const rows=result?.[0];if(!Array.isArray(result)||result.length!==1||!Array.isArray(rows)||rows.length!==1||rows[0]?.scope!==value.scope||typeof rows[0].data!=='string')throw Error('Mark-read effect unconfirmed');
-      const docRead=require('./system-ops').preferenceDocument(rows[0].data),rawReadAt=JSON.parse(docRead.fields.get('readAt'));
+      const docRead=require('./cloud-preference-document').preferenceDocument(rows[0].data),rawReadAt=JSON.parse(docRead.fields.get('readAt'));
       if(!Number.isSafeInteger(rawReadAt)||rawReadAt<value.readAt||rawReadAt>253402300739999)throw Error('Mark-read effect unconfirmed');
       return rows;
     },

@@ -1,6 +1,8 @@
 import {test,before} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import portablePreferences from '../cloud-preference-document.js';
+import hostPreferences from '../system-ops.js';
 import {canonicalReviewAuthorization,makeFixedFirstScopeReviewComment,verifyFixedFirstScopeReview,verifyFixedFirstReview} from './d1-isolated-review-binding.mjs';
 import {prepareFirstHostedGroupArtifact} from './d1-fixed-hosted-first-bundle.mjs';
 import {regenerateFixedFirstScopeUploadArtifact,diagnoseBlankFixedFirstScope,discoverBlankFixedFirstScope,uploadFixedFirstScopeOperator,fixedFirstDiagnostic} from './d1-fixed-hosted-first-operator.mjs';
@@ -26,12 +28,12 @@ async function approval(action='upload',extra={}){
   return Response.json([{state:'approved',user:{id:2},environments:[{id:1,name:environment}],comment}]);
  }});
 }
-function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVersion=false,loseUpload=false,diagnosticShapeFailure=false,omitBindings=false,settingsMissing=false,settingsWrong=false,latestMismatch=false,envContradiction=false}={}){
+function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVersion=false,loseUpload=false,diagnosticShapeFailure=false,omitBindings=false,settingsMissing=false,settingsWrong=false,latestMismatch=false,envContradiction=false, oversizedDiscovery=false}={}){
  let installed=!blank,put=0,gets=0,events=[],versionReads=0,deployReads=0,quotaCalls=0;
  const d=artifact.descriptor,p=artifact.plan;
  const worker=()=>({id:workerId,name:d.worker,subdomain:{url:base.url.slice(0,-firstHostedGroupPath.length),enabled:true,previews_enabled:false},logpush:false,observability:{enabled:false},...(diagnosticShapeFailure?{}:{tail_consumers:[]}),references:{domains:[],workers:[],queues:[],durable_objects:[],dispatch_namespace_outbounds:[]}});
  const deployment=()=>({deployments:[{id:installed?u('6'):u('5'),versions:[{version_id:installed?u('8'):u('7'),percentage:100}]}]});
- const version=()=>({id:installed?u('8'):u('7'),main_module:'worker.mjs',compatibility_date:'2026-12-25',compatibility_flags:['nodejs_compat'],modules:[{name:'worker.mjs',content_type:'application/javascript+module',content_base64:Buffer.from(artifact.script).toString('base64')}],bindings:installed?[
+ const version=(includeModules=false)=>({id:installed?u('8'):u('7'),main_module:'worker.mjs',compatibility_date:'2026-12-25',compatibility_flags:['nodejs_compat'],...(includeModules?{modules:[{name:'worker.mjs',content_type:'application/javascript+module',content_base64:Buffer.from(artifact.script).toString('base64')}]}:{}),bindings:installed?[
  ...Object.entries({D1_V3_ENABLED:'1',D1_V3_NAMESPACE:p.namespace,D1_V3_GENERATION:p.generation,D1_V3_AUDIENCE:d.worker,D1_V3_START_MS:String(p.startAt),D1_V3_END_MS:String(p.endAt),D1_V3_FIXED_GROUP_PLAN:wrongBinding?h('0'):p.planDigest}).map(([name,text])=>({name,type:'plain_text',text})),
  ...['D1_V3_APP_DB','D1_V3_CONTROL_DB','D1_V3_AUTHORITY_DB'].map((name,i)=>({name,type:'d1',database_id:DBS[i]})),{name:'D1_V3_HMAC_KEY',type:'secret_text'}]:[]});
  const fetchImpl=async(url,init)=>{
@@ -44,14 +46,14 @@ function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVer
    if(loseUpload)throw Error('synthetic transport loss');installed=true;return Response.json({success:true,result:{}});
   }
   gets++;assert.equal(init.method,'GET');assert.equal(init.headers.Authorization,'Bearer '+readToken);assert.equal(init.redirect,'error');
-  if(path==='workers/'+workerId||path==='workers/'+d.worker)return Response.json({success:true,result:worker()});
+  if(path==='workers/'+workerId||path==='workers/'+d.worker)return Response.json({success:true,result:{...worker(),...(oversizedDiscovery?{oversized:'x'.repeat(1024*1024)}:{})}});
   if(path==='scripts/'+d.worker+'/schedules')return Response.json({success:true,result:{schedules:cron?[{cron:'* * * * *'}]:[]}});
   if(path==='scripts/'+d.worker+'/deployments?page=1&per_page=1'){deployReads++;const r=deployment();if(changed&&deployReads>1)r.deployments[0].id=u('9');return Response.json({success:true,result:r});}
   if(path==='scripts/'+d.worker+'/settings'){
    const r=version();if(settingsWrong)r.bindings=[{name:'unexpected',type:'plain_text',text:'private'}];if(settingsMissing)delete r.bindings;
    return Response.json({success:true,result:r});
   }
-  if(path.startsWith('workers/'+workerId+'/versions/')){versionReads++;if(denyVersion)return new Response('private error body',{status:403});const r=version();if(omitBindings)delete r.bindings;if(envContradiction)r.env={unexpected:{type:'plain_text',text:'private'}};if(latestMismatch&&path.endsWith('/latest'))r.id=u('9');return Response.json({success:true,result:r});}
+  if(path.startsWith('workers/'+workerId+'/versions/')){versionReads++;if(denyVersion)return new Response('private error body',{status:403});const r=version(path.endsWith('?include=modules'));if(omitBindings)delete r.bindings;if(envContradiction)r.env={unexpected:{type:'plain_text',text:'private'}};if(latestMismatch&&path.endsWith('/latest'))r.id=u('9');return Response.json({success:true,result:r});}
   throw Error('Unexpected API');
  };
  return {fetchImpl,metrics:()=>({put,gets,events,versionReads,deployReads,quotaCalls})};
@@ -116,4 +118,25 @@ test('missing modern binding array requires explicit authoritative settings, sam
   assert.equal(report.verifiedBlankWorker,ok);assert.equal(!!report.verifiedDisposablePins,ok);assert(!JSON.stringify(report).includes('private'));
   assert.equal(m.metrics().put,0);assert.equal(d.metrics().put,0);
  }
+});
+
+test('blank metadata read remains strictly bounded at 1MiB; oversized response stops after one GET',async()=>{
+ const m=mocked({blank:true,oversizedDiscovery:true}),a=await approval('discover-blank',{blankWorkerVerified:true});
+ await assert.rejects(discoverBlankFixedFirstScope({approval:a,readToken,fetchImpl:m.fetchImpl,now}));
+ assert.equal(m.metrics().gets,1);assert.equal(m.metrics().put,0);
+});
+
+test('isolated source includes only the shared lossless preference parser, never host routing or services',()=>{
+ assert.equal(portablePreferences.preferenceDocument,hostPreferences.preferenceDocument);
+ const d=portablePreferences.preferenceDocument('{"cloud":{"future":9007199254740993},"readAt":1700000000000,"future":1.234567890123456789}');
+ assert.equal(d.fields.get('readAt'),'1700000000000');
+ assert.equal(d.fields.get('future'),'1.234567890123456789');
+ assert.equal(d.cloud.get('future'),'9007199254740993');
+ assert.throws(()=>portablePreferences.preferenceDocument('{"cloud":{"future":1,"future":2}}'));
+ assert.throws(()=>portablePreferences.preferenceDocument('{"cloud":[]}'));
+ assert(artifact.script.includes('// ../cloud-preference-document.js'));
+ for(const forbidden of ['system-ops.js','cloud-router.js','cloud-postgres.js','cloud-native-alert-receipt.js','ai-shares.js'])assert(!artifact.script.includes('// ../'+forbidden),forbidden);
+ // Exact code may be large, but metadata-only readbacks never carry it. The
+ // original 2MiB code-readback envelope remains ample for this reviewed artifact.
+ assert(Buffer.byteLength(JSON.stringify({result:{modules:[{content_base64:Buffer.from(artifact.script).toString('base64')}]}}))<2*1024*1024);
 });
