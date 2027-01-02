@@ -67,7 +67,10 @@ async function verifyNativeSetupReview({p,target,review,env,github}){
  const approvals=await github('actions/runs/'+env.GITHUB_RUN_ID+'/approvals');must(Array.isArray(approvals)&&approvals.length===1);const a=approvals[0];
  must(a?.state==='approved'&&a.bypass!==true&&a.bypassed!==true&&a.admin_bypass!==true&&a.user?.id===target.reviewerId&&a.environments?.length===1&&a.environments[0]?.id===p.environmentId&&a.environments[0]?.name===ENV&&typeof a.comment==='string'&&a.comment.length===review.length&&timingSafeEqual(Buffer.from(a.comment),Buffer.from(review)));
  async function proveMain(){const m=await github('git/ref/heads/main');must(m?.ref==='refs/heads/main'&&m.object?.type==='commit'&&m.object.sha===p.sourceSha);}
- await proveMain();const c=await github('commits/'+p.sourceSha);must(c?.sha===p.sourceSha&&c.commit?.verification?.verified===true&&c.commit.verification.reason==='valid');
+ // Git Data returns the signed commit object without the per-file patch
+ // payload of the REST commit-diff endpoint. Both preflight and full setup
+ // use the same exact SHA/signature gate under their existing response caps.
+ await proveMain();const c=await github('git/commits/'+p.sourceSha);must(c?.sha===p.sourceSha&&c.verification?.verified===true&&c.verification.reason==='valid');
  return proveMain;
 }
 // GitHub timestamps are seconds precision. The authenticated receipt has

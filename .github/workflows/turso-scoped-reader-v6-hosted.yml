@@ -1,0 +1,102 @@
+name: Protected Turso scoped Reader v6 (manual native bot only)
+run-name: Turso scoped Reader v6 hosted ${{ inputs.resource_pair_digest }} ${{ inputs.plan_digest }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact signed main source SHA
+        required: true
+        type: string
+      plan_digest:
+        description: Immutable static plan digest
+        required: true
+        type: string
+      resource_pair_digest:
+        description: Stable exact two disposable DB identity commitment
+        required: true
+        type: string
+      dispatcher_run_id:
+        description: Exact originating owner dispatcher run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+  checks: read
+  actions: read
+concurrency:
+  group: isolated-turso-scoped-reader-v6-hosted
+  cancel-in-progress: false
+jobs:
+  read:
+    if: github.repository == 'almogmaman12/Ytm-r' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.actor == 'github-actions[bot]' && github.triggering_actor == 'github-actions[bot]' && github.sha == inputs.source_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: isolated-turso-scoped-reader-v6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify immutable clean checkout before credentials
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_CLAIM_MAIN_SHA: ${{ vars.YTMR_TURSO_V6_CLAIM_MAIN_SHA }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse --is-shallow-repository)" = false
+          test "$(git rev-parse refs/remotes/origin/main)" = "$EXPECTED_CLAIM_MAIN_SHA"
+          git diff --quiet HEAD --
+          git diff --cached --quiet HEAD --
+      - name: Verify reviewed native v6 source is enabled before credential step
+        run: |
+          node --input-type=module <<'NODE'
+          import {nativeClaimV6Enabled} from './server/cloud-turso-native-claim-v6.mjs';
+          if(nativeClaimV6Enabled!==true)process.exitCode=1;
+          NODE
+      - name: Independently verify native review, exact fresh scope and run fixed read-only smoke
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+          EXPECTED_RESOURCE_PAIR_DIGEST: ${{ inputs.resource_pair_digest }}
+          EXPECTED_DISPATCHER_RUN_ID: ${{ inputs.dispatcher_run_id }}
+          YTMR_TURSO_V6_CLAIM_MAIN_SHA: ${{ vars.YTMR_TURSO_V6_CLAIM_MAIN_SHA }}
+          YTMR_TURSO_V6_CLAIM_DIGEST: ${{ vars.YTMR_TURSO_V6_CLAIM_DIGEST }}
+          YTMR_TURSO_V6_ARMED_TARGET_RUN_ID: ${{ vars.YTMR_TURSO_V6_ARMED_TARGET_RUN_ID }}
+          YTMR_TURSO_V6_FINAL_EVIDENCE_DIGEST: ${{ vars.YTMR_TURSO_V6_FINAL_EVIDENCE_DIGEST }}
+          YTMR_TURSO_V6_ACCOUNT_DIGEST: ${{ vars.YTMR_TURSO_V6_ACCOUNT_DIGEST }}
+          YTMR_TURSO_V6_ENVIRONMENT_ID: ${{ vars.YTMR_TURSO_V6_ENVIRONMENT_ID }}
+          YTMR_TURSO_V6_REVIEWER_ID: ${{ vars.YTMR_TURSO_V6_REVIEWER_ID }}
+          YTMR_TURSO_V6_READER_BUNDLE: ${{ secrets.YTMR_TURSO_V6_READER_BUNDLE }}
+          YTMR_TURSO_V6_READER_A: ${{ secrets.YTMR_TURSO_V6_READER_A }}
+          YTMR_TURSO_V6_READER_B: ${{ secrets.YTMR_TURSO_V6_READER_B }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse refs/remotes/origin/main)" = "$YTMR_TURSO_V6_CLAIM_MAIN_SHA"
+          git diff --quiet HEAD --
+          git diff --cached --quiet HEAD --
+          node --input-type=module <<'NODE'
+          import {runProtectedTursoReaderV6} from './server/cloud-turso-scoped-reader-v6.mjs';
+          import {writeFile} from 'node:fs/promises';
+          const result=await runProtectedTursoReaderV6({cwd:process.cwd(),bundle:process.env.YTMR_TURSO_V6_READER_BUNDLE,env:process.env,
+            tokenA:process.env.YTMR_TURSO_V6_READER_A,tokenB:process.env.YTMR_TURSO_V6_READER_B,
+            runnerTemp:process.env.RUNNER_TEMP,fetchImpl:globalThis.fetch});
+          await writeFile(process.env.RUNNER_TEMP+'/turso-reader-v6-redacted.json',JSON.stringify(result)+'\n',{mode:0o600});
+          console.log('Protected Reader: '+result.status+'; cleanupRequired=true; hostedQualificationComplete=false');
+          if(result.status!=='read_only_scope_verified_pending_dashboard_cleanup')process.exitCode=1;
+          NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: turso-scoped-reader-v6-redacted
+          path: ${{ runner.temp }}/turso-reader-v6-redacted.json
+          if-no-files-found: error
+          retention-days: 1

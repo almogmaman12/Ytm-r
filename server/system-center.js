@@ -9,6 +9,31 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
   if(operations&&['startRelay','flushSystem','pruneSystem','readConnections','readRelaySessions','readUsageTotals','measureTableStorage'].some(name=>typeof operations[name]!=='function'))throw Error('Invalid system operation adapter');
   const boot=id(),started=now(),days=new Map(),events=[],memory=[],connections=new Map();
   let ready=false,startRecorded=false,flight=null,lastBeat=started,lastPrune=started,dbState=null,failed=false,lastObserved=started,ended=null,dirtySession=false,storageCache=null;
+  // The actual legacy relay's named router can prove exactly this process's
+  // boot on a *subsequent* startup attempt without sending another INSERT.
+  // Portable/independent startup requires its separately qualified host scope
+  // and retains its existing behavior. No public room chooses a boot ID.
+  const legacyNamedStart=!!operations&&schemaInitializer===null;
+  let startAttempted=false,startConfirmed=false,startFloor=String(started);
+  async function confirmLegacyStart(){
+    if(ended!==null)throw Error('Relay start outcome unconfirmed');
+    let proof;
+    if(startAttempted){
+      if(typeof operations.readRelaySession!=='function')throw Error('Relay start outcome unconfirmed');
+      const rows=await operations.readRelaySession(boot);
+      if(Array.isArray(rows)&&rows.length===0){
+        // An exact guarded absence may retry the same never-confirmed boot;
+        // disappearance after an earlier confirmed boot is not new startup.
+        if(startConfirmed)throw Error('Relay start outcome unconfirmed');
+      }else proof=confirmRelayStart(rows,boot,started);
+    }
+    if(!proof){
+      startAttempted=true;
+      proof=confirmRelayStart([await operations.startRelay(boot,started)],boot,started);
+    }
+    if(BigInt(proof.observed_ms)<BigInt(startFloor))throw Error('Relay start outcome unconfirmed');
+    startConfirmed=true;startFloor=proof.observed_ms;
+  }
   async function track(task){
     const start=now(),day=dayKey(start),d=days.get(day)||{calls:0,errors:0,ms:0};
     days.set(day,d);d.calls++;
@@ -38,7 +63,8 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
       await raw('CREATE INDEX IF NOT EXISTS ytmr_connections_scope_at ON ytmr_connections_v1 (scope,at_ms DESC)');
       await raw('CREATE TABLE IF NOT EXISTS ytmr_relay_sessions_v1 (id text PRIMARY KEY,started_ms bigint NOT NULL,observed_ms bigint NOT NULL,ended_ms bigint)');
       await raw('CREATE TABLE IF NOT EXISTS ytmr_usage_v1 (boot text NOT NULL,day text NOT NULL,calls bigint NOT NULL,errors bigint NOT NULL,ms bigint NOT NULL,PRIMARY KEY(boot,day))');}
-      if(operations)confirmRelayStart([await operations.startRelay(boot,started)],boot,started);
+      if(legacyNamedStart)await confirmLegacyStart();
+      else if(operations)confirmRelayStart([await operations.startRelay(boot,started)],boot,started);
       else{
         const rows=await raw('INSERT INTO ytmr_relay_sessions_v1 (id,started_ms,observed_ms) VALUES ($1,$2::bigint,$2::bigint) ON CONFLICT DO NOTHING RETURNING id,CAST(started_ms AS TEXT) AS started_ms,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms',[boot,String(started)]);
         if(Array.isArray(rows)&&rows.length===0)
@@ -107,6 +133,10 @@ function createSystem(raw,{operations=null,schemaInitializer=null,now=Date.now,i
             proof=decodeRawSystemProof(rows,boot,checkpoint);
           }
           confirmSystemProof(proof,expected,boot,checkpoint);
+          if(legacyNamedStart&&checkpoint){
+            if(BigInt(proof.checkpoint.observed_ms)<BigInt(startFloor))throw Error('Relay checkpoint outcome unconfirmed');
+            startFloor=proof.checkpoint.observed_ms;
+          }
           const done=new Set(batch);
           for(let i=events.length-1;i>=0;i--)if(done.has(events[i]))events.splice(i,1);
           for(const u of usage){const d=days.get(u.day);if(d){d.saved=u.calls;d.savedMs=u.ms;d.savedErrors=u.errors;d.dirty=false;}}
