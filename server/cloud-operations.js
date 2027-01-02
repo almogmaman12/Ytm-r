@@ -212,7 +212,23 @@ function operations(name,runAtomic,options={}){
       confirmCompanionBackupDeletion(result[0],room);
       return result[0];
     },
-    async savePreferences(value,markReadOnly=false){
+    async savePreferences(value,markReadOnly=false,typed=undefined){
+      if(!(arguments.length===1||arguments.length===2||arguments.length===3&&arguments[1]===false&&typed!==undefined))throw Error('Invalid preference effect arity');
+      if(typed!==undefined){
+        const x=require('./cloud-native-independent-preference-core').checkNamedPreferenceEffect(value,markReadOnly,typed);
+        if(x.base.pin.provider!==name)throw Error('Preference CAS provider mismatch');
+        const raw=x.base.expectedRaw,values=raw===null?[value.scope,x.effect]:[value.scope,x.effect,raw];
+        const compare=pg?'CAST(data AS TEXT) COLLATE "C"='+p(3):'CAST(data AS TEXT) COLLATE BINARY='+p(3);
+        const sql=raw===null?`INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES (${p(1)},${p(2,'jsonb')}) ON CONFLICT(scope) DO NOTHING`:
+          `UPDATE ytmr_ops_prefs_v1 SET data=${p(2,'jsonb')} WHERE scope=${p(1)} AND ${compare}`;
+        const returned=' RETURNING scope,CAST(data AS TEXT) AS data';
+        const batch=pg?[stmt('WITH changed AS ('+sql+returned+') SELECT changed.*,1/(CASE WHEN (SELECT COUNT(*) FROM changed)=1 THEN 1 ELSE 0 END) AS cas_ok FROM (SELECT 1) a LEFT JOIN changed ON TRUE',...values)]:
+          [stmt(sql+returned,...values),stmt("SELECT CASE WHEN changes()=1 THEN 1 ELSE json_extract('preference cas failed','$') END AS cas_ok")];
+        const result=await runAtomic(batch),row=result?.[0]?.length===1?result[0][0]:null;
+        if(!Array.isArray(result)||result.length!==batch.length||!row||row.scope!==value.scope||typeof row.data!=='string'||canonicalJson(row.data)!==x.effect||
+          (pg?Object.keys(row).length!==3||row.cas_ok!==1:Object.keys(row).length!==2||result[1]?.length!==1||result[1][0]?.cas_ok!==1))throw Error('Independent preference CAS unconfirmed');
+        return [{scope:row.scope,data:row.data}];
+      }
       if(markReadOnly!==true)return last(prefs.upsert(value));
       // Fixed deterministic monotonic effect. No volatile predecessor or
       // server-clock clamp in the persisted arguments. The owner runtime's

@@ -16,10 +16,7 @@ const PREFIX='native-alert-receipt-v1:',LIMIT=512,MAX_PREF=65536,MAX_ENVELOPE=20
 // The warning AAD has a distinct purpose/version even on the shared key.
 const warningName=id=>PREFIX+id;
 const warningAAD=id=>PREFIX+'cloud-warning-v1:'+id;
-const categories=['quota','provider','sync','routing','backup'],notificationCategories=['documents','calendar'];
-const validToggleIntent=(x,allowed)=>exact(x,['version','operationId','at','category','enabled','expectedDigest','expectedRevision','expectedEnabled'])&&x.version===1&&uuid(x.operationId)&&clock(x.at)&&x.at>0&&allowed.includes(x.category)&&typeof x.enabled==='boolean'&&hex(x.expectedDigest)&&dec(x.expectedRevision)&&typeof x.expectedEnabled==='boolean'&&x.expectedEnabled!==x.enabled;
-const validWarningIntent=x=>validToggleIntent(x,categories);
-const validNotificationIntent=x=>validToggleIntent(x,notificationCategories);
+const {validWarningIntent,validLegacyNotificationIntent:validNotificationIntent}=require('./cloud-native-preference-toggle-intent');
 const attempts=new WeakSet(),adapters=new WeakSet(),notificationRecovery=new WeakSet();
 const isAttempt=x=>attempts.has(x),isAdapter=x=>adapters.has(x);
 const receiptName=id=>PREFIX+id;
@@ -28,7 +25,7 @@ const rejected=()=>Error('Native alert receipt unconfirmed');
 const stale=()=>Object.assign(Error('Native warning predecessor changed'),{code:'NATIVE_WARNING_STALE_BASE'});
 const baseDigest=raw=>sha(raw===null?'absent':canonicalJson(raw));
 const warningEnabled=(raw,category)=>require('./system-ops').preferenceDocument(raw).cloud.get(category)!=='false';
-const notificationEnabled=(raw,category)=>require('./system-ops').preferenceDocument(raw).fields.get(category)!=='false';
+const notificationEnabled=(raw,category)=>{const value=require('./system-ops').preferenceDocument(raw).fields.get(category);return category==='push'?value==='true':value!=='false';};
 const full=()=>Object.assign(Error('Native alert receipt capacity reached'),{code:'NATIVE_ALERT_RECEIPT_CAPACITY'});
 function keyBytes(value){
  if(typeof value!=='string')return null;
@@ -142,7 +139,7 @@ function createNativeAlertReceipts({router,key,now=Date.now}={}){
  // An independent stable service key only; never derive from a rotating
  // database URL or change the existing backup encryption key.
  const alertCrypt=codec(material),warningCrypt=codec(material,'ytmr-native-cloud-warning-receipt-v1'),notificationCrypt=codec(material,'ytmr-native-notification-category-receipt-v1'),independentCrypt=codec(material,'ytmr-native-alert-independent-receipt-v1');
- async function applyKind(warning,scope,intent,{verifyOwner,onMutation=()=>{},independent=null}={},notification=false,ordinary=false,readOnly=false){
+ async function applyKind(warning,scope,intent,{verifyOwner,onMutation=()=>{},independent=null,verifyPushSubscription}={},notification=false,ordinary=false,readOnly=false){
   if(!hex(scope)||!(warning?(notification?validNotificationIntent(intent):validWarningIntent(intent)):validIntent(intent))||typeof verifyOwner!=='function'||typeof onMutation!=='function')throw rejected();
   if(independent!==null&&(warning||notification||ordinary||readOnly||!independent.slot.current()||independent.slot.binding.scope!==scope||
      independent.slot.binding.operationId!==intent.operationId||independent.slot.binding.readAt!==intent.readAt))throw rejected();
@@ -185,8 +182,14 @@ function createNativeAlertReceipts({router,key,now=Date.now}={}){
      operationId:request.operationId,...(warning?{operation:notification?'notification-category':'cloud-warning',scope,at:request.at,category:request.category,enabled:request.enabled,expectedDigest:request.expectedDigest,expectedRevision:request.expectedRevision,expectedEnabled:request.expectedEnabled}:{readAt:request.readAt,appliedReadAt:body.appliedReadAt}),
      receiptDigest:sha(envelope),verified:true,independentAcceptance:false,durableJournalAck:false})});
   };
+  // The existing owner-phone subscription precondition governs new
+  // push enables, not exact historical receipt recovery. The trusted relay
+  // holds the existing subscription mutex during the entire operation.
+  const checkPush=()=>{if(notification&&request.category==='push'&&request.enabled===true&&
+    (typeof verifyPushSubscription!=='function'||verifyPushSubscription()!==true))throw Object.assign(rejected(),{code:'NATIVE_PUSH_SUBSCRIPTION_REQUIRED'});};
   const plan=(observed,fence)=>{
    if(observed.name!==null||readOnly)throw rejected();
+   checkPush();
    if(!warning&&BigInt(observed.receipt_count)>=BigInt(LIMIT))throw full();
    const at=now();
    if(!clock(at)||at===0||(warning?request.at:request.readAt)>at+30000||!exact(fence,['provider','epoch','revision'])||
@@ -203,6 +206,7 @@ function createNativeAlertReceipts({router,key,now=Date.now}={}){
   };
   const commit=async(q,p)=>{
    if(readOnly)throw rejected();
+   checkPush();
    if(ordinary){
     // Deliberate ordinary action after definitive nonadmission. No receipt
     // claim; exact current fresh predecessor and full cap checked twice.

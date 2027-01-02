@@ -10,7 +10,7 @@ const {createNativeDoWriteLog}=require('./cloud-native-do-write-log');
 const {createNativeWriteLogSlot,nativeWriteLogKeyDigest,nativeWriteLogDoBinding,
  nativeWriteLogDoGrantSubject,quorumGrantSubject}=require('./cloud-native-write-log-protocol');
 const {mutations}=require('./cloud-native-named-journal');
-const {isDurableRequestIdentity,isDurableRequestPlan,argsDigest}=require('./cloud-native-request-identity');
+const {isDurableRequestIdentity,isDurableRequestPlan,argsDigest,createPreparedEffectContext}=require('./cloud-native-request-identity');
 const fail=()=>Error('Native service authority unconfirmed');
 
 // One authenticated work item owns an explicit immutable list of effects.
@@ -19,7 +19,7 @@ const fail=()=>Error('Native service authority unconfirmed');
 function createRequestScope(identity=null){
  if(identity!==null&&!isDurableRequestIdentity(identity))throw fail();
  const local=new AsyncLocalStorage();
- function runCore(scope,effects,fn,prepared=false,retainedLease=null){
+ function runCore(scope,effects,fn,prepared=false,retainedLease=null,preparedPlan=null){
   if(!/^[a-f0-9]{64}$/.test(scope)||typeof scope!=='string'||!Array.isArray(effects)||effects.length>128||
     typeof fn!=='function'||local.getStore())throw fail();
   const queue=Array.from(effects,({name,id,argsDigest:expected})=>{
@@ -28,7 +28,7 @@ function createRequestScope(identity=null){
    return {name,id,...(prepared?{expected}:{})};
   });
   if(new Set(queue.map(x=>x.id)).size!==queue.length)throw fail();
-  const state={scope,queue,active:true,prepared,retainedLease,pending:new Set()};
+  const state={scope,queue,active:true,prepared,preparedPlan,preparedIndex:0,retainedLease,pending:new Set()};
   return local.run(state,async()=>{
    try{
     const result=await fn();
@@ -45,7 +45,7 @@ function createRequestScope(identity=null){
  };
  function runPrepared(plan,fn){
   if(!isDurableRequestPlan(plan,identity))throw fail();
-  return runCore(plan.scope,plan.effects,fn,true);
+  return runCore(plan.scope,plan.effects,fn,true,null,plan);
  }
  function runRetainedRead(scope,lease,fn){
   if(!lease||typeof lease!=='object')throw fail();
@@ -67,7 +67,9 @@ function createRequestScope(identity=null){
    const next=state.queue[0];
    try{if(next?.name!==name||next.expected!==undefined&&argsDigest(args)!==next.expected)throw fail();}
    catch{state.active=false;throw fail();}
-   context=Object.freeze({scope:state.scope,operationIds:Object.freeze([state.queue.shift().id])});
+   const selected=state.queue.shift();
+   context=state.prepared?createPreparedEffectContext(state.preparedPlan,state.preparedIndex++,name,args,identity):
+    Object.freeze({scope:state.scope,operationIds:Object.freeze([selected.id])});
   }
   if(state.prepared||state.retainedLease!==null)state.pending.add(context);
   return context;
@@ -84,8 +86,12 @@ function createRequestScope(identity=null){
  };
  return Object.freeze({run,runPrepared,runRetainedRead,retainedReadLease,requestContext,settleContext,current});
 }
-function createNativeServiceRuntime({pin,transports,validators,journal,authorize,budget,requestIdentity=null,clock=Date.now,elapsed=()=>performance.now(),ownerLayoutWrite=null}){
+function createNativeServiceRuntime({pin,transports,validators,journal,authorize,budget,requestIdentity=null,clock=Date.now,elapsed=()=>performance.now(),ownerLayoutWrite=null,ownerPreferenceWrite=null}){
  const p=Object.freeze({...pin}),owner=transports[p.provider];
+ if(ownerPreferenceWrite!==null){
+  const v=require('./cloud-native-independent-preference-core');
+  if(!v.isIndependentPreferenceBaseVerifier(ownerPreferenceWrite)||ownerPreferenceWrite.verificationKeyDigest===p.verificationKeyDigest||!Array.isArray(validators)||validators.some(x=>require('node:crypto').createHash('sha256').update(require('node:crypto').createPublicKey(x.publicKey).export({type:'spki',format:'der'})).digest('hex')===ownerPreferenceWrite.verificationKeyDigest))throw fail();
+ }
  if(typeof authorize!=='function'||!owner||owner.resourceDigest!==p.resourceDigest)throw fail();
  const provider=createNativeProvider({...owner,provider:p.provider});
  const {domain,key,verificationKey,loadBase,verifyPin,resolveSlot,readGrant,readLatestPinProof}=journal;
@@ -118,7 +124,7 @@ function createNativeServiceRuntime({pin,transports,validators,journal,authorize
   return sql?createQuorumLog({...options,authorityNamespace,members}):
     createNativeDoWriteLog({...journal.doTransport,...options,verificationKey,retainedLatestHead:retainedHead});
  };
- const runtime=createOwnerRuntime({pin:p,provider,validators,retention,openLog,budget,clock,elapsed,ownerLayoutWrite,requestContext:scope.requestContext,settleContext:scope.settleContext,retainedReadLease:scope.retainedReadLease,
+ const runtime=createOwnerRuntime({pin:p,provider,validators,retention,openLog,budget,clock,elapsed,ownerLayoutWrite,ownerPreferenceWrite,requestIdentity,requestContext:scope.requestContext,settleContext:scope.settleContext,retainedReadLease:scope.retainedReadLease,
   authorize:async ctx=>scope.current(ctx.scope)&&await authorize(ctx)===true&&scope.current(ctx.scope)});
  async function runRetainedRead(roomScope,fn){
   const lease=runtime.retainedLease();

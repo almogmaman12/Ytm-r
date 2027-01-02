@@ -15,6 +15,7 @@ internal static class WakeReconnectProofTests
     static void Require(bool value,string why){if(!value)throw new Exception(why);}
     public static async Task Run()
     {
+        await NativeWakeWorkFenceTests.Run();
         const string pub="04743ddb5669ae756dbb51542f103156249812197f57f547ed2cb3dc0079529d052e6e96092352094f374ea364d809d5ac2cd3548d48252387bb54c3c3c49b3ab9";
         const string sig="a4f95c12c355ae2fba9f6fb0e7b6cc9b26b7dadc6a2f73add22663ddb8efa6a2397f10eec525ec8e0a25c76611615319fc087a7fe0af72a0453257fce2de52cc";
         const string agentSig="04c03bd60fe13ff7195fd3ec6db8f1cb5e34f5ee51f67833324c1336371c983e903d384dad14e99df11d020b1d026be267bda942444230d967101b2bb8ecb420";

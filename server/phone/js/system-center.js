@@ -1011,40 +1011,42 @@ function nativeNotificationRequestCurrent(ctx){
   return !!ctx&&nativeNotificationRequestContext===ctx&&nativeNotificationOwnerCurrent(ctx.owner)&&systemId===ctx.request&&opsPendingAction===ctx.action;
 }
 
-function nativeNotificationKeys(scope){return {pending:'ytmr:native-notification-op-v1:'+scope,marker:'ytmr:native-notification-ever-v1:'+scope};}
+function nativeNotificationKeys(scope,push=false){const lane=push?'push-master':'notification';return {pending:'ytmr:native-'+lane+'-op-v1:'+scope,marker:'ytmr:native-'+lane+'-ever-v1:'+scope};}
 function nativeNotificationRecord(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1||
      typeof value.operationId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[a-f0-9]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.operationId)||
      !Number.isSafeInteger(value.at)||value.at<=0||value.at>253402300739999||
-     !['documents','calendar'].includes(value.category)||typeof value.enabled!=='boolean'||
+     !['documents','calendar','push'].includes(value.category)||typeof value.enabled!=='boolean'||
      typeof value.expectedDigest!=='string'||!/^[a-f0-9]{64}$/.test(value.expectedDigest)||typeof value.expectedRevision!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(value.expectedRevision)||BigInt(value.expectedRevision)>9223372036854775807n||typeof value.expectedEnabled!=='boolean'||value.expectedEnabled===value.enabled||
-     !['pending','confirmed','not_admitted_capacity','not_admitted_stale','ordinary_pending','ordinary_confirmed'].includes(value.phase))throw Error();
+     !['pending','confirmed','not_admitted_capacity','not_admitted_stale','not_admitted_subscription','ordinary_pending','ordinary_confirmed'].includes(value.phase)||value.phase==='not_admitted_subscription'&&!(value.category==='push'&&value.enabled===true))throw Error();
   const record={version:1,operationId:value.operationId,at:value.at,category:value.category,enabled:value.enabled,expectedDigest:value.expectedDigest,expectedRevision:value.expectedRevision,expectedEnabled:value.expectedEnabled,phase:value.phase};
   if(value.phase==='confirmed'){if(typeof value.receiptDigest!=='string'||!/^[0-9a-f]{64}$/.test(value.receiptDigest))throw Error();record.receiptDigest=value.receiptDigest;}
   if(Object.keys(value).length!==Object.keys(record).length||Object.keys(record).some(k=>!Object.hasOwn(value,k)))throw Error();
   return record;
 }
-function nativeNotificationStored(scope){
-  const keys=nativeNotificationKeys(scope),marker=localStorage.getItem(keys.marker),stored=localStorage.getItem(keys.pending);
+function nativeNotificationStored(scope,push=false){
+  const keys=nativeNotificationKeys(scope,push),marker=localStorage.getItem(keys.marker),stored=localStorage.getItem(keys.pending);
   if(marker!==null&&marker!=='1'||marker!==null&&stored===null||stored!==null&&marker!=='1')throw Error();
   const previous=stored===null?null:nativeNotificationRecord(JSON.parse(stored));
-  if(previous&&JSON.stringify(previous)!==stored)throw Error();
+  if(previous&&(JSON.stringify(previous)!==stored||(previous.category==='push')!==push))throw Error();
   return {keys,marker,stored,previous};
 }
 async function requestNativeNotification(preferences,admission,options={}){
   const owner=nativeNotificationOwner(),token=owner.token,initialRequest=systemId,initialAction=opsPendingAction,
     current=()=>nativeNotificationOwnerCurrent(owner)&&systemId===initialRequest&&opsPendingAction===initialAction,
-    retry=options?.retry===true,ordinaryCapacity=options?.ordinaryCapacity===true;
+    retry=options?.retry===true,ordinaryCapacity=options?.ordinaryCapacity===true,push=options?.push===true;
   try{
-    if(!current()||systemId||!options||Object.keys(options).some(k=>!['retry','ordinaryCapacity'].includes(k))||retry&&ordinaryCapacity)throw Error();
+    if(!current()||systemId||!options||Object.keys(options).some(k=>!['retry','ordinaryCapacity','push'].includes(k))||retry&&ordinaryCapacity)throw Error();
     const scope=await cloudWarningScope(token);
     if(!current())return;
     await nativeAlertLock(scope,locked=>{
       if(!current()||systemId)throw Error();
-      const {keys,stored,previous}=nativeNotificationStored(scope);
+      const {keys,stored,previous}=nativeNotificationStored(scope,push);
       if(ordinaryCapacity&&(previous?.phase!=='not_admitted_capacity'||!locked||admission?.mode!=='native_only'||!preferences||Object.keys(preferences).length!==1||!Object.hasOwn(preferences,previous.category)))throw Error();
       if(!retry&&admission===null&&(!previous||['confirmed','ordinary_confirmed'].includes(previous.phase))){
-        if(!preferences||Object.keys(preferences).length!==1||!Object.entries(preferences).every(([k,v])=>['documents','calendar'].includes(k)&&typeof v==='boolean'))throw Error();
+        if(!preferences||Object.keys(preferences).length!==1||!Object.entries(preferences).every(([k,v])=>(push?k==='push':['documents','calendar'].includes(k))&&typeof v==='boolean'))throw Error();
+        // A previously persisted master intent never silently downgrades.
+        if(push){if(previous||opsData?.nativePushReceiptSupported===true)throw Error();return opsAction('push',{enabled:preferences.push});}
         return opsAction('notification_pref',{category:Object.keys(preferences)[0],enabled:Object.values(preferences)[0]});
       }
       if(!locked)throw Error();
@@ -1056,6 +1058,7 @@ async function requestNativeNotification(preferences,admission,options={}){
       }else{
         if(retry||!admission||!preferences||Object.keys(preferences).length!==1)throw Error();
         const [category,enabled]=Object.entries(preferences)[0];
+        if((category==='push')!==push)throw Error();
         const offset=typeof ws!=='undefined'&&Number.isFinite(ws?.serverOffset)?Math.round(ws.serverOffset):0;
         intent=nativeNotificationRecord({version:1,operationId:crypto.randomUUID(),at:Date.now()+offset,category,enabled,expectedDigest:admission.expectedDigest,expectedRevision:admission.expectedRevision,expectedEnabled:!enabled,phase:ordinaryCapacity?'ordinary_pending':'pending'});
       }
@@ -1086,10 +1089,10 @@ async function confirmNativeNotificationReply(m,requestContext){
            !validOpsPrefs(p)||typeof r.currentEnabled!=='boolean'||p[ctx.intent.category]!==r.currentEnabled||r.currentDigest!==base?.expectedDigest||r.currentRevision!==base?.expectedRevision||
            !/^[a-f0-9]{64}$/.test(r.currentDigest)||!/^(0|[1-9][0-9]{0,18})$/.test(r.currentRevision))throw Error();
         result=nativeNotificationRecord({...ctx.intent,phase:'ordinary_confirmed'});
-      }else if(m.outcome==='not_admitted_stale_predecessor'){
-        const r=m.data?.nativeReceiptStale;
-        if(!matches(r)||Object.keys(r).length!==12||r.scope!==ctx.scope||r.mutationDispatched!==false)throw Error();
-        result=nativeNotificationRecord({...ctx.intent,phase:'not_admitted_stale'});
+      }else if(m.outcome==='not_admitted_stale_predecessor'||m.outcome==='not_admitted_subscription_required'){
+        const r=m.data?.nativeReceiptStale,subscription=m.outcome==='not_admitted_subscription_required';
+        if(!matches(r)||Object.keys(r).length!==12||r.scope!==ctx.scope||r.mutationDispatched!==false||subscription&&!(ctx.intent.category==='push'&&ctx.intent.enabled===true))throw Error();
+        result=nativeNotificationRecord({...ctx.intent,phase:subscription?'not_admitted_subscription':'not_admitted_stale'});
       }else if(m.outcome==='not_admitted_capacity'){
         const r=m.data?.nativeReceiptFull;
         if(ctx.intent.phase==='ordinary_pending'||!matches(r)||Object.keys(r).length!==13||r.scope!==ctx.scope||r.limit!==512||r.mutationDispatched!==false)throw Error();
@@ -1114,23 +1117,24 @@ function nativeNotificationPendingMessage(record){
   if(opsUnconfirmedView)opsUnconfirmedView.notificationOperationId=record.operationId;
   $('systemStatus').textContent=full?(phoneLocale==='he'?'יומן הקבלות המקומי מלא (512). הבקשה לא בוצעה. אחרי רענון אפשר לבחור שינוי מפורש ללא קבלה.':'Native receipt journal full (512). The request was not applied. Refresh before choosing an explicit change without a receipt.'):(phoneLocale==='he'?'שינוי הגדרת ההתראות טרם אומת. אפשר לבדוק את אותה בקשה.':'Notification change unconfirmed. You can verify the same request.');
   root.querySelector('[data-native-notification-retry]')?.remove();
+  if(record.phase==='not_admitted_subscription'){$('systemStatus').textContent=phoneT('Enable calendar notifications on your owner phone first.');return;}
   if(stale){$('systemStatus').textContent=phoneLocale==='he'?'ההגדרה השתנתה. הבקשה לא בוצעה; רענן ובחר מחדש.':'Preference changed. The request was not applied; refresh and choose again.';return;}
   if(full){
     const admission=opsData?.nativeNotificationReceipt,p=opsData?.prefs;
     // Require a fresh overview/base after capacity proof; never reuse the
     // prior intent or automatically dispatch the ordinary action.
     if(admission?.mode==='native_only'&&validOpsPrefs(p)){
-      const enabled=!p[record.category],label=record.category==='calendar'?(phoneLocale==='he'?'תזכורות לוח שנה':'Calendar reminders'):(phoneLocale==='he'?'שינויי מסמכים':'Document changes');
+      const enabled=!p[record.category],label=record.category==='push'?(phoneLocale==='he'?'התראות מערכת':'System push alerts'):record.category==='calendar'?(phoneLocale==='he'?'תזכורות לוח שנה':'Calendar reminders'):(phoneLocale==='he'?'שינויי מסמכים':'Document changes');
       const choice=phoneLocale==='he'?(enabled?'הפעלת ':'כיבוי ')+label+' ללא קבלה':(enabled?'Enable ':'Disable ')+label+' without receipt';
       const owner=nativeNotificationOwner();
       const b=opsButton(root,choice,()=>{
-        if(nativeNotificationOwnerCurrent(owner)&&confirm(choice+'?')&&nativeNotificationOwnerCurrent(owner))void requestNativeNotification({[record.category]:enabled},admission,{ordinaryCapacity:true});
+        if(nativeNotificationOwnerCurrent(owner)&&confirm(choice+'?')&&nativeNotificationOwnerCurrent(owner))void requestNativeNotification({[record.category]:enabled},admission,{ordinaryCapacity:true,push:record.category==='push'});
       });b.dataset.nativeNotificationRetry='1';
     }
     return;
   }
   if(!root.querySelector('[data-native-notification-retry]')){
-    const retry=opsButton(root,phoneLocale==='he'?'בדוק את אותה בקשה':'Verify same request',()=>requestNativeNotification(null,opsData?.nativeNotificationReceipt??null,{retry:true}));retry.dataset.nativeNotificationRetry='1';
+    const retry=opsButton(root,phoneLocale==='he'?'בדוק את אותה בקשה':'Verify same request',()=>requestNativeNotification(null,opsData?.nativeNotificationReceipt??null,{retry:true,push:record.category==='push'}));retry.dataset.nativeNotificationRetry='1';
 
   }
 }
@@ -1143,8 +1147,9 @@ async function restoreNativeNotificationPending(){
   try{
     const scope=await cloudWarningScope(token);
     if(!current())return;
-    const {previous}=nativeNotificationStored(scope);
-    if(previous&&!['confirmed','ordinary_confirmed'].includes(previous.phase)){
+    const ordinary=nativeNotificationStored(scope).previous,push=nativeNotificationStored(scope,true).previous;
+    const previous=[push,ordinary].find(v=>v&&!['confirmed','ordinary_confirmed'].includes(v.phase));
+    if(previous){
       nativeNotificationPendingMessage(previous);
     }
   }catch{if(current())opsMarkUnconfirmed();}
@@ -1201,14 +1206,14 @@ async function opsReceive(m){
     if(!nativeNotificationRequestCurrent(ctx))return;
     clearTimeout(systemTimer);systemId='';opsPendingAction='';nativeNotificationRequestContext=null;$('systemRefresh').disabled=false;
     if(!valid){opsMarkUnconfirmed();return;}
-    opsData.prefs=m.data.prefs;opsData.nativeNotificationReceipt=grant;opsDraw();return;
+    opsData.prefs=m.data.prefs;opsData.nativeNotificationReceipt=grant;if(m.data.nativePushReceiptSupported===true)opsData.nativePushReceiptSupported=true;opsDraw();return;
   }
   if(['notification_pref_native','notification_pref_ordinary','notification_pref_verify'].includes(opsPendingAction)){
     const ctx=notificationContext;const result=await confirmNativeNotificationReply(m,ctx);
     if(!nativeNotificationRequestCurrent(ctx)||m.request!==systemId)return;
     clearTimeout(systemTimer);systemId='';opsPendingAction='';nativeNotificationRequestContext=null;$('systemRefresh').disabled=false;
     if(!result){opsMarkUnconfirmed();void restoreNativeNotificationPending();return;}
-    if(result.phase==='not_admitted_capacity'||result.phase==='not_admitted_stale'){
+    if(result.phase==='not_admitted_capacity'||result.phase==='not_admitted_stale'||result.phase==='not_admitted_subscription'){
       if(opsData)opsData.nativeNotificationReceipt={version:1,mode:'unavailable',scope:(m.data.nativeReceiptStale||m.data.nativeReceiptFull).scope};
       nativeNotificationPendingMessage(result);return;
     }
@@ -1268,7 +1273,11 @@ function opsDraw(){
     status.textContent=unread+' unread · last 30 days · '+(d.mode==='neon'?'Saved in Neon':'Session only');
     opsMetric(root,[['Unread alerts',unread],['System push',p.push?'On':'Off']]);
     if(opsUnconfirmedHere())root.append(sysEl('p','relay-health-caption',phoneT(opsUnconfirmedLabel)));
-    const a=sysEl('div','ops-actions');opsButton(a,'Mark all read',()=>requestNativeAlertMarkRead(Object.hasOwn(d,'nativeAlertReceipt')?d.nativeAlertReceipt:null));opsButton(a,p.push?'Disable push alerts':'Enable push alerts',()=>opsAction('push',{enabled:!p.push}));root.append(a);
+    const a=sysEl('div','ops-actions');opsButton(a,'Mark all read',()=>requestNativeAlertMarkRead(Object.hasOwn(d,'nativeAlertReceipt')?d.nativeAlertReceipt:null));opsButton(a,p.push?'Disable push alerts':'Enable push alerts',()=>{
+      const admission=d.nativePushReceiptSupported===true?d.nativeNotificationReceipt??{mode:'unavailable'}:null;
+      if(admission?.mode==='base_required'){opsAction('notification_pref_base');return;}
+      void requestNativeNotification({push:!p.push},admission,{push:true});
+    });root.append(a);
     sysTitle(root,'Background notification preferences');
     const preferences=sysEl('div','ops-actions');
     for(const [category,label] of [['calendar','Calendar reminders'],['documents','Document changes']]){

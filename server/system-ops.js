@@ -55,7 +55,7 @@ function mergePreferenceDocument(data,projected,patch){
  }else if(Object.hasOwn(patch,'cloud'))merged.set('cloud',preferenceValue(projected.cloud));
  return preferenceObject(merged);
 }
-function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{},alertJournal=null,warningJournal=null,nativeAlertReceipts=null}={}){
+function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=()=>crypto.randomBytes(16).toString('hex'),warn=()=>console.warn('System Center telemetry write failed.'),onAlert=()=>{},alertJournal=null,warningJournal=null,nativeAlertReceipts=null,ownerPreferenceWrite=null}={}){
  // Deliberately separate staged capability: normal telemetry initialization
  // emits relay_started and flushes/prunes, and preference cache is not an
  // authoritative journal base. Expose none of those methods in staged mode.
@@ -287,12 +287,12 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
  // Same preference serialization/cache and uncertain-notification rules
  // as ordinary setPreference. The adapter has no permission to mutate any
  // other preference, silently fall back or claim an independent journal ACK.
- function applyNativePreference(token,intent,verifyOwner,warning,notification=false){
+ function applyNativePreference(token,intent,verifyOwner,warning,notification=false,verifyPushSubscription){
    const key=scope(token);
    const run=prefTail.then(async()=>{
      if(!nativeAlertReceipts||typeof verifyOwner!=='function'||await verifyOwner()!==true)
        throw Error('Native alert receipt unavailable');
-     const result=await nativeAlertReceipts[notification?'applyNotification':warning?'applyWarning':'apply'](key,intent,{verifyOwner,onMutation:()=>uncertainPrefs.add(key)});
+     const result=await nativeAlertReceipts[notification?'applyNotification':warning?'applyWarning':'apply'](key,intent,{verifyOwner,onMutation:()=>uncertainPrefs.add(key),verifyPushSubscription});
      if(typeof result?.raw!=='string'||result.nativeReceipt?.verified!==true||
         result.nativeReceipt.operationId!==intent.operationId||(warning?(result.nativeReceipt.operation!==(notification?'notification-category':'cloud-warning')||result.nativeReceipt.scope!==key||result.nativeReceipt.at!==intent.at||result.nativeReceipt.category!==intent.category||result.nativeReceipt.enabled!==intent.enabled||result.nativeReceipt.expectedDigest!==intent.expectedDigest||result.nativeReceipt.expectedRevision!==intent.expectedRevision||result.nativeReceipt.expectedEnabled!==intent.expectedEnabled):result.nativeReceipt.readAt!==intent.readAt)||
         result.nativeReceipt.independentAcceptance!==false||result.nativeReceipt.durableJournalAck!==false)
@@ -325,14 +325,28 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
    if(await verifyOwner()!==true||!Array.isArray(rows)||rows.length!==1||rows[0]?.scope!==key)throw Error('Independent mark-read unconfirmed');
    return {status:'verified'};
  }
+ // Fixed independent preference toggle only. Do not treat historical
+ // RETURNING rows as a fresh cache view or fabricate the old native ACK.
+ async function togglePreferenceIndependent(value,markReadOnly,typed,verifyOwner){
+   const contract=require('./cloud-native-independent-preference-core');
+   if(!contract.isIndependentPreferenceBaseVerifier(ownerPreferenceWrite)||typeof schemaInitializer!=='function'||!operations||
+    typeof verifyOwner!=='function'||await verifyOwner()!==true)throw Error('Independent preference toggle unavailable');
+   const x=contract.checkNamedPreferenceEffect(value,markReadOnly,typed),scope=value.scope;
+   if(ownerPreferenceWrite.verifyRetained(scope,typed.intent,typed.base,typed.baseProof)!==true)throw Error('Independent preference base unconfirmed');
+   uncertainPrefs.add(scope);
+   const rows=await operations.savePreferences(value,markReadOnly,typed);
+   if(await verifyOwner()!==true||!Array.isArray(rows)||rows.length!==1||rows[0]?.scope!==scope||
+    typeof rows[0].data!=='string'||require('./cloud-portable').canonicalJson(rows[0].data)!==x.effect)throw Error('Independent preference toggle unconfirmed');
+   return {status:'verified',applicationAck:false,productionEligible:false};
+ }
  const markReadNative=(...args)=>applyNativePreference(...args,false);
  const setCloudWarningNative=(...args)=>applyNativePreference(...args,true);
- const setNotificationNative=(token,intent,verifyOwner)=>applyNativePreference(token,intent,verifyOwner,true,true);
+ const setNotificationNative=(token,intent,verifyOwner,verifyPushSubscription)=>applyNativePreference(token,intent,verifyOwner,true,true,verifyPushSubscription);
  const nativeNotificationBase=(token,verifyOwner)=>nativeWarningBase(token,verifyOwner,true);
- function ordinaryNotificationNative(token,intent,verifyOwner,readOnly=false){
+ function ordinaryNotificationNative(token,intent,verifyOwner,readOnly=false,verifyPushSubscription){
    const key=scope(token),run=prefTail.then(async()=>{
      if(!nativeAlertReceipts||typeof verifyOwner!=='function'||await verifyOwner()!==true)throw Error('Native notification unavailable');
-     const result=await nativeAlertReceipts[readOnly?'verifyOrdinaryNotification':'ordinaryNotification'](key,intent,{verifyOwner,onMutation:()=>uncertainPrefs.add(key)});
+     const result=await nativeAlertReceipts[readOnly?'verifyOrdinaryNotification':'ordinaryNotification'](key,intent,{verifyOwner,onMutation:()=>uncertainPrefs.add(key),verifyPushSubscription});
      const proof=result?.nativeNotificationOrdinary,base=result?.nativeNotificationBase;
      if(!proof||proof.scope!==key||proof.operationId!==intent.operationId||['at','category','enabled','expectedDigest','expectedRevision','expectedEnabled'].some(k=>proof[k]!==intent[k])||
         proof.currentStateVerified!==true||proof.receiptAbsent!==true||proof.nativeReceipt!==false||proof.independentAcceptance!==false||proof.durableJournalAck!==false||
@@ -367,6 +381,6 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
  function recentAlerts(key,after){return local.filter(r=>r.at>after&&cloudEnabled(key,r.kind)&&(r.scope===key||r.scope==='*')&&ALERTS.has(r.kind)&&!['document_changed','calendar_reminder'].includes(r.kind));}
  function pushEnabled(key){return preferenceStateKnown(key)&&prefs.get(key)?.push===true;}
  function categoryEnabled(key,kind){return preferenceStateKnown(key)&&['documents','calendar'].includes(kind)&&prefs.get(key)?.[kind]!==false;}
- return {cloudAlert,cloudEnabled,cloudDeliveryEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,...(typeof schemaInitializer==='function'&&operations?{markReadIndependent}:{}),...(nativeAlertReceipts?{markReadNative,setCloudWarningNative,setNotificationNative,nativeNotificationBase,ordinaryNotificationNative,nativeWarningBase}:{}),analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
+ return {cloudAlert,cloudEnabled,cloudDeliveryEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,...(typeof schemaInitializer==='function'&&operations?{markReadIndependent}:{}),...(ownerPreferenceWrite?{togglePreferenceIndependent}:{}),...(nativeAlertReceipts?{markReadNative,setCloudWarningNative,setNotificationNative,nativeNotificationBase,ordinaryNotificationNative,nativeWarningBase}:{}),analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
 }
 module.exports={createOps,feature,preferenceDocument};

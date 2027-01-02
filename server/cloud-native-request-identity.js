@@ -33,7 +33,7 @@ function argsText(args){
  return raw;
 }
 const argsDigest=args=>sha(argsText(args));
-const plans=new WeakMap(),identities=new WeakSet();
+const plans=new WeakMap(),identities=new WeakSet(),preparedContexts=new WeakMap();
 function createDurableRequestIdentity({key,namespace,store,authorize,budget,authorizeLookup=null}){
  if(!Buffer.isBuffer(key)||key.length!==32||key.every(x=>x===0)||!hex(namespace)||
     ![store?.putIfAbsent,store?.read,store?.verifyRetained,authorize,budget].every(x=>typeof x==='function'))throw fail();
@@ -132,4 +132,18 @@ function createDurableRequestIdentity({key,namespace,store,authorize,budget,auth
  }
  const api=Object.freeze({prepare,...(authorizeLookup===null?{}:{readPrepared,prepareAbsent})});identities.add(api);return api;
 }
-module.exports={createDurableRequestIdentity,argsDigest,isDurableRequestIdentity:identity=>identities.has(identity),isDurableRequestPlan:(plan,identity)=>identities.has(identity)&&plans.get(plan)===identity};
+// A fixed named typed ingress must carry the exact branded original plan
+// and derived effect UUID, not a bare caller-supplied operationIds array.
+function createPreparedEffectContext(plan,index,name,args,identity){
+ if(!identities.has(identity)||plans.get(plan)!==identity||!Number.isSafeInteger(index)||index<0)throw fail();
+ const effect=plan.effects[index];
+ if(!effect||effect.name!==name||effect.argsDigest!==argsDigest(args))throw fail();
+ const context=Object.freeze({scope:plan.scope,operationIds:Object.freeze([effect.id])});
+ preparedContexts.set(context,Object.freeze({scope:plan.scope,requestId:plan.requestId,name,argsDigest:effect.argsDigest,id:effect.id,identity}));
+ return context;
+}
+function isPreparedEffectContext(context,{scope,requestId,name,args,identity}={}){
+ try{const x=preparedContexts.get(context);return !!x&&x.identity===identity&&x.scope===scope&&x.requestId===requestId&&x.name===name&&x.argsDigest===argsDigest(args)&&
+  context.scope===scope&&context.operationIds.length===1&&context.operationIds[0]===x.id;}catch{return false;}
+}
+module.exports={createDurableRequestIdentity,argsDigest,createPreparedEffectContext,isPreparedEffectContext,isDurableRequestIdentity:identity=>identities.has(identity),isDurableRequestPlan:(plan,identity)=>identities.has(identity)&&plans.get(plan)===identity};

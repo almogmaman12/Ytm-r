@@ -164,3 +164,17 @@ test('portable layout core shares the exact unforgeable verifier and legacy inte
  assert.throws(()=>leaf.checkNamedLayoutEffect(scope,layout,null,{intent:{...intent(),layout:{...layout,unknown:true}},base:{},baseProof:{}}));
  const i=intent();assert.deepEqual(portableIntent.layoutIntentProof(i),legacy.layoutIntentProof(i));
 });
+
+test('typed layout malformed arity and explicit undefined cannot downgrade terminal-only admission before compilation',async()=>{
+ const {createNativeNamedJournal}=require('./cloud-native-named-journal');
+ const p=pin('Neon'),i=intent(),b=base(p,i,null),args=namedArgs(scope,i,b,fixtureProof(i,b));
+ let calls=0;const forbidden=()=>{calls++;throw Error('unexpected dispatch');};
+ const journal=createNativeNamedJournal({serialize:forbidden,select:forbidden,authorize:forbidden,openLog:forbidden,providers:{}});
+ const api=operations('Neon',forbidden),ctx={scope,operationIds:[c.randomUUID()]};
+ const forged={...args[3],baseProof:{...args[3].baseProof,signature:c.randomBytes(64).toString('base64url')}};
+ for(const input of [[...args,null],[...args.slice(0,3),forged,0],[...args.slice(0,3),undefined],[...args,null,0]]){
+  await assert.rejects(journal.invoke('saveLayoutIfCurrent',input,ctx),/unconfirmed/);
+  await assert.rejects(api.saveLayoutIfCurrent(...input),/arity/);
+ }
+ assert.equal(calls,0);
+});

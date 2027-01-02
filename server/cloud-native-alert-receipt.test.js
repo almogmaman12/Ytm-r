@@ -19,7 +19,7 @@ assert(a>0&&b>a);
 const wa=source.indexOf("else if(msg.cmd==='ops_cloud_warning_native'){"),wb=source.indexOf("else if(msg.cmd==='ops_mark_read_native'){",wa);
 assert(wa>0&&wb>wa);
 const na=source.indexOf("else if(['ops_notification_pref_native','ops_notification_pref_ordinary','ops_notification_pref_verify'].includes(msg.cmd)){"),nb=source.indexOf("else if(msg.cmd==='ops_notification_pref_base'){",na);assert(na>0&&nb>na);
-const notificationRun=new Function('deps','return async()=>{const {msg,nativeAlertReceipts,ops,calendarOwner,ws,room,databaseReady,token,request,send,require,isUnconfirmedMutation,roomKey,process}=deps;let data;if(false){} '+source.slice(na,nb)+'return {type:msg.cmd,request,data};}');
+const notificationRun=new Function('deps','return async()=>{const {msg,nativeAlertReceipts,ops,calendarOwner,ws,room,databaseReady,token,request,send,require,isUnconfirmedMutation,roomKey,process,serializeSubscription,subscriptionsFor}=deps;let data;if(false){} '+source.slice(na,nb)+'return {type:msg.cmd,request,data};}');
 const warningRun=new Function('deps',`return async()=>{const {msg,nativeAlertReceipts,ops,calendarOwner,ws,room,databaseReady,token,request,send,require,isUnconfirmedMutation,roomKey}=deps;let data;if(false){} ${source.slice(wa,wb)}return {type:msg.cmd,request,data};}`);
 const run=new Function('deps',`return async()=>{const {msg,nativeAlertReceipts,ops,calendarOwner,ws,room,databaseReady,token,request,send,require,isUnconfirmedMutation,roomKey}=deps;let data;if(false){} ${source.slice(a,b)}return {type:msg.cmd,request,data};}`);
 
@@ -70,7 +70,7 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  const notification=(intent,useToken=token,extra={})=>notificationRun({msg:{cmd:'ops_notification_pref_native',value:{request:'req',nativeReceiptIntent:intent}},
   nativeAlertReceipts,ops,calendarOwner:()=>authorized,ws,room,databaseReady:true,token:useToken,request:'req',send:(_ws,v)=>v,require,isUnconfirmedMutation,roomKey,process:{env:{YTMR_NATIVE_NOTIFICATION_RECEIPTS:'1'}},...extra})();
  const ordinaryNotif=(intent,verify=false)=>notification(intent,token,{msg:{cmd:verify?'ops_notification_pref_verify':'ops_notification_pref_ordinary',value:{request:'req',nativeReceiptIntent:intent}}});
- const notificationOp=async(category,enabled,useToken=token)=>{const base=await ops.nativeWarningBase(useToken,person);return {version:1,operationId:crypto.randomUUID(),at:at-10,category,enabled,expectedDigest:base.expectedDigest,expectedRevision:base.expectedRevision,expectedEnabled:base.prefs[category]!==false};};
+ const notificationOp=async(category,enabled,useToken=token)=>{const base=await ops.nativeWarningBase(useToken,person);return {version:1,operationId:crypto.randomUUID(),at:at-10,category,enabled,expectedDigest:base.expectedDigest,expectedRevision:base.expectedRevision,expectedEnabled:category==='push'?base.prefs.push===true:base.prefs[category]!==false};};
  const warningOp=async(category,enabled,useToken=token)=>{const base=await ops.nativeWarningBase(useToken,person);return {version:1,operationId:crypto.randomUUID(),at:at-10,category,enabled,expectedDigest:base.expectedDigest,expectedRevision:base.expectedRevision,expectedEnabled:base.prefs.cloud?.[category]!==false};};
  const native=engines.Supabase,guard=async()=> (await native.query('SELECT epoch::text,revision::text,phase FROM ytmr_live.ytmr_writer_guard')).rows[0];
  const receipt=async id=>(await native.query('SELECT data::text AS data FROM ytmr_live.ytmr_private_config_v1 WHERE name=$1',[receiptName(id)])).rows[0]?.data;
@@ -244,6 +244,28 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  assert.equal((await notification(back)).outcome,'pending_confirmation');assert.equal(ops.categoryEnabled(scope,'calendar'),false);
  const nc=ct();const backProof=await notification(back);assert(backProof.data,backProof.error);assert.equal(backProof.data.prefs.calendar,false);assert.equal(ct(),nc);
  assert.equal((await notification(notif)).data.prefs.documents,false); // historic receipt, current preference
+ // Master push is the existing real route, default false even for an
+ // absent row. Enabling holds the subscription mutex and requires an active
+ // current owner subscription at the mutation only, not exact replay.
+ const master='synthetic-master-push',masterScope=roomKey(master),masterIntent=await notificationOp('push',true,master);
+ assert.equal(masterIntent.expectedEnabled,false);assert.equal(await pref(masterScope),undefined);
+ let subscribed=false,heldPush=false,pushLocks=0;
+ const pushDeps={serializeSubscription:async fn=>{assert.equal(heldPush,false);heldPush=true;pushLocks++;try{return await fn();}finally{heldPush=false;}},subscriptionsFor:t=>{assert.equal(t,master);assert.equal(heldPush,true);return subscribed?[{}]:[];}};
+ assert.equal(require('./cloud-native-preference-toggle-intent').validNotificationIntent(masterIntent),false); // independent route remains unarmed
+ const pushGuard=await guard(),pushCount=ct(),pushWitness=witnessWrites;
+ assert.equal((await notification(masterIntent,master,pushDeps)).outcome,'not_admitted_subscription_required');
+ assert.equal(await receipt(masterIntent.operationId),undefined);assert.equal(await pref(masterScope),undefined);
+ assert.deepEqual(await guard(),pushGuard);assert.equal(ct(),pushCount);assert.equal(witnessWrites,pushWitness);
+ subscribed=true;assert.equal((await notification(masterIntent,master,{...pushDeps,calendarOwner:()=>false})).outcome,'pending_confirmation');
+ const masterOn=await notification(masterIntent,master,pushDeps);assert(masterOn.data,masterOn.error);assert.equal(masterOn.data.prefs.push,true);
+ assert.equal(masterOn.data.nativeReceipt.operationId,masterIntent.operationId);
+ assert.equal(masterOn.data.nativeReceipt.durableJournalAck,false);assert.equal(ops.pushEnabled(masterScope),true);
+ assert.equal(ct(),pushCount+1);assert(await receipt(masterIntent.operationId));
+ subscribed=false;const masterOffIntent=await notificationOp('push',false,master);
+ const masterOff=await notification(masterOffIntent,master,pushDeps);assert(masterOff.data,masterOff.error);assert.equal(masterOff.data.prefs.push,false);assert.equal(ops.pushEnabled(masterScope),false);
+ const historicCount=ct(),historic=await notification(masterIntent,master,pushDeps);
+ assert.equal(historic.data.nativeReceipt.receiptDigest,masterOn.data.nativeReceipt.receiptDigest);
+ assert.equal(historic.data.prefs.push,false);assert.equal(ct(),historicCount);assert.equal(heldPush,false);assert(pushLocks>=4);
  // capacity is detected under guard BEFORE changing witness or app state.
  const existing=(await native.query("SELECT count(*)::int AS n FROM ytmr_live.ytmr_private_config_v1 WHERE name LIKE 'native-alert-receipt-v1:%'")).rows[0].n;
  await r.query("INSERT INTO ytmr_private_config_v1(name,data) SELECT 'native-alert-receipt-v1:synthetic-'||i,'{}'::jsonb FROM generate_series(1,$1::int) i",[LIMIT-existing]);
@@ -260,6 +282,11 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  assert.equal(ct(),mutationCount);assert.deepEqual(await guard(),cappedGuard);assert.equal(await pref(scope),cappedPref);assert.equal(witnessWrites,cappedWrites);
  const nf=await notificationOp('documents',true),nfReply=await notification(nf);assert.equal(nfReply.outcome,'not_admitted_capacity');
  assert.equal(nfReply.data.nativeReceiptFull.mutationDispatched,false);assert.equal(await receipt(nf.operationId),undefined);
+ const capPush=await notificationOp('push',true,master);
+ subscribed=true;const capPushReply=await notification(capPush,master,pushDeps);
+ assert.equal(capPushReply.outcome,'not_admitted_capacity');assert.equal(await receipt(capPush.operationId),undefined);
+ assert.equal(ops.pushEnabled(masterScope),false);assert.deepEqual(await guard(),cappedGuard);
+ assert.equal((await notification(masterIntent,master,pushDeps)).data.nativeReceipt.receiptDigest,masterOn.data.nativeReceipt.receiptDigest);
  assert((await notification(notif)).data.nativeReceipt.verified);
  assert((await warning(w)).data.nativeReceipt.verified);
  // Previously committed exact identity remains recoverable at capacity.
@@ -274,6 +301,15 @@ test('actual legacy native owner mark-read: encrypted atomic receipt, exact read
  assert(ordProof.data,ordProof.error);assert.equal(ordProof.data.nativeNotificationOrdinary.currentEnabled,true);
  assert.equal(ordProof.data.nativeNotificationOrdinary.nativeReceipt,false);assert.equal(await receipt(lostOrd.operationId),undefined);
  assert.equal((await guard()).revision,lostOrdGuard.revision);
+ // A separately explicit fresh ordinary master mutation at the unchanged
+ // cap preserves the subscription precondition and never claims a receipt.
+ const explicitMaster=await notificationOp('push',true,master);
+ const ordinaryMaster=(intent,verify=false)=>notification(intent,master,{...pushDeps,msg:{cmd:verify?'ops_notification_pref_verify':'ops_notification_pref_ordinary',value:{request:'req',nativeReceiptIntent:intent}}});
+ subscribed=false;const beforeMasterOrd=await guard();assert.equal((await ordinaryMaster(explicitMaster)).outcome,'not_admitted_subscription_required');assert.deepEqual(await guard(),beforeMasterOrd);
+ subscribed=true;const masterOrd=await ordinaryMaster(explicitMaster);assert(masterOrd.data,masterOrd.error);
+ assert.equal(masterOrd.data.prefs.push,true);assert.equal(masterOrd.data.nativeNotificationOrdinary.receiptAbsent,true);assert.equal(masterOrd.data.nativeNotificationOrdinary.nativeReceipt,false);assert.equal(await receipt(explicitMaster.operationId),undefined);
+ const confirmedMasterOrd=await guard();subscribed=false;
+ const masterReadOnly=await ordinaryMaster(explicitMaster,true);assert.equal(masterReadOnly.data.nativeNotificationOrdinary.currentStateVerified,true);assert.deepEqual(await guard(),confirmedMasterOrd);
 
 });
 
@@ -471,4 +507,38 @@ test('actual notification owner context rejects same-room code/socket changes ac
  // or replace it due the former owner's stale acknowledgement.
  const recovered=setup();await recovered.requestNativeNotification(null,null,{retry:true});
  assert.equal(frames.at(-1).value.nativeReceiptIntent.operationId,intent.operationId);
+});
+
+test('actual phone master push uses a separate stable native UUID, refuses downgrade, and explicitly handles capacity/subscription denial',async()=>{
+ const js=fs.readFileSync(require.resolve('./phone/js/system-center.js'),'utf8');
+ const lock=js.slice(js.indexOf('function nativeAlertLock('),js.indexOf('function nativeAlertStored('));
+ const a=js.indexOf('let nativeNotificationContext=null'),b=js.indexOf('function requestCoordinationInventory(',a),owner='master-test-owner';
+ const storage=new Map(),calls=[],notices=[],errors=[];
+ const make=(supported=true)=>new Function('deps','const {getToken,getCode,crypto,cloudWarningScope,localStorage,navigator,opsMarkUnconfirmed,validOpsPrefs}=deps;let systemTab="overview",systemId="",opsPendingAction="",opsData={nativePushReceiptSupported:deps.supported},ws={readyState:1,phoneAuthed:true};const phoneContextMatches=()=>true;'+lock+js.slice(a,b)+'nativeNotificationPendingMessage=record=>deps.note(record);function opsAction(c,v){deps.opsAction(c,v);if(c!=="notification_pref"&&c!=="push"){systemId="req";opsPendingAction=c;nativeNotificationRequestContext={owner:nativeNotificationOwner(),request:systemId,action:c};}}return {requestNativeNotification,confirmNativeNotificationReply:async m=>{const result=await confirmNativeNotificationReply({...m,request:systemId},nativeNotificationRequestContext);systemId="";opsPendingAction="";nativeNotificationRequestContext=null;return result;}};')({
+  getToken:()=>owner,getCode:()=>true,crypto:crypto.webcrypto,cloudWarningScope:async t=>roomKey(t),supported,
+  localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},navigator:{locks:{request:async(name,opts,fn)=>fn({name})}},
+  opsAction:(...x)=>calls.push(x),opsMarkUnconfirmed:()=>errors.push(1),validOpsPrefs:p=>!!p&&typeof p.push==='boolean',note:r=>notices.push(r)});
+ const scope=roomKey(owner),grant={version:1,mode:'native_only',scope,expectedDigest:'12'.repeat(32),expectedRevision:'11'},opts={push:true};
+ await make(false).requestNativeNotification({push:true},null,opts);assert.deepEqual(calls.pop(),['push',{enabled:true}]); // old-server compatibility before any native intent
+ await make().requestNativeNotification({push:true},null,opts);assert.equal(calls.length,0);
+ const first=make();await first.requestNativeNotification({push:true},grant,opts);
+ const sent=calls.pop(),intent=sent[1].nativeReceiptIntent;
+ assert.equal(sent[0],'notification_pref_native');assert.equal(intent.category,'push');assert.equal(intent.expectedEnabled,false);
+ assert(storage.has('ytmr:native-push-master-op-v1:'+scope));assert(!storage.has('ytmr:native-notification-op-v1:'+scope));
+ const reload=make(false);await reload.requestNativeNotification({push:false},null,opts);assert.equal(calls.length,0);assert.equal(notices.at(-1).operationId,intent.operationId);
+ await reload.requestNativeNotification(null,null,{...opts,retry:true});assert.deepEqual(calls.pop(),sent);
+ const proof={...intent,scope,mutationDispatched:false,independentAcceptance:false,durableJournalAck:false};
+ assert.equal(await reload.confirmNativeNotificationReply({outcome:'not_admitted_subscription_required',data:{nativeReceiptStale:{...proof,mutationDispatched:true}}}),false);
+ await reload.requestNativeNotification(null,null,{...opts,retry:true});assert.deepEqual(calls.pop(),sent);
+ assert.equal((await reload.confirmNativeNotificationReply({outcome:'not_admitted_subscription_required',data:{nativeReceiptStale:proof}})).phase,'not_admitted_subscription');
+ await reload.requestNativeNotification({push:true},null,opts);assert.equal(calls.length,0);
+ const next=make();await next.requestNativeNotification({push:true},grant,opts);
+ const fresh=calls.pop()[1].nativeReceiptIntent;assert.notEqual(fresh.operationId,intent.operationId);
+ const full={...fresh,scope,limit:512,mutationDispatched:false,independentAcceptance:false,durableJournalAck:false};
+ assert.equal((await next.confirmNativeNotificationReply({outcome:'not_admitted_capacity',data:{nativeReceiptFull:full}})).phase,'not_admitted_capacity');
+ await next.requestNativeNotification({push:true},null,opts);assert.equal(calls.length,0);
+ await next.requestNativeNotification({push:true},grant,{...opts,ordinaryCapacity:true});
+ const ordinary=calls.pop();assert.equal(ordinary[0],'notification_pref_ordinary');assert.notEqual(ordinary[1].nativeReceiptIntent.operationId,fresh.operationId);
+ const resumed=make(false);await resumed.requestNativeNotification(null,null,{...opts,retry:true});assert.deepEqual(calls.pop(),['notification_pref_verify',ordinary[1]]);
+ assert(errors.length>0);
 });
