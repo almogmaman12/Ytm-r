@@ -590,7 +590,7 @@ const FIXTURE={
       ]
     },
     {
-      "sql": "UPDATE ytmr_devices_v1 SET data=json_set(data,'$.name',?2,'$.lastSeen',CAST(?3 AS INTEGER)) WHERE id=?1 RETURNING id,json_extract(data,'$.name') AS applied,CAST(json_extract(data,'$.lastSeen') AS TEXT) AS observed",
+      "sql": "UPDATE ytmr_devices_v1 SET data=json_set(data,'$.name',?2,'$.lastSeen',CAST(?3 AS INTEGER)) WHERE id=?1 AND json_type(data,'$.nativeNameReceiptProtocol') IS NULL RETURNING id,json_extract(data,'$.name') AS applied,CAST(json_extract(data,'$.lastSeen') AS TEXT) AS observed",
       "params": [
         "0123456789abcdef",
         "Synthetic two",
