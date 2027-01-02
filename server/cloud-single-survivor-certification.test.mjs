@@ -28,7 +28,7 @@ const fixture=()=>{
  // Synthetic records are intentionally test fixtures only. The verifier is
  // pinned by test code, never by untrusted evidence; no provider calls occur.
  const reports=manifest.scenarios.map((s,i)=>{
- const p=plan.scenarios[i],head=d(),key=d(),history=d();return {version:1,kind:'four_way_single_survivor_hosted_report',source:'authenticated_hosted_isolated_execution',
+ const p=plan.scenarios[i],head=d(),key=d(),history=d();return {version:2,kind:'four_way_single_survivor_hosted_report',source:'authenticated_hosted_isolated_execution',
  planDigest:pins.expectedPlanDigest,manifestDigest,provider:s.provider,contract:s.contract,
  mainCommit:plan.mainCommit,sourceTreeDigest:plan.sourceTreeDigest,workflowDigest:plan.workflowDigest,entrypointDigest:plan.entrypointDigest,
  runId:String(i+1),runAttempt:1,startedAt,completedAt,cleanedAt,issuedAt:cleanedAt+10,expiresAt:now+20000,resources:p.resources,
@@ -52,7 +52,12 @@ const fixture=()=>{
  tables:Object.fromEntries(manifest.tables.map(name=>{const target=d();return [name,{source:'independent_native_readback',expectedDigest:target,nativeReadbackDigest:target,receiptDigest:d()}]})),
  services:Object.fromEntries(manifest.services.map(name=>[name,{source:'relay_http_or_ws',entrypoint:'server/server.js',observedOutcome:'passed',receiptDigest:d()}])),
  operations:Object.fromEntries(Object.entries(manifest.operations).map(([name,effect])=>[name,{source:'actual_relay_service_named_dispatch',effect,nativeReceiptDigest:d(),
- applicationReceiptDigest:d(),journalReceiptDigest:effect==='write'?d():null,ackAfterNativeAndJournal:effect==='write'}])),
+ applicationReceiptDigest:d(),journalReceiptDigest:effect==='write'?d():null,ackAfterNativeAndJournal:effect==='write',
+ ...(name==='measureTableStorage'?{measurement:{version:1,metric:s.tableStorageMeasurement.metric,source:'actual_native_guarded_read',
+  physicalCapabilityAvailable:s.tableStorageMeasurement.physicalCapabilityAvailable,nativeActionCompleted:true,nativeBatches:1,quotaSource:false,table:'ytmr_devices_v1',
+  physicalBytes:s.tableStorageMeasurement.physicalCapabilityAvailable?'8192':null,logicalBytes:s.tableStorageMeasurement.physicalCapabilityAvailable?null:'123',
+  rowsSampled:s.tableStorageMeasurement.physicalCapabilityAvailable?null:1,quality:s.tableStorageMeasurement.physicalCapabilityAvailable?'exact_physical_relation_bytes':'exact_bounded_logical',
+  measurementReceiptDigest:d(),meterReservationReceiptDigest:d()}}:{})}])),
  faults:Object.fromEntries(manifest.faults.map(name=>[name,{source:name==='do-account-quota-denied'?'hosted_simulated_quota_denial_no_production_consumption':'hosted_fault_injection_and_independent_readback',outcome:s.faultOutcomes[name]??'passed',receiptDigest:d()}])),
  quota:{app:quota(p.appQuota),authority:quota(p.authorityQuota)},cleanupDigest:d()};
  });
@@ -139,7 +144,7 @@ test('untrusted signature or duplicate canonical fields rejected',()=>{
  const rogue=generateKeyPairSync('ed25519');
  const signature=es[0].signature;es[0].signature=sign(null,Buffer.from(es[0].body),rogue.privateKey).toString('base64url');
  assert.equal(verifier.assess({envelopes:es}).status,'blocked');es[0].signature=signature;
- const body='{"version":1,'+es[0].body.slice(1);
+ const body='{"version":2,'+es[0].body.slice(1);
  es[0]={body,signature:sign(null,Buffer.from(body),keys.privateKey).toString('base64url')};
  assert.equal(verifier.assess({envelopes:es}).status,'blocked');
 });
@@ -149,4 +154,17 @@ test('trusted verifier retains exact approved plan and refreshes build pins per 
  assert.equal(verifier.assess({envelopes:es}).capabilityConfirmed,true);
  f.pins.currentMainCommit='c'.repeat(40);
  assert.equal(verifier.assess({envelopes:es}).status,'blocked');
+});
+
+test('approved logical SQLite measurement requires actual native bounded receipt; never passive, physical estimate or quota substitute',()=>{
+ const valid=fixture();assert.equal(manifest.version,2);assert.equal(assess(valid).capabilityConfirmed,true);
+ for(const [provider,patch] of [[2,{source:'authenticated_retained_snapshot'}],[3,{nativeActionCompleted:false}],[2,{nativeBatches:0}],
+  [3,{physicalBytes:'4096'}],[2,{physicalCapabilityAvailable:true}],[3,{quotaSource:true}],[2,{quality:'estimated'}],
+  [3,{quality:'measured_logical_lower_bound',rowsSampled:65}],[2,{rowsSampled:0}],[2,{logicalBytes:'0'}],[3,{metric:'postgres_total_relation_bytes'}],
+  [0,{metric:'sqlite_cast_blob_payload_bytes',physicalCapabilityAvailable:false,physicalBytes:null,logicalBytes:'12',rowsSampled:1,quality:'exact_bounded_logical'}],
+  [1,{physicalBytes:null}],[2,{measurementReceiptDigest:null}],[3,{meterReservationReceiptDigest:null}]]){
+  const f=fixture();Object.assign(f.reports[provider].operations.measureTableStorage.measurement,patch);assert.equal(assess(f).status,'blocked');
+ }
+ const old=fixture();old.reports[2].version=1;delete old.reports[2].operations.measureTableStorage.measurement;assert.equal(assess(old).status,'blocked');
+ const reused=fixture();reused.reports[2].operations.measureTableStorage.measurement.meterReservationReceiptDigest=reused.reports[2].operations.measureTableStorage.nativeReceiptDigest;assert.equal(assess(reused).status,'blocked');
 });

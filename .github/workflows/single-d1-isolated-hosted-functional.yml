@@ -1,0 +1,86 @@
+name: Isolated single D1 and independent DO (manual only)
+run-name: Isolated single D1 functional ${{ inputs.plan_digest }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact signed current-main SHA
+        required: true
+        type: string
+      plan_digest:
+        description: SHA256 of independently approved isolated operator plan
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: isolated-single-d1-functional
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.repository == 'almogmaman12/Ytm-r' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.actor == 'github-actions[bot]' && github.triggering_actor == 'github-actions[bot]' && github.sha == inputs.source_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      actions: read
+    environment: isolated-single-d1-functional
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install reviewed pinned artifact compiler
+        working-directory: server/relay-scheduler-worker
+        run: npm ci --ignore-scripts --audit=false --fund=false
+      - name: Verify immutable clean checkout before secrets
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          git diff --quiet HEAD --
+          git diff --cached --quiet HEAD --
+      - name: Verify exact native review and isolated bindings before bounded synthetic D1 operation
+        working-directory: server/relay-scheduler-worker
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SINGLE_D1_OPERATOR_PLAN: ${{ secrets.SINGLE_D1_OPERATOR_PLAN }}
+          SINGLE_D1_APP_READ_TOKEN: ${{ secrets.SINGLE_D1_APP_READ_TOKEN }}
+          SINGLE_D1_AUTHORITY_READ_TOKEN: ${{ secrets.SINGLE_D1_AUTHORITY_READ_TOKEN }}
+          SINGLE_D1_SYNTHETIC_KEYS: ${{ secrets.SINGLE_D1_SYNTHETIC_KEYS }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          git diff --quiet HEAD --
+          git diff --cached --quiet HEAD --
+          node --input-type=module <<'NODE'
+          import {createHash} from 'node:crypto';
+          import {writeFile} from 'node:fs/promises';
+          import {runSingleD1HostedQualification} from './single-d1-isolated-hosted-functional.mjs';
+          const plan=process.env.SINGLE_D1_OPERATOR_PLAN;
+          if(process.env.GITHUB_SHA!==process.env.EXPECTED_SOURCE_SHA||
+             typeof plan!=='string'||! /^[a-f0-9]{64}$/.test(process.env.EXPECTED_PLAN_DIGEST||'')||
+             createHash('sha256').update(plan).digest('hex')!==process.env.EXPECTED_PLAN_DIGEST)throw Error('Exact isolated plan mismatch');
+          const r=await runSingleD1HostedQualification({staticPlan:plan,env:process.env,
+            githubToken:process.env.GITHUB_TOKEN,appReadToken:process.env.SINGLE_D1_APP_READ_TOKEN,
+            authorityReadToken:process.env.SINGLE_D1_AUTHORITY_READ_TOKEN,syntheticKeys:process.env.SINGLE_D1_SYNTHETIC_KEYS,
+            fetchImpl:globalThis.fetch});
+          await writeFile(process.env.RUNNER_TEMP+'/isolated-single-d1-redacted.json',JSON.stringify(r)+'\n');
+          console.log('Isolated native D1: '+r.status+'; full18_68_9Certified=false; productionEligible=false.');
+          if(r.status!=='narrow_native_d1_functional_passed_cleanup_pending')process.exitCode=1;
+          NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-single-d1-redacted
+          path: ${{ runner.temp }}/isolated-single-d1-redacted.json
+          if-no-files-found: error
+          retention-days: 1
