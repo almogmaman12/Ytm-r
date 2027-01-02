@@ -1,6 +1,6 @@
 // One-use isolated Cloudflare editor operator. Never accepts a configurable
 // account, Worker, endpoint, migration class, operation or production key.
-import {createHash, timingSafeEqual, createCipheriv, randomBytes} from 'node:crypto';
+import {createHash, timingSafeEqual, createCipheriv, createDecipheriv, randomBytes} from 'node:crypto';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -25,25 +25,34 @@ const secretNames=['QUAL_TOKEN','QUAL_RATE_ROOT','NATIVE_AUTHORITY_READ_KEY','NA
 const fixedKeyNames=['authorityPrivate','floorPrivate','appPrivate','journalKey',...secretNames];
 const flags=['isolatedOnly','syntheticOnly','freePlanVerified','scopedTokenVerified','zeroApplicationDatabaseBindingsVerified','noProductionCredentialsVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified','soleWriterVerified','cleanupPlanApproved'];
 const quotaFields=['remainingWorkerRequests','remainingDoRequests','remainingDoReadRows','remainingDoWriteRows','remainingStorageBytes','remainingDurationMs','periodResetAt','observedAt','receiptDigest'];
-const fields=['format','sourceSha','artifactDigest','qualificationId','target','blankSource','keysDigest','wrapKeyDigest','editorTokenDigest','readerTokenDigest','editorIssuedAt','readerIssuedAt','editorExpiresAt','readerExpiresAt','issuedAt','expiresAt','quota','reviewNonce','environmentId','scope','rateKeyProof',...flags];
+const fields=['format','sourceSha','artifactDigest','qualificationId','target','blankSource','currentTrafficEvidence','keysDigest','wrapKeyDigest','editorTokenDigest','readerTokenDigest','editorIssuedAt','readerIssuedAt','editorExpiresAt','readerExpiresAt','issuedAt','expiresAt','quota','reviewNonce','environmentId','scope','rateKeyProof',...flags];
 const token=v=>typeof v==='string'&&/^[\x21-\x7e]{20,8192}$/.test(v);
 function checkQuota(q,now,expiry){
  must(exact(q,quotaFields)&&hex(q.receiptDigest)&&positive(q.observedAt)&&q.observedAt<=now&&now-q.observedAt<=15*60000&&positive(q.periodResetAt)&&q.periodResetAt>expiry);
  must(q.remainingWorkerRequests>=bounds.maxWorkerRequests*2&&q.remainingDoRequests>=bounds.maxWorkerRequests*2&&q.remainingDoReadRows>=bounds.maxAuthorityReservedReads*2&&q.remainingDoWriteRows>=bounds.maxAuthorityReservedWrites*2&&q.remainingStorageBytes>=bounds.maxStorageBytes*2&&q.remainingDurationMs>=bounds.maxDoActiveDurationMs*2&&quotaFields.slice(0,6).every(k=>positive(q[k])));
 }
+// Current zero-traffic evidence is a new authenticated owner-dashboard
+// observation, locked by exact canonical plan and native separate review.
+// It never substitutes for the prior sealed source proof or live settings.
+function checkCurrentTraffic(p,target,now){
+ const q=p.currentTrafficEvidence,b=p.blankSource;
+ must(exact(q,['observedAt','invocations','receiptDigest'])&&positive(q.observedAt)&&q.observedAt>b.observedAt&&q.observedAt<=p.issuedAt&&q.observedAt<=now&&now-q.observedAt<=15*60000&&q.invocations===0&&hex(q.receiptDigest));
+ must(q.receiptDigest===sha(canonical({domain:'YTM-NATIVE-DO-CURRENT-BLANK-TRAFFIC-EVIDENCE-V1',targetDigest:isolatedTargetDigest,workerId:b.workerId,versionId:target.blankVersion,deploymentId:b.deploymentId,sourceSha256:b.sha256,observedAt:q.observedAt,invocations:0})));
+}
 export function validateProvisionPlan(raw,env,now=Date.now()){
  must(typeof raw==='string'&&Buffer.byteLength(raw)<16384&&positive(now));const p=JSON.parse(raw),digest=sha(raw),target=validatedTarget(p.target);
- must(exact(p,fields)&&raw===canonical(p)&&p.format==='ytmr-native-do-isolated-provision-v4'&&p.scope==='Individual Workers Editor and Content Read-Only'&&flags.every(k=>p[k]===true)&&hex(p.sourceSha,40)&&hex(p.artifactDigest)&&hex(p.qualificationId)&&hex(p.keysDigest)&&hex(p.wrapKeyDigest)&&hex(p.editorTokenDigest)&&hex(p.readerTokenDigest)&&p.editorTokenDigest!==p.readerTokenDigest&&hex(p.reviewNonce)&&positive(p.environmentId)&&p.environmentId!==target.functionalEnvironmentId);
+ must(exact(p,fields)&&raw===canonical(p)&&p.format==='ytmr-native-do-isolated-provision-v5'&&p.scope==='Individual Workers Editor and Content Read-Only'&&flags.every(k=>p[k]===true)&&hex(p.sourceSha,40)&&hex(p.artifactDigest)&&hex(p.qualificationId)&&hex(p.keysDigest)&&hex(p.wrapKeyDigest)&&hex(p.editorTokenDigest)&&hex(p.readerTokenDigest)&&p.editorTokenDigest!==p.readerTokenDigest&&hex(p.reviewNonce)&&positive(p.environmentId)&&p.environmentId!==target.functionalEnvironmentId);
  must(positive(p.issuedAt)&&positive(p.expiresAt)&&p.issuedAt<=now&&p.expiresAt-now>=300000&&p.expiresAt-p.issuedAt<=bounds.maxWindowMs);
  for(const [i,e] of [[p.editorIssuedAt,p.editorExpiresAt],[p.readerIssuedAt,p.readerExpiresAt]])must(positive(i)&&positive(e)&&i<=p.issuedAt&&e>=p.expiresAt&&e-i<=bounds.maxWindowMs);
  const blank=p.blankSource;must(blankTargetDigest===isolatedTargetDigest&&exact(blank,['name','bytes','sha256','observedAt','evidenceDigest','readerRunId','readerPlan','artifactId','artifactDigest','receiptDigest','workerId','deploymentId'])&&hex(blank.workerId,32)&&blank.workerId!==target.account&&uuid(blank.deploymentId)&&typeof blank.name==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/.test(blank.name)&&blank.name.split('/').every(part=>part!=='.'&&part!=='..'&&part!=='')&&positive(blank.bytes)&&blank.bytes<=64*1024&&hex(blank.sha256)&&positive(blank.observedAt)&&blank.observedAt<=p.issuedAt&&now-blank.observedAt<=15*60000&&hex(blank.evidenceDigest)&&typeof blank.readerRunId==='string'&&/^[1-9][0-9]{0,18}$/.test(blank.readerRunId)&&typeof blank.readerPlan==='string'&&positive(blank.artifactId)&&hex(blank.artifactDigest)&&hex(blank.receiptDigest));
  const readerEnv={...env,GITHUB_WORKFLOW_REF:REPO+'/'+blankWorkflow+'@refs/heads/main',GITHUB_RUN_ID:blank.readerRunId,EXPECTED_PLAN_DIGEST:sha(blank.readerPlan)};
- const reader=validateBlankProofPlan(blank.readerPlan,readerEnv,now);must(reader.p.sourceSha===p.sourceSha&&isDeepStrictEqual(reader.target,target)&&reader.p.environmentId===p.environmentId&&reader.p.readerTokenDigest===p.readerTokenDigest&&reader.p.readerIssuedAt===p.readerIssuedAt&&reader.p.readerExpiresAt===p.readerExpiresAt&&reader.p.expiresAt>=p.expiresAt&&blank.observedAt>=reader.p.issuedAt&&p.editorIssuedAt>blank.observedAt&&p.readerExpiresAt-p.editorIssuedAt>=600000&&reader.p.wrapKeyDigest!==p.wrapKeyDigest);
+ // Prior Reader is historical evidence, validated at its actual authenticated observation, not at the later setup clock. The scoped token itself and current evidence still have live deadlines.
+ const reader=validateBlankProofPlan(blank.readerPlan,readerEnv,blank.observedAt);must(reader.p.sourceSha===p.sourceSha&&isDeepStrictEqual(reader.target,target)&&reader.p.environmentId===p.environmentId&&reader.p.readerTokenDigest===p.readerTokenDigest&&reader.p.readerIssuedAt===p.readerIssuedAt&&reader.p.readerExpiresAt===p.readerExpiresAt&&reader.p.expiresAt>=p.expiresAt&&blank.observedAt>=reader.p.issuedAt&&p.editorIssuedAt>blank.observedAt&&p.readerExpiresAt-p.editorIssuedAt>=600000&&reader.p.wrapKeyDigest!==p.wrapKeyDigest);
  // Exact source evidence is reviewed independently after decrypting the
  // prior Reader-only job's artifact. The setup verifies GitHub provenance
  // and receipt bytes, then repeats actual immutable source hash validation.
  must(blank.evidenceDigest===sha(canonical({domain:'YTM-NATIVE-DO-BLANK-SOURCE-EVIDENCE-V2',targetDigest:isolatedTargetDigest,versionId:target.blankVersion,name:blank.name,bytes:blank.bytes,sha256:blank.sha256,observedAt:blank.observedAt,readerRunId:blank.readerRunId,readerPlanDigest:reader.digest,artifactId:blank.artifactId,artifactDigest:blank.artifactDigest,receiptDigest:blank.receiptDigest,workerId:blank.workerId,deploymentId:blank.deploymentId})));
- validateQualificationRateKeyProof(p.rateKeyProof,p.qualificationId,false);checkQuota(p.quota,now,p.expiresAt);
+ checkCurrentTraffic(p,target,now);validateQualificationRateKeyProof(p.rateKeyProof,p.qualificationId,false);checkQuota(p.quota,now,p.expiresAt);
  must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===REPO+'/'+PATH+'@refs/heads/main'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===p.sourceSha&&env.EXPECTED_SOURCE_SHA===p.sourceSha&&env.EXPECTED_PLAN_DIGEST===digest&&env.GITHUB_ACTOR==='github-actions[bot]'&&env.GITHUB_TRIGGERING_ACTOR==='github-actions[bot]'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID||''));
  const review='ytmr-native-do-provision-v1:'+sha(canonical({domain:'YTM-NATIVE-DO-PROVISION-REVIEW-V1',planDigest:digest,repo:REPO,workflow:PATH,environment:ENV,run:env.GITHUB_RUN_ID,attempt:'1',sha:p.sourceSha,environmentId:p.environmentId,reviewerId:target.reviewerId,expiry:p.expiresAt,targetDigest:isolatedTargetDigest}));
  return {p,digest,review,target,reader};
@@ -61,13 +70,34 @@ async function verifyNativeSetupReview({p,target,review,env,github}){
  await proveMain();const c=await github('commits/'+p.sourceSha);must(c?.sha===p.sourceSha&&c.commit?.verification?.verified===true&&c.commit.verification.reason==='valid');
  return proveMain;
 }
+// GitHub timestamps are seconds precision. The authenticated receipt has
+// milliseconds; permit only the same or preceding API timestamp second.
+const githubTime=x=>{must(typeof x==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(x));const t=Date.parse(x);must(positive(t)&&new Date(t).toISOString()===x.replace('Z','.000Z'));return t;};
+function verifyPriorReceipt({p,target,reader,blankReceipt,priorBlankWrapKey}){
+ const b=p.blankSource;must(hex(priorBlankWrapKey)&&timingSafeEqual(Buffer.from(sha(priorBlankWrapKey),'hex'),Buffer.from(reader.p.wrapKeyDigest,'hex'))&&!timingSafeEqual(Buffer.from(reader.p.wrapKeyDigest,'hex'),Buffer.from(p.wrapKeyDigest,'hex')));
+ must(typeof blankReceipt==='string'&&Buffer.byteLength(blankReceipt)<=256*1024&&sha(blankReceipt)===b.receiptDigest);const envelope=JSON.parse(blankReceipt);
+ must(blankReceipt===canonical(envelope)&&exact(envelope,['aad','iv','ciphertext','tag'])&&isDeepStrictEqual(envelope.aad,blankProofAAD(p.sourceSha,reader.digest,b.readerRunId,target.blankVersion)));
+ for(const [value,bytes] of [[envelope.iv,12],[envelope.tag,16]])must(typeof value==='string'&&Buffer.from(value,'base64').length===bytes&&Buffer.from(value,'base64').toString('base64')===value);
+ must(typeof envelope.ciphertext==='string'&&envelope.ciphertext.length>0&&Buffer.from(envelope.ciphertext,'base64').toString('base64')===envelope.ciphertext);
+ const decipher=createDecipheriv('aes-256-gcm',Buffer.from(priorBlankWrapKey,'hex'),Buffer.from(envelope.iv,'base64'));decipher.setAAD(Buffer.from(canonical(envelope.aad)));decipher.setAuthTag(Buffer.from(envelope.tag,'base64'));
+ const raw=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext,'base64')),decipher.final()])),report=JSON.parse(raw);
+ must(raw===canonical(report)&&exact(report,['status','state','source','planDigest','productionEligible'])&&report.status==='blank_source_readback_review_pending'&&report.planDigest===reader.digest&&report.productionEligible===false);
+ const st=report.state,counts={immutable_modules:[4,5],immutable_modules_with_settings:[8,9],bracketed_legacy:[10]};must(exact(st,['providerGets','stage','sourceMethod'])&&st.stage==='native_main_recheck'&&Object.hasOwn(counts,st.sourceMethod)&&counts[st.sourceMethod].includes(st.providerGets));
+ const src=report.source;must(exact(src,['name','bytes','sha256','contentBase64','observedAt','workerId','versionId','deploymentId'])&&src.versionId===target.blankVersion&&['name','bytes','sha256','observedAt','workerId','deploymentId'].every(k=>src[k]===b[k]));
+ must(typeof src.contentBase64==='string'&&src.contentBase64.length===4*Math.ceil(b.bytes/3));const bytes=Buffer.from(src.contentBase64,'base64');must(bytes.length===b.bytes&&bytes.toString('base64')===src.contentBase64&&sha(bytes)===b.sha256);
+}
 async function verifyPriorBlankArtifact({p,target,reader,github}){
- const proof=p.blankSource;
+ const proof=p.blankSource;must(positive(Number(proof.readerRunId))&&String(Number(proof.readerRunId))===proof.readerRunId);
  const prior=await github('actions/runs/'+proof.readerRunId);
  const bot=x=>x?.login==='github-actions[bot]'&&x?.type==='Bot';
  must(String(prior?.id)===proof.readerRunId&&prior.head_sha===p.sourceSha&&prior.head_branch==='main'&&prior.head_repository?.full_name===REPO&&prior.repository?.full_name===REPO&&prior.path===blankWorkflow&&prior.event==='workflow_dispatch'&&prior.run_attempt===1&&prior.status==='completed'&&prior.conclusion==='success'&&bot(prior.actor)&&bot(prior.triggering_actor)&&prior.display_title==='Isolated native DO blank proof '+reader.digest);
  const reviews=await github('actions/runs/'+proof.readerRunId+'/approvals');must(Array.isArray(reviews)&&reviews.length===1);const r0=reviews[0];must(r0?.state==='approved'&&r0.bypass!==true&&r0.bypassed!==true&&r0.admin_bypass!==true&&r0.user?.id===target.reviewerId&&r0.environments?.length===1&&r0.environments[0]?.id===p.environmentId&&r0.environments[0]?.name===blankEnvironment&&typeof r0.comment==='string'&&r0.comment.length===reader.review.length&&timingSafeEqual(Buffer.from(r0.comment),Buffer.from(reader.review)));
- const artifactList=await github('actions/runs/'+proof.readerRunId+'/artifacts?per_page=10');must(artifactList?.total_count===1&&Array.isArray(artifactList.artifacts)&&artifactList.artifacts.length===1);const art=artifactList.artifacts[0];must(art.id===proof.artifactId&&art.name==='isolated-native-do-blank-readback-'+proof.readerRunId&&art.expired===false&&positive(art.size_in_bytes)&&art.size_in_bytes<=256*1024&&art.digest==='sha256:'+proof.artifactDigest);
+ // The GitHub-protected Reader job can start only after native approval.
+ const jobs=await github('actions/runs/'+proof.readerRunId+'/jobs?per_page=10');must(jobs?.total_count===1&&Array.isArray(jobs.jobs)&&jobs.jobs.length===1);const job=jobs.jobs[0];
+ must(positive(job.id)&&job.run_id===Number(proof.readerRunId)&&job.run_attempt===1&&job.head_sha===p.sourceSha&&job.name==='blank-proof'&&job.status==='completed'&&job.conclusion==='success');
+ const created=githubTime(prior.created_at),started=githubTime(prior.run_started_at),jobStart=githubTime(job.started_at),jobEnd=githubTime(job.completed_at),updated=githubTime(prior.updated_at);
+ must(created>=reader.p.issuedAt-999&&created<=started&&started<=jobStart&&jobStart<=proof.observedAt&&proof.observedAt<=jobEnd+999&&jobEnd<=updated&&jobEnd<=p.editorIssuedAt&&proof.observedAt<reader.p.expiresAt);
+ const artifactList=await github('actions/runs/'+proof.readerRunId+'/artifacts?per_page=10');must(artifactList?.total_count===1&&Array.isArray(artifactList.artifacts)&&artifactList.artifacts.length===1);const art=artifactList.artifacts[0];must(art.id===proof.artifactId&&art.name==='isolated-native-do-blank-readback-'+proof.readerRunId&&art.expired===false&&positive(art.size_in_bytes)&&art.size_in_bytes<=256*1024&&art.digest==='sha256:'+proof.artifactDigest);const artifactCreated=githubTime(art.created_at);must(artifactCreated>=jobStart&&artifactCreated+999>=proof.observedAt&&artifactCreated<=jobEnd+999&&artifactCreated<=p.editorIssuedAt);
  return proof.readerRunId;
 }
 // Read-only GitHub provenance must be complete BEFORE the job retrieves any
@@ -75,7 +105,7 @@ async function verifyPriorBlankArtifact({p,target,reader,github}){
 export async function preflightBlankArtifactDownload({staticPlan,env,githubToken,fetchImpl,now=Date.now}={}){
  const context=validateProvisionPlan(staticPlan,env,now());must(token(githubToken)&&typeof fetchImpl==='function');
  let calls=0,last=now();const clock=()=>{const at=now();must(positive(at)&&at>=last&&at<context.p.expiresAt);last=at;return at;};
- const github=async path=>{must(++calls<=7);const at=clock(),url=gh+path,r=await fetchImpl(url,{method:'GET',headers:{Authorization:'Bearer '+githubToken,Accept:'application/json','X-GitHub-Api-Version':'2026-03-10'},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(Math.min(8000,context.p.expiresAt-at))});must(r?.status===200&&r.redirected!==true&&(!r.url||r.url===url));const value=await responseJSON(r,512*1024);clock();return value;};
+ const github=async path=>{must(++calls<=8);const at=clock(),url=gh+path,r=await fetchImpl(url,{method:'GET',headers:{Authorization:'Bearer '+githubToken,Accept:'application/json','X-GitHub-Api-Version':'2026-03-10'},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(Math.min(8000,context.p.expiresAt-at))});must(r?.status===200&&r.redirected!==true&&(!r.url||r.url===url));const value=await responseJSON(r,512*1024);clock();return value;};
  const proveMain=await verifyNativeSetupReview({...context,env,github});const id=await verifyPriorBlankArtifact({...context,github});await proveMain();return id;
 }
 const refKeys=['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'];
@@ -109,12 +139,13 @@ function verifyDiscovery(v,artifact,vars,p,version,target){
  const ids=qualificationRateIds(p.qualificationId);for(const [i,name] of ['NATIVE_AUTHORITY_RATE_LIMITER','NATIVE_APP_LOG_RATE_LIMITER'].entries()){const b=v.bindings.find(x=>x.name===name);must(b?.type==='ratelimit'&&b.namespace_id===ids[i]&&b.simple?.limit===100&&b.simple?.period===60&&(exact(b.simple,['limit','period'])||exact(b.simple,['limit','period','mitigation_timeout'])&&b.simple.mitigation_timeout===0));}
  return namespace(v,target);
 }
-export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,editorToken,readerToken,syntheticKeys,wrapKey,blankReceipt,serverRoot,fetchImpl,now=Date.now}={}){
+export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,editorToken,readerToken,syntheticKeys,wrapKey,blankReceipt,priorBlankWrapKey,serverRoot,fetchImpl,now=Date.now}={}){
  const state={metadataGets:0,versionsUploaded:0,deploymentsCreated:0,workerRequests:0,workerConfigPatched:false,mutationAttempted:false,stage:'plan'};
  let tmp,cleanup={targetDigest:isolatedTargetDigest,workerId:null,namespaceId:null,discoveryVersion:null,activeVersion:null,opaqueObjectId:null,expiresAt:null};
  try{
  must(blankTargetEnabled===true);must(typeof now==='function'&&typeof fetchImpl==='function'&&[githubToken,editorToken,readerToken].every(token)&&new Set([githubToken,editorToken,readerToken]).size===3&&typeof syntheticKeys==='string'&&Buffer.byteLength(syntheticKeys)<8192);
  const {p,digest,review,target,reader}=validateProvisionPlan(staticPlan,env,now()),keys=JSON.parse(syntheticKeys);cleanup.expiresAt=p.expiresAt;cleanup.target=target;const origin='https://'+target.workerName+'.'+target.accountSubdomain+'.workers.dev',cf='https://api.cloudflare.com/client/v4/accounts/'+target.account+'/workers/';
+ must(hex(priorBlankWrapKey)&&[wrapKey,keys.journalKey,...secretNames.map(k=>keys[k])].every(x=>hex(x)&&!timingSafeEqual(Buffer.from(sha(x),'hex'),Buffer.from(sha(priorBlankWrapKey),'hex'))));
  must(JSON.stringify(keys)===syntheticKeys&&exact(keys,fixedKeyNames)&&sha(syntheticKeys)===p.keysDigest&&hex(wrapKey)&&sha(wrapKey)===p.wrapKeyDigest&&![keys.journalKey,...secretNames.map(k=>keys[k])].includes(wrapKey)&&sha(editorToken)===p.editorTokenDigest&&sha(readerToken)===p.readerTokenDigest&&[keys.journalKey,...secretNames.map(k=>keys[k])].every(x=>hex(x))&&new Set([keys.journalKey,...secretNames.map(k=>keys[k])]).size===7);
  // Validate key derivation before any cloud call with an inert fictional object ID.
  buildSyntheticQualification({qualificationId:p.qualificationId,origin,objectId:'1'.repeat(64),issuedAt:p.issuedAt,expiresAt:p.expiresAt,keys});
@@ -139,13 +170,10 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  }
  async function github(path){return call(gh+path,'GET',githubToken);}
  state.stage='native_review';const proveMain=await verifyNativeSetupReview({p,target,review,env,github});
- // Sealed bytes are downloaded from the exact immutable prior run by the
- // protected job. No plaintext or prior wrapping key is required here.
- state.stage='blank_source_provenance';const proof=p.blankSource;
- must(typeof blankReceipt==='string'&&Buffer.byteLength(blankReceipt)<=256*1024&&sha(blankReceipt)===proof.receiptDigest);const envelope=JSON.parse(blankReceipt);
- must(blankReceipt===canonical(envelope)&&exact(envelope,['aad','iv','ciphertext','tag'])&&isDeepStrictEqual(envelope.aad,blankProofAAD(p.sourceSha,reader.digest,proof.readerRunId,target.blankVersion)));
- for(const [value,bytes] of [[envelope.iv,12],[envelope.tag,16]])must(typeof value==='string'&&Buffer.from(value,'base64').length===bytes&&Buffer.from(value,'base64').toString('base64')===value);
- must(typeof envelope.ciphertext==='string'&&envelope.ciphertext.length>0&&Buffer.from(envelope.ciphertext,'base64').toString('base64')===envelope.ciphertext);
+ // Decrypt the exact authenticated prior envelope before provider contact.
+ // The prior independent wrap is available only in this protected job and
+ // must be removed with setup secrets; it is never the provision wrap.
+ state.stage='blank_source_provenance';verifyPriorReceipt({p,target,reader,blankReceipt,priorBlankWrapKey});
  await verifyPriorBlankArtifact({p,target,reader,github});
  await proveMain();
  const script='scripts/'+target.workerName,metadata=script+'/deployments?page=1&per_page=1',schedules=script+'/schedules',workerByName='workers/'+target.workerName;
@@ -156,10 +184,10 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  const vpath=v=>versions+'/'+v+'?include=modules';
  const blankDeployment=verifyDeployment(await get(metadata),target.blankVersion,p.blankSource.deploymentId);
  const rawGet=async(path,cap)=>{must(path===script&&++state.metadataGets<=18);return call(cf+path,'GET',readerToken,undefined,cap,true);};
- const blank=await readBlankWorkerSource({workerId:id,workerName:target.workerName,versionId:target.blankVersion,deploymentId:blankDeployment,get,rawGet,mark:stage=>{state.stage=stage;}}),expectedBlank=p.blankSource;
+ const blank=await readBlankWorkerSource({workerId:id,workerName:target.workerName,versionId:target.blankVersion,deploymentId:blankDeployment,get,rawGet,requireCurrentBracket:true,mark:stage=>{state.stage=stage;}}),expectedBlank=p.blankSource;
  must(blank.name===expectedBlank.name&&blank.bytes.length===expectedBlank.bytes&&sha(blank.bytes)===expectedBlank.sha256);
  state.blankSourceMethod=blank.method;state.stage='blank_schedules';
- must(empty((await get(schedules)).schedules));await proveMain();checkQuota(p.quota,now(),p.expiresAt);
+ must(empty((await get(schedules)).schedules));await proveMain();checkQuota(p.quota,now(),p.expiresAt);checkCurrentTraffic(p,target,now());
  state.stage='disable_observability';state.workerConfigPatched=true;verifyWorker(await mutate(wp,'PATCH',{subdomain:{enabled:true,previews_enabled:false},logpush:false,observability:{enabled:false},tail_consumers:[]}),id,true,target,origin);
  verifyWorker(await get(wp),id,true,target,origin);
  const config={main_module:deploymentRules.mainModule,compatibility_date:deploymentRules.compatibilityDate,compatibility_flags:deploymentRules.compatibilityFlags,modules};

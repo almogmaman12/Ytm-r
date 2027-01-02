@@ -82,6 +82,26 @@ internal sealed class PasswordVault
         catch{return null;}
         finally{if(state is not null)CryptographicOperations.ZeroMemory(state.authKey);}
     }
+    // Local-only custody enrollment proof: the caller has already verified
+    // an independent purpose-bound proposal and creates the exact challenge.
+    // No stored password, vault auth key, pairing seed or passkey private key
+    // is exported. A changed local binding cannot authorize the receipt.
+    internal bool VerifyCustodyOwnerAssertion(Settings current, WakeLocalPin expected,
+        string challenge,string independentAuthorityDigest,JsonElement assertion)
+    {
+        State? state=null;
+        try
+        {
+            if(ReadWakeLocalPin(current)!=expected)return false;
+            state=Open(current.PasswordVaultState,Origin(current),Scope(current));
+            string ownerKeyDigest=Convert.ToHexString(SHA256.HashData(Decode(state.publicKey!,120))).ToLowerInvariant();
+            if(ownerKeyDigest==independentAuthorityDigest)return false;
+            PasskeyProof.Verify(assertion,state.credentialId!,state.publicKey!,state.origin!,challenge);
+            return ReadWakeLocalPin(current)==expected;
+        }
+        catch{return false;}
+        finally{if(state is not null)CryptographicOperations.ZeroMemory(state.authKey);}
+    }
     private sealed record Challenge(string operation, string connection, string state, long expires);
     private readonly Dictionary<string, Challenge> challenges = new(StringComparer.Ordinal);
 

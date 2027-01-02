@@ -124,6 +124,50 @@ internal static class PasswordRecoveryTests
             string expectedPin=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[]{id,publicKey,Origin}))).ToLowerInvariant();
             Check(wakePin is not null&&wakePin.PublicPinDigest==expectedPin&&wakePin.OwnerOrigin==Origin&&
                 wakePin.PrivateStateDigest.Length==64&&handler.ReadWakeLocalPin(settings)==wakePin,"Wake local paired pin was not retained exactly");
+            // Source-only custodian enrollment receipt: an actual paired
+            // owner passkey plus independent purpose-bound ES256 approval,
+            // DPAPI durable readback; no actual Ed25519/X25519 key generated.
+            {
+                using var authority=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                string Tag(string label)=>Hash(Encoding.UTF8.GetBytes(label));
+                string Sign(byte[] bytes)=>PasswordVault.Encode(authority.SignData(bytes,HashAlgorithmName.SHA256,DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+                string authorityPub=PasswordVault.Encode(authority.ExportSubjectPublicKeyInfo()),authorityId=Hash(authority.ExportSubjectPublicKeyInfo());
+                string custodyDir=Path.Combine(recoveryDir,"custodian-fixture");
+                long at=1000000,elapsed=5000;
+                var p=new NativeCustodianEnrollmentReceipt.Proposal(Tag("namespace"),Tag("deployment"),wakePin!.PublicPinDigest,
+                    Tag("endpoint"),Tag("Ed25519 fingerprint only"),Tag("X25519 fingerprint only"),Tag("term"),Tag("floor"),Tag("qualified fixture"),at-1000,at+120000);
+                var signed=new NativeCustodianEnrollmentReceipt.SignedProposal(p,Sign(NativeCustodianEnrollmentReceipt.ProposalBody(p)));
+                string proposalDigest=NativeCustodianEnrollmentReceipt.ProposalDigest(p);
+                NativeCustodianEnrollmentReceipt New(bool enabled=true)=>new(enabled,authorityPub,authorityId,custodyDir,()=>at,()=>elapsed);
+                var off=New(false);
+                Check(off.Begin(handler,settings,signed,proposalDigest)==null&&!Directory.Exists(custodyDir),"Disabled custody receipt touched disk");
+                var receipt=New();
+                Check(receipt.Begin(handler,settings,signed,Tag("stale"))==null,"Stale independent proposal admitted");
+                Check(receipt.Begin(handler,settings,signed with{Signature=PasswordVault.Encode(RandomNumberGenerator.GetBytes(64))},proposalDigest)==null,"Forged proposal admitted");
+                var c=receipt.Begin(handler,settings,signed,proposalDigest)??throw new Exception("Valid local custody challenge denied");
+                string assertWrong=JsonSerializer.Serialize(Proof(c.OwnerChallenge,key:impostor));
+                NativeCustodianEnrollmentReceipt.Approval Approval(NativeCustodianEnrollmentReceipt.Challenge challenge,string assertionText)
+                {
+                    var a=new NativeCustodianEnrollmentReceipt.Approval(challenge.ProposalDigest,challenge.OwnerChallenge,Hash(Encoding.UTF8.GetBytes(assertionText)),
+                        NativeCustodianEnrollmentReceipt.ReceiptDigest(challenge,assertionText),p.ExpiresAt,"");
+                    return a with{Signature=Sign(NativeCustodianEnrollmentReceipt.ApprovalBody(a))};
+                }
+                var bad=Approval(c,assertWrong);
+                Check(!receipt.Complete(handler,settings,assertWrong,bad,bad.ReceiptDigest)&&!Directory.Exists(custodyDir),"Wrong owner passkey stored custody receipt");
+                c=receipt.Begin(handler,settings,signed,proposalDigest)??throw new Exception("Fresh custody challenge denied");
+                string assertion=JsonSerializer.Serialize(Proof(c.OwnerChallenge));var approval=Approval(c,assertion);
+                Check(receipt.Complete(handler,settings,assertion,approval,approval.ReceiptDigest),"Approved DPAPI custody receipt failed");
+                Check(!receipt.Complete(handler,settings,assertion,approval,approval.ReceiptDigest)&&receipt.Begin(handler,settings,signed,proposalDigest)==null,"Receipt replay/overwrite permitted");
+                var restarted=New();
+                Check(restarted.MatchesCurrent(handler,settings,proposalDigest,approval.ReceiptDigest)&&
+                    !restarted.MatchesCurrent(handler,settings,proposalDigest,Tag("old receipt")),"Durable custody receipt pin mismatch");
+                string file=Path.Combine(custodyDir,"custodian-enrollment-receipt.v1.dpapi");
+                Check(!Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains(assertion,StringComparison.Ordinal),"Passkey assertion persisted in plaintext");
+                at+=120001;elapsed+=120001;
+                Check(!restarted.MatchesCurrent(handler,settings,proposalDigest,approval.ReceiptDigest),"Expired custody term accepted");
+            }
+
 
             Check(copies.Select(File.ReadAllBytes).Zip(original).All(pair=>JsonNode.DeepEquals(WithoutPassword(pair.First),WithoutPassword(pair.Second))),
                 "Enrollment changed unrelated settings or historical permissions");

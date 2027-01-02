@@ -32,7 +32,8 @@ function rankSuccessors(pin,candidates,at){
  if(current>0)ranked.unshift(...ranked.splice(current,1));
  return ranked.map(x=>x.pin);
 }
-function createNativeFleet({initial,validators,configuration,discover,serviceOptions,requestIdentity=null,clock=Date.now,elapsed=()=>performance.now()}){
+function createNativeFleet({initial,validators,configuration,discover,serviceOptions,requestIdentity=null,selectionAdmission=null,clock=Date.now,elapsed=()=>performance.now()}){
+ if(selectionAdmission!==null&&!require('./cloud-native-selection-admission').isNativeSelectionAdmission(selectionAdmission))throw fail();
  const trusted=validators.map(v=>({...v,key:crypto.createPublicKey(v.publicKey)}));
  if(trusted.length!==3||trusted.some(v=>v.key.asymmetricKeyType!=='ed25519'||typeof v.transfer!=='function')||
    new Set(trusted.map(v=>hash(v.key.export({type:'spki',format:'der'})))).size!==3)throw fail();
@@ -60,6 +61,8 @@ function createNativeFleet({initial,validators,configuration,discover,serviceOpt
   if(!Array.isArray(options)||options.length>4||new Set(options.map(o=>o.pin.provider)).size!==options.length)throw fail();
   const target=rankSuccessors(source,options,time())[0];
   if(!target){await host.refresh();return host.status();}
+  const option=options.find(x=>x.pin===target);
+  if(selectionAdmission!==null&&!selectionAdmission.verify(source,target,option))throw fail();
   const issuedAt=time();
   const request=Object.freeze({kind:'ytmr-drained-fenced-transfer-v1',from:identity(source),to:identity(target),
     nonce:crypto.randomBytes(32).toString('hex'),issuedAt,expiresAt:issuedAt+15000});
@@ -76,7 +79,7 @@ function createNativeFleet({initial,validators,configuration,discover,serviceOpt
   // A verified exclusion is irreversible even if telemetry has expired.
   host.close();
   const at=time();closed=true;
-  if(at>=request.expiresAt||identity(rankSuccessors(source,options,at)[0]??{})!==request.to)throw fail();
+  if(at>=request.expiresAt||identity(rankSuccessors(source,options,at)[0]??{})!==request.to||selectionAdmission!==null&&!selectionAdmission.verify(source,target,option))throw fail();
   const next=open(Object.freeze(target));
   host=next;services=null;pin=target;closed=false;
   await host.refresh();
@@ -139,6 +142,6 @@ function createNativeFleet({initial,validators,configuration,discover,serviceOpt
  const readHostDeviceBootstrap=grant=>readHostBootstrap(grant,'readHostDeviceBootstrap');
  const readHostCalendarBootstrap=grant=>readHostBootstrap(grant,'readHostCalendarBootstrap');
  const readHostPushBootstrap=grant=>readHostBootstrap(grant,'readHostPushBootstrap');
- return Object.freeze({tick,run,runPrepared,runRetainedRead,readHostDeviceBootstrap,readHostCalendarBootstrap,readHostPushBootstrap,status:()=>host.status(),close});
+ return Object.freeze({tick,run,runPrepared,runRetainedRead,readHostDeviceBootstrap,readHostCalendarBootstrap,readHostPushBootstrap,currentCheckpoint:()=>closed||flight||busy?null:host.checkpoint(),status:()=>host.status(),close});
 }
 module.exports={createNativeFleet,rankSuccessors};

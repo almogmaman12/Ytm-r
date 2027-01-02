@@ -89,7 +89,7 @@ function createFixtureIndependentOwnerLayoutEntry(options){return layoutBoundary
 // The production entry above cannot instantiate this from a request,
 // imported fixture or environment toggle. A real provisioned authority
 // loader and qualified owner-auth routing remain separate prerequisites.
-function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null}={}){
+function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null,layoutBaseVerifier=null}={}){
  if(!require('./cloud-native-fleet-admission').isNativeFleetAdmission(admission)||
     !require('./cloud-native-request-identity').isDurableRequestIdentity(requestIdentity)||!admission.matchesRequestIdentity(requestIdentity)||send!==null&&typeof send!=='function')throw fail();
  const sessions=new WeakMap(),inflight=new WeakMap();
@@ -228,9 +228,25 @@ function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null
  }
  async function readOwnerSharePredecessor(input){if(!input||typeof input!=='object'||Object.keys(input).length!==4||!['ws','roomScope','stillOwner','intent'].every(k=>Object.hasOwn(input,k)))return pendingShare();return stageOwnerPredecessor(input,'share');}
  async function readOwnerRelayPredecessor(input){if(!input||typeof input!=='object'||Object.keys(input).length!==3||!['ws','roomScope','stillOwner'].every(k=>Object.hasOwn(input,k)))return pendingShare();return stageOwnerPredecessor(input,'relay');}
+ // Private source-only durable owner layout intent. No existing public
+ // native/legacy layout frame is reinterpreted; production remains closed.
+ async function saveOwnerLayoutIndependent({ws,roomScope,intent,stillOwner}={}){
+  if(!layoutBaseVerifier||!socket(ws)||!scope(roomScope)||!current(stillOwner)||inflight.has(ws))return pendingShare();
+  const session=sessions.get(ws);
+  if(!session||session.roomScope!==roomScope||session.g!==generation()||!current(session.stillOwner))return pendingShare();
+  const call=Object.freeze({});inflight.set(ws,call);
+  const pinFresh=()=>sessions.get(ws)===session&&inflight.get(ws)===call&&session.g===admission.currentPinnedGeneration()&&current(session.stillOwner)&&current(stillOwner);
+  const fresh=()=>pinFresh()&&session.g===generation();
+  try{
+   const route=require('./cloud-native-independent-layout-cas').createOwnerIndependentLayoutRoute({requestIdentity,baseVerifier:layoutBaseVerifier,
+    runPrepared:(plan,fn)=>admission.runPrepared(plan,fn,pinFresh),verifyFleet:fresh,verifyCurrentBase:p=>fresh()&&admission.verifyCurrentLayoutBase(p)});
+   const value=await route.save({roomScope,intent,stillOwner:pinFresh});
+   if(!fresh()||value?.applicationAck!==false)return pendingShare();return value;
+  }catch{return pendingShare();}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
+ }
  function removeSocket(ws){if(socket(ws)){sessions.delete(ws);inflight.delete(ws);}}
  function close(){closed=true;stagedHost.clear();admission.close();}
  return Object.freeze({startup:admission.start,stageHostDevices,stageHostCalendar,stageHostPushSubscriptions,bindOwner,revokeOwnerShare,markOwnerRead,
-  loadOwnerLayout,readOwnerSharePredecessor,readOwnerRelayPredecessor,status:admission.status,removeSocket,close,productionEligible:false});
+  loadOwnerLayout,readOwnerSharePredecessor,readOwnerRelayPredecessor,saveOwnerLayoutIndependent,status:admission.status,removeSocket,close,productionEligible:false});
 }
 module.exports={createProductionIndependentColdEntry,createFixtureIndependentOwnerLayoutEntry,createFixtureIndependentFleetEntry};

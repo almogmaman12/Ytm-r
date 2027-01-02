@@ -370,7 +370,29 @@ function createAppOps(provider,runAtomic,{atomicShare=false}={}) {
     if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Layout read outcome unconfirmed');
     return confirmLayoutRead(result[0],room,true);
   }
-  async function saveLayoutIfCurrent(room,input,expected) {
+  async function saveLayoutIfCurrent(room,input,expected,typed=undefined) {
+    if(typed!==undefined){
+      // Strict independent named effect: same immutable signed predecessor,
+      // version and deterministic accepted clock on every dispatch. Native
+      // zero-row CAS aborts the entire transaction (receipt + guard included).
+      const r=scope(room),x=require('./cloud-native-independent-layout-cas').checkNamedLayoutEffect(r,input,expected,typed);
+      if(pg?!['Neon','Supabase'].includes(x.base.pin.provider):x.base.pin.provider!==(provider==='d1'?'Cloudflare D1':'Turso'))throw Error('Layout CAS provider mismatch');
+      const values=[r,JSON.stringify(x.layout),x.applied,x.leaseUntil,x.base.expectedRaw,x.base.expectedVersion,x.base.expectedLease];
+      const rawEqual=pg?'CAST(layout AS TEXT) COLLATE "C"='+param(5):'CAST(layout AS TEXT) COLLATE BINARY='+param(5);
+      const newLease=pg?param(4,'timestamptz'):param(4);
+      const priorLease=pg?'lease_until IS NOT DISTINCT FROM '+param(7,'timestamptz'):'lease_until IS '+param(7);
+      const newValid=pg?newLease+'>clock_timestamp()':newLease+'>'+clock;
+      const before=expected===null?
+       'INSERT INTO ytmr_phone_layout_v1(room,layout,updated,lease_until) SELECT '+param(1)+','+param(2,'jsonb')+','+param(3,'bigint')+','+newLease+' WHERE '+param(5)+' IS NULL AND '+param(6)+' IS NULL AND '+param(7)+' IS NULL AND '+newValid+' ON CONFLICT(room) DO NOTHING':
+       'UPDATE ytmr_phone_layout_v1 SET layout='+param(2,'jsonb')+',updated='+param(3,'bigint')+',lease_until='+newLease+' WHERE room='+param(1)+' AND updated='+param(6,'bigint')+' AND '+rawEqual+' AND '+priorLease+' AND (lease_until IS NULL OR lease_until<='+clock+') AND '+newValid;
+      const returned=' RETURNING room,CAST(layout AS TEXT) AS layout,CAST(updated AS TEXT) AS updated';
+      const ops=pg?[{sql:'WITH changed AS ('+before+returned+') SELECT changed.*,1/(CASE WHEN (SELECT COUNT(*) FROM changed)=1 THEN 1 ELSE 0 END) AS cas_ok FROM (SELECT 1) a LEFT JOIN changed ON TRUE',params:values}]:
+       [{sql:before+returned,params:values},{sql:"SELECT CASE WHEN changes()=1 THEN 1 ELSE json_extract('layout cas failed','$') END AS cas_ok",params:[]}];
+      const result=await runAtomic(ops),row=result?.[0]?.length===1?result[0][0]:null;
+      if(!Array.isArray(result)||result.length!==ops.length||!row||row.room!==r||row.updated!==x.applied||typeof row.layout!=='string'||canonicalJson(row.layout)!==canonicalJson(JSON.stringify(x.layout))||
+       (pg?Object.keys(row).length!==4||row.cas_ok!==1:Object.keys(row).length!==3||result[1]?.length!==1||result[1][0]?.cas_ok!==1))throw Error('Independent layout CAS unconfirmed');
+      return {updated:row.updated};
+    }
     const params=[scope(room),JSON.stringify(cleanLayout(input))];
     const [row]=expected===null?
       await query(`INSERT INTO ytmr_phone_layout_v1(room,layout,updated,lease_until)

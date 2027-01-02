@@ -3,8 +3,8 @@
 import {createHash,createCipheriv,randomBytes,timingSafeEqual} from 'node:crypto';
 import {readBlankWorkerSource} from './native-blank-source-readback.mjs';
 import {canonical} from './native-do-isolated-qualification-plan.mjs';
-// One newly approved, disposable target; retire this pin after the isolated trial.
-export const blankTargetEnabled=true;
+// Retired disposable target: a new exact approved pin and signed source change is required.
+export const blankTargetEnabled=false;
 export const blankTargetDigest='c9dd3caeb27481b6a6978c76a6ce3ad599fb52183e0f80cbd4be5e36b29a9eb2';
 export const blankWorkflow='.github/workflows/native-do-isolated-blank-proof.yml',blankEnvironment='isolated-native-do-provisioning';
 const repo='almogmaman12/Ytm-r',gh='https://api.github.com/repos/'+repo+'/';

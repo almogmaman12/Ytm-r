@@ -88,7 +88,7 @@ function cleanLayout(v){
   if(!['playing','dashboard'].includes(v.landing)||!['normal','compact'].includes(v.density)||v.actions.length>ACTIONS.length||v.actions.some(x=>!ACTIONS.includes(x))||new Set(v.actions).size!==v.actions.length)throw Error('Invalid layout values');
   return {landing:v.landing,density:v.density,cards:rows(v.cards,CARDS,true),actions:[...v.actions],nav:rows(v.nav,NAV,false)};
 }
-function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitializer=null,layoutJournal=null}={}){
+function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitializer=null,layoutJournal=null,ownerLayoutWrite=null}={}){
   // No implicit routing. A separate staged service instance must use a
   // branded in-process dispatcher capability, verified existing schema,
   // and non-mutating loads. Never mix direct legacy saves with a pending
@@ -172,7 +172,16 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
       return outcome(safe.includes(result.status)?result.status:'pending_confirmation');
     }catch{return outcome('pending_confirmation');}
   }
-  return {init,save,load,...(layoutJournal?{saveJournaled}:{})};
+  async function saveIndependentLayout(scope,input,expected,typed,verifyOwner){
+    if(!require('./cloud-native-independent-layout-cas').isIndependentLayoutBaseVerifier(ownerLayoutWrite)||layoutJournal||!operations||typeof schemaInitializer!=='function'||typeof verifyOwner!=='function'||await verifyOwner()!==true)throw Error('Independent layout unavailable');
+    const x=require('./cloud-native-independent-layout-cas').checkNamedLayoutEffect(key(scope),input,expected,typed);
+    if(ownerLayoutWrite.verifyRetained(scope,typed.intent,typed.base,typed.baseProof)!==true)throw Error('Independent layout base signature unavailable');
+    await init();if(await verifyOwner()!==true)throw Error('Independent layout unavailable');
+    const result=await operations.saveLayoutIfCurrent(scope,input,expected,typed);
+    if(await verifyOwner()!==true||!result||Object.keys(result).length!==1||result.updated!==x.applied)throw Error('Independent layout CAS unconfirmed');
+    return Object.freeze({status:'verified',applicationAck:false,productionEligible:false});
+  }
+  return {init,save,load,...(layoutJournal?{saveJournaled}:{}),...(ownerLayoutWrite?{saveIndependentLayout}:{})};
 }
 module.exports={cleanLayout,createPhoneLayoutStore,LEGACY_LAYOUT_VERSION_MAX,validLayoutExpectedVersion,confirmLayoutSave,isLayoutMutationUnconfirmed,layoutMutationUnconfirmed,confirmLayoutRead};
 

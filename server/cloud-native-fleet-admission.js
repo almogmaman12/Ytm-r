@@ -74,7 +74,7 @@ function checkConfiguration(config,p,profile){
  }
  return config;
 }
-function createNativeFleetAdmission({deployment,initial,validators,admissionVerificationKey,admissionVerificationKeyDigest,readAdmission,configuration,discover,serviceOptions,requestIdentity=null,hostDeviceBootstrap=null,clock=Date.now,elapsed=()=>performance.now()}={}){
+function createNativeFleetAdmission({deployment,initial,validators,admissionVerificationKey,admissionVerificationKeyDigest,readAdmission,configuration,discover,serviceOptions,requestIdentity=null,hostDeviceBootstrap=null,selectionAdmission=null,clock=Date.now,elapsed=()=>performance.now()}={}){
  // Keep pins immutable and separate from the proof envelope or request body.
  // These are provisioned out of band by the host, not supplied by a client.
  const pin=deploymentPin(clone(deployment)),initialPin=validPin(clone(initial));
@@ -90,6 +90,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
  if(new Set(trusted.map(v=>v.id)).size!==3)throw fail();
  const bootstrapVerifierDigest=hostDeviceBootstrap===null?null:require('./cloud-native-host-device-bootstrap').hostDeviceBootstrapVerifierDigest(hostDeviceBootstrap);
  if(hostDeviceBootstrap!==null&&(!bootstrapVerifierDigest||bootstrapVerifierDigest===admissionVerificationKeyDigest||trusted.some(v=>v.id===bootstrapVerifierDigest)))throw fail();
+ if(selectionAdmission!==null&&(!require('./cloud-native-selection-admission').isNativeSelectionAdmission(selectionAdmission)||!selectionAdmission.matchesDeployment(pin)||[admissionVerificationKeyDigest,bootstrapVerifierDigest,...trusted.map(x=>x.id)].includes(selectionAdmission.verificationKeyDigest)))throw fail();
  const validatorSetDigest=hash(JSON.stringify(trusted.map(x=>x.id).sort()));
  const deploymentBindingDigest=hash(JSON.stringify(['ytmr-native-host-deployment-v1',...deploymentFields.slice(0,-1).map(k=>pin[k]),pin.profiles.map(digestProfile).sort(),validatorSetDigest]));
  function profileOf(p){
@@ -172,7 +173,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
  async function qualifyCandidates(source,context){
   if(!ready)return [];
   if(!current(working))throw fail();
-  const options=clone(await discover(source,context));
+  const options=clone(await (selectionAdmission===null?discover(source,context):selectionAdmission.discover(source,context)));
   if(!Array.isArray(options)||options.length>4)throw fail();
   const possible=[];
   for(const v of options){
@@ -194,6 +195,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
     // Pure lazy factory validation BEFORE the irreversible transfer. No
     // candidate application operation is executed by this boundary.
     const c=certifiedConfiguration(p);
+    if(selectionAdmission!==null&&!selectionAdmission.verify(source,p,possible.find(x=>x.pin===p)))throw fail();
     prechecked.set(digestPin(p),c);
     return [possible.find(x=>x.pin===p)];
    }catch{}
@@ -209,7 +211,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
    try{
     await admit(fleet?working:initialPin);
     if(!fleet)fleet=createNativeFleet({initial:initialPin,validators:trusted,configuration:openConfiguration,
-      discover:qualifyCandidates,serviceOptions:{...serviceOptions},requestIdentity,clock,elapsed});
+      discover:qualifyCandidates,serviceOptions:{...serviceOptions},requestIdentity,selectionAdmission,clock,elapsed});
     // Discovery is explicitly disabled until this first actual independently
     // signed lease and exact native capture succeed. No proposed transfer
     // based solely on a retained boot pin.
@@ -297,7 +299,17 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
  async function readHostDeviceBootstrap(){if(arguments.length)throw fail();return readHostBootstrap('readHostDevices','authorize','readHostDeviceBootstrap');}
  async function readHostCalendarBootstrap(){if(arguments.length)throw fail();return readHostBootstrap('readHostCalendarSnapshots','authorizeCalendar','readHostCalendarBootstrap');}
  async function readHostPushBootstrap(){if(arguments.length)throw fail();return readHostBootstrap('readHostPushSubscriptions','authorizePush','readHostPushBootstrap');}
- const api=frozen({start,run,runPrepared,runRetainedRead,readHostDeviceBootstrap,readHostCalendarBootstrap,readHostPushBootstrap,status,currentGeneration:()=>status().authorityVerified?generationToken:null,
+ // Exact already verified retained head, not caller-selected owner or
+ // new lease. Used only by the private initial layout base admission.
+ function verifyCurrentLayoutBase(p){
+  try{
+   if(!status().authorityVerified||!p||!fleet)return false;
+   const h=fleet.currentCheckpoint();
+   return !!h&&['provider','namespace','generation','authorityDigest','resourceDigest','epoch'].every(k=>p[k]===working[k])&&
+    ['revision','index','headDigest','digest'].every(k=>p[k]===h[k]);
+  }catch{return false;}
+ }
+ const api=frozen({start,run,runPrepared,runRetainedRead,readHostDeviceBootstrap,readHostCalendarBootstrap,readHostPushBootstrap,verifyCurrentLayoutBase,status,currentGeneration:()=>status().authorityVerified?generationToken:null,
    // The token remains pinned during a guarded in-flight write; no successful
    // response may use it alone (runPrepared also requires verified status).
    currentPinnedGeneration:()=>ready&&!stopped&&current(working)?generationToken:null,

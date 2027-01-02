@@ -40,7 +40,7 @@ async function legacyModule({bytes,contentType},name){
  must(field===name&&typeof file!=='string'&&file.name===name&&file.type==='application/javascript+module'&&file.size>0&&file.size<=maxSource);
  return {name,bytes:Buffer.from(await file.arrayBuffer())};
 }
-export async function readBlankWorkerSource({workerId,workerName,versionId,deploymentId,get,rawGet,mark=()=>{}}){
+export async function readBlankWorkerSource({workerId,workerName,versionId,deploymentId,get,rawGet,mark=()=>{},requireCurrentBracket=false}){
  const version='workers/'+workerId+'/versions/',script='scripts/'+workerName;
  mark('blank_version_metadata');const v=await get(version+versionId,256*1024);metadata(v,versionId);
  let m=moduleBytes(v),included=v;
@@ -50,7 +50,7 @@ export async function readBlankWorkerSource({workerId,workerName,versionId,deplo
  if(m)must(safeName(name)&&m.name===name);
  // Either successful immutable response may constitute explicit bindings/env
  // proof; any contradictory or malformed present field has already failed.
- if(m&&(own(v,'bindings')||own(included,'bindings')||own(v,'env')||own(included,'env')))return {...m,method:'immutable_modules'};
+ if(!requireCurrentBracket&&m&&(own(v,'bindings')||own(included,'bindings')||own(v,'env')||own(included,'env')))return {...m,method:'immutable_modules'};
  mark('blank_latest_before');const before=await get(version+'latest',256*1024);metadata(before,versionId);if(before.main_module&&name)must(before.main_module===name);const bm=moduleBytes(before);if(bm)must(m!==null&&bm.name===m.name&&bm.bytes.equals(m.bytes));
  mark('blank_authoritative_settings');const settings=await get(script+'/settings',256*1024);
  resourceMetadata(settings);must(own(settings,'bindings')&&empty(settings.bindings)&&(!own(settings,'env')||obj(settings.env)&&Object.keys(settings.env).length===0));

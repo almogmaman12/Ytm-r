@@ -63,6 +63,7 @@ jobs:
           YTMR_DO_VERSION_READ_TOKEN: ${{ secrets.YTMR_DO_VERSION_READ_TOKEN }}
           YTMR_DO_SYNTHETIC_KEYS: ${{ secrets.YTMR_DO_SYNTHETIC_KEYS }}
           YTMR_DO_PROVISION_WRAP_KEY: ${{ secrets.YTMR_DO_PROVISION_WRAP_KEY }}
+          YTMR_DO_PRIOR_BLANK_WRAP_KEY: ${{ secrets.YTMR_DO_PRIOR_BLANK_WRAP_KEY }}
         run: |
           set -eu
           umask 077
@@ -70,7 +71,7 @@ jobs:
           node --input-type=module <<'NODE'
           import {mkdir,writeFile,appendFile,readFile} from 'node:fs/promises';
           import {provisionIsolatedNativeDo,sealProvisionReport} from './server/relay-scheduler-worker/native-do-isolated-provision.mjs';
-          const report=await provisionIsolatedNativeDo({staticPlan:process.env.YTMR_DO_PROVISION_PLAN,env:process.env,githubToken:process.env.GITHUB_TOKEN,editorToken:process.env.YTMR_DO_EDITOR_TOKEN,readerToken:process.env.YTMR_DO_VERSION_READ_TOKEN,syntheticKeys:process.env.YTMR_DO_SYNTHETIC_KEYS,wrapKey:process.env.YTMR_DO_PROVISION_WRAP_KEY,blankReceipt:await readFile('isolated-native-do-prior-blank/readback.enc.json','utf8'),serverRoot:'./server',fetchImpl:globalThis.fetch});
+          const report=await provisionIsolatedNativeDo({staticPlan:process.env.YTMR_DO_PROVISION_PLAN,env:process.env,githubToken:process.env.GITHUB_TOKEN,editorToken:process.env.YTMR_DO_EDITOR_TOKEN,readerToken:process.env.YTMR_DO_VERSION_READ_TOKEN,syntheticKeys:process.env.YTMR_DO_SYNTHETIC_KEYS,wrapKey:process.env.YTMR_DO_PROVISION_WRAP_KEY,priorBlankWrapKey:process.env.YTMR_DO_PRIOR_BLANK_WRAP_KEY,blankReceipt:await readFile('isolated-native-do-prior-blank/readback.enc.json','utf8'),serverRoot:'./server',fetchImpl:globalThis.fetch});
           // No plaintext plan, IDs, private key material or provider responses
           // leave the protected job. Only authenticated ciphertext and AAD.
           const envelope=sealProvisionReport({report,wrapKey:process.env.YTMR_DO_PROVISION_WRAP_KEY,staticPlan:process.env.YTMR_DO_PROVISION_PLAN,env:process.env});
