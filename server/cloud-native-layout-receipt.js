@@ -63,6 +63,24 @@ function readRow(row,scope){
  if(row.room!==scope||!version(row.updated)||!lease(row.lease_until)||!['0','1'].includes(row.lease_ready))throw bad();
  return {raw:row.layout,layout:cleanRaw(row.layout),updated:row.updated,lease:row.lease_until,ready:row.lease_ready==='1',digest:sha(canonicalJson(row.layout))};
 }
+const receiptFields=['version','kind','scope','operationId','at','expectedVersion','expectedDigest','expectedLease','layoutDigest','appliedVersion','provider','epoch','baseRevision','effectRevision','createdAt'];
+// Shared invariant only; the live caller still compares the original
+// authenticated request, and historical inspection validates its embedded
+// request identity separately. No current owner/row proof is inferred.
+function validReceiptShape(b){
+ return exact(b,receiptFields)&&b.version===1&&b.kind==='legacy-native-phone-layout'&&version(b.appliedVersion)&&
+  ['Neon','Supabase'].includes(b.provider)&&dec(b.epoch)&&b.epoch!=='0'&&dec(b.baseRevision)&&dec(b.effectRevision)&&
+  BigInt(b.effectRevision)===BigInt(b.baseRevision)+2n&&clock(b.createdAt);
+}
+function inspectHistoricalReceipt(key,name,raw){
+ const secret=material(key),id=typeof name==='string'&&name.startsWith(PREFIX)?name.slice(PREFIX.length):null;
+ if(!secret||!uuid(id))throw bad();
+ const value=canonicalJson(raw),b=codec(secret).open(value,aadName(id));
+ if(!validReceiptShape(b)||!hex(b.scope)||b.operationId!==id||!clock(b.at)||b.at>b.createdAt+30000||
+  !(b.expectedVersion===null?b.expectedDigest===null&&b.expectedLease===null:version(b.expectedVersion)&&hex(b.expectedDigest)&&lease(b.expectedLease))||
+  !hex(b.layoutDigest)||(b.expectedVersion!==null&&BigInt(b.appliedVersion)<=BigInt(b.expectedVersion)))throw bad();
+ return Object.freeze({kind:'phone-layout',provider:b.provider,epoch:b.epoch,baseRevision:b.baseRevision,effectRevision:b.effectRevision,receiptDigest:sha(value)});
+}
 function createNativeLayoutReceipts({router,key,now=Date.now}={}){
  const secret=material(key);
  if(!require('./cloud-router').isNativeLayoutReceiptSource(router)||!secret||typeof now!=='function')return null;
@@ -88,11 +106,9 @@ function createNativeLayoutReceipts({router,key,now=Date.now}={}){
       !(row.name===null&&row.receipt===null||row.name===name&&typeof row.receipt==='string')||!dec(row.receipt_count)||BigInt(row.receipt_count)>BigInt(LIMIT))throw bad();
    return {name:row.name,receipt:row.receipt,count:row.receipt_count,layout:readRow(row,scope)};
   };
-  const receiptFields=['version','kind','scope','operationId','at','expectedVersion','expectedDigest','expectedLease','layoutDigest','appliedVersion','provider','epoch','baseRevision','effectRevision','createdAt'];
-  const matches=b=>exact(b,receiptFields)&&b.version===1&&b.kind==='legacy-native-phone-layout'&&b.scope===scope&&b.operationId===request.operationId&&b.at===request.at&&
-    b.expectedVersion===request.expectedVersion&&b.expectedDigest===request.expectedDigest&&b.expectedLease===request.expectedLease&&b.layoutDigest===layoutDigest&&version(b.appliedVersion)&&
-    (request.expectedVersion===null||BigInt(b.appliedVersion)>BigInt(request.expectedVersion))&&['Neon','Supabase'].includes(b.provider)&&dec(b.epoch)&&b.epoch!=='0'&&dec(b.baseRevision)&&dec(b.effectRevision)&&
-    BigInt(b.effectRevision)===BigInt(b.baseRevision)+2n&&clock(b.createdAt)&&b.at<=b.createdAt+30000;
+  const matches=b=>validReceiptShape(b)&&b.scope===scope&&b.operationId===request.operationId&&b.at===request.at&&
+    b.expectedVersion===request.expectedVersion&&b.expectedDigest===request.expectedDigest&&b.expectedLease===request.expectedLease&&b.layoutDigest===layoutDigest&&
+    (request.expectedVersion===null||BigInt(b.appliedVersion)>BigInt(request.expectedVersion))&&b.at<=b.createdAt+30000;
   const confirmed=(observed,revision,plan=null)=>{
    if(observed.name!==name||!observed.layout||!dec(revision))throw bad();
    const envelope=canonicalJson(observed.receipt),body=crypt.open(envelope,aad),current=observed.layout;
@@ -130,4 +146,4 @@ function createNativeLayoutReceipts({router,key,now=Date.now}={}){
  }
  const api=Object.freeze({prepare,apply,available:()=>router.nativeAlertReceiptAvailable()===true});adapters.add(api);return api;
 }
-module.exports={createNativeLayoutReceipts,isNativeLayoutReceiptAttempt:x=>attempts.has(x),isNativeLayoutReceipts:x=>adapters.has(x),validLayoutIntent,layoutIntentProof,LIMIT,keyName};
+module.exports={inspectHistoricalReceipt,createNativeLayoutReceipts,isNativeLayoutReceiptAttempt:x=>attempts.has(x),isNativeLayoutReceipts:x=>adapters.has(x),validLayoutIntent,layoutIntentProof,LIMIT,keyName};

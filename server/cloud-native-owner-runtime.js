@@ -63,10 +63,21 @@ function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize
   }));
   const votes=replies.filter(r=>r.status==='fulfilled').map(r=>r.value);
   const next=votes.find(a=>votes.filter(b=>JSON.stringify(a)===JSON.stringify(b)).length>=2);
+  // A signed reply to this fresh membership challenge is evidence, not
+  // an outage. Never continue on the cached lease if a verified custodian
+  // reports a higher floor or a fork than the elected/current floor.
+  // Mere transport absence adds no floor evidence; an existing lease
+  // may remain valid only under its original wall/monotonic deadline.
+  const selected=next||head;
+  const contradicts=v=>BigInt(v.revision)>BigInt(selected.revision)||
+   v.revision===selected.revision&&(v.index!==selected.index||v.digest!==selected.digest||v.headDigest!==selected.headDigest);
+  if(votes.some(contradicts)||!next&&votes.some(v=>BigInt(v.revision)<BigInt(head.revision))){
+   lease=null;closed=true;throw fail();
+  }
   if(!next)throw fail();
   if(BigInt(next.revision)<BigInt(head.revision)||BigInt(next.index)-BigInt(head.index)!==2n*(BigInt(next.revision)-BigInt(head.revision))||
     next.revision===head.revision&&(next.headDigest!==head.headDigest||next.digest!==head.digest)){
-   closed=true;throw fail();
+   lease=null;closed=true;throw fail();
   }
   const validThrough=request.expiresAt-p.uncertaintyMs-p.commitMarginMs;
   const verified=Object.freeze({provider:p.provider,namespace:p.namespace,resourceDigest:p.resourceDigest,

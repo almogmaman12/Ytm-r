@@ -13,7 +13,7 @@ const keys=()=>{const k=crypto.generateKeyPairSync('ed25519');return {...k,pem:k
 const signed=(k,v)=>{const body=JSON.stringify(v);return {body,signature:crypto.sign(null,Buffer.from(body),k.privateKey).toString('base64url')};};
 async function fixture(t,{layout=null}={}){
  let at=Date.now(),readAdmissionCalls=0,constructs=0,transactions=0,probes=0,transfers=0,validatorReads=0,journalCalls=0,elapsedOffset=0;
- let proofMode='valid',budget=true,reachable=true,discoverEnabled=false;
+ let proofMode='valid',budget=true,reachable=true,discoverEnabled=false,voteModes=['valid','valid','valid'];
  const namespace=hash('namespace'),deploymentDigest=hash('deployment'),resourceDigest=hash('exact owner'),generation=hash('generation'),journalResourceDigest=hash('DO'),qualificationDigest=hash('qualification');
  const verifier=keys(),admissionSigner=keys(),outsider=keys();
  const journalKey=crypto.randomBytes(32).toString('hex'),journalKeyDigest=nativeWriteLogKeyDigest(journalKey);
@@ -28,10 +28,14 @@ async function fixture(t,{layout=null}={}){
  const base=await createNativeProvider({provider:'Neon',transaction}).capture(initialLease,()=>true);
  const initial={...initialLease,deploymentDigest,generation,authorityDigest:hash('current authority'),digest:base.digest,index:'1',headDigest:hash('current head'),
   qualificationDigest,journalResourceDigest,verificationKeyDigest:verifier.digest,journalKeyDigest,uncertaintyMs:1000,commitMarginMs:1000};
- const validators=[1,2,3].map(()=>{
+ const validators=[1,2,3].map((_,i)=>{
   const k=keys();return {publicKey:k.pem,read:request=>{
    validatorReads++;if(!reachable)throw Error('test authority unavailable');
-   const {revision,digest,index,headDigest}=initial;
+   const mode=voteModes[i];
+   if(mode==='unavailable')throw Error('test authority unavailable');
+   let {revision,digest,index,headDigest}=initial;
+   if(mode==='higher'){revision=String(BigInt(revision)+1n);index=String(BigInt(index)+2n);digest=hash('higher owner floor');headDigest=hash('higher owner head');}
+   if(mode==='fork')headDigest=hash('conflicting owner head');
    const signature=crypto.sign(null,Buffer.from(JSON.stringify([request,revision,digest,index,headDigest])),k.privateKey).toString('base64url');
    return {revision,digest,index,headDigest,signature};
   },transfer:()=>{transfers++;throw Error('forbidden transfer');}};
@@ -69,7 +73,7 @@ async function fixture(t,{layout=null}={}){
   },clock:()=>at,elapsed:()=>performance.now()+elapsedOffset,serviceOptions:{pcCode:()=>null,calendarSecure:()=>true}};
  transactions=0;
  return {options,initial,makeStore,external:()=>({readAdmissionCalls,validatorReads,journalCalls,probes,transfers}),bumpGuard:()=>db.exec('UPDATE '+require('./cloud-sqlite-fence').GUARD+' SET revision=revision+1'),
-  controls:{mode:v=>proofMode=v,budget:v=>budget=v,reachable:v=>reachable=v,discover:v=>discoverEnabled=v,advance:n=>at+=n,advanceElapsed:n=>elapsedOffset+=n},
+  controls:{mode:v=>proofMode=v,budget:v=>budget=v,reachable:v=>reachable=v,discover:v=>discoverEnabled=v,advance:n=>at+=n,advanceElapsed:n=>elapsedOffset+=n,votes:v=>voteModes=v},
   counts:()=>({readAdmissionCalls,constructs,transactions,probes,transfers})};
 }
 test('signed fresh host admission precedes lazy construction; no startup transfer and no unsigned evidence or stale challenge',async t=>{
@@ -320,4 +324,38 @@ test('retained incumbent continuity: no concurrent normal review or write while 
  assert.deepEqual(await read,[]);
  assert.deepEqual(f.external(),external);
  admission.close();
+});
+
+test('incumbent floor cannot silently fall back after signed higher/fork evidence; absence alone retains bounded read',async t=>{
+ const f=await fixture(t),{createNativeFleet}=require('./cloud-native-fleet');
+ const make=()=>createNativeFleet({...f.options,discover:async()=>[],configuration:f.options.configuration});
+ const room=hash('verified room'),call=()=>assert.fail('closed/suspended incumbent must not enter application callback');
+ const fleet=make();
+ assert.equal((await fleet.tick()).state,'verified');
+ f.controls.votes(['unavailable','unavailable','unavailable']);
+ await assert.rejects(fleet.tick());
+ assert.equal(fleet.status().state,'verified');
+ const e=f.external();
+ assert.deepEqual(await fleet.runRetainedRead(room,services=>services.phoneLayout.load(room)),{layout:null});
+ assert.deepEqual(f.external(),e);
+ // The wall clock has not advanced, but the same monotonic deadline used
+ // by fleet/owner must expire even without host admission's shorter bound.
+ f.controls.advanceElapsed(58001);
+ assert.equal(fleet.status().state,'protected');
+ await assert.rejects(fleet.runRetainedRead(room,call));
+ assert.deepEqual(f.external(),e);
+ fleet.close();
+ for(const votes of [['valid','valid','higher'],['unavailable','fork','unavailable'],['unavailable','higher','unavailable']]){
+  f.controls.votes(['valid','valid','valid']);
+  const h=make();assert.equal((await h.tick()).state,'verified');
+  f.controls.votes(votes);
+  await assert.rejects(h.tick());
+  assert.equal(h.status().state,'closed');
+  await assert.rejects(h.runRetainedRead(room,call));
+  // Ordinary work also must not execute a named read after a failed
+  // demand-driven renewal; no stale retained proof becomes usable again.
+  await assert.rejects(h.run(room,[],s=>s.phoneLayout.load(room)));
+  assert.equal(h.status().state,'closed');
+  h.close();
+ }
 });

@@ -48,19 +48,29 @@ function initializePortableRelayServices(services){
 // Track admitted relay callbacks rather than response/socket lifetime alone.
 // A handler may still be awaiting a provider even after its peer closes.
 // Only fixed aggregate counters are retained (never requests, IDs or results).
-// This is bounded shutdown telemetry, NOT a durability or idle attestation.
+// This is bounded shutdown telemetry plus an opaque local-work fence. It
+// is NOT a durability or complete idle attestation; the caller must separately
+// prove all nontracked work, peer membership, owner consent and wake delivery.
 function createRelayWorkDrain({clock=globalThis}={}){
   const kinds=['connection','socketMessage','dataHttp'];
   const counts=Object.fromEntries(kinds.map(k=>[k,0]));
   const waiters=new Set();
   const snapshot=()=>({...counts});
   const empty=()=>kinds.every(k=>counts[k]===0);
+  // An opaque in-process identity, invalidated even when intervening work has
+  // finished by the next observation (zero -> busy -> zero). Capturing or
+  // checking it never blocks admission, waits, cancels, or resumes a socket.
+  // This is not serializable authority and cannot survive a process restart.
+  let idleEpoch=null;
+  const invalidate=()=>{idleEpoch=null;};
+  const captureIdleFence=()=>empty()?(idleEpoch??=Object.freeze(Object.create(null))):null;
+  const isIdleFenceCurrent=fence=>fence!==null&&fence===idleEpoch&&empty();
   function track(kind,fn){
     if(!kinds.includes(kind)||typeof fn!=='function')throw Error('Invalid relay drain category');
-    counts[kind]++;let completed=false;
+    invalidate();counts[kind]++;let completed=false;
     const done=()=>{
       if(completed)return;completed=true;
-      counts[kind]--;
+      invalidate();counts[kind]--;
       if(empty())for(const finish of [...waiters])finish(true);
     };
     try{
@@ -84,7 +94,7 @@ function createRelayWorkDrain({clock=globalThis}={}){
       timer=clock.setTimeout(()=>finish(false),waitMs);
     });
   }
-  return Object.freeze({track,wrap,snapshot,waitForSettled});
+  return Object.freeze({track,wrap,snapshot,waitForSettled,captureIdleFence,isIdleFenceCurrent});
 }
 // During actual relay shutdown only: a client that does not acknowledge the
 // close handshake must not consume the entire final persistence deadline.

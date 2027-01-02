@@ -57,6 +57,15 @@ function validBody(b,scope,request){
   ['Neon','Supabase'].includes(b.provider)&&dec(b.epoch)&&b.epoch!=='0'&&dec(b.baseRevision)&&dec(b.effectRevision)&&
   BigInt(b.effectRevision)===BigInt(b.baseRevision)+2n&&clock(b.createdAt);
 }
+function inspectHistoricalReceipt(key,name,raw){
+ const material=keyBytes(key),id=typeof name==='string'&&name.startsWith(PREFIX)?name.slice(PREFIX.length):null;
+ if(!material||!uuid(id))throw rejected();
+ const value=canonicalJson(raw),body=codec(material).open(value,name);
+ if(!body||!hex(body.scope)||body.operationId!==id)throw rejected();
+ const intent=Object.fromEntries(['version','operationId','shareId','configVersion','linkVersion'].map(k=>[k,body[k]]));
+ if(!validIntent(intent)||!validBody(body,body.scope,intent))throw rejected();
+ return Object.freeze({kind:'ai-share-revoke',provider:body.provider,epoch:body.epoch,baseRevision:body.baseRevision,effectRevision:body.effectRevision,receiptDigest:sha(value)});
+}
 // The current retained tombstone is the exact same scoped native row as
 // revokeShare(), including existing clearing semantics; never delete it.
 const tombstone="slot IS NULL AND secret_hash IS NULL AND config='{}'::jsonb AND history='[]'::jsonb AND synced IS NULL AND requests=0 AND bytes=0 AND full_requests=0 AND change_requests=0 AND last_access IS NULL AND failures=0 AND streak=0 AND saved_bytes=0";
@@ -170,4 +179,4 @@ function createNativeShareRevokeReceipts({router,key,now=Date.now,allowOrdinaryO
  }
  const value=Object.freeze({apply:(scope,intent,context)=>run(scope,intent,context,'native'),ordinaryAfterCapacity:(scope,intent,context)=>run(scope,intent,context,'ordinary'),ordinaryUnavailable:(scope,intent,context)=>run(scope,intent,context,'ordinary-unavailable'),verifyOrdinary:(scope,intent,context)=>run(scope,intent,context,'verify-ordinary'),available:()=>!!crypt&&router.nativeAlertReceiptAvailable()===true,ordinaryUnavailableAvailable:()=>!crypt&&router.nativeAlertReceiptAvailable()===true});adapters.add(value);return value;
 }
-module.exports={createNativeShareRevokeReceipts,isNativeShareRevokeReceiptAttempt:x=>attempts.has(x),isNativeShareRevokeReceipts:x=>adapters.has(x),validIntent,receiptName,LIMIT};
+module.exports={inspectHistoricalReceipt,createNativeShareRevokeReceipts,isNativeShareRevokeReceiptAttempt:x=>attempts.has(x),isNativeShareRevokeReceipts:x=>adapters.has(x),validIntent,receiptName,LIMIT};

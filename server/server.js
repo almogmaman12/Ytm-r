@@ -244,6 +244,9 @@ const nativeAlertReceipts=(process.env.YTMR_ALERT_JOURNAL_POLICY||'disabled')===
 const nativeShareRevokeReceipts=process.env.YTMR_NATIVE_SHARE_REVOKE_RECEIPTS==='1'?
  require('./cloud-native-share-revoke-receipt').createNativeShareRevokeReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY,allowOrdinaryOnly:true}):null;
 // Dormant until a reviewed cap-retention/security-revocation policy exists.
+// Dormant until the Companion stable intent and cap-safe policy are qualified.
+const nativeBackupDeleteReceipts=process.env.YTMR_NATIVE_BACKUP_DELETE_RECEIPTS==='1'?
+ require('./cloud-native-backup-delete-receipt').createNativeBackupDeleteReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY}):null;
 const nativeDeviceRevokeReceipts=process.env.YTMR_NATIVE_DEVICE_REVOKE_RECEIPTS==='1'?
  require('./cloud-native-device-revoke-receipt').createNativeDeviceRevokeReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY}):null;
 // Separate native layout path, using the existing actual PG lease and key.
@@ -304,7 +307,7 @@ const applicationOperations=databaseRouter?databaseRouter.named(async(batch,run)
 }):null;
 const {weeklyPrefixOf}=require('./ai-shares');
 const {cloudDevices,cloudCalendar,activity,aiShares,companionBackup,phoneLayout:primaryLayout,listening}=createApplicationServices({
-  query:cloudQuery,operations:applicationOperations,pcCode,calendarSecure,nativeShareRevokeReceipts,
+  query:cloudQuery,operations:applicationOperations,pcCode,calendarSecure,nativeShareRevokeReceipts,nativeBackupDeleteReceipts,
   leases:!!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID),
   isOnline:key=>{
     for(const [token,room] of rooms)if(roomKey(token)===key)return room.native?.readyState===1&&room.nativeState?.filesEnabled===true;

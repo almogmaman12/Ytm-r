@@ -2,7 +2,8 @@
 const crypto=require('crypto');
 const {confirmCompanionBackupDeletion,backupMonotonicWhere,confirmCompanionBackupPut}=require('./cloud-operations');
 const MAX=16384;
-function createCompanionBackup(query, code, secure, operations=null,{schemaInitializer=null,now=Date.now}={}) {
+function createCompanionBackup(query, code, secure, operations=null,{schemaInitializer=null,now=Date.now,nativeBackupDeleteReceipts=null}={}) {
+  if(nativeBackupDeleteReceipts!==null&&!require('./cloud-native-backup-delete-receipt').isNativeBackupDeleteReceipts(nativeBackupDeleteReceipts))throw Error('Native backup deletion unavailable');
   const seen=new Map(), limits=new Map();
   const prune=()=>{const now=Date.now();for(const [k,v] of seen)if(v<now)seen.delete(k);for(const [k,v] of limits)if(v.until<now)limits.delete(k);};
   const replyBody=(res,status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(body);};
@@ -37,9 +38,10 @@ function createCompanionBackup(query, code, secure, operations=null,{schemaIniti
       if(!crypto.timingSafeEqual(expected,Buffer.from(proof,'hex')))return reply(res,401,{error:'authentication'});
       prune();if(seen.has(nonce)||seen.size>=4096)return reply(res,429,{error:'retry later'});seen.set(nonce,Date.now()+240000);
       const m=JSON.parse(body.toString('utf8'));
-      if(!m||typeof m.token!=='string'||! /^[A-Za-z0-9_-]{20,200}$/.test(m.token)||!['put','get','delete'].includes(m.action))return reply(res,400,{error:'invalid request'});
+      if(!m||typeof m.token!=='string'||! /^[A-Za-z0-9_-]{20,200}$/.test(m.token)||!['put','get','delete','delete_native','verify_delete_native'].includes(m.action))return reply(res,400,{error:'invalid request'});
       const room=crypto.createHash('sha256').update('companion-backup|'+m.token).digest('hex');
       const limit=limits.get(room)||{n:0,until:Date.now()+60000};if(limit.n>=10||(!limits.has(room)&&limits.size>=4096))return reply(res,429,{error:'retry later'});limit.n++;limits.set(room,limit);
+      if(!['delete_native','verify_delete_native'].includes(m.action)&&Object.hasOwn(m,'intent'))return reply(res,400,{error:'invalid request'});
       if(m.action==='put'){
         if(!validEnvelope(m.envelope))return reply(res,400,{error:'invalid envelope'});
         const updated=String(receivedAt);
@@ -53,6 +55,22 @@ function createCompanionBackup(query, code, secure, operations=null,{schemaIniti
           // Never echo the ciphertext or pretend an unconfirmed put persisted.
           return replyBody(res,200,'{"updated":'+confirmed.updated+'}');
         }catch{return reply(res,503,{error:'Backup write unconfirmed'});}
+      }
+      if(['delete_native','verify_delete_native'].includes(m.action)){
+        // Request nonce authenticates this transport only. The durable UUID
+        // and exact selected backup generation are independently preserved in
+        // the signed request body; old clients cannot accidentally enter.
+        const intent=m.intent,historical=m.action==='verify_delete_native';
+        if(Object.keys(m).length!==3||!nativeBackupDeleteReceipts||!require('./cloud-native-backup-delete-receipt').validIntent(intent))return reply(res,503,{error:'Native backup deletion unconfirmed'});
+        const verifyOwner=()=>{
+          const at=now();if(!secure()||!Number.isSafeInteger(at)||Math.abs(at-Number(ts))>120000)return false;
+          return crypto.timingSafeEqual(crypto.createHmac('sha256',code()).update('companion-backup|'+ts+'|'+nonce+'|'+hash).digest(),Buffer.from(proof,'hex'));
+        };
+        try{
+          const result=await nativeBackupDeleteReceipts[historical?'verifyHistorical':'apply'](room,intent,{verifyOwner});
+          if(!verifyOwner()||result?.status!==(historical?'confirmed_historical':'confirmed_receipt')||historical&&result.currentState!=='newer_backup_retained'||result.nativeReceipt?.verified!==true||result.nativeReceipt.operationId!==intent.operationId||result.nativeReceipt.room!==room||result.nativeReceipt.expectedUpdated!==intent.expectedUpdated||result.nativeReceipt.expectedDigest!==intent.expectedDigest||result.nativeReceipt.independentAcceptance!==false||result.nativeReceipt.durableJournalAck!==false)throw Error('Native deletion unconfirmed');
+          return reply(res,200,historical?{outcome:'historical_delete_verified',currentState:'newer_backup_retained',nativeReceipt:result.nativeReceipt}:{deleted:true,nativeReceipt:result.nativeReceipt});
+        }catch{return reply(res,503,{error:'Native backup deletion unconfirmed'});}
       }
       if(m.action==='delete'){
         try{

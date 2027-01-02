@@ -11,20 +11,35 @@ const a={...flags,format:'ytmr-wake-hosted-operator-v1',operation:'discover',rev
 const worker={id:id(2),name:a.workerName,subdomain:{url:'https://'+a.workerName+'.fictional.workers.dev',enabled:true,previews_enabled:false},logpush:false,observability:{enabled:false},tail_consumers:[],references:{domains:[],workers:[],queues:[],durable_objects:[],dispatch_namespace_outbounds:[]}};
 const versionId='12345678-aaaa-bbbb-cccc-123456789012',deploymentId='12345678-aaaa-bbbb-cccc-123456789013',newVersionId='12345678-aaaa-bbbb-cccc-123456789014',newDeploymentId='12345678-aaaa-bbbb-cccc-123456789015';
 const deployment={deployments:[{id:deploymentId,versions:[{percentage:100,version_id:versionId}]}]};
-const blank={id:versionId,bindings:[]};
+const blankSource=Buffer.from('export default {fetch(){return new Response("blank");}}');
+const blank={id:versionId,bindings:[],main_module:'blank.js',modules:[{name:'blank.js',content_type:'application/javascript+module',content_base64:blankSource.toString('base64')}]};
+const blankCodeDigest=sha(canonicalWakeReviewPlan({mainModule:'blank.js',moduleSha256:sha(blankSource)}));
 function pair(){const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),j=publicKey.export({format:'jwk'});return {privateKey:JSON.stringify(privateKey.export({format:'jwk'})),raw:Buffer.concat([Buffer.from([4]),Buffer.from(j.x,'base64url'),Buffer.from(j.y,'base64url')]).toString('hex')};}
 const issuer=pair(),broker=pair(),owner=pair(),values={WAKE_QUALIFICATION_TOKEN:'e'.repeat(64),WAKE_QUALIFICATION_ISSUER_PRIVATE:issuer.privateKey,WAKE_QUALIFICATION_BROKER_PRIVATE:broker.privateKey};
 const modules=await Promise.all(wakeReviewModuleInputs.map(async name=>({name,sha256:sha(await readFile(new URL('./'+name,import.meta.url)))})));
 const v={WAKE_QUALIFICATION_ENABLED:'isolated-p256-v1',WAKE_QUALIFICATION_ID:id(4),WAKE_QUALIFICATION_EXPIRES_AT:String(a.expiresAt),WAKE_QUALIFICATION_ORIGIN:worker.subdomain.url,SCOPE:id(5),INSTANCE:id(6),OWNER_SCOPE:id(7),ROLE:'native',OWNER:owner.raw,ISSUER:issuer.raw,BROKER:broker.raw,CREDENTIAL:'abc',PASSKEY:'abc',OWNER_ORIGIN:'https://fictional.invalid'};
 const {reviewPolicy:discoveryOnly,...base}=a;
-const deploy={...base,operation:'deploy',scope:'Individual Workers Editor',workerId:worker.id,blankVersionId:versionId,blankDeploymentId:deploymentId,vars:v,modules,secretDigests:Object.fromEntries(Object.entries(values).map(([k,v])=>[k,sha(v)]))};
-function harness({d=false,mutate=()=>{},lost=false,invalidReview=false,githubToken='g'.repeat(24),cloudToken='c'.repeat(24)}={}){
+const readerFixture='r'.repeat(24);
+const deploy={...base,operation:'deploy',scope:'Individual Workers Editor',workerId:worker.id,blankVersionId:versionId,blankDeploymentId:deploymentId,blankCodeDigest,readbackScope:'Individual Workers Content Read-Only',readbackTokenDigest:sha(readerFixture),vars:v,modules,secretDigests:Object.fromEntries(Object.entries(values).map(([k,v])=>[k,sha(v)]))};
+function harness({d=false,mutate=()=>{},lost=false,errorResponse=null,invalidReview=false,githubToken='g'.repeat(24),cloudToken='c'.repeat(24)}={}){
  const p=d?deploy:a,e={...env,WAKE_OPERATION:p.operation},raw=canonicalWakeReviewPlan(p),comment=makeWakeHostedReviewComment({staticPlan:raw,env:e,now:()=>tick}),calls=[];let uploaded=null,active=false;
  const fetchImpl=async(url,opt)=>{calls.push({url,method:opt.method});
   if(url.startsWith('https://api.github.com/'))return Response.json([{state:'approved',user:{id:a.reviewerId},environments:[{id:a.environmentId,name:d?'isolated-wake-upload':'isolated-wake-discovery'}],comment:invalidReview?'forged':comment}]);
-  let result;if(opt.method==='POST'&&url.includes('/versions?')){uploaded=JSON.parse(opt.body);assert.equal(uploaded.bindings.filter(x=>x.type==='durable_object_namespace').length,1);assert.equal(uploaded.migrations.new_sqlite_classes[0],'WakeQualification');if(lost)throw Error('lost');result={id:newVersionId};}
-  else if(opt.method==='POST'&&url.endsWith('/deployments')){active=true;assert.deepEqual(JSON.parse(opt.body),{strategy:'percentage',versions:[{percentage:100,version_id:newVersionId}]});result={id:newDeploymentId,versions:[{percentage:100,version_id:newVersionId}]};}
-  else if(url.includes('/versions/'+newVersionId)){result={id:newVersionId,main_module:uploaded.main_module,compatibility_date:'2026-12-25',compatibility_flags:[],modules:uploaded.modules,bindings:uploaded.bindings.map(x=>x.type==='secret_text'?{name:x.name,type:x.type}:x.type==='durable_object_namespace'&&active?{...x,namespace_id:id(3)}:x),...(active?{migration_tag:'v1'}:{migrations:uploaded.migrations})};}
+  if(d)assert.equal(opt.headers.Authorization,'Bearer '+(opt.method==='PUT'?cloudToken:readerFixture));
+  else assert.equal(opt.headers.Authorization,'Bearer '+cloudToken);
+  let result;if(opt.method==='PUT'){
+    assert.equal(url,'https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/scripts/'+a.workerName);
+    assert.ok(opt.body instanceof FormData);assert.equal(Object.hasOwn(opt.headers,'Content-Type'),false);
+    const metadata=opt.body.get('metadata');assert.equal(metadata.type,'application/json');uploaded=JSON.parse(await metadata.text());
+    assert.equal(uploaded.main_module,wakeReviewModuleInputs[0]);assert.deepEqual(uploaded.compatibility_flags,[]);
+    assert.equal(uploaded.logpush,false);assert.deepEqual(uploaded.observability,{enabled:false});
+    assert.equal(uploaded.bindings.filter(x=>x.type==='durable_object_namespace').length,1);assert.equal(uploaded.migrations.new_sqlite_classes[0],'WakeQualification');assert.deepEqual(uploaded.tail_consumers,[]);
+    assert.equal([...opt.body.keys()].length,wakeReviewModuleInputs.length+1);
+    uploaded.modules=await Promise.all(wakeReviewModuleInputs.map(async name=>{const m=opt.body.get(name);assert.equal(m.type,'application/javascript+module');const bytes=Buffer.from(await m.arrayBuffer());assert.equal(sha(bytes),modules.find(x=>x.name===name).sha256);return {name,content_type:m.type,content_base64:bytes.toString('base64')};}));
+    if(lost)throw Error('lost');if(errorResponse)return errorResponse();
+    active=true;result={id:a.workerName,migration_tag:'v1',has_modules:true,has_assets:false,logpush:false,observability:{enabled:false}};
+  }
+  else if(url.includes('/versions/'+newVersionId)){result={id:newVersionId,main_module:uploaded.main_module,compatibility_date:'2026-12-25',compatibility_flags:[],modules:uploaded.modules,bindings:uploaded.bindings.map(x=>x.type==='secret_text'?{name:x.name,type:x.type}:x.type==='durable_object_namespace'&&active?{...x,namespace_id:id(3)}:x),migration_tag:'v1'};}
   else if(url.endsWith('/versions/latest'))result={id:versionId};
   else if(url.includes('/versions/'))result=blank;
   else if(url.endsWith('/settings'))result={bindings:[]};
@@ -32,13 +47,13 @@ function harness({d=false,mutate=()=>{},lost=false,invalidReview=false,githubTok
   else if(url.endsWith('/schedules'))result={schedules:[]};else result=worker;
   result=structuredClone(result);mutate(result,url,opt);return Response.json({success:true,result});
  };
- return {raw,calls,run:(overrides={})=>runWakeHostedOperator({staticPlan:raw,env:e,githubToken,cloudToken,receiptKey:key,secretValues:values,fetchImpl,now:()=>tick,...overrides})};
+ return {raw,calls,run:(overrides={})=>runWakeHostedOperator({staticPlan:raw,env:e,githubToken,cloudToken,readbackToken:d?readerFixture:undefined,receiptKey:key,secretValues:values,fetchImpl,now:()=>tick,...overrides})};
 }
 function decrypt(r,raw){const b=Buffer.from(r.sealedReceipt,'base64url'),d=createDecipheriv('aes-256-gcm',Buffer.from(key,'hex'),b.subarray(0,12));d.setAAD(Buffer.from('YTM-WAKE-HOSTED-RECEIPT-V1:'+sha(raw)));d.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([d.update(b.subarray(28)),d.final()]));}
-test('exact name discovery requires review, leaves all provider calls read-only, seals exact IDs',async()=>{const h=harness();const r=await h.run();assert.equal(r.status,'ok');assert.deepEqual(decrypt(r,h.raw),{workerId:worker.id,deploymentId,versionId,workerName:a.workerName});assert(h.calls.every(c=>c.method==='GET'));const bad=harness({invalidReview:true});assert.equal((await bad.run()).status,'review_record_unconfirmed');assert.equal(bad.calls.length,1);});
-test('initial upload + one exact deployment only after verified blank, no forced creation or replay',async()=>{const h=harness({d:true});const r=await h.run();assert.equal(r.status,'ok');assert.deepEqual(decrypt(r,h.raw),{workerName:a.workerName,workerId:worker.id,namespaceId:id(3),deploymentId:newDeploymentId,versionId:newVersionId});assert.equal(h.calls.filter(x=>x.method==='POST').length,2);
- const lost=harness({d:true,lost:true});const failure=await lost.run();assert.equal(failure.status,'upload_unconfirmed');assert.equal(failure.cleanupRequired,true);assert.equal(lost.calls.filter(x=>x.method==='POST').length,1);
- const invalid=harness({d:true,mutate:(r,url)=>{if(url.endsWith('/schedules'))r.schedules.push({cron:'* * * * *'});}});assert.notEqual((await invalid.run()).status,'ok');assert.equal(invalid.calls.filter(x=>x.method==='POST').length,0);
+test('exact name discovery requires review, leaves all provider calls read-only, seals exact IDs',async()=>{const h=harness();const r=await h.run();assert.equal(r.status,'ok');assert.deepEqual(decrypt(r,h.raw),{workerId:worker.id,deploymentId,versionId,workerName:a.workerName,blankCodeDigest});assert(h.calls.every(c=>c.method==='GET'));const bad=harness({invalidReview:true});assert.equal((await bad.run()).status,'review_record_unconfirmed');assert.equal(bad.calls.length,1);});
+test('one exact atomic migration deployment after reviewed immutable blank, no forced creation or replay',async()=>{const h=harness({d:true});const r=await h.run();assert.equal(r.status,'ok');assert.deepEqual(decrypt(r,h.raw),{workerName:a.workerName,workerId:worker.id,namespaceId:id(3),deploymentId:newDeploymentId,versionId:newVersionId});assert.equal(h.calls.filter(x=>x.method==='PUT').length,1);
+ const lost=harness({d:true,lost:true});const failure=await lost.run();assert.equal(failure.status,'initial_direct_deploy_unconfirmed');assert.equal(failure.cleanupRequired,true);assert.equal(lost.calls.filter(x=>x.method==='PUT').length,1);
+ const invalid=harness({d:true,mutate:(r,url)=>{if(url.endsWith('/schedules'))r.schedules.push({cron:'* * * * *'});}});assert.notEqual((await invalid.run()).status,'ok');assert.equal(invalid.calls.filter(x=>x.method!=='GET').length,0);
 });
 
 test('name discovery accepts bounded opaque long native GitHub token but not unsafe headers or oversized provider token',async()=>{
@@ -49,15 +64,15 @@ test('name discovery accepts bounded opaque long native GitHub token but not uns
 });
 
 test('blank modern binding omission requires explicit scoped settings and stable latest version; no absent-to-empty',async()=>{
- const fallback=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId))delete r.bindings;}});
+ const fallback=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId+'?include=modules'))delete r.bindings;}});
  assert.equal((await fallback.run()).status,'ok');assert.equal(fallback.calls.filter(c=>c.url.endsWith('/settings')).length,1);assert.equal(fallback.calls.filter(c=>c.url.endsWith('/versions/latest')).length,2);
- const explicitMap=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId)){delete r.bindings;r.env={};}}});
+ const explicitMap=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId+'?include=modules')){delete r.bindings;r.env={};}}});
  assert.equal((await explicitMap.run()).status,'ok');assert.equal(explicitMap.calls.filter(c=>c.url.endsWith('/settings')).length,0);
  for(const change of [(r,url)=>{if(url.endsWith('/settings'))delete r.bindings;},(r,url)=>{if(url.endsWith('/settings'))r.bindings=[{name:'bad',type:'d1'}];},(r,url)=>{if(url.endsWith('/versions/latest'))r.id=newVersionId;}]){
-  const h=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId))delete r.bindings;change(r,url);}});assert.notEqual((await h.run()).status,'ok');
+  const h=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId+'?include=modules'))delete r.bindings;change(r,url);}});assert.notEqual((await h.run()).status,'ok');
   assert(h.calls.every(c=>c.method==='GET'));
  }
- const conflicting=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId))r.env={bad:{type:'d1'}};}});assert.notEqual((await conflicting.run()).status,'ok');assert(!conflicting.calls.some(c=>c.url.endsWith('/settings')));
+ const conflicting=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId+'?include=modules'))r.env={bad:{type:'d1'}};}});assert.notEqual((await conflicting.run()).status,'ok');assert(!conflicting.calls.some(c=>c.url.endsWith('/settings')));
 });
 
 test('narrow owner-native policy applies only to read-only discovery and binds actual actor',async()=>{
@@ -67,9 +82,63 @@ test('narrow owner-native policy applies only to read-only discovery and binds a
 
 test('blank fallback denies contradictory latest-before/after metadata, even with explicit empty settings',async()=>{
  for(const ordinal of [1,2])for(const bad of [{bindings:[{name:'bad',type:'d1'}]},{bindings:null},{env:{bad:{type:'d1'}}},{env:null},{env:[]},{migration_tag:'v1'},{migration_tag:false},{migrations:{new_sqlite_classes:['Other']}},{assets:{}},{containers:[{}]},{exports:{Other:{type:'durable-object'}}},{exports_reconciliation:{created:['Other']}}]){
-  let latest=0;const h=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId))delete r.bindings;if(url.endsWith('/versions/latest')&&++latest===ordinal)Object.assign(r,bad);}});
+  let latest=0;const h=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId+'?include=modules'))delete r.bindings;if(url.endsWith('/versions/latest')&&++latest===ordinal)Object.assign(r,bad);}});
   assert.notEqual((await h.run()).status,'ok');assert(h.calls.every(c=>c.method==='GET'));
  }
- const settingsMigration=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId))delete r.bindings;if(url.endsWith('/settings'))r.migrations={new_tag:'v1'};}});
+ const settingsMigration=harness({mutate:(r,url)=>{if(url.endsWith('/versions/'+versionId+'?include=modules'))delete r.bindings;if(url.endsWith('/settings'))r.migrations={new_tag:'v1'};}});
  assert.notEqual((await settingsMigration.run()).status,'ok');assert(settingsMigration.calls.every(c=>c.method==='GET'));
+});
+
+test('prior independently reviewed blank digest and latest exact code required before one mutation',async()=>{
+ for(const fault of [
+   (r,url)=>{if(url.endsWith('/versions/'+versionId+'?include=modules'))r.modules[0].content_base64=Buffer.from('changed').toString('base64');},
+   (r,url)=>{if(url.endsWith('/versions/latest?include=modules'))r.id=newVersionId;},
+   (r,url)=>{if(url.endsWith('/versions/latest?include=modules'))r.modules[0].content_base64=Buffer.from('changed').toString('base64');},
+   (r,url)=>{if(url.endsWith('/versions/latest?include=modules'))delete r.bindings;},
+   (r,url)=>{if(url.endsWith('/versions/'+versionId+'?include=modules'))delete r.modules;},
+ ]){const h=harness({d:true,mutate:fault});assert.notEqual((await h.run()).status,'ok');assert(h.calls.every(c=>c.method==='GET'));}
+ const h=harness({d:true});assert.equal((await h.run({staticPlan:canonicalWakeReviewPlan({...deploy,blankCodeDigest:'not-a-digest'})})).status,'review_plan_unconfirmed');assert.equal(h.calls.length,0);
+});
+test('numeric-only provider status and code on rejected mutation, never message/body/secret and no retry',async()=>{
+ const sensitive='fixture-secret-no-logging';const h=harness({d:true,errorResponse:()=>Response.json({success:false,result:null,errors:[{code:10211,message:sensitive},{code:10079,message:sensitive},{code:10211},{code:'12345'},{code:-7},{code:1000000},{code:99.5},{code:10021},{code:7003}],untrusted:sensitive},{status:400})});
+ const r=await h.run();assert.deepEqual(r,{status:'initial_direct_deploy_unconfirmed',productionEligible:false,cleanupRequired:true,requests:h.calls.length,providerHttpStatus:400,providerErrorCodes:[10211,10079,10021]});
+ assert.equal(h.calls.filter(x=>x.method!=='GET').length,1);assert(!JSON.stringify(r).includes(sensitive));
+ const malformed=harness({d:true,errorResponse:()=>new Response(sensitive,{status:503})});
+ const m=await malformed.run();assert.equal(m.providerHttpStatus,503);assert.equal(Object.hasOwn(m,'providerErrorCodes'),false);assert(!JSON.stringify(m).includes(sensitive));assert.equal(malformed.calls.filter(x=>x.method!=='GET').length,1);
+ const envelope=harness({d:true,errorResponse:()=>Response.json({success:false,result:null,errors:[{code:10079,message:sensitive}]})});
+ const e=await envelope.run();assert.equal(e.providerHttpStatus,200);assert.deepEqual(e.providerErrorCodes,[10079]);assert(!JSON.stringify(e).includes(sensitive));
+ const oversized=harness({d:true,errorResponse:()=>new Response('x'.repeat(17000),{status:429})});const o=await oversized.run();assert.equal(o.providerHttpStatus,429);assert.equal(Object.hasOwn(o,'providerErrorCodes'),false);
+});
+test('script ACK is not proof: wrong script, migration, unchanged active view or incorrect bytes cannot qualify',async()=>{
+ for(const fault of [
+   (r,url,opt)=>{if(opt.method==='PUT')r.id='other';},
+   (r,url,opt)=>{if(opt.method==='PUT')delete r.migration_tag;},
+   (r,url)=>{if(url.includes('/versions/'+newVersionId))r.modules[0].content_base64='YQ==';},
+   (r,url)=>{if(url.includes('/versions/'+newVersionId))r.bindings.find(x=>x.type==='durable_object_namespace').namespace_id=null;},
+ ]){const h=harness({d:true,mutate:fault});const r=await h.run();assert.notEqual(r.status,'ok');assert.equal(r.cleanupRequired,true);assert.equal(h.calls.filter(c=>c.method!=='GET').length,1);}
+});
+
+test('mutation uses independently pinned distinct Reader; Editor never reads',async()=>{
+ for(const v of [undefined,'c'.repeat(24),'g'.repeat(24),'z'.repeat(24)]){
+  const h=harness({d:true});const r=await h.run({readbackToken:v});assert.equal(r.status,'review_readback_token_unconfirmed');assert.equal(h.calls.length,0);
+ }
+ const h=harness();assert.equal((await h.run({readbackToken:readerFixture})).status,'review_readback_token_unconfirmed');assert.equal(h.calls.length,0);
+ const ok=harness({d:true});assert.equal((await ok.run()).status,'ok');assert.equal(ok.calls.filter(c=>c.method!=='GET').length,1);
+});
+
+test('provider exact 200, same URL/cache, no contradictory success or unknown post-deploy env',async()=>{
+ const badStatus=harness({d:true,errorResponse:()=>Response.json({success:true,result:{}},{status:201})});assert.equal((await badStatus.run()).status,'initial_direct_deploy_unconfirmed');
+ const conflict=harness({d:true,errorResponse:()=>Response.json({success:true,result:{},errors:[{code:10079}]})});assert.equal((await conflict.run()).status,'initial_direct_deploy_unconfirmed');
+ for(const fault of [
+  (r,url)=>{if(url.includes('/versions/'+newVersionId))r.env={bad:{type:'d1'}};},
+  (r,url)=>{if(url.includes('/versions/'+newVersionId))r.bindings.find(x=>x.type==='durable_object_namespace').namespace_id=worker.id;},
+  (r,url)=>{if(url.includes('/versions/'+newVersionId))r.bindings.find(x=>x.type==='durable_object_namespace').namespace_id=a.account;},
+ ]){const h=harness({d:true,mutate:fault});const r=await h.run();assert.equal(r.status,'deployment_readback_unconfirmed');assert.equal(r.cleanupRequired,true);}
+ const base=harness();const result=await base.run({fetchImpl:async(url,opt)=>{assert.equal(opt.cache,'no-store');return Object.defineProperty(Response.json({}), 'url',{value:url+'-wrong'});}});assert.equal(result.status,'review_http_unconfirmed');
+});
+
+test('official version env mirror and omitted zero flags accepted; contradictory mirrors and malformed flags rejected',async()=>{
+ const mirror=r=>Object.fromEntries(r.bindings.map(({name,...b})=>[name,b]));
+ const yes=harness({d:true,mutate:(r,url)=>{if(url.includes('/versions/'+newVersionId)){r.env=mirror(r);delete r.compatibility_flags;}}});assert.equal((await yes.run()).status,'ok');
+ for(const change of [r=>{r.env=mirror(r);delete r.env.OWNER;},r=>{r.env=mirror(r);r.env.extra={type:'plain_text',text:'x'};},r=>{r.env=mirror(r);r.env.OWNER={type:'plain_text',text:'bad'};},r=>{r.env=mirror(r);r.env.WAKE_QUALIFICATION_TOKEN={type:'secret_text',text:'leaked'};},r=>{r.env=null;},r=>{r.compatibility_flags=null;},r=>{r.compatibility_flags=['unexpected'];}]){const h=harness({d:true,mutate:(r,url)=>{if(url.includes('/versions/'+newVersionId))change(r);}});const r=await h.run();assert.equal(r.status,'deployment_readback_unconfirmed');assert.equal(r.cleanupRequired,true);}
 });

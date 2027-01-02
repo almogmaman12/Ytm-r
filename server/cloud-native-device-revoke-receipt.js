@@ -51,6 +51,32 @@ function codec(secret){
   }
  };
 }
+// Keep exact receipt shape shared with live matching. The historical path
+// validates embedded device/operation identity; live matching still requires
+// the exact original authorized pairing and the current native row.
+function validReceiptShape(b){
+ return exact(b,fields)&&b.version===1&&b.kind==='legacy-native-device-revoke'&&hex(b.priorDigest)&&
+  ['Neon','Supabase'].includes(b.provider)&&dec(b.epoch)&&b.epoch!=='0'&&dec(b.baseRevision)&&dec(b.effectRevision)&&
+  BigInt(b.effectRevision)===BigInt(b.baseRevision)+2n&&clock(b.createdAt);
+}
+function generationEffects(hmac,generationDigest){
+ const bytes=Buffer.from(hmac(['operation-id',generationDigest]).slice(0,32),'hex');bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
+ const h=bytes.toString('hex');
+ return {operationId:[h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-'),
+  effectDigest:hmac(['confirmed-absent',generationDigest])};
+}
+function inspectHistoricalReceipt(key,name,raw){
+ const material=keyBytes(key),id=typeof name==='string'&&name.startsWith(PREFIX)?name.slice(PREFIX.length):null;
+ if(!material||typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id))throw fail();
+ const value=canonicalJson(raw),b=codec(material).open(value,name);
+ if(!validReceiptShape(b)||!hex(b.scope)||b.operationId!==id||
+    typeof b.deviceId!=='string'||!/^[0-9a-f]{16}$/.test(b.deviceId)||!hex(b.generationDigest))throw fail();
+ const identityKey=crypto.hkdfSync('sha256',material,'ytmr-native-device-revoke-receipt-v1','immutable-pairing-generation',32);
+ const hmac=value=>crypto.createHmac('sha256',identityKey).update(JSON.stringify(value),'utf8').digest('hex');
+ const expected=generationEffects(hmac,b.generationDigest);
+ if(expected.operationId!==id||b.effectDigest!==expected.effectDigest)throw fail();
+ return Object.freeze({kind:'device-revoke',provider:b.provider,epoch:b.epoch,baseRevision:b.baseRevision,effectRevision:b.effectRevision,receiptDigest:sha(value)});
+}
 function createNativeDeviceRevokeReceipts({router,key,now=Date.now}={}){
  const material=keyBytes(key);
  if(!require('./cloud-router').isNativeDeviceRevokeReceiptSource(router)||!material||typeof now!=='function')return null;
@@ -62,11 +88,9 @@ function createNativeDeviceRevokeReceipts({router,key,now=Date.now}={}){
   // This deletion is a one-shot effect for one generation, so its UUID can
   // be derived on the server even for unchanged old clients. Never base it
   // on lastSeen/name/permissions, which can change during a reconnect.
-  const bytes=Buffer.from(hmac(['operation-id',generationDigest]).slice(0,32),'hex');bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
-  const h=bytes.toString('hex'),operationId=[h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
-  const name=receiptName(operationId),effectDigest=hmac(['confirmed-absent',generationDigest]);
-  const matchesBody=b=>exact(b,fields)&&b.version===1&&b.kind==='legacy-native-device-revoke'&&b.scope===scope&&b.operationId===operationId&&b.deviceId===id&&b.generationDigest===generationDigest&&
-   hex(b.priorDigest)&&b.effectDigest===effectDigest&&['Neon','Supabase'].includes(b.provider)&&dec(b.epoch)&&b.epoch!=='0'&&dec(b.baseRevision)&&dec(b.effectRevision)&&BigInt(b.effectRevision)===BigInt(b.baseRevision)+2n&&clock(b.createdAt);
+  const {operationId,effectDigest}=generationEffects(hmac,generationDigest);
+  const name=receiptName(operationId);
+  const matchesBody=b=>validReceiptShape(b)&&b.scope===scope&&b.operationId===operationId&&b.deviceId===id&&b.generationDigest===generationDigest&&b.effectDigest===effectDigest;
   const read=async q=>{
    const rows=await q("SELECT d.id,CASE WHEN d.id IS NULL THEN 'absent' WHEN "+generationMatch+" THEN 'current' ELSE 'conflict' END AS state,CASE WHEN d.id IS NOT NULL AND "+generationMatch+" THEN "+snapshotDigest+" END AS row_digest,"+
     "r.name,CASE WHEN octet_length(r.data::text)<=$6::int THEN r.data::text END AS receipt,"+receiptCount+"::text AS receipt_count FROM (SELECT 1) a LEFT JOIN ytmr_devices_v1 d ON d.id=$1 LEFT JOIN ytmr_private_config_v1 r ON r.name=$5",
@@ -105,4 +129,4 @@ function createNativeDeviceRevokeReceipts({router,key,now=Date.now}={}){
  }
  const api=Object.freeze({apply,available:()=>router.nativeAlertReceiptAvailable()===true});adapters.add(api);return api;
 }
-module.exports={createNativeDeviceRevokeReceipts,isNativeDeviceRevokeReceiptAttempt:x=>attempts.has(x),isNativeDeviceRevokeReceipts:x=>adapters.has(x),receiptName,LIMIT};
+module.exports={inspectHistoricalReceipt,createNativeDeviceRevokeReceipts,isNativeDeviceRevokeReceiptAttempt:x=>attempts.has(x),isNativeDeviceRevokeReceipts:x=>adapters.has(x),receiptName,LIMIT};

@@ -23,7 +23,7 @@ const secretNames=['QUAL_TOKEN','QUAL_RATE_ROOT','NATIVE_AUTHORITY_READ_KEY','NA
 const fixedKeyNames=['authorityPrivate','floorPrivate','appPrivate','journalKey',...secretNames];
 const flags=['isolatedOnly','syntheticOnly','freePlanVerified','scopedTokenVerified','zeroApplicationDatabaseBindingsVerified','noProductionCredentialsVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified','soleWriterVerified','cleanupPlanApproved'];
 const quotaFields=['remainingWorkerRequests','remainingDoRequests','remainingDoReadRows','remainingDoWriteRows','remainingStorageBytes','remainingDurationMs','periodResetAt','observedAt','receiptDigest'];
-const fields=['format','sourceSha','artifactDigest','qualificationId','target','keysDigest','wrapKeyDigest','editorTokenDigest','readerTokenDigest','editorIssuedAt','readerIssuedAt','editorExpiresAt','readerExpiresAt','issuedAt','expiresAt','quota','reviewNonce','environmentId','scope','rateKeyProof',...flags];
+const fields=['format','sourceSha','artifactDigest','qualificationId','target','blankSource','keysDigest','wrapKeyDigest','editorTokenDigest','readerTokenDigest','editorIssuedAt','readerIssuedAt','editorExpiresAt','readerExpiresAt','issuedAt','expiresAt','quota','reviewNonce','environmentId','scope','rateKeyProof',...flags];
 const token=v=>typeof v==='string'&&/^[\x21-\x7e]{20,8192}$/.test(v);
 function checkQuota(q,now,expiry){
  must(exact(q,quotaFields)&&hex(q.receiptDigest)&&positive(q.observedAt)&&q.observedAt<=now&&now-q.observedAt<=15*60000&&positive(q.periodResetAt)&&q.periodResetAt>expiry);
@@ -31,9 +31,14 @@ function checkQuota(q,now,expiry){
 }
 export function validateProvisionPlan(raw,env,now=Date.now()){
  must(typeof raw==='string'&&Buffer.byteLength(raw)<16384&&positive(now));const p=JSON.parse(raw),digest=sha(raw),target=validatedTarget(p.target);
- must(exact(p,fields)&&raw===canonical(p)&&p.format==='ytmr-native-do-isolated-provision-v2'&&p.scope==='Individual Workers Editor and Content Read-Only'&&flags.every(k=>p[k]===true)&&hex(p.sourceSha,40)&&hex(p.artifactDigest)&&hex(p.qualificationId)&&hex(p.keysDigest)&&hex(p.wrapKeyDigest)&&hex(p.editorTokenDigest)&&hex(p.readerTokenDigest)&&p.editorTokenDigest!==p.readerTokenDigest&&hex(p.reviewNonce)&&positive(p.environmentId)&&p.environmentId!==target.functionalEnvironmentId);
+ must(exact(p,fields)&&raw===canonical(p)&&p.format==='ytmr-native-do-isolated-provision-v3'&&p.scope==='Individual Workers Editor and Content Read-Only'&&flags.every(k=>p[k]===true)&&hex(p.sourceSha,40)&&hex(p.artifactDigest)&&hex(p.qualificationId)&&hex(p.keysDigest)&&hex(p.wrapKeyDigest)&&hex(p.editorTokenDigest)&&hex(p.readerTokenDigest)&&p.editorTokenDigest!==p.readerTokenDigest&&hex(p.reviewNonce)&&positive(p.environmentId)&&p.environmentId!==target.functionalEnvironmentId);
  must(positive(p.issuedAt)&&positive(p.expiresAt)&&p.issuedAt<=now&&p.expiresAt-now>=300000&&p.expiresAt-p.issuedAt<=bounds.maxWindowMs);
  for(const [i,e] of [[p.editorIssuedAt,p.editorExpiresAt],[p.readerIssuedAt,p.readerExpiresAt]])must(positive(i)&&positive(e)&&i<=p.issuedAt&&e>=p.expiresAt&&e-i<=bounds.maxWindowMs);
+ const blank=p.blankSource;must(exact(blank,['name','bytes','sha256','observedAt','evidenceDigest'])&&typeof blank.name==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/.test(blank.name)&&blank.name.split('/').every(part=>part!=='.'&&part!=='..'&&part!=='')&&positive(blank.bytes)&&blank.bytes<=64*1024&&hex(blank.sha256)&&positive(blank.observedAt)&&blank.observedAt<=p.issuedAt&&now-blank.observedAt<=15*60000&&hex(blank.evidenceDigest));
+ // Exact prior source evidence must be independently reviewed in the native
+ // approval bound to this canonical plan. The Content Reader verifies the
+ // actual immutable code before any provider mutation, not this claim alone.
+ must(blank.evidenceDigest===sha(canonical({domain:'YTM-NATIVE-DO-BLANK-SOURCE-EVIDENCE-V1',source:'authenticated-cloudflare-dashboard-exact-source',targetDigest:isolatedTargetDigest,versionId:target.blankVersion,name:blank.name,bytes:blank.bytes,sha256:blank.sha256,observedAt:blank.observedAt})));
  validateQualificationRateKeyProof(p.rateKeyProof,p.qualificationId,false);checkQuota(p.quota,now,p.expiresAt);
  must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===REPO+'/'+PATH+'@refs/heads/main'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===p.sourceSha&&env.EXPECTED_SOURCE_SHA===p.sourceSha&&env.EXPECTED_PLAN_DIGEST===digest&&env.GITHUB_ACTOR==='github-actions[bot]'&&env.GITHUB_TRIGGERING_ACTOR==='github-actions[bot]'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID||''));
  const review='ytmr-native-do-provision-v1:'+sha(canonical({domain:'YTM-NATIVE-DO-PROVISION-REVIEW-V1',planDigest:digest,repo:REPO,workflow:PATH,environment:ENV,run:env.GITHUB_RUN_ID,attempt:'1',sha:p.sourceSha,environmentId:p.environmentId,reviewerId:target.reviewerId,expiry:p.expiresAt,targetDigest:isolatedTargetDigest}));
@@ -89,8 +94,18 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  const start=now();let last=start;
  const clock=()=>{const n=now();must(positive(n)&&n>=last&&n<p.expiresAt&&n-start<150000);last=n;return n;};
  async function call(url,method,credential,body,cap=256*1024){
-  const at=clock(),r=await fetchImpl(url,{method,headers:{Authorization:'Bearer '+credential,Accept:'application/json',...(url.startsWith(gh)?{'X-GitHub-Api-Version':'2026-03-10'}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(Math.min(8000,p.expiresAt-at))});
-  must(r?.status===200&&r.redirected!==true&&(!r.url||r.url===url));const value=await responseJSON(r,cap);clock();return value;
+  const at=clock(),multipart=body instanceof FormData,isProvider=url.startsWith(cf);let r;
+  try{r=await fetchImpl(url,{method,headers:{Authorization:'Bearer '+credential,Accept:'application/json',...(url.startsWith(gh)?{'X-GitHub-Api-Version':'2026-03-10'}:{}),...(body&&!multipart?{'Content-Type':'application/json'}:{})},...(body?{body:multipart?body:JSON.stringify(body)}:{}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(Math.min(8000,p.expiresAt-at))});}
+  catch(e){if(isProvider)state.providerFailure={httpStatus:null,cloudflareCode:null};throw e;}
+  const status=Number.isSafeInteger(r?.status)&&r.status>=100&&r.status<=599?r.status:null;
+  // Never record arbitrary error body/text/headers. Only one bounded numeric
+  // provider code and status, in the encrypted setup evidence, are retained.
+  const recordFailure=value=>{if(isProvider){const code=value?.errors?.[0]?.code;state.providerFailure={httpStatus:status,cloudflareCode:Number.isSafeInteger(code)&&code>0&&code<=999999?code:null};}};
+  if(r?.status!==200||r.redirected===true||(r.url&&r.url!==url)){
+   if(isProvider&&r?.redirected!==true&&(!r?.url||r.url===url)){let value;try{value=await responseJSON(r,16*1024);}catch{}recordFailure(value);}else recordFailure();must(false);
+  }
+  let value;try{value=await responseJSON(r,cap);}catch(e){recordFailure();throw e;}
+  if(isProvider&&value?.success!==true)recordFailure(value);clock();return value;
  }
  async function github(path){return call(gh+path,'GET',githubToken);}
  // Native review + branch identity proof precede even provider metadata.
@@ -104,8 +119,10 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  async function mutate(path,method,body){state.mutationAttempted=true;const r=await call(cf+path,method,editorToken,body);must(r?.success===true&&!!r.result);return r.result;}
  state.stage='blank_preflight';const w=await get(workerByName);const id=w?.id;verifyWorker(w,id,false,target,origin);cleanup.workerId=id;const wp='workers/'+id,versions=wp+'/versions';
  const vpath=v=>versions+'/'+v+'?include=modules';
- verifyDeployment(await get(metadata),target.blankVersion);const blank=await get(vpath(target.blankVersion),2*1024*1024);
+ const blankDeployment=verifyDeployment(await get(metadata),target.blankVersion);const blank=await get(vpath(target.blankVersion),2*1024*1024);
  must(blank.id===target.blankVersion&&empty(blank.bindings)&&!blank.migration_tag&&Array.isArray(blank.modules)&&blank.modules.length===1&&!blank.assets&&(!blank.containers||empty(blank.containers)));
+ const priorModule=blank.modules[0],expectedBlank=p.blankSource;must(blank.main_module===expectedBlank.name&&priorModule?.name===expectedBlank.name&&priorModule.content_type==='application/javascript+module'&&typeof priorModule.content_base64==='string'&&priorModule.content_base64.length===4*Math.ceil(expectedBlank.bytes/3));
+ const priorBytes=Buffer.from(priorModule.content_base64,'base64');must(priorBytes.length===expectedBlank.bytes&&priorBytes.toString('base64')===priorModule.content_base64&&sha(priorBytes)===expectedBlank.sha256);
  must(empty((await get(schedules)).schedules));await proveMain();checkQuota(p.quota,now(),p.expiresAt);
  state.stage='disable_observability';state.workerConfigPatched=true;verifyWorker(await mutate(wp,'PATCH',{subdomain:{enabled:true,previews_enabled:false},logpush:false,observability:{enabled:false},tail_consumers:[]}),id,true,target,origin);
  verifyWorker(await get(wp),id,true,target,origin);
@@ -113,10 +130,25 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  const discover={QUAL_MODE:'discover',QUAL_ID:p.qualificationId,QUAL_ORIGIN:origin,QUAL_ISSUED_AT:String(p.issuedAt),QUAL_EXPIRES_AT:String(p.expiresAt)};
  async function upload(body){must(++state.versionsUploaded<=2);const result=await mutate(versions,'POST',body);must(uuid(result.id));return result.id;}
  async function activate(version){must(++state.deploymentsCreated<=2);const d=await mutate(script+'/deployments','POST',{strategy:'percentage',versions:[{version_id:version,percentage:100}],code_update_strategy:{mode:'immediate'}});must(uuid(d.id));return d.id;}
- state.stage='discovery_upload';cleanup.discoveryVersion=await upload({...config,migrations:{new_tag:deploymentRules.migrationTag,new_sqlite_classes:[deploymentRules.className]},bindings:bindings(discover,keys,p,null,false)});
- must(cleanup.discoveryVersion!==target.blankVersion);const discoveryDeployment=await activate(cleanup.discoveryVersion);
+ // A first SQLite class migration must be applied together with deployment.
+ // The documented direct-upload endpoint performs one atomic PUT of code,
+ // migration and bindings; a separate modern initial version upload can fail
+ // before its migration exists. Name scope is pinned by the exact Worker ID,
+ // immutable blank version and the provider-managed per-Worker Editor token.
+ const initial=new FormData(),{modules:initialModules,...initialConfig}=config;
+ initial.append('metadata',new Blob([JSON.stringify({...initialConfig,migrations:{new_tag:deploymentRules.migrationTag,new_sqlite_classes:[deploymentRules.className]},bindings:bindings(discover,keys,p,null,false),logpush:false,observability:{enabled:false},tail_consumers:[]})],{type:'application/json'}));
+ for(const m of initialModules)initial.append(m.name,new Blob([Buffer.from(m.content_base64,'base64')],{type:m.content_type}),m.name);
+ state.stage='discovery_upload';must(++state.versionsUploaded===1&&++state.deploymentsCreated===1);
+ const receipt=await mutate(script,'PUT',initial);must((receipt.id===target.workerName||receipt.id===id)&&receipt.migration_tag===deploymentRules.migrationTag);
+ // Do not infer a version/deployment from the legacy upload response. Read
+ // back the new exact single active version and verify its source, bindings,
+ // migration, namespace and disabled telemetry before any runtime request.
+ const discoveryActive=await get(metadata),discoveryVersion=discoveryActive?.deployments?.[0]?.versions?.[0]?.version_id;
+ must(uuid(discoveryVersion)&&discoveryVersion!==target.blankVersion);
+ const discoveryDeployment=verifyDeployment(discoveryActive,discoveryVersion);must(discoveryDeployment!==blankDeployment);
+ cleanup.discoveryVersion=discoveryVersion;
  const dv=await get(vpath(cleanup.discoveryVersion),2*1024*1024);cleanup.namespaceId=verifyDiscovery(dv,built.artifact,discover,p,cleanup.discoveryVersion,target);must(cleanup.namespaceId!==id);
- verifyDeployment(await get(metadata),cleanup.discoveryVersion,discoveryDeployment);
+ verifyWorker(await get(wp),id,true,target,origin);
  state.stage='discovery_request';must(++state.workerRequests===1);const at=clock(),url=origin+'/qualification/native-do/v1/discover';
  const res=await fetchImpl(url,{method:'POST',headers:{'Content-Type':'application/json','x-qualification-token':keys.QUAL_TOKEN},body:'{}',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(Math.min(8000,p.expiresAt-at))});
  must(res?.status===200&&res.redirected!==true&&(!res.url||res.url===url));const discovered=await responseJSON(res,4096);must(exact(discovered,['version','objectId','storageInitialized','rateKeyProof'])&&discovered.version===1&&discovered.storageInitialized===false&&isDeepStrictEqual(discovered.rateKeyProof,p.rateKeyProof)&&hex(discovered.objectId));cleanup.opaqueObjectId=discovered.objectId;clock();
