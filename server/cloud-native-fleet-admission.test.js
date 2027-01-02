@@ -11,8 +11,8 @@ const {nativeWriteLogKeyDigest}=require('./cloud-native-write-log-protocol');
 const hash=v=>crypto.createHash('sha256').update(v).digest('hex');
 const keys=()=>{const k=crypto.generateKeyPairSync('ed25519');return {...k,pem:k.publicKey.export({type:'spki',format:'pem'}),digest:hash(k.publicKey.export({type:'spki',format:'der'}))};};
 const signed=(k,v)=>{const body=JSON.stringify(v);return {body,signature:crypto.sign(null,Buffer.from(body),k.privateKey).toString('base64url')};};
-async function fixture(t){
- let at=Date.now(),readAdmissionCalls=0,constructs=0,transactions=0,probes=0,transfers=0;
+async function fixture(t,{layout=null}={}){
+ let at=Date.now(),readAdmissionCalls=0,constructs=0,transactions=0,probes=0,transfers=0,validatorReads=0,journalCalls=0,elapsedOffset=0;
  let proofMode='valid',budget=true,reachable=true,discoverEnabled=false;
  const namespace=hash('namespace'),deploymentDigest=hash('deployment'),resourceDigest=hash('exact owner'),generation=hash('generation'),journalResourceDigest=hash('DO'),qualificationDigest=hash('qualification');
  const verifier=keys(),admissionSigner=keys(),outsider=keys();
@@ -23,13 +23,14 @@ async function fixture(t){
  for(const {sql} of [...require('./cloud-portable-recovery').postgresRecoveryMigration(),...nativeProviderMigration('Neon')])await db.exec(sql);
  await db.query('INSERT INTO ytmr_native_owner_binding VALUES (1,$1,$2,$3)',[namespace,'Neon',resourceDigest]);
  await db.exec("UPDATE "+require('./cloud-sqlite-fence').GUARD+" SET phase='active',epoch=2");
+ if(layout)await db.query('INSERT INTO ytmr_phone_layout_v1(room,layout,updated) VALUES ($1,$2::jsonb,$3)',[hash('verified room'),JSON.stringify(layout),'9007199254740993']);
  const initialLease={namespace,provider:'Neon',resourceDigest,epoch:'2',revision:'0'};
  const base=await createNativeProvider({provider:'Neon',transaction}).capture(initialLease,()=>true);
  const initial={...initialLease,deploymentDigest,generation,authorityDigest:hash('current authority'),digest:base.digest,index:'1',headDigest:hash('current head'),
   qualificationDigest,journalResourceDigest,verificationKeyDigest:verifier.digest,journalKeyDigest,uncertaintyMs:1000,commitMarginMs:1000};
  const validators=[1,2,3].map(()=>{
   const k=keys();return {publicKey:k.pem,read:request=>{
-   if(!reachable)throw Error('test authority unavailable');
+   validatorReads++;if(!reachable)throw Error('test authority unavailable');
    const {revision,digest,index,headDigest}=initial;
    const signature=crypto.sign(null,Buffer.from(JSON.stringify([request,revision,digest,index,headDigest])),k.privateKey).toString('base64url');
    return {revision,digest,index,headDigest,signature};
@@ -43,7 +44,7 @@ async function fixture(t){
  // during the read-only proof; no app/DO traffic leaves this process.
  const makeStore=resourceDigest=>createJournalStore({provider:'Cloudflare D1',resourceDigest,binding:require('./cloud-local-named-wire-fixture').localWireTransport('d1',storeDb),reserve:()=>false,verifyRetained:()=>false});
  const store=makeStore(profile.retentionResourceDigest);
- const forbidden=()=>{throw Error('Unexpected journal write');};
+ const forbidden=()=>{journalCalls++;throw Error('Unexpected journal write');};
  const configuration=p=>{
   constructs++;
   return {transports:{[p.provider]:{transaction,resourceDigest}},journal:{domain:'Cloudflare DO',key:journalKey,verificationKey:verifier.pem,
@@ -65,10 +66,10 @@ async function fixture(t){
    return [{pin:{...initial,provider:'Turso',resourceDigest:hash('unqualified provider'),epoch:'3',authorityDigest:hash('next')},
      measurement:{provider:'Turso',resourceDigest:hash('unqualified provider'),health:'healthy',quotaSource:'provider',quotaVerified:true,checkedAt:at,
       remainingFraction:.9,latencyMs:10,transferCost:{epoch:'2',digest:initial.digest,revision:'0',observedAt:at,fraction:0}}}];
-  },clock:()=>at,serviceOptions:{pcCode:()=>null,calendarSecure:()=>true}};
+  },clock:()=>at,elapsed:()=>performance.now()+elapsedOffset,serviceOptions:{pcCode:()=>null,calendarSecure:()=>true}};
  transactions=0;
- return {options,initial,makeStore,
-  controls:{mode:v=>proofMode=v,budget:v=>budget=v,reachable:v=>reachable=v,discover:v=>discoverEnabled=v,advance:n=>at+=n},
+ return {options,initial,makeStore,external:()=>({readAdmissionCalls,validatorReads,journalCalls,probes,transfers}),bumpGuard:()=>db.exec('UPDATE '+require('./cloud-sqlite-fence').GUARD+' SET revision=revision+1'),
+  controls:{mode:v=>proofMode=v,budget:v=>budget=v,reachable:v=>reachable=v,discover:v=>discoverEnabled=v,advance:n=>at+=n,advanceElapsed:n=>elapsedOffset+=n},
   counts:()=>({readAdmissionCalls,constructs,transactions,probes,transfers})};
 }
 test('signed fresh host admission precedes lazy construction; no startup transfer and no unsigned evidence or stale challenge',async t=>{
@@ -242,4 +243,81 @@ test('SQL retention quorum must bind every branded store to the exact signed mem
  // the fixed log membership must not make calls to the other three DBs.
  assert.equal(await good.start(),true);
  good.close();
+});
+
+
+function requestIdentityFor(f){
+ const map=new Map();return require('./cloud-native-request-identity').createDurableRequestIdentity({key:crypto.randomBytes(32),
+  namespace:f.initial.namespace,authorize:()=>true,budget:()=>true,store:{
+   putIfAbsent:(id,v)=>{if(!map.has(id))map.set(id,v);},read:id=>map.get(id),verifyRetained:({id,digest})=>hash(map.get(id))===digest}});
+}
+const continuityLayout={landing:'dashboard',density:'compact',cards:['music','pc','chrome','calendar','health'].map(id=>({id,show:true,wide:false})),actions:['next'],nav:['dashboard','playing','search','library','queue','pc'].map(id=>({id,show:true}))};
+test('retained incumbent continuity: existing owner reads actual layout with signer/validators/discovery/journal unavailable, no renewal or transfer',async t=>{
+ const f=await fixture(t,{layout:continuityLayout}),requestIdentity=requestIdentityFor(f);
+ const admission=createNativeFleetAdmission({...f.options,requestIdentity}),sent=[];
+ const cold=require('./cloud-independent-cold-entry').createFixtureIndependentFleetEntry({admission,requestIdentity,send:(ws,data)=>{sent.push({ws,data});return true;}});
+ await cold.startup();f.controls.discover(true);
+ const ws={},roomScope=hash('verified room');let owner=true;
+ const bind={ws,roomScope,stillOwner:()=>owner,authenticate:()=>true,authorize:()=>true};
+ assert.equal(await cold.bindOwner(bind),true);
+ f.controls.mode('unavailable');f.controls.reachable(false);f.controls.discover(false);
+ const external=f.external(),tx=f.counts().transactions,input={ws,roomScope,request:'retained-read',stillOwner:()=>owner};
+ assert.equal(await cold.loadOwnerLayout(input),true);
+ assert.deepEqual(sent[0].data.layout,continuityLayout);
+ assert.equal(sent[0].data.updated,null);
+ assert.equal(require('./phone-layout').validLayoutExpectedVersion(sent[0].data.version),true);
+ assert.ok(f.counts().transactions>tx);
+ assert.deepEqual(f.external(),external);
+ assert.equal(await cold.loadOwnerLayout({...input,roomScope:hash('wrong room')}),false);
+ owner=false;assert.equal(await cold.loadOwnerLayout(input),false);owner=true;
+ assert.equal(sent.length,1);assert.deepEqual(f.external(),external);
+ // Native revision changes cannot be served from an earlier exact retained
+ // head. Neither the read nor its failure contacts an independent custodian.
+ await f.bumpGuard();
+ assert.equal(await cold.loadOwnerLayout(input),false);
+ assert.equal(sent.length,1);assert.deepEqual(f.external(),external);
+ cold.close();
+});
+
+test('retained incumbent continuity: no read-shaped write, swallowed mutation, renewal, cold restart or expired monotonic grant',async t=>{
+ const f=await fixture(t,{layout:continuityLayout}),scope=hash('verified room');
+ const admission=createNativeFleetAdmission({...f.options,serviceOptions:{...f.options.serviceOptions,leases:true}});
+ await admission.start();f.controls.mode('unavailable');f.controls.reachable(false);f.controls.discover(false);
+ const external=f.external(),tx=f.counts().transactions;
+ // The actual load path with lease enabled is a named mutation. Even
+ // swallowing its thrown error cannot return a "successful" read.
+ await assert.rejects(admission.runRetainedRead(scope,async services=>{
+  try{await services.phoneLayout.load(scope);}catch{}
+  return {layout:null};
+ },()=>true));
+ assert.equal(f.counts().transactions,tx);assert.deepEqual(f.external(),external);
+ // A plain existing read is still allowed before both retained bounds expire.
+ assert.deepEqual(await admission.runRetainedRead(scope,s=>s.cloudDevices.initExisting(),()=>true),[]);
+ assert.deepEqual(f.external(),external);
+ const after=f.counts().transactions;
+ // Freeze wall clock while moving the independent monotonic deadline.
+ f.controls.advanceElapsed(30001);
+ await assert.rejects(admission.runRetainedRead(scope,s=>s.cloudDevices.initExisting(),()=>true));
+ assert.equal(f.counts().transactions,after);assert.deepEqual(f.external(),external);
+ // A fresh process with just the retained boot pin cannot invent a lease.
+ const fresh=createNativeFleetAdmission(f.options);
+ await assert.rejects(fresh.runRetainedRead(scope,s=>s.cloudDevices.initExisting(),()=>true));
+ assert.equal(f.counts().transactions,after);assert.deepEqual(f.external(),external);
+ fresh.close();admission.close();
+});
+
+test('retained incumbent continuity: no concurrent normal review or write while exact retained read is in flight',async t=>{
+ const f=await fixture(t),scope=hash('room');
+ const admission=createNativeFleetAdmission(f.options);
+ await admission.start();
+ let release,entered;const inside=new Promise(r=>entered=r),barrier=new Promise(r=>release=r);
+ const read=admission.runRetainedRead(scope,async services=>{entered();await barrier;return services.cloudDevices.initExisting();},()=>true);
+ await inside;
+ const external=f.external();
+ await assert.rejects(admission.run(scope,[],s=>s.cloudDevices.initExisting()));
+ assert.deepEqual(f.external(),external);
+ release();
+ assert.deepEqual(await read,[]);
+ assert.deepEqual(f.external(),external);
+ admission.close();
 });

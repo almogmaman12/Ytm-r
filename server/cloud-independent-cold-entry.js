@@ -88,9 +88,9 @@ function createFixtureIndependentOwnerLayoutEntry(options){return layoutBoundary
 // The production entry above cannot instantiate this from a request,
 // imported fixture or environment toggle. A real provisioned authority
 // loader and qualified owner-auth routing remain separate prerequisites.
-function createFixtureIndependentFleetEntry({admission,requestIdentity}={}){
+function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null}={}){
  if(!require('./cloud-native-fleet-admission').isNativeFleetAdmission(admission)||
-    !require('./cloud-native-request-identity').isDurableRequestIdentity(requestIdentity)||!admission.matchesRequestIdentity(requestIdentity))throw fail();
+    !require('./cloud-native-request-identity').isDurableRequestIdentity(requestIdentity)||!admission.matchesRequestIdentity(requestIdentity)||send!==null&&typeof send!=='function')throw fail();
  const sessions=new WeakMap(),inflight=new WeakMap();
  let closed=false;
  const generation=()=>closed?null:admission.currentGeneration();
@@ -132,9 +132,40 @@ function createFixtureIndependentFleetEntry({admission,requestIdentity}={}){
    return result;
   }catch{return pendingShare();}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
  }
+ // Existing authenticated owner only. This is a fixed pure layout read,
+ // not a generic operation proxy. In particular configured layout leases
+ // are read-shaped writes, so the retained-only runtime blocks them.
+ // Do not call startup() here: it would try to renew authority and could
+ // contact the unavailable coordinator.
+ async function loadOwnerLayout({ws,roomScope,request:rid,stillOwner}={}){
+  if(!send||!socket(ws)||!scope(roomScope)||!request(rid)||!current(stillOwner)||inflight.has(ws))return false;
+  const session=sessions.get(ws);
+  if(!session||session.roomScope!==roomScope||session.g!==generation()||!current(session.stillOwner))return false;
+  const call=Object.freeze({});inflight.set(ws,call);
+  const fresh=()=>sessions.get(ws)===session&&inflight.get(ws)===call&&session.g===generation()&&
+   current(session.stillOwner)&&current(stillOwner);
+  try{
+   if(!fresh())return false;
+   const value=await admission.runRetainedRead(roomScope,async services=>{
+    if(!fresh())throw fail();
+    const result=await services.phoneLayout.load(roomScope);
+    if(!fresh())throw fail();
+    return result;
+   },fresh);
+   if(!fresh()||!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['layout','updated','version'].includes(k))||
+    !Object.hasOwn(value,'layout'))return false;
+   if(value.layout===null){if(Object.keys(value).length!==1)return false;}
+   else if(!value.layout||typeof value.layout!=='object'||Array.isArray(value.layout))return false;
+   else if(Object.hasOwn(value,'version')){
+    if(value.updated!==null||typeof value.version!=='string'||!require('./phone-layout').validLayoutExpectedVersion(value.version))return false;
+   }else if(!Number.isSafeInteger(value.updated)||value.updated<0)return false;
+   if(!fresh())return false;
+   return send(ws,{type:'phone_layout',request:rid,...value,expectedVersionSupported:true})===true;
+  }catch{return false;}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
+ }
  function removeSocket(ws){if(socket(ws)){sessions.delete(ws);inflight.delete(ws);}}
  function close(){closed=true;admission.close();}
  return Object.freeze({startup:admission.start,bindOwner,revokeOwnerShare,
-  loadOwnerLayout:async()=>false,status:admission.status,removeSocket,close,productionEligible:false});
+  loadOwnerLayout,status:admission.status,removeSocket,close,productionEligible:false});
 }
 module.exports={createProductionIndependentColdEntry,createFixtureIndependentOwnerLayoutEntry,createFixtureIndependentFleetEntry};

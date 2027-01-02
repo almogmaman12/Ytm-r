@@ -11,13 +11,13 @@ const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)&&v!=='0'.repeat(64);
 const counter=v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
 const fields=['namespace','generation','authorityDigest','resourceDigest','qualificationDigest','journalResourceDigest','deploymentDigest','verificationKeyDigest','journalKeyDigest'];
 const providers=['Neon','Supabase','Cloudflare D1','Turso'];
-function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize,requestContext,settleContext=null,budget,clock=Date.now,elapsed=()=>performance.now()}){
+function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize,requestContext,settleContext=null,retainedReadLease=()=>null,budget,clock=Date.now,elapsed=()=>performance.now()}){
  const p=Object.freeze({...pin});
  if(!fields.every(k=>hex(p[k]))||!providers.includes(p.provider)||!counter(p.epoch)||p.epoch==='0'||
     !counter(p.revision)||!hex(p.digest)||!hex(p.headDigest)||!counter(p.index)||p.index==='0'||
     !Number.isSafeInteger(p.uncertaintyMs)||p.uncertaintyMs<1||!Number.isSafeInteger(p.commitMarginMs)||p.commitMarginMs<1||
     p.commitMarginMs+p.uncertaintyMs>30000||!isRecoveryRetention(retention)||
-    ![openLog,authorize,requestContext,budget,clock,elapsed].every(f=>typeof f==='function')||
+    ![openLog,authorize,requestContext,retainedReadLease,budget,clock,elapsed].every(f=>typeof f==='function')||
     settleContext!==null&&typeof settleContext!=='function'||!Array.isArray(validators)||validators.length!==3)throw fail();
  const trusted=validators.map(({read,publicKey})=>{
   const key=crypto.createPublicKey(publicKey);
@@ -90,22 +90,37 @@ function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize
   }
   lease=verified;head=next;dirty=false;
  }
+ const retainedReady=token=>!!token&&live()&&!dirty&&!lease.recoveryOnly&&lease===token&&budget()===true;
+ const retainedLease=()=>pending===0&&retainedReady(lease)?lease:null;
  const select=()=>{
-  if(!live()||dirty)throw fail();
+  const token=retainedReadLease();
+  if(token!==null&&!retainedReady(token)||!live()||dirty)throw fail();
   return lease;
  };
  const journal=createNativeNamedJournal({providers:{[p.provider]:provider},select,retention,
   serialize:(fn,name)=>serial(async()=>{
-   if(!live()||dirty)await refresh(mutations.includes(name));
-   try{return await fn();}catch(e){lease=null;throw e;}
+   const token=retainedReadLease();
+   if(token!==null){
+    if(mutations.includes(name)||!retainedReady(token))throw fail();
+   }else if(!live()||dirty)await refresh(mutations.includes(name));
+   try{
+    const result=await fn();
+    if(token!==null&&!retainedReady(token))throw fail();
+    return result;
+   }catch(e){lease=null;throw e;}
    finally{if(lease?.recoveryOnly)lease=null;}
   }),
   onRetained:async retained=>{
    await refresh();
    return retained.headDigest===head.headDigest&&retained.digest===head.digest&&retained.index===head.index&&retained.revision===head.revision;
   },
-  authorize:async ctx=>live()&&time()<ctx.lease.validThrough&&await authorize(ctx)===true&&live()&&time()<ctx.lease.validThrough,
+  authorize:async ctx=>{
+   const token=retainedReadLease();
+   const valid=()=>live()&&time()<ctx.lease.validThrough&&(token===null||retainedReady(token));
+   return valid()&&await authorize(ctx)===true&&valid();
+  },
   openLog:async ctx=>{
+   if(retainedReadLease()!==null)throw fail();
    const log=await openLog({...ctx,head:Object.freeze({...head})});
    const b=log.slot.binding;
    if(!live()||!['generation','authorityDigest','journalResourceDigest','deploymentDigest','journalKeyDigest'].every(k=>b[k]===p[k])||
@@ -127,7 +142,11 @@ function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize
    revision:head.revision,epoch:p.epoch,validThrough:usable?lease.validThrough:null,productionEligible:false});
  }
  return Object.freeze({checkpoint:()=>closed||dirty||pending?null:Object.freeze({revision:head.revision,index:head.index,digest:head.digest,headDigest:head.headDigest}),refresh:()=>serial(refresh),status,close:()=>{closed=true;lease=null;},
-  invoke:journal.invoke,bindServices:options=>journal.bindServices({...options,requestContext,settleContext,
-   verifyExistingSchema:()=>serial(async()=>{if(!live()||dirty)await refresh();return live();})})});
+  retainedLease,invoke:journal.invoke,bindServices:options=>journal.bindServices({...options,requestContext,settleContext,
+   verifyExistingSchema:()=>serial(async()=>{
+    const token=retainedReadLease();
+    if(token!==null)return retainedReady(token);
+    if(!live()||dirty)await refresh();return live();
+   })})});
 }
 module.exports={createOwnerRuntime};

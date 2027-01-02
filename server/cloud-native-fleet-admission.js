@@ -74,12 +74,12 @@ function checkConfiguration(config,p,profile){
  }
  return config;
 }
-function createNativeFleetAdmission({deployment,initial,validators,admissionVerificationKey,admissionVerificationKeyDigest,readAdmission,configuration,discover,serviceOptions,requestIdentity=null,clock=Date.now}={}){
+function createNativeFleetAdmission({deployment,initial,validators,admissionVerificationKey,admissionVerificationKeyDigest,readAdmission,configuration,discover,serviceOptions,requestIdentity=null,clock=Date.now,elapsed=()=>performance.now()}={}){
  // Keep pins immutable and separate from the proof envelope or request body.
  // These are provisioned out of band by the host, not supplied by a client.
  const pin=deploymentPin(clone(deployment)),initialPin=validPin(clone(initial));
  const key=keyOf(admissionVerificationKey,admissionVerificationKeyDigest);
- if(![readAdmission,configuration,discover,clock].every(x=>typeof x==='function')||!Array.isArray(validators)||validators.length!==3)throw fail();
+ if(![readAdmission,configuration,discover,clock,elapsed].every(x=>typeof x==='function')||!Array.isArray(validators)||validators.length!==3)throw fail();
  const trusted=validators.map(v=>{
   if(typeof v.read!=='function'||typeof v.transfer!=='function')throw fail();
   const k=crypto.createPublicKey(v.publicKey),id=hash(k.export({type:'spki',format:'der'}));
@@ -98,7 +98,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
   return r;
  }
  profileOf(initialPin);
- let high=0,stopped=false,ready=false,fleet=null,working=initialPin,generationToken=null,startFlight=null,lastError='not_started';
+ let high=0,monotonic=0,stopped=false,ready=false,fleet=null,working=initialPin,generationToken=null,startFlight=null,lastError='not_started';
  // Bounded authorization of a particular operating pin is not a new lease:
  // owner runtime, native fence, journal grant and head checks still run.
  const grants=new Map(),prechecked=new Map(),flights=new Map(),execution=new AsyncLocalStorage();
@@ -106,12 +106,15 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
   try{return state?.active===true&&state.scope===scope&&state.guard()===true;}catch{return false;}
  }
  function time(){
-  const at=clock();
-  if(stopped||!Number.isSafeInteger(at)||at<=0||at<high){close();throw fail();}
-  high=at;return at;
+  const at=clock(),m=elapsed();
+  if(stopped||!Number.isSafeInteger(at)||at<=0||at<high||!Number.isFinite(m)||m<monotonic){close();throw fail();}
+  high=at;monotonic=m;return at;
  }
  function current(p){
-  try{return time()<(grants.get(digestPin(p))||0);}catch{return false;}
+  try{
+   const at=time(),grant=grants.get(digestPin(p));
+   return !!grant&&at<grant.expiresAt&&monotonic<grant.elapsedDeadline;
+  }catch{return false;}
  }
  function close(){
   stopped=true;ready=false;grants.clear();prechecked.clear();fleet?.close();
@@ -122,7 +125,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
   if(current(p))return;
   if(flights.has(id))return flights.get(id);
   const task=(async()=>{
-   const issuedAt=time(),request=frozen({version:1,kind:'ytmr-native-host-admission-v1',deploymentBindingDigest,
+   const issuedAt=time(),elapsedDeadline=monotonic+30000,request=frozen({version:1,kind:'ytmr-native-host-admission-v1',deploymentBindingDigest,
      pinDigest:id,profileDigest:digestProfile(profile),validatorSetDigest,
      nonce:crypto.randomBytes(32).toString('hex'),issuedAt,expiresAt:issuedAt+30000});
    // The custodian must sign this exact fresh challenge only after checking
@@ -134,11 +137,11 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
     const proof=await Promise.race([Promise.resolve().then(()=>readAdmission(request,{signal:controller.signal})),
       new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(fail());},4000);})]);
     const at=time();
-    if(!exact(proof,['body','signature'])||proof.body!==JSON.stringify(request)||typeof proof.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(proof.signature)||at>=request.expiresAt)throw fail();
+    if(!exact(proof,['body','signature'])||proof.body!==JSON.stringify(request)||typeof proof.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(proof.signature)||at>=request.expiresAt||monotonic>=elapsedDeadline)throw fail();
     const bytes=Buffer.from(proof.signature,'base64url');
     if(bytes.length!==64||bytes.toString('base64url')!==proof.signature||!crypto.verify(null,Buffer.from(proof.body),key,bytes))throw fail();
-    for(const [prior,deadline] of grants)if(deadline<=at){grants.delete(prior);prechecked.delete(prior);}
-    grants.set(id,request.expiresAt);
+    for(const [prior,grant] of grants)if(grant.expiresAt<=at||grant.elapsedDeadline<=monotonic){grants.delete(prior);prechecked.delete(prior);}
+    grants.set(id,frozen({expiresAt:request.expiresAt,elapsedDeadline}));
    }finally{clearTimeout(timer);controller.abort();}
   })();
   flights.set(id,task);
@@ -215,7 +218,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
   })();
   try{return await startFlight;}finally{startFlight=null;}
  }
- async function execute(scope,effects,fn,plan,guard){
+ async function execute(scope,effects,fn,plan,guard,retainedOnly=false){
   if(stopped||!ready||!fleet||execution.getStore()||typeof guard!=='function')throw fail();
   const state={scope,guard,active:true};
   if(!validWork(state,scope))throw fail();
@@ -224,7 +227,11 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
   // this boundary. Fleet continues to enforce separate owner leases.
   return execution.run(state,async()=>{
    try{
-    await admit(working);
+    // Do not request/touch the admission custodian when the explicit
+    // retained-read path is selected. Both independently proven time
+    // windows must already be valid; expiry cannot be repaired here.
+    if(retainedOnly){if(startFlight||!current(working)||fleet.status().state!=='verified')throw fail();}
+    else await admit(working);
     if(!validWork(state,scope))throw fail();
     const work=async services=>{
      if(!validWork(state,scope))throw fail();
@@ -232,7 +239,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
      if(!validWork(state,scope))throw fail();
      return result;
     };
-    const result=plan===null?await fleet.run(scope,effects,work):await fleet.runPrepared(plan,work);
+    const result=retainedOnly?await fleet.runRetainedRead(scope,work):plan===null?await fleet.run(scope,effects,work):await fleet.runPrepared(plan,work);
     if(!current(working)||fleet.status().state!=='verified'||!validWork(state,scope))throw fail();
     return result;
    }catch{lastError='authority_or_journal_unconfirmed';throw fail();}
@@ -256,7 +263,12 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
   if(!requestIdentity||!require('./cloud-native-request-identity').isDurableRequestPlan(plan,requestIdentity))return Promise.reject(fail());
   return execute(plan.scope,plan.effects,fn,plan,guard);
  }
- const api=frozen({start,run,runPrepared,status,currentGeneration:()=>status().authorityVerified?generationToken:null,
+ // Trusted caller must supply the exact fresh ingress guard. No prepared
+ // write plan, automatic renewal, cold startup or fallback is admitted.
+ function runRetainedRead(scope,fn,guard){
+  return execute(scope,[],fn,null,guard,true);
+ }
+ const api=frozen({start,run,runPrepared,runRetainedRead,status,currentGeneration:()=>status().authorityVerified?generationToken:null,
    // The token remains pinned during a guarded in-flight write; no successful
    // response may use it alone (runPrepared also requires verified status).
    currentPinnedGeneration:()=>ready&&!stopped&&current(working)?generationToken:null,
