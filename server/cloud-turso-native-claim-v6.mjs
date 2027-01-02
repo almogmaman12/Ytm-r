@@ -11,6 +11,10 @@ import {validateProtectionObservationV6,supplementalHistoryProtectionV6,preexist
 // is pinned; independently configured runtime pins remain mandatory.
 // This is not a provider permit, production eligibility or automatic run.
 export const nativeClaimV6Enabled=true;
+// Explicit separate source review required before this optional fresh
+// metadata transport can be armed. Original strict Reader remains active.
+export const nativeRunnerFreshMetadataV6Enabled=true;
+import {runnerFreshnessProvenanceV6} from './cloud-turso-runner-freshness-v6.mjs';
 const nativeClaims=new WeakMap();
 export const nativeClaimProvenanceV6=value=>nativeClaims.get(value)||null;
 const REPO='almogmaman12/Ytm-r',OWNER='almogmaman12',ENV=nativeEnvironmentV6.name;
@@ -92,6 +96,16 @@ const human=x=>x?.login===OWNER&&x?.type==='User'&&x.id===nativeOwnerV6.id;
 const repoRun=(r,sha,path,actor)=>r?.head_sha===sha&&r.head_branch==='main'&&r.repository?.full_name===REPO&&r.repository.id===nativeRepositoryV6.id&&r.head_repository?.full_name===REPO&&r.head_repository.id===nativeRepositoryV6.id&&r.path===path&&r.event==='workflow_dispatch'&&r.run_attempt===1&&actor(r.actor)&&actor(r.triggering_actor);
 function title(kind,c){return 'Turso scoped Reader v6 '+kind+' '+c.resourcePairDigest+' '+c.staticPlanDigest;}
 const nativeTime=v=>{must(typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(v));const n=Date.parse(v);must(pos(n));return n;};
+// Native started_at is often second-resolution. Exact owner review still
+// binds the prior/request digests and actual millisecond timestamps. Only
+// when native returns a whole-second value may its same second represent
+// a job that began after them; no rounded allowance for ms precision.
+export function verifyRunnerNativeJobStartV6(startedRaw,priorIssuedAt,requestIssuedAt,now){
+ const started=nativeTime(startedRaw),latest=Math.max(priorIssuedAt,requestIssuedAt);
+ must([priorIssuedAt,requestIssuedAt,now].every(pos)&&latest<=now&&started<=now&&
+  (started>=latest||/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(startedRaw)&&latest-started<=999));
+ return true;
+}
 async function signedPushGate(g,sha){
  const c=await g('git/commits/'+sha);must(c?.sha===sha&&c.verification?.verified===true&&c.verification.reason==='valid');
  const r=await g('actions/workflows/installation-compatibility.yml/runs?head_sha='+sha+'&event=push&status=success&per_page=10');
@@ -187,9 +201,12 @@ async function verifyObservedSuite(g,observed){
  must(JSON.stringify(order(observedShape))===JSON.stringify(order(observed.evaluations)));
  return Object.freeze({id:observed.id,ownerObservationRequired:false});
 }
-function ownerComment(c,mainSha,finalEvidenceDigest,protectionEvidenceDigest){
+function ownerComment(c,mainSha,finalEvidenceDigest,protectionEvidenceDigest,freshness=null){
  return 'Approve only Turso read-only claim v6 '+JSON.stringify({dashboardEvidenceReviewed:true,ownerRulesetInspectionReviewed:true,explicitEmptySupplementalBypassActorsConfirmed:true,existingRuleBypassesPreserved:true,actualOrdinarySourceAndClaimPRsRequired:true,actualSourceAndClaimRuleSuitesPassedReviewed:true,readOnlyOnly:true,providerHardCapUnavailableAccepted:true,sourceSha:c.sourceSha,claimMainSha:mainSha,claimDigest:c.digest,staticPlanDigest:c.staticPlanDigest,resourcePairDigest:c.resourcePairDigest,
-  preTokenEvidenceDigest:c.preTokenEvidenceDigest,finalEvidenceDigest,protectionEvidenceDigest,dispatcherRunId:c.dispatcherRunId,targetRunId:c.targetRunId,targetAttempt:c.targetAttempt});
+  preTokenEvidenceDigest:c.preTokenEvidenceDigest,finalEvidenceDigest,protectionEvidenceDigest,dispatcherRunId:c.dispatcherRunId,targetRunId:c.targetRunId,targetAttempt:c.targetAttempt,
+ ...(freshness?{runnerFinalMetadataOnly:true,priorOwnerEvidenceReviewedAt:runnerFreshnessProvenanceV6(freshness).prior.record.issuedAt,
+  freshOfficialQuotaRequired:true,metadataProofDigest:freshness.proofDigest,metadataConfigDigest:freshness.configDigest,metadataRequestDigest:freshness.requestDigest,
+  metadataAdmissionDigest:freshness.admissionDigest,metadataPriorReceiptDigest:freshness.priorReceiptDigest,metadataBootId:freshness.bootId,metadataNonce:freshness.nonce,metadataExpiresAt:freshness.expiresAt}:{} )});
 }
 // Text to show the authenticated native owner for explicit review. This
 // helper does not sign/submit approval or establish dashboard provenance.
@@ -197,6 +214,12 @@ export function nativeOwnerReviewCommentV6({claimRaw,claimMainSha,finalEvidenceD
  const c=parseNativeClaimV6(claimRaw);
  must(hex(claimMainSha,40)&&claimMainSha!==c.sourceSha&&hex(finalEvidenceDigest)&&hex(protectionEvidenceDigest));
  return ownerComment(c,claimMainSha,finalEvidenceDigest,protectionEvidenceDigest);
+}
+export function nativeRunnerFinalReviewCommentV6({claimRaw,claimMainSha,binding}={}){
+ const c=parseNativeClaimV6(claimRaw),p=runnerFreshnessProvenanceV6(binding);
+ must(!!p&&binding.config.claimDigest===c.digest&&binding.config.claimMainSha===claimMainSha&&binding.config.targetRunId===c.targetRunId&&
+  p.prior.record.claimDigest===c.digest&&p.plan.staticPlanDigest===c.staticPlanDigest&&p.pre.resourcePairDigest===c.resourcePairDigest);
+ return ownerComment(c,claimMainSha,p.prior.finalEvidenceDigest,p.prior.protectionEvidenceDigest,binding);
 }
 // A future reviewed caller would validate the independently authenticated
 // dashboard pre-token and final evidence and two scoped tokens separately.
@@ -230,7 +253,9 @@ async function verifyPinnedEnvironmentV6(g){
  const branches=await g('environments/'+ENV+'/deployment-branch-policies?per_page=100');
  must(branches?.total_count===1&&branches.branch_policies?.length===1&&branches.branch_policies[0].id===nativeEnvironmentV6.branchPolicyId&&branches.branch_policies[0].name==='main'&&branches.branch_policies[0].type==='branch');
 }
-async function verifyNativeClaimContract({cwd,env,fetchImpl,clock,finalEvidenceDigest,protectionEvidenceDigest,protectionRaw,activationAnchorSha}={}){
+async function verifyNativeClaimContract({cwd,env,fetchImpl,clock,finalEvidenceDigest,protectionEvidenceDigest,protectionRaw,activationAnchorSha,freshness=null}={}){
+ const review=freshness?runnerFreshnessProvenanceV6(freshness):null;
+ if(freshness)must(!!review&&review.prior.finalEvidenceDigest===finalEvidenceDigest&&review.prior.protectionEvidenceDigest===protectionEvidenceDigest&&review.protectionRaw===protectionRaw&&clock()<freshness.expiresAt);
  const sourceSha=env?.EXPECTED_SOURCE_SHA,mainSha=env?.YTMR_TURSO_V6_CLAIM_MAIN_SHA,pair=env?.EXPECTED_RESOURCE_PAIR_DIGEST;
  must(hex(finalEvidenceDigest)&&hex(protectionEvidenceDigest)&&env.YTMR_TURSO_V6_FINAL_EVIDENCE_DIGEST===finalEvidenceDigest&&env.YTMR_TURSO_V6_ENVIRONMENT_ID===String(nativeEnvironmentV6.id)&&env.YTMR_TURSO_V6_REVIEWER_ID===String(nativeOwnerV6.id));
  const github=githubReadOnly(env.GITHUB_TOKEN,fetchImpl,clock);
@@ -240,13 +265,20 @@ async function verifyNativeClaimContract({cwd,env,fetchImpl,clock,finalEvidenceD
  // ref is not repaired/fetched here; require an exact checkout contract.
  must(gitReader(cwd)(['rev-parse','refs/remotes/origin/main']).trim()===mainSha);
  must(typeof protectionRaw==='string'&&h(protectionRaw)===protectionEvidenceDigest);
- const observationNow=()=>validateProtectionObservationV6(protectionRaw,{sourceSha,claimMainSha:mainSha,resourcePairDigest:pair,at:clock(),activationAnchorSha});
+ if(review)must(freshness.config.claimDigest===c.digest&&freshness.config.claimMainSha===mainSha&&freshness.config.targetRunId===c.targetRunId&&
+  review.pre.resourcePairDigest===pair&&review.plan.staticPlanDigest===c.staticPlanDigest&&env.YTMR_TURSO_V6_RUNNER_FINAL_PROOF_DIGEST===freshness.proofDigest);
+ const observationNow=()=>{
+  const at=clock();if(review)must(at>=review.prior.record.issuedAt&&at<freshness.expiresAt);
+  // Old reviewed protection observation is a dated owner statement ONLY;
+  // exact current native metadata is re-read and compared below each call.
+  return validateProtectionObservationV6(protectionRaw,{sourceSha,claimMainSha:mainSha,resourcePairDigest:pair,at:review?review.prior.record.issuedAt:at,activationAnchorSha});
+ };
  const observation=observationNow();
  must(observation.sourceSuite.beforeSha===x.sourceParentSha&&observation.claimSuite.beforeSha===sourceSha);
  must(env.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===REPO+'/'+TARGET+'@refs/heads/main'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&
   env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_ACTOR==='github-actions[bot]'&&env.GITHUB_TRIGGERING_ACTOR==='github-actions[bot]'&&env.GITHUB_SHA===sourceSha&&env.GITHUB_RUN_ID===String(c.targetRunId)&&
   env.EXPECTED_PLAN_DIGEST===c.staticPlanDigest&&env.EXPECTED_DISPATCHER_RUN_ID===String(c.dispatcherRunId)&&env.YTMR_TURSO_V6_ARMED_TARGET_RUN_ID===String(c.targetRunId)&&env.YTMR_TURSO_V6_ENVIRONMENT_ID===String(c.environmentId)&&env.YTMR_TURSO_V6_REVIEWER_ID===String(c.reviewerId));
- const verifyMain=async()=>{const r=await github('git/ref/heads/main');must(r?.ref==='refs/heads/main'&&r.object?.type==='commit'&&r.object.sha===mainSha);};
+ const verifyMain=async(g=github)=>{const r=await g('git/ref/heads/main');must(r?.ref==='refs/heads/main'&&r.object?.type==='commit'&&r.object.sha===mainSha);};
  await verifyMain();const initialProtection=await protectedMain(github,{observation}),mainRuleIds=initialProtection.ids,sourcePushCompletedAt=await signedPushGate(github,sourceSha),claimPushCompletedAt=await signedPushGate(github,mainSha);
  if(x.signedClaimSha!==mainSha){const r=await github('git/commits/'+x.signedClaimSha);must(r?.sha===x.signedClaimSha&&r.verification?.verified===true&&r.verification.reason==='valid');}
  const sourcePR=await verifyOrdinaryPR(github,sourceSha,x.sourceParents,c.reviewerId),claimPR=await verifyOrdinaryPR(github,mainSha,x.claimParents,c.reviewerId);
@@ -258,7 +290,8 @@ async function verifyNativeClaimContract({cwd,env,fetchImpl,clock,finalEvidenceD
  const jobs=await github('actions/runs/'+c.targetRunId+'/jobs?per_page=10');
  must(jobs?.total_count===1&&Array.isArray(jobs.jobs)&&jobs.jobs.length===1&&jobs.jobs[0].name==='read'&&jobs.jobs[0].status==='in_progress'&&jobs.jobs[0].run_attempt===1&&jobs.jobs[0].head_sha===sourceSha&&jobs.jobs[0].run_id===c.targetRunId);
  await verifyPinnedEnvironmentV6(github);
- const a=await github('actions/runs/'+c.targetRunId+'/approvals'),comment=ownerComment(c,mainSha,finalEvidenceDigest,protectionEvidenceDigest);
+ if(review)must(verifyRunnerNativeJobStartV6(jobs.jobs[0].started_at,review.prior.record.issuedAt,freshness.request.issuedAt,clock()));
+ const a=await github('actions/runs/'+c.targetRunId+'/approvals'),comment=ownerComment(c,mainSha,finalEvidenceDigest,protectionEvidenceDigest,freshness);
  must(Array.isArray(a)&&a.length===1&&a[0].state==='approved'&&a[0].bypass!==true&&a[0].bypassed!==true&&a[0].admin_bypass!==true&&human(a[0].user)&&a[0].user.id===c.reviewerId&&a[0].environments?.length===1&&
   a[0].environments[0].id===c.environmentId&&a[0].environments[0].name===ENV&&typeof a[0].comment==='string'&&Buffer.byteLength(a[0].comment)===Buffer.byteLength(comment)&&timingSafeEqual(Buffer.from(a[0].comment),Buffer.from(comment)));
  // Only here has the distinct actual owner native approval attested the
@@ -270,20 +303,38 @@ async function verifyNativeClaimContract({cwd,env,fetchImpl,clock,finalEvidenceD
  await verifyMain();
  const targetCreatedAt=nativeTime(r.created_at),dispatcherCreatedAt=nativeTime(d.created_at);
  must(sourcePushCompletedAt<=dispatcherCreatedAt&&dispatcherCreatedAt<=targetCreatedAt&&targetCreatedAt<claimPushCompletedAt&&observation.observedAt>=claimPushCompletedAt&&observation.sourceSuite.pushedAt<=sourcePushCompletedAt&&observation.claimSuite.pushedAt>targetCreatedAt&&observation.claimSuite.pushedAt<=claimPushCompletedAt);
+ let rechecks=0;
  const recheckMain=async()=>{
-  await verifyMain();await verifyPinnedEnvironmentV6(github);const liveProtection=await protectedMain(github,{observation:observationNow()});
+  // Fresh mode retains ≤7 fixed live rechecks, each bounded by the
+  // absolute presigned/token/fresh quota deadline in the Reader. Do not
+  // reset or expand the old strict path's native request/time budget.
+  if(review)must(++rechecks<=7&&clock()<freshness.expiresAt);
+  const g=review?githubReadOnly(env.GITHUB_TOKEN,fetchImpl,clock):github;
+  await verifyMain(g);await verifyPinnedEnvironmentV6(g);const liveProtection=await protectedMain(g,{observation:observationNow()});
   must(JSON.stringify(liveProtection.detail)===JSON.stringify(initialProtection.detail));observationNow();
  };
  return Object.freeze({claim:c,mainSha,sourceSha,finalEvidenceDigest,protectionEvidenceDigest,mainRuleIds,ownerObservedOmittedBypassRuleIds:checkedProtection.omitted,ownerObservedRuleSuiteIds:[sourceSuite,claimSuite].filter(s=>s.ownerObservationRequired).map(s=>s.id),sourcePR,claimPR,
-  sourcePushCompletedAt,claimPushCompletedAt,targetCreatedAt,dispatcherCreatedAt,recheckMain});
+  sourcePushCompletedAt,claimPushCompletedAt,targetCreatedAt,dispatcherCreatedAt,recheckMain,...(review?{freshnessProofDigest:freshness.proofDigest}: {})});
 }
 export async function verifyNativeClaimAuthorizationV6(options={}){
  must(nativeClaimV6Enabled===true); // reviewed source eligible; no env override
  // Actual production path cannot use an injected synthetic transport.
  must((options.fetchImpl===undefined||options.fetchImpl===globalThis.fetch)&&(options.clock===undefined||options.clock===Date.now)&&options.env===process.env&&options.cwd===process.cwd());
- must(hex(supplementalHistoryProtectionV6.anchorSha,40));
+ must(hex(supplementalHistoryProtectionV6.anchorSha,40)&&options.freshness===undefined);
  const verified=await verifyNativeClaimContract({...options,fetchImpl:globalThis.fetch,clock:options.clock??Date.now,activationAnchorSha:supplementalHistoryProtectionV6.anchorSha});
  const value=Object.freeze({status:'native_claim_provenance_verified_only',claimDigest:verified.claim.digest,mainSha:verified.mainSha,sourceSha:verified.sourceSha,providerPermit:false,productionEligible:false});
+ nativeClaims.set(value,verified);return value;
+}
+export async function verifyNativeRunnerFreshAuthorizationV6(options={}){
+ must(nativeRunnerFreshMetadataV6Enabled===true&&nativeClaimV6Enabled===true);
+ const p=runnerFreshnessProvenanceV6(options.binding);
+ must(!!p&&(options.fetchImpl===undefined||options.fetchImpl===globalThis.fetch)&&(options.clock===undefined||options.clock===Date.now)&&
+  options.env===process.env&&options.cwd===process.cwd()&&options.env.YTMR_TURSO_V6_RUNNER_FINAL_READ==='1'&&options.env.YTMR_TURSO_V6_RUNNER_FINAL_PROOF_DIGEST===options.binding.proofDigest);
+ const verified=await verifyNativeClaimContract({cwd:options.cwd,env:options.env,fetchImpl:globalThis.fetch,clock:Date.now,
+  finalEvidenceDigest:p.prior.finalEvidenceDigest,protectionEvidenceDigest:p.prior.protectionEvidenceDigest,protectionRaw:p.protectionRaw,
+  activationAnchorSha:supplementalHistoryProtectionV6.anchorSha,freshness:options.binding});
+ const value=Object.freeze({status:'native_claim_runner_final_provenance_verified_only',claimDigest:verified.claim.digest,mainSha:verified.mainSha,sourceSha:verified.sourceSha,
+  providerPermit:false,productionEligible:false});
  nativeClaims.set(value,verified);return value;
 }
 // Exact synthetic contract exercise has no provider path and never returns

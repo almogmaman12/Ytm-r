@@ -4,6 +4,7 @@
 // A local commit records materialization, not independent acceptance or ACK.
 const atomic=require('./cloud-atomic');
 const {GUARD,TICKET,guardedBatch,fenceMigration}=require('./cloud-sqlite-fence');
+const nativeProviders=new WeakMap();
 const bindingTable='ytmr_native_owner_binding',receipts='ytmr_native_operation_receipts';
 const max=9223372036854775807n;
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)&&x!=='0'.repeat(64);
@@ -130,7 +131,8 @@ function createNativeProvider({provider,transaction,binding,env,fetchImpl}={}){
   }
   // Do not leak transport/driver details, especially unique key errors.
   const safe=fn=>async(...args)=>{try{return await fn(...args);}catch{throw fail();}};
-  return Object.freeze({apply:safe(apply),capture:safe(capture),readReceipt:safe(readReceipt),
+  const api=Object.freeze({apply:safe(apply),capture:safe(capture),readReceipt:safe(readReceipt),
     read:safe((lease,batch)=>guardedRead(lease,application(batch,true)))});
+  nativeProviders.set(api,provider);return api;
 }
-module.exports={createNativeProvider,nativeProviderMigration};
+module.exports={createNativeProvider,nativeProviderMigration,isNativeRuntimeProvider:(api,provider)=>nativeProviders.get(api)===provider};

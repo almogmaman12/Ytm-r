@@ -89,4 +89,19 @@ function createIsolatedSqliteLogicalMeasurement({pin,verificationKey,verificatio
  }
  return Object.freeze({measure,productionEligible:false});
 }
-module.exports={createIsolatedSqliteLogicalMeasurement,measureRetainedLogicalTableBytes};
+// The actual retained runtime owns this current native adapter and lease;
+ // there is no transport opening, grant renewal or generic SQL callback.
+ // The caller must separately consume the signed fixed one-shot grant.
+const retainedNativeResults=new WeakSet();
+async function measureCurrentRetainedLogicalStorage({native,lease,names,verifyCurrent}={}){
+ const list=tableNames(names);
+ if(!lease||!['Cloudflare D1','Turso'].includes(lease.provider)||list.length!==1||list[0]!=='ytmr_devices_v1'||
+   !require('./cloud-native-provider').isNativeRuntimeProvider(native,lease.provider)||typeof verifyCurrent!=='function'||verifyCurrent()!==true)throw fail();
+ const tables=parseResult(await native.read(lease,batchFor(list)),list);
+ if(verifyCurrent()!==true)throw fail();
+ const out=Object.freeze({metric:'sqlite_cast_blob_payload_bytes',physicalBytes:null,tables,scope:'isolated_native_read_only',nativeReadBatch:true,
+  provider:lease.provider,revision:lease.revision,hostedQualificationComplete:false,productionEligible:false,authorityGranted:false,applicationAck:false});
+ retainedNativeResults.add(out);return out;
+}
+module.exports={createIsolatedSqliteLogicalMeasurement,measureRetainedLogicalTableBytes,measureCurrentRetainedLogicalStorage,
+ isCurrentRetainedLogicalStorage:x=>retainedNativeResults.has(x)};

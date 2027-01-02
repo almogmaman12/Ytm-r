@@ -56,6 +56,8 @@ async function bounded(res,cap){
  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
 }
 const empty=x=>Array.isArray(x)&&x.length===0;
+const plain=x=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.getPrototypeOf(x)===Object.prototype;
+const unspecified=x=>x===undefined||x===null;
 function workerOk(w,a){
  const r=w.references;
  must(w.id===a.workerId&&w.name===a.workerName&&w.subdomain?.url===a.vars.WAKE_QUALIFICATION_ORIGIN&&w.subdomain?.enabled===true&&w.subdomain?.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&empty(w.tail_consumers)&&
@@ -66,7 +68,7 @@ function deploymentOk(d,a){
  const x=d.deployments[0];must(x.id===a.deploymentId&&Array.isArray(x.versions)&&x.versions.length===1&&x.versions[0]?.percentage===100&&x.versions[0]?.version_id===a.versionId);
 }
 function versionOk(v,a){
- must(v.id===a.versionId&&v.main_module===a.mainModule&&v.compatibility_date==='2026-12-25'&&empty(v.compatibility_flags)&&v.migration_tag==='v1'&&Array.isArray(v.modules)&&v.modules.length===a.modules.length&&
+ must(v.id===a.versionId&&v.main_module===a.mainModule&&v.compatibility_date==='2026-12-25'&&(!Object.hasOwn(v,'compatibility_flags')||empty(v.compatibility_flags))&&v.migration_tag==='v1'&&Array.isArray(v.modules)&&v.modules.length===a.modules.length&&
  Array.isArray(v.bindings)&&v.bindings.length===publicVars.length+secretNames.length+1&&new Set(v.bindings.map(b=>b.name)).size===v.bindings.length);
  for(const m of a.modules){const x=v.modules.find(x=>x.name===m.name);must(x?.content_type==='application/javascript+module'&&typeof x.content_base64==='string');const raw=Buffer.from(x.content_base64,'base64');must(raw.toString('base64')===x.content_base64&&sha(raw)===m.sha256);}
  for(const k of publicVars){const b=v.bindings.find(b=>b.name===k);must(b?.type==='plain_text'&&b.text===a.vars[k]);}
@@ -74,7 +76,14 @@ function versionOk(v,a){
  const d=v.bindings.find(b=>b.name==='WAKE_QUALIFICATION');
  must(d?.type==='durable_object_namespace'&&d.class_name==='WakeQualification'&&d.namespace_id===a.namespaceId&&(!d.script_name||d.script_name===a.workerName)&&!d.environment&&!d.dispatch_namespace);
  // If version API omits physical namespace ID we cannot prove it; fail closed.
- must(!v.assets&&(!v.containers||empty(v.containers))&&(!v.usage_model||v.usage_model==='standard'));
+ must(unspecified(v.assets)&&(unspecified(v.containers)||empty(v.containers))&&(!Object.hasOwn(v,'usage_model')||v.usage_model==='standard'));
+ // The official version GET may omit the empty compatibility flag list
+ // and derive env from bindings. If env is present it must exactly mirror
+ // the verified payload, with no additional binding or secret value.
+ if(Object.hasOwn(v,'env')){
+  must(plain(v.env)&&exact(v.env,v.bindings.map(b=>b.name)));
+  for(const {name,...binding} of v.bindings)must(plain(v.env[name])&&canonical(v.env[name])===canonical(binding));
+ }
 }
 export async function verifyWakeIsolatedVersion({staticPlan,env,githubToken,cloudToken,fetchImpl,now=Date.now,timeoutMs=10000}={}){
  let stage='review_configuration';try{
@@ -86,7 +95,7 @@ export async function verifyWakeIsolatedVersion({staticPlan,env,githubToken,clou
    const at=now();must(positive(at)&&at>=last&&at<a.expiresAt);last=at;
    const ac=new AbortController();let timer;
    try{
-    const task=async()=>{const res=await fetchImpl(url,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+tok,Accept:'application/json',...(tok===githubToken?{'X-GitHub-Api-Version':'2026-03-10'}:{})},signal:ac.signal});must(res?.ok===true&&res.status===200&&res.redirected!==true);const data=await bounded(res,cap);must(!ac.signal.aborted);return data;};
+    const task=async()=>{const res=await fetchImpl(url,{method:'GET',redirect:'error',cache:'no-store',headers:{Authorization:'Bearer '+tok,Accept:'application/json',...(tok===githubToken?{'X-GitHub-Api-Version':'2026-03-10'}:{})},signal:ac.signal});must(res?.ok===true&&res.status===200&&res.redirected!==true&&(res.url===''||res.url===url));const data=await bounded(res,cap);must(!ac.signal.aborted);return data;};
     const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{ac.abort();reject(deny());},Math.min(timeoutMs,a.expiresAt-at));});
     const r=await Promise.race([task(),deadline]);const end=now();must(positive(end)&&end>=last&&end<a.expiresAt);last=end;return r;
    }finally{clearTimeout(timer);ac.abort();}
@@ -96,7 +105,7 @@ export async function verifyWakeIsolatedVersion({staticPlan,env,githubToken,clou
   const record=review[0];must(record?.state==='approved'&&record.bypass!==true&&record.bypassed!==true&&record.admin_bypass!==true&&record.user?.id===a.reviewerId&&Array.isArray(record.environments)&&record.environments.length===1&&record.environments[0]?.id===a.environmentId&&record.environments[0]?.name===environment&&typeof record.comment==='string'&&record.comment.length===comment.length&&timingSafeEqual(Buffer.from(record.comment),Buffer.from(comment)));
   // This is the first point at which the provider token is used.
   const base='https://api.cloudflare.com/client/v4/accounts/'+a.account+'/workers/';
-  const cf=async(p,cap=256*1024)=>{const r=await get(base+p,cloudToken,cap);must(r?.success===true&&!!r.result);return r.result;};
+  const cf=async(p,cap=256*1024)=>{const r=await get(base+p,cloudToken,cap);must(r?.success===true&&!!r.result&&(!Object.hasOwn(r,'errors')||empty(r.errors)));return r.result;};
   const workerPath='workers/'+a.workerId,deployPath='scripts/'+a.workerName+'/deployments?page=1&per_page=1',schedulePath='scripts/'+a.workerName+'/schedules';
   stage='worker';workerOk(await cf(workerPath),a);
   stage='deployment';deploymentOk(await cf(deployPath),a);

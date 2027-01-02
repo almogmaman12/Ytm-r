@@ -194,3 +194,30 @@ export function verifyNativeChronologyV6({pre,final,claim,targetCreatedAt,dispat
  claim.preTokenEvidenceDigest===pre.preTokenEvidenceDigest);
  return true;
 }
+
+// Exact live official metadata-only observation. Prior dashboard evidence
+// is still separately owner-reviewed; this fresh check does not refresh
+// historical receipts, token scope, or native ownership/protection proof.
+function validateRunnerMetadataQuota({pre,prior=null,observation:o,requestStartedAt,receivedAt,phase}={}){
+ const fields=['status','version','kind','phase','observedAt','completedAt','accountUuid','groupUuid','groupLocations','inventory','quota','candidates','inventoryReceiptDigest','groupReceiptDigest','billingInfrastructure','calls','providerPermit','qualification'];
+ must(exact(o,fields)&&o.status==='metadata_verified'&&o.version===1&&o.kind==='ytmr-turso-owner-metadata-observation-v6'&&o.phase===phase&&
+  pos(requestStartedAt)&&pos(receivedAt)&&pos(o.observedAt)&&pos(o.completedAt)&&o.observedAt>=requestStartedAt-2000&&o.observedAt<=o.completedAt&&o.completedAt<=receivedAt&&
+  o.observedAt>(prior?prior.record.quota.observedAt:pre.record.issuedAt)&&receivedAt-o.observedAt<=60000&&o.accountUuid===pre.record.accountUuid&&o.groupUuid===pre.record.groupUuid&&same(o.groupLocations,pre.record.groupLocations)&&
+  same(inventory(o.inventory),pre.normalizedAfter)&&o.quota.observedAt===o.observedAt&&o.providerPermit===false&&o.qualification===false&&o.calls===9&&
+  exact(o.billingInfrastructure,['groups','locations'])&&natural(o.billingInfrastructure.groups)&&natural(o.billingInfrastructure.locations)&&
+  o.billingInfrastructure.groups<=o.quota.groupLimit&&o.billingInfrastructure.locations<=o.quota.locationLimit&&
+  Array.isArray(o.candidates)&&o.candidates.length===2&&hex(o.inventoryReceiptDigest)&&hex(o.groupReceiptDigest));
+ quota(o.quota,o.accountUuid,receivedAt,pre.normalizedAfter.length,0);
+ for(let i=0;i<2;i++){
+  const d=o.candidates[i],p=pre.record.candidates[i];
+  must(exact(d,['role','name','id','host','groupUuid','observationReceiptDigest'])&&['role','name','id','host','groupUuid'].every(k=>d[k]===p[k])&&hex(d.observationReceiptDigest));
+ }
+ const receipts=[...pre.receipts,...(prior?[prior.record.inventoryReceiptDigest,prior.record.groupReceiptDigest,prior.record.quota.receiptDigest,prior.protection.observationReceiptDigest,
+  ...prior.protection.rulesets.map(r=>r.observationReceiptDigest),prior.protection.sourceSuite.observationReceiptDigest,prior.protection.claimSuite.observationReceiptDigest,...prior.record.tokens.map(t=>t.issuanceReceiptDigest)]:[]),
+  o.inventoryReceiptDigest,o.groupReceiptDigest,o.quota.receiptDigest,...o.candidates.map(c=>c.observationReceiptDigest)];
+ must(new Set(receipts).size===receipts.length);
+ return freeze({observedAt:o.observedAt,validUntil:o.observedAt+60000});
+}
+
+export const validateFreshRunnerQuotaV6=options=>validateRunnerMetadataQuota({...options,phase:'final'});
+export const validatePriorRunnerQuotaV6=options=>validateRunnerMetadataQuota({...options,prior:null,phase:'prior'});

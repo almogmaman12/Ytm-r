@@ -41,6 +41,40 @@ jobs:
           test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
           git diff --quiet HEAD --
           git diff --cached --quiet HEAD --
+      - name: Verify native approval and exact prior paired Reader artifact before download
+        working-directory: server/relay-scheduler-worker
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SINGLE_D1_PROVISION_PLAN: ${{ secrets.SINGLE_D1_PROVISION_PLAN }}
+        run: |
+          set -eu
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          git diff --quiet HEAD --
+          git diff --cached --quiet HEAD --
+          exact_artifact="$(node --input-type=module <<'NODE'
+          import {validateProvisionPlan,preflightSingleD1PairedArtifact} from './single-d1-isolated-provision.mjs';
+          const e=process.env,staticPlan=e.SINGLE_D1_PROVISION_PLAN;
+          const c=validateProvisionPlan(staticPlan,e,Date.now());
+          if(!c.paired){console.log('legacy');}else{
+            const a=await preflightSingleD1PairedArtifact({staticPlan,env:e,githubToken:e.GH_TOKEN,fetchImpl:globalThis.fetch});
+            if(!Number.isSafeInteger(a.artifactId)||a.artifactId<=0||!Number.isSafeInteger(a.size)||a.size<=0||a.size>524288)throw Error('Exact artifact identity unconfirmed');
+            console.log(a.artifactId+':'+a.size);
+          }
+          NODE
+          )"
+          if [ "$exact_artifact" != legacy ]; then
+            artifact_id="${exact_artifact%:*}"
+            artifact_size="${exact_artifact#*:}"
+            case "$artifact_id:$artifact_size" in *[!0-9:]*) exit 1;; esac
+            test "$artifact_size" -gt 0
+            test "$artifact_size" -le 524288
+            ( ulimit -f 1024; gh api "repos/almogmaman12/Ytm-r/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/single-d1-paired-blank.zip" )
+            test "$(wc -c < "$RUNNER_TEMP/single-d1-paired-blank.zip")" -eq "$artifact_size"
+          fi
       - name: Independently approved exact provisioning
         working-directory: server/relay-scheduler-worker
         env:
@@ -54,6 +88,7 @@ jobs:
           SINGLE_D1_AUTHORITY_READ_TOKEN: ${{ secrets.SINGLE_D1_AUTHORITY_READ_TOKEN }}
           SINGLE_D1_SYNTHETIC_KEYS: ${{ secrets.SINGLE_D1_SYNTHETIC_KEYS }}
           SINGLE_D1_WRAP_KEY: ${{ secrets.SINGLE_D1_WRAP_KEY }}
+          SINGLE_D1_PRIOR_BLANK_WRAP_KEY: ${{ secrets.SINGLE_D1_PRIOR_BLANK_WRAP_KEY }}
         run: |
           set -eu
           umask 077
@@ -62,10 +97,11 @@ jobs:
           git diff --quiet HEAD --
           git diff --cached --quiet HEAD --
           node --input-type=module <<'NODE'
-          import {writeFile} from 'node:fs/promises';
-          import {provisionIsolatedSingleD1,sealProvisionReport} from './single-d1-isolated-provision.mjs';
-          const e=process.env;
-          const report=await provisionIsolatedSingleD1({staticPlan:e.SINGLE_D1_PROVISION_PLAN,env:e,githubToken:e.GITHUB_TOKEN,tokens:{appEditor:e.SINGLE_D1_APP_EDITOR_TOKEN,authorityEditor:e.SINGLE_D1_AUTHORITY_EDITOR_TOKEN,appReader:e.SINGLE_D1_APP_READ_TOKEN,authorityReader:e.SINGLE_D1_AUTHORITY_READ_TOKEN},syntheticKeys:e.SINGLE_D1_SYNTHETIC_KEYS,wrapKey:e.SINGLE_D1_WRAP_KEY,fetchImpl:globalThis.fetch});
+          import {writeFile,readFile} from 'node:fs/promises';
+          import {validateProvisionPlan,provisionIsolatedSingleD1,sealProvisionReport} from './single-d1-isolated-provision.mjs';
+          const e=process.env,context=validateProvisionPlan(e.SINGLE_D1_PROVISION_PLAN,e,Date.now());
+          const priorArtifactArchive=context.paired?await readFile(e.RUNNER_TEMP+'/single-d1-paired-blank.zip'):undefined;
+          const report=await provisionIsolatedSingleD1({staticPlan:e.SINGLE_D1_PROVISION_PLAN,env:e,githubToken:e.GITHUB_TOKEN,tokens:{appEditor:e.SINGLE_D1_APP_EDITOR_TOKEN,authorityEditor:e.SINGLE_D1_AUTHORITY_EDITOR_TOKEN,appReader:e.SINGLE_D1_APP_READ_TOKEN,authorityReader:e.SINGLE_D1_AUTHORITY_READ_TOKEN},syntheticKeys:e.SINGLE_D1_SYNTHETIC_KEYS,wrapKey:e.SINGLE_D1_WRAP_KEY,priorBlankWrapKey:e.SINGLE_D1_PRIOR_BLANK_WRAP_KEY,priorArtifactArchive,fetchImpl:globalThis.fetch});
           const encrypted=sealProvisionReport({report,wrapKey:e.SINGLE_D1_WRAP_KEY,staticPlan:e.SINGLE_D1_PROVISION_PLAN,env:e});
           await writeFile(e.RUNNER_TEMP+'/single-d1-provision.enc.json',encrypted,{mode:0o600});
           console.log(report.status);

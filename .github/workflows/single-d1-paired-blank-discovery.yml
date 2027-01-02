@@ -1,0 +1,74 @@
+name: Isolated single D1 paired blank discovery (independent approval)
+run-name: Isolated single D1 paired blank discovery ${{ inputs.plan_digest }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      plan_digest:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: isolated-single-d1-provisioning
+  cancel-in-progress: false
+jobs:
+  paired-blank-proof:
+    if: github.repository == 'almogmaman12/Ytm-r' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.actor == 'github-actions[bot]' && github.triggering_actor == 'github-actions[bot]' && github.sha == inputs.source_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: isolated-single-d1-provisioning
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Exact immutable clean checkout before credentials
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          git diff --quiet HEAD --
+          git diff --cached --quiet HEAD --
+      - name: Verify native owner and first paired Reader-only blank evidence
+        working-directory: server/relay-scheduler-worker
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SINGLE_D1_PAIRED_BLANK_PLAN: ${{ secrets.SINGLE_D1_PAIRED_BLANK_PLAN }}
+          SINGLE_D1_APP_READ_TOKEN: ${{ secrets.SINGLE_D1_APP_READ_TOKEN }}
+          SINGLE_D1_AUTHORITY_READ_TOKEN: ${{ secrets.SINGLE_D1_AUTHORITY_READ_TOKEN }}
+          SINGLE_D1_PAIRED_BLANK_WRAP_KEY: ${{ secrets.SINGLE_D1_PAIRED_BLANK_WRAP_KEY }}
+        run: |
+          set -eu
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          git diff --quiet HEAD --
+          git diff --cached --quiet HEAD --
+          node --input-type=module <<'NODE'
+          import {writeFile} from 'node:fs/promises';
+          import {discoverPairedD1BlankSources,sealPairedD1BlankReceipt} from './single-d1-paired-blank-discovery.mjs';
+          const e=process.env,staticPlan=e.SINGLE_D1_PAIRED_BLANK_PLAN,wrapKey=e.SINGLE_D1_PAIRED_BLANK_WRAP_KEY;
+          const r=await discoverPairedD1BlankSources({staticPlan,env:e,githubToken:e.GITHUB_TOKEN,readers:{app:e.SINGLE_D1_APP_READ_TOKEN,authority:e.SINGLE_D1_AUTHORITY_READ_TOKEN},wrapKey,fetchImpl:globalThis.fetch});
+          const encrypted=sealPairedD1BlankReceipt({report:r,staticPlan,env:e,wrapKey});
+          await writeFile(e.RUNNER_TEMP+'/readback.enc.json',encrypted,{mode:0o600});
+          console.log(r.status);
+          if(r.status!=='paired_blank_source_review_pending')process.exitCode=1;
+          NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-single-d1-paired-blank-readback-${{ github.run_id }}
+          path: ${{ runner.temp }}/readback.enc.json
+          if-no-files-found: error
+          retention-days: 1

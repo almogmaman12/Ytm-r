@@ -685,9 +685,24 @@ function handleHttp(req, res) {
 }
 
 const relayWorkDrain=createRelayWorkDrain();
+// Independently authorized, short-lived, default-off read-only operator
+// diagnostics. No normal owner auth/route changes and no lazy DB startup.
+const tursoOperatorMetadata=require('./cloud-turso-operator-metadata-v6');
+const tursoMetadataBridge=tursoOperatorMetadata.createTursoOperatorMetadataBridge({
+  canOperate:()=>databaseReady===true&&databaseRouter?.uncertain()===false
+});
 const server = http.createServer((req, res) => {
-  relayTraffic.http(req.url);
   try {
+    const countHttpTraffic=()=>relayTraffic.http(req.url);
+    if(req.url===tursoOperatorMetadata.operatorMetadataPathV6){
+      if(!tursoMetadataBridge.enabled||isBlocked(clientIp(req)))
+        return plain(res,404,'Not found',{'Cache-Control':'no-store','Connection':'close'});
+      void tursoOperatorMetadata.serveOperatorMetadataV6(req,res,tursoMetadataBridge,SECURITY_HEADERS,task=>{
+        countHttpTraffic();
+        return relayWorkDrain.track('dataHttp',task);
+      });return;
+    }
+    countHttpTraffic();
     const dataRoute=classifyRelayDataRequest(req);
     if((!databaseReady||databaseRouter?.uncertain())&&dataRoute){
       // Shape is not authorization; it only requests lazy database startup.

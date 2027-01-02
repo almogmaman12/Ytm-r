@@ -28,7 +28,8 @@ function setup(op='deploy',fault={}){
   assert.ok(url.startsWith(base));assert.equal(opts.redirect,'error');assert.ok(opts.signal instanceof AbortSignal);
   const p=url.slice(base.length);calls.push({p,method:opts.method,payload:opts.body&&JSON.parse(opts.body)});
   if(p==='git/ref/heads/main')return json(++mainReads===2&&fault.mainRace?{...main,object:{sha:'c'.repeat(40),type:'commit'}}:main);
-  if(p==='commits/'+sha)return json({sha,commit:{verification:{verified:!fault.unsigned,reason:'valid'}}});
+  if(p==='git/commits/'+sha)return json(fault.nestedVerification?{sha,commit:{verification:{verified:true,reason:'valid'}}}:{sha:fault.wrongCommitSha?'c'.repeat(40):sha,verification:{verified:!fault.unsigned,reason:fault.invalidReason?'unknown_key':'valid'}});
+  if(p==='commits/'+sha)return json({sha,commit:{verification:{verified:true,reason:'valid'}},files:[{patch:'x'.repeat(600*1024)}]});
   if(p.startsWith('actions/workflows/installation-compatibility')){assert.ok(p.includes('&event=push&status=success&'));return json({total_count:1,workflow_runs:[{...targetRun(op),id:4,path:'.github/workflows/installation-compatibility.yml',event:fault.manualGate?'workflow_dispatch':'push',status:'completed',conclusion:'success'}]});}
   if(p.startsWith('actions/runs/4/jobs'))return json({total_count:1,jobs:[{name:'Compatibility gate',status:'completed',conclusion:fault.badGate?'failure':'success'}]});
   if(p.startsWith('actions/workflows/'+files[op]+'/runs?'))return json(fault.duplicate?{total_count:1,workflow_runs:[{...targetRun(op),status:'completed'}]}:fault.active?{total_count:1,workflow_runs:[{...targetRun(op),display_title:'different'}]}:{total_count:0,workflow_runs:[]});
@@ -90,5 +91,16 @@ test('workflows source contracts preserve genuine native review and discovery',(
   const s=read(f);assert.match(s,/github.actor == 'github-actions\[bot\]'/);assert.match(s,/github.triggering_actor == 'github-actions\[bot\]'/);assert.match(s,/guardWakeBotTarget/);assert.doesNotMatch(s,/actions: write|continue-on-error/);assert.match(s,/EXPECTED_PLAN_DIGEST: /);
   if(op==='deploy'){assert.match(s,/inputs.operation == 'discover' && github.actor == 'almogmaman12'/);assert.match(s,/if\(process.env.WAKE_OPERATION==='deploy'\)await guardWakeBotTarget/);}
   else assert.ok(s.includes('environment: '+environments[op]));
+ }
+});
+
+test('compact signed commit endpoint excludes file-patch response and preserves one-shot gate',async()=>{
+ const {calls,f}=setup();const result=await dispatchIsolatedWake({env:env(),now:()=>at,fetchImpl:f});
+ assert.equal(result.runId,77);assert.equal(calls.length,8);
+ assert.deepEqual(calls.filter(x=>x.p.includes('commits/')).map(x=>x.p),['git/commits/'+sha]);
+ for(const fault of ['unsigned','nestedVerification','wrongCommitSha','invalidReason']){
+  const q=setup('deploy',{[fault]:true});
+  await assert.rejects(dispatchIsolatedWake({env:env(),now:()=>at,fetchImpl:q.f}));
+  assert.equal(q.calls.length,2);assert.equal(q.calls.filter(x=>x.method==='POST').length,0);
  }
 });

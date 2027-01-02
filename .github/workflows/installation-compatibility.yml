@@ -47,7 +47,7 @@ jobs:
       - name: Install pinned offline Worker bundle test dependencies
         run: npm ci --prefix server/relay-scheduler-worker --ignore-scripts
       - name: Isolated wake dispatch and migration offline contracts
-        run: node --test server/relay-scheduler-worker/wake-isolated-dispatch.test.mjs server/relay-scheduler-worker/wake-isolated-deploy-operator.test.mjs
+        run: node --test server/relay-scheduler-worker/wake-isolated-dispatch.test.mjs server/relay-scheduler-worker/wake-isolated-deploy-operator.test.mjs server/relay-scheduler-worker/wake-isolated-version-operator.test.mjs
       - name: Local synthetic D1 and DO hosted-wrapper smoke (no provider access)
         timeout-minutes: 3
         run: |
@@ -65,7 +65,7 @@ jobs:
           proof_dir="$(mktemp -d "${RUNNER_TEMP}/ytmr-single-d1-proof.XXXXXX")"
           trap 'rm -rf -- "$proof_dir"' EXIT
           mkdir "$proof_dir/home" "$proof_dir/tmp"
-          env -i PATH="$PATH" HOME="$proof_dir/home" TMPDIR="$proof_dir/tmp" NODE_ENV=test CI=1 node --test --test-concurrency=1 server/relay-scheduler-worker/single-d1-blank-source.test.mjs server/relay-scheduler-worker/single-d1-isolated-provision-readback.test.mjs
+          env -i PATH="$PATH" HOME="$proof_dir/home" TMPDIR="$proof_dir/tmp" NODE_ENV=test CI=1 node --test --test-concurrency=1 server/relay-scheduler-worker/single-d1-blank-source.test.mjs server/relay-scheduler-worker/single-d1-paired-blank-discovery.test.mjs server/relay-scheduler-worker/single-d1-isolated-provision-readback.test.mjs
       - run: npm test --prefix server
       - run: node server/phone-visual.test.js
       - name: Build site and published release inventory
