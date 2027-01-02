@@ -95,18 +95,29 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog,
  // Resolve credentials inside each service operation. Background jobs
  // cannot inherit a previous caller's scope or fall through to raw queries.
  function bindServices({requestContext,settleContext=null,verifyExistingSchema,pcCode,calendarSecure,
-                        leases,now,isOnline,onAlert,onRawQuery}){
+                        leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions=null,ownerReadAuthorized=()=>false}){
   if(typeof requestContext!=='function'||settleContext!==null&&typeof settleContext!=='function')throw fail();
+  let ownerReads=null;
+  if(ownerReadOptions!==null){
+   if(!ownerReadOptions||typeof ownerReadOptions!=='object'||Object.keys(ownerReadOptions).length!==2||typeof ownerReadOptions.shareSnapshotRead!=='boolean'||
+    !Object.hasOwn(ownerReadOptions,'relaySessionPin')||typeof ownerReadAuthorized!=='function')throw fail();
+   ownerReads=Object.freeze({shareSnapshotRead:ownerReadOptions.shareSnapshotRead,relaySessionPin:ownerReadOptions.relaySessionPin===null?null:
+    require('./cloud-native-owner-read-predecessor').relayPin(ownerReadOptions.relaySessionPin)});
+  }
   const operations=Object.freeze(Object.fromEntries(methods.map(name=>[name,async(...args)=>{
    const input=structuredClone(args);
    const context=await requestContext(name,structuredClone(input));
    if(!context)throw fail();
    let ok=false;
-   try{const result=await invoke(name,input,context);ok=true;return result;}
+   try{
+    if(name==='readShareSnapshot'&&input.length===3&&(!ownerReads?.shareSnapshotRead||ownerReadAuthorized()!==true||context.scope!==input[0]))throw fail();
+    if(name==='readRelaySession'&&ownerReads?.relaySessionPin&&(ownerReadAuthorized()!==true||context.scope!==ownerReads.relaySessionPin.roomScope||input.length!==1||input[0]!==ownerReads.relaySessionPin.boot))throw fail();
+    const result=await invoke(name,input,context);ok=true;return result;
+   }
    finally{if(settleContext!==null)await settleContext(context,ok);}
   }])));
   return require('./cloud-service-binding').createPortableServices({operations,
-   verifyExistingSchema,pcCode,calendarSecure,leases,now,isOnline,onAlert,onRawQuery});
+   verifyExistingSchema,pcCode,calendarSecure,leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions:ownerReads});
  }
  return Object.freeze({invoke,bindServices,productionEligible:false,authorityGranted:false,applicationAck:false});
 }

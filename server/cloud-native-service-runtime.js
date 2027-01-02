@@ -129,7 +129,27 @@ function createNativeServiceRuntime({pin,transports,validators,journal,authorize
   if(runtime.retainedLease()!==lease)throw fail();
   return result;
  }
- return Object.freeze({run:scope.run,runPrepared:scope.runPrepared,runRetainedRead,bindServices:runtime.bindServices,refresh:runtime.refresh,
+ // Fixed private host-global read: no ordinary services registry exposure,
+ // caller-selected operation or new lease. The outer admitted host verifies
+ // a separate one-shot host bootstrap grant and supplies only the exact scope.
+ async function readHostBootstrap(grant,method){
+  const {consumeHostBootstrapGrant,stageHostDeviceRows,stageHostCalendarRows,stageHostPushRows}=require('./cloud-native-host-device-bootstrap');
+  const {scope:hostScope,args,readAt}=consumeHostBootstrapGrant(grant,p,method);
+  const checkpoint=runtime.checkpoint();
+  if(!checkpoint||['revision','index','digest','headDigest'].some(k=>checkpoint[k]!==p[k]))throw fail();
+  return runRetainedRead(hostScope,async()=>{
+   const ctx=scope.requestContext(method,args);let ok=false;
+   try{
+    const rows=await runtime.invoke(method,args,ctx);
+    const result=method==='readHostDevices'?stageHostDeviceRows(p,rows):method==='readHostCalendarSnapshots'?stageHostCalendarRows(p,rows,readAt):stageHostPushRows(p,rows,args[0]);
+    ok=true;return result;
+   }finally{scope.settleContext(ctx,ok);}
+  });
+ }
+ const readHostDeviceBootstrap=grant=>readHostBootstrap(grant,'readHostDevices');
+ const readHostCalendarBootstrap=grant=>readHostBootstrap(grant,'readHostCalendarSnapshots');
+ const readHostPushBootstrap=grant=>readHostBootstrap(grant,'readHostPushSubscriptions');
+ return Object.freeze({run:scope.run,runPrepared:scope.runPrepared,runRetainedRead,readHostDeviceBootstrap,readHostCalendarBootstrap,readHostPushBootstrap,bindServices:runtime.bindServices,refresh:runtime.refresh,
   status:runtime.status,checkpoint:runtime.checkpoint,close:runtime.close,productionEligible:false});
 }
 module.exports={createNativeServiceRuntime,createRequestScope};

@@ -17,7 +17,7 @@ const {createOps}=require('./system-ops');
 // Shared construction used by the existing PostgreSQL/local relay and, only
 // after independent authority qualification, by the portable mode. Neither
 // factory makes a provider eligible or performs database initialization.
-function createTelemetryServices({query,operations=null,schemaInitializer=null,now=Date.now,onAlert=()=>{},alertJournal=null,warningJournal=null,nativeAlertReceipts=null}){
+function createTelemetryServices({query,operations=null,schemaInitializer=null,now=Date.now,onAlert=()=>{},alertJournal=null,warningJournal=null,nativeAlertReceipts=null,ownerRelaySessionPin=null}){
   // The explicitly staged factory is an alert-only capability; building
   // the ordinary system telemetry service here would reopen mixed writes.
   if(warningJournal!==null){
@@ -26,12 +26,12 @@ function createTelemetryServices({query,operations=null,schemaInitializer=null,n
   }
   if(alertJournal!==null)return Object.freeze({ops:createOps(query,{operations,schemaInitializer,now,onAlert,alertJournal})});
   return Object.freeze({
-    system:createSystem(query,{operations,schemaInitializer,now}),
+    system:createSystem(query,{operations,schemaInitializer,now,ownerRelaySessionPin}),
     ops:createOps(query,{operations,schemaInitializer,now,onAlert,alertJournal,nativeAlertReceipts})
   });
 }
 function createApplicationServices({query,operations=null,schemaInitializer=null,now=Date.now,
-  pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null,calendarJournal=null,nativeShareRevokeReceipts=null,nativeBackupDeleteReceipts=null}){
+  pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null,calendarJournal=null,nativeShareRevokeReceipts=null,nativeBackupDeleteReceipts=null,ownerSnapshotRead=false}){
   const opts={operations,schemaInitializer,now};
   if(calendarJournal!==null){
     if(layoutJournal!==null)throw Error('Staged service capabilities must remain separate');
@@ -46,7 +46,7 @@ function createApplicationServices({query,operations=null,schemaInitializer=null
     cloudDevices:query?createDeviceStore(query,operations,{schemaInitializer}):null,
     cloudCalendar:query?createCalendarCloud(query,operations,{schemaInitializer}):null,
     activity:createActivity(query,opts),
-    aiShares:createAiShares(query,{...opts,isOnline,nativeShareRevokeReceipts}),
+    aiShares:createAiShares(query,{...opts,isOnline,nativeShareRevokeReceipts,ownerSnapshotRead}),
     companionBackup:createCompanionBackup(query,pcCode,calendarSecure,operations,{schemaInitializer,nativeBackupDeleteReceipts}),
     phoneLayout:createPhoneLayoutStore(query,{...opts,leases,layoutJournal}),
     listening:createListeningStore(query,now,{...opts,schemaInitializer:schemaInitializer??undefined})
@@ -55,13 +55,15 @@ function createApplicationServices({query,operations=null,schemaInitializer=null
 
 function createPortableServices({operations,telemetryOperations=operations,verifyExistingSchema,
   pcCode,calendarSecure,leases=false,now=Date.now,isOnline=()=>false,onAlert=()=>{},
-  onRawQuery=()=>{}}={}){
+  onRawQuery=()=>{},ownerReadOptions=null}={}){
   for(const adapter of [operations,telemetryOperations]){
     if(!adapter||methods.some(name=>typeof adapter[name]!=='function'))
       throw Error('Complete named operation adapter required');
   }
   if([verifyExistingSchema,pcCode,calendarSecure,now,isOnline,onAlert,onRawQuery]
     .some(fn=>typeof fn!=='function'))throw Error('Portable service dependencies required');
+  if(ownerReadOptions!==null&&(!ownerReadOptions||typeof ownerReadOptions!=='object'||Object.keys(ownerReadOptions).length!==2||
+    typeof ownerReadOptions.shareSnapshotRead!=='boolean'||!Object.hasOwn(ownerReadOptions,'relaySessionPin')))throw Error('Invalid private owner read configuration');
   // Some services use rawQuery truthiness as the persistent-mode flag.
   // Deliberately supply a function, not null (which selects memory mode).
   // No PostgreSQL fallbacks can reach the selected provider through this path.
@@ -74,8 +76,8 @@ function createPortableServices({operations,telemetryOperations=operations,verif
   };
   return Object.freeze({
     rawQuery,
-    ...createApplicationServices({query:rawQuery,operations,schemaInitializer,now,pcCode,calendarSecure,leases,isOnline}),
-    ...createTelemetryServices({query:rawQuery,operations:telemetryOperations,schemaInitializer,now,onAlert})
+    ...createApplicationServices({query:rawQuery,operations,schemaInitializer,now,pcCode,calendarSecure,leases,isOnline,ownerSnapshotRead:ownerReadOptions?.shareSnapshotRead===true}),
+    ...createTelemetryServices({query:rawQuery,operations:telemetryOperations,schemaInitializer,now,onAlert,ownerRelaySessionPin:ownerReadOptions?.relaySessionPin??null})
   });
 }
 module.exports={createPortableServices,createApplicationServices,createTelemetryServices};

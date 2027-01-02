@@ -47,6 +47,34 @@ jobs:
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --quiet HEAD --
+      - name: Retrieve exact protected prior blank-source proof
+        if: inputs.operation == 'deploy'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+          EXPECTED_EXPIRES_AT: ${{ inputs.expires_at }}
+          WAKE_OPERATION: deploy
+          YTMR_WAKE_HOST_PLAN: ${{ secrets.YTMR_WAKE_HOST_PLAN }}
+        run: |
+          set -eu
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          prior_run=$(node --input-type=module <<'NODE'
+          import {preflightWakeBlankArtifactDownload} from './server/relay-scheduler-worker/wake-isolated-deploy-operator.mjs';
+          import {guardWakeBotTarget} from './server/relay-scheduler-worker/wake-isolated-dispatch.mjs';
+          try {
+            await guardWakeBotTarget({env:process.env,operation:'deploy',staticPlan:process.env.YTMR_WAKE_HOST_PLAN,fetchImpl:globalThis.fetch});
+            const id=await preflightWakeBlankArtifactDownload({staticPlan:process.env.YTMR_WAKE_HOST_PLAN,env:process.env,githubToken:process.env.GH_TOKEN,fetchImpl:globalThis.fetch});
+            process.stdout.write(id);
+          }catch{process.exitCode=1;}
+          NODE
+          )
+          test -n "$prior_run"
+          timeout 40s gh run download "$prior_run" --repo almogmaman12/Ytm-r --name "isolated-wake-blank-readback-$prior_run" --dir "$RUNNER_TEMP/ytmr-wake-prior-$GITHUB_RUN_ID"
+          test -f "$RUNNER_TEMP/ytmr-wake-prior-$GITHUB_RUN_ID/readback.enc"
+          test "$(wc -c < "$RUNNER_TEMP/ytmr-wake-prior-$GITHUB_RUN_ID/readback.enc")" -le 262144
       - name: Authenticate exact native review then run the isolated operation
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -66,10 +94,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --quiet HEAD --
           node --input-type=module <<'NODE'
+          import {readFile,writeFile,mkdir} from 'node:fs/promises';
+          import {join} from 'node:path';
           import {runWakeHostedOperator} from './server/relay-scheduler-worker/wake-isolated-deploy-operator.mjs';
           import {guardWakeBotTarget} from './server/relay-scheduler-worker/wake-isolated-dispatch.mjs';
           if(process.env.WAKE_OPERATION==='deploy')await guardWakeBotTarget({env:process.env,operation:'deploy',staticPlan:process.env.YTMR_WAKE_HOST_PLAN,fetchImpl:globalThis.fetch});
-          const r=await runWakeHostedOperator({staticPlan:process.env.YTMR_WAKE_HOST_PLAN,
+          const prior=process.env.WAKE_OPERATION==='deploy'?await readFile(join(process.env.RUNNER_TEMP,'ytmr-wake-prior-'+process.env.GITHUB_RUN_ID,'readback.enc'),'utf8'):undefined;
+          const r=await runWakeHostedOperator({blankReceipt:prior,staticPlan:process.env.YTMR_WAKE_HOST_PLAN,
             env:process.env,githubToken:process.env.GITHUB_TOKEN,cloudToken:process.env.YTMR_WAKE_SCOPED_CLOUD_TOKEN,
             readbackToken:process.env.YTMR_WAKE_INITIAL_READ_TOKEN,
             receiptKey:process.env.YTMR_WAKE_RECEIPT_KEY,
@@ -77,7 +108,11 @@ jobs:
               WAKE_QUALIFICATION_ISSUER_PRIVATE:process.env.YTMR_WAKE_ISSUER_PRIVATE,
               WAKE_QUALIFICATION_BROKER_PRIVATE:process.env.YTMR_WAKE_BROKER_PRIVATE},fetchImpl:globalThis.fetch});
           console.log('Isolated wake hosted operator: '+r.status+'; requests='+r.requests+'; cleanupRequired='+!!r.cleanupRequired);
-          if(r.status==='ok')console.log('Sealed isolated wake receipt: '+r.sealedReceipt);
+          if(r.status==='ok'){
+            const dir=join(process.env.RUNNER_TEMP,'ytmr-wake-sealed-'+process.env.GITHUB_RUN_ID);
+            await mkdir(dir,{mode:0o700});await writeFile(join(dir,'readback.enc'),r.sealedReceipt,{mode:0o600,flag:'wx'});
+            console.log('Authenticated encrypted isolated receipt prepared; no plaintext source or IDs logged.');
+          }
           else {
             const http=Number.isSafeInteger(r.providerHttpStatus)&&r.providerHttpStatus>=100&&r.providerHttpStatus<=599?r.providerHttpStatus:null;
             const codes=Array.isArray(r.providerErrorCodes)?r.providerErrorCodes.slice(0,8).filter(n=>Number.isSafeInteger(n)&&n>0&&n<=999999):[];
@@ -85,3 +120,9 @@ jobs:
             process.exitCode=1;
           }
           NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned existing reviewed v4
+        with:
+          name: ${{ inputs.operation == 'discover' && format('isolated-wake-blank-readback-{0}', github.run_id) || format('isolated-wake-upload-readback-{0}', github.run_id) }}
+          path: ${{ runner.temp }}/ytmr-wake-sealed-${{ github.run_id }}/readback.enc
+          if-no-files-found: error
+          retention-days: 1

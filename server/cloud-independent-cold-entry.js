@@ -94,6 +94,21 @@ function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null
     !require('./cloud-native-request-identity').isDurableRequestIdentity(requestIdentity)||!admission.matchesRequestIdentity(requestIdentity)||send!==null&&typeof send!=='function')throw fail();
  const sessions=new WeakMap(),inflight=new WeakMap();
  let closed=false;
+ const stagedHost=new Map();
+ // Explicit isolated startup phases; opaque private snapshots, no socket
+ // or room owner route, no cache readiness/ACK. No arbitrary operation API.
+ async function stageHostProjection(kind,read,countField,status){
+  if(closed||stagedHost.has(kind))throw fail();
+  await admission.start();const g=admission.currentGeneration();
+  if(!g)throw fail();
+  const value=await admission[read]();
+  if(closed||admission.currentGeneration()!==g||value?.status!==status)throw fail();
+  stagedHost.set(kind,Object.freeze({g,value}));
+  return Object.freeze({status:value.status,[countField]:value[countField],authorityVerified:true,authorizationReady:false,servicesReady:false,applicationAck:false,productionEligible:false});
+ }
+ async function stageHostDevices(){if(arguments.length)throw fail();return stageHostProjection('devices','readHostDeviceBootstrap','deviceCount','host_device_projection_staged');}
+ async function stageHostCalendar(){if(arguments.length)throw fail();return stageHostProjection('calendar','readHostCalendarBootstrap','calendarCount','host_calendar_projection_staged');}
+ async function stageHostPushSubscriptions(){if(arguments.length)throw fail();return stageHostProjection('push','readHostPushBootstrap','subscriptionCount','host_push_projection_staged');}
  const generation=()=>closed?null:admission.currentGeneration();
  async function bindOwner({ws,roomScope,stillOwner,authenticate,authorize}={}){
   if(!socket(ws)||!scope(roomScope)||!current(stillOwner)||sessions.has(ws)||inflight.has(ws)||
@@ -188,9 +203,34 @@ function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null
    return send(ws,{type:'phone_layout',request:rid,...value,expectedVersionSupported:true})===true;
   }catch{return false;}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
  }
+ // Explicit isolated owner predecessor paths. No user-visible contents,
+ // caller-selected boot IDs or public HTTP/WS routing; authenticated socket
+ // identity and exact generation persist through actual retained service call.
+ async function stageOwnerPredecessor({ws,roomScope,stillOwner,intent},kind){
+  if(!socket(ws)||!scope(roomScope)||!current(stillOwner)||inflight.has(ws))return pendingShare();
+  const session=sessions.get(ws);
+  if(!session||session.roomScope!==roomScope||session.g!==generation()||!current(session.stillOwner))return pendingShare();
+  const helper=require('./cloud-native-owner-read-predecessor');
+  let selected;
+  try{if(kind==='share')selected=helper.shareIntent(intent);else if(intent!==undefined)return pendingShare();}catch{return pendingShare();}
+  const call=Object.freeze({});inflight.set(ws,call);
+  const fresh=()=>sessions.get(ws)===session&&inflight.get(ws)===call&&session.g===generation()&&current(session.stillOwner)&&current(stillOwner);
+  try{
+   const result=await admission.runRetainedRead(roomScope,async services=>{
+    if(!fresh())throw fail();
+    const value=kind==='share'?await services.aiShares.readOwnerSnapshotPredecessor(roomScope,selected,fresh):await services.system.readOwnerRelayPredecessor(roomScope,fresh);
+    if(!fresh()||!helper.isOwnerPredecessor(value,roomScope,kind))throw fail();
+    return value;
+   },fresh);
+   if(!fresh()||!helper.isOwnerPredecessor(result,roomScope,kind))return pendingShare();
+   return result; // opaque private brand; JSON metadata has no contents/token
+  }catch{return pendingShare();}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
+ }
+ async function readOwnerSharePredecessor(input){if(!input||typeof input!=='object'||Object.keys(input).length!==4||!['ws','roomScope','stillOwner','intent'].every(k=>Object.hasOwn(input,k)))return pendingShare();return stageOwnerPredecessor(input,'share');}
+ async function readOwnerRelayPredecessor(input){if(!input||typeof input!=='object'||Object.keys(input).length!==3||!['ws','roomScope','stillOwner'].every(k=>Object.hasOwn(input,k)))return pendingShare();return stageOwnerPredecessor(input,'relay');}
  function removeSocket(ws){if(socket(ws)){sessions.delete(ws);inflight.delete(ws);}}
- function close(){closed=true;admission.close();}
- return Object.freeze({startup:admission.start,bindOwner,revokeOwnerShare,markOwnerRead,
-  loadOwnerLayout,status:admission.status,removeSocket,close,productionEligible:false});
+ function close(){closed=true;stagedHost.clear();admission.close();}
+ return Object.freeze({startup:admission.start,stageHostDevices,stageHostCalendar,stageHostPushSubscriptions,bindOwner,revokeOwnerShare,markOwnerRead,
+  loadOwnerLayout,readOwnerSharePredecessor,readOwnerRelayPredecessor,status:admission.status,removeSocket,close,productionEligible:false});
 }
 module.exports={createProductionIndependentColdEntry,createFixtureIndependentOwnerLayoutEntry,createFixtureIndependentFleetEntry};

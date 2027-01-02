@@ -74,7 +74,7 @@ function checkConfiguration(config,p,profile){
  }
  return config;
 }
-function createNativeFleetAdmission({deployment,initial,validators,admissionVerificationKey,admissionVerificationKeyDigest,readAdmission,configuration,discover,serviceOptions,requestIdentity=null,clock=Date.now,elapsed=()=>performance.now()}={}){
+function createNativeFleetAdmission({deployment,initial,validators,admissionVerificationKey,admissionVerificationKeyDigest,readAdmission,configuration,discover,serviceOptions,requestIdentity=null,hostDeviceBootstrap=null,clock=Date.now,elapsed=()=>performance.now()}={}){
  // Keep pins immutable and separate from the proof envelope or request body.
  // These are provisioned out of band by the host, not supplied by a client.
  const pin=deploymentPin(clone(deployment)),initialPin=validPin(clone(initial));
@@ -88,6 +88,8 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
   return frozen({publicKey:v.publicKey,read:v.read,transfer:v.transfer,id});
  });
  if(new Set(trusted.map(v=>v.id)).size!==3)throw fail();
+ const bootstrapVerifierDigest=hostDeviceBootstrap===null?null:require('./cloud-native-host-device-bootstrap').hostDeviceBootstrapVerifierDigest(hostDeviceBootstrap);
+ if(hostDeviceBootstrap!==null&&(!bootstrapVerifierDigest||bootstrapVerifierDigest===admissionVerificationKeyDigest||trusted.some(v=>v.id===bootstrapVerifierDigest)))throw fail();
  const validatorSetDigest=hash(JSON.stringify(trusted.map(x=>x.id).sort()));
  const deploymentBindingDigest=hash(JSON.stringify(['ytmr-native-host-deployment-v1',...deploymentFields.slice(0,-1).map(k=>pin[k]),pin.profiles.map(digestProfile).sort(),validatorSetDigest]));
  function profileOf(p){
@@ -268,7 +270,34 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
  function runRetainedRead(scope,fn,guard){
   return execute(scope,[],fn,null,guard,true);
  }
- const api=frozen({start,run,runPrepared,runRetainedRead,status,currentGeneration:()=>status().authorityVerified?generationToken:null,
+ // Separate fixed host-global bootstrap capability; disabled unless the
+ // trusted composition supplied an independently pinned verifier. No room,
+ // socket, caller-selected method/args or generic services access.
+ const attemptedBootstrap=new WeakMap();
+ async function readHostBootstrap(method,authorizeMethod,fleetMethod){
+  if(!hostDeviceBootstrap||stopped||!ready||!fleet||execution.getStore()||!status().authorityVerified)throw fail();
+  const p=working,g=generationToken;
+  if(!g)throw fail();
+  let attempted=attemptedBootstrap.get(g);if(!attempted){attempted=new Set();attemptedBootstrap.set(g,attempted);}
+  if(attempted.has(method))throw fail();
+  const proof=await hostDeviceBootstrap[authorizeMethod](p);
+  const fresh=()=>!stopped&&ready&&working===p&&generationToken===g&&status().authorityVerified&&proof.valid()===true;
+  if(!fresh()||attempted.has(method))throw fail();
+  attempted.add(method); // no blind retry after a dispatched/unknown read
+  const scope=proof.scope;
+  const state={scope,guard:fresh,active:true};
+  return execution.run(state,async()=>{
+   try{
+    const result=await fleet[fleetMethod](proof);
+    if(!fresh()||!require('./cloud-native-host-device-bootstrap').isHostBootstrapSnapshot(result,p,method))throw fail();
+    return result;
+   }catch{throw fail();}finally{state.active=false;}
+  });
+ }
+ async function readHostDeviceBootstrap(){if(arguments.length)throw fail();return readHostBootstrap('readHostDevices','authorize','readHostDeviceBootstrap');}
+ async function readHostCalendarBootstrap(){if(arguments.length)throw fail();return readHostBootstrap('readHostCalendarSnapshots','authorizeCalendar','readHostCalendarBootstrap');}
+ async function readHostPushBootstrap(){if(arguments.length)throw fail();return readHostBootstrap('readHostPushSubscriptions','authorizePush','readHostPushBootstrap');}
+ const api=frozen({start,run,runPrepared,runRetainedRead,readHostDeviceBootstrap,readHostCalendarBootstrap,readHostPushBootstrap,status,currentGeneration:()=>status().authorityVerified?generationToken:null,
    // The token remains pinned during a guarded in-flight write; no successful
    // response may use it alone (runPrepared also requires verified status).
    currentPinnedGeneration:()=>ready&&!stopped&&current(working)?generationToken:null,

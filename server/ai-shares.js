@@ -87,7 +87,7 @@ function ics(id,shifts,synced,assumed=false){
     'SUMMARY:'+x.role,...(assumed?['DESCRIPTION:Dates assume the current week in Asia/Jerusalem.']:[]),'END:VEVENT'
   ]),'END:VCALENDAR',''].join('\r\n');
 }
-function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,schemaInitializer=null,nativeShareRevokeReceipts=null}={}){
+function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,schemaInitializer=null,nativeShareRevokeReceipts=null,ownerSnapshotRead=false}={}){
   if(nativeShareRevokeReceipts!==null&&(!query||!operations||!require('./cloud-native-share-revoke-receipt').isNativeShareRevokeReceipts(nativeShareRevokeReceipts)))throw Error('Native share revoke receipt capability unavailable');
   let ready=false;
   const limits=new Map();
@@ -502,6 +502,22 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
   // Never dispatch a wire-provided action to it directly or fall back on error.
   const revokeSelectedIndependent=(room,intent,verifyOwner)=>manage(room,{action:'revoke_native',id:intent?.shareId,nativeReceiptIntent:intent},
     {verifyOwner,independentCapability:independentRevoke});
-  return {init,manage,sync,handle,revokeSelectedIndependent};
+  // Only the explicit trusted independent service composition supplies this
+  // capability. It cannot be selected by a wire action and never renders AI
+  // content. Existing publish/readForSync/public handle paths are unchanged.
+  async function readOwnerSnapshotPredecessor(room,intent,verifyOwner){
+    const {shareIntent,stageSharePredecessor}=require('./cloud-native-owner-read-predecessor');
+    if(!ownerSnapshotRead||!operations||typeof schemaInitializer!=='function'||typeof verifyOwner!=='function'||await verifyOwner()!==true)throw fail(503,'Independent snapshot predecessor unavailable.');
+    const selected=shareIntent(intent);
+    return guardedShareRead(room,async()=>{
+      if(await verifyOwner()!==true)throw fail(503,'Independent snapshot predecessor unavailable.');
+      await schemaInitializer();
+      if(await verifyOwner()!==true)throw fail(503,'Independent snapshot predecessor unavailable.');
+      const row=await operations.readShareSnapshot(room,selected.shareId,selected.configVersion);
+      if(await verifyOwner()!==true)throw fail(503,'Independent snapshot predecessor unavailable.');
+      return stageSharePredecessor(room,selected,row);
+    });
+  }
+  return {init,manage,sync,handle,revokeSelectedIndependent,...(ownerSnapshotRead?{readOwnerSnapshotPredecessor}:{})};
 }
 module.exports={createAiShares,snapshot,config,weeklyPrefixOf};

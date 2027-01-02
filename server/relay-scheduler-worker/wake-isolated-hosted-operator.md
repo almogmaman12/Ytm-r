@@ -54,26 +54,42 @@ via `makeWakeHostedReviewComment({staticPlan,env})`, supplying observed GitHub
 context, actual `GITHUB_ACTOR_ID`, and `WAKE_OPERATION=discover`. Comment must be entered in the actual
 native required-reviewer approval; it alone is not a credential. The operator
 fetches the authenticated review record before any Cloudflare token use. It
-may use seven GETs (ten when modern bindings and env are both omitted),
-returning no raw IDs in logs. Modern omission is not evidence: the documented
-legacy script/version settings GET must explicitly report empty bindings,
-flanked by matching exact latest-version IDs and unchanged active deployment. Only the sealed receipt
-contains exact worker/version/deployment identity and `blankCodeDigest`, a
-SHA-256 of canonical JSON over the exact main module name and SHA-256 of its
-single ESM module bytes. The operator reads only that immutable version with
-`include=modules` and refuses missing/malformed module content. Independently
-review that exact blank module and bind its authenticated receipt digest to
-the future mutation plan; do not trust a plan-supplied assertion without that
-prior independently authenticated readback. Decrypt locally in a private
-workspace, not in logs or source:
+uses at most 13 GETs including native review; no raw IDs or source in logs.
+Read exact immutable version metadata first, then request `include=modules`
+if module bytes are omitted. A successful response's documented omission
+is not evidence of emptiness. If both bindings and env are omitted, require
+explicit empty settings between matching exact latest-version IDs and unchanged
+active deployment. Only if exact module bytes are omitted in successful version
+responses, also read the documented legacy [Download Worker Script](https://developers.cloudflare.com/api/workers/legacy/scripts/methods/get/)
+under that same version/deployment bracket, using the same scoped Reader and
+verifying the exact named single ESM multipart file bytes. Ambiguous content,
+contradictory metadata, unexpected file parts, permission or HTTP failures stop;
+no alternate endpoint or retry. Only the sealed receipt contains exact
+worker/version/deployment identity and `blankCodeDigest`, a SHA-256 of
+canonical JSON over the exact main module name and SHA-256 of its single ESM
+module bytes. The v2 encrypted proof also contains bounded exact source bytes
+(base64) and source method, exact signed source SHA, actual run ID and canonical
+discovery plan and native review comment digests. The protected job stores only
+ciphertext in the single GitHub artifact `isolated-wake-blank-readback-<runId>`,
+not in logs; one-day retention. Retrieve exact completed run and artifact
+metadata through GitHub (same signed main, owner actor and triggering actor,
+attempt 1, workflow, native owner review, unique artifact ID and SHA256). Decrypt
+in memory with the original isolated receipt key; validate the frame identity
+digest and review the exact inert blank script bytes independently before using
+the proof. Never log plaintext source, keys, or resource IDs:
 
 ```js
 import {createHash,createDecipheriv} from 'node:crypto';
-const bytes=Buffer.from(sealedReceipt,'base64url');
-const decipher=createDecipheriv('aes-256-gcm',Buffer.from(receiptKey,'hex'),bytes.subarray(0,12));
-decipher.setAAD(Buffer.from('YTM-WAKE-HOSTED-RECEIPT-V1:'+createHash('sha256').update(staticPlan).digest('hex')));
-decipher.setAuthTag(bytes.subarray(12,28));
-const receipt=JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]));
+import {canonicalWakeReviewPlan} from './server/relay-scheduler-worker/wake-isolated-version-operator.mjs';
+const sha=x=>createHash('sha256').update(x).digest('hex');
+const bytes=Buffer.from(sealedReceipt,'base64url'),identityDigest=bytes.subarray(0,32).toString('hex');
+const aad=canonicalWakeReviewPlan({domain:'YTM-WAKE-HOSTED-RECEIPT-V2',documentDigest:sha(staticPlan),run:runId,attempt:'1',sha:sourceSha,identityDigest});
+const decipher=createDecipheriv('aes-256-gcm',Buffer.from(receiptKey,'hex'),bytes.subarray(32,44));
+decipher.setAAD(Buffer.from(aad));decipher.setAuthTag(bytes.subarray(44,60));
+const receipt=JSON.parse(Buffer.concat([decipher.update(bytes.subarray(60)),decipher.final()]));
+// Verify identityDigest from canonical workerName,workerId,versionId,deploymentId;
+// review receipt.blankSourceProof.moduleContentBase64 in memory; verify canonical
+// base64, exact byte length <=64 KiB, module SHA and blankCodeDigest before approval.
 ```
 
 Any failure or changed identity is a stop, not permission to widen token scope.
@@ -88,7 +104,10 @@ never accepts the read-only same-owner reviewPolicy; retain separate authorized
 dispatch/review actors and genuine native approval.
 Replace the plan with operation `deploy`, correct scope, exact discovered
 `workerId`, `blankVersionId`, `blankDeploymentId`, authenticated, independently
-reviewed `blankCodeDigest`, `readbackScope: Individual Workers Content Read-Only`
+reviewed `blankCodeDigest`, `blankSourceProof` (copy exact v2 provenance from
+the decrypted receipt excluding `moduleContentBase64`; add canonical
+`readerPlan`, `receiptDigest = SHA256(UTF8(sealedReceipt))`, verified exact
+artifact ID and artifact digest hex without `sha256:`), `readbackScope: Individual Workers Content Read-Only`
 and `readbackTokenDigest = SHA256(UTF8(scopedReadOnlyToken))`, and public `vars`, and
 `modules` in exact `wakeReviewModuleInputs` order with SHA-256 of the six
 reviewed main repository source files. No arbitrary filenames or paths. Use
@@ -115,8 +134,18 @@ bot dispatcher; independently review the actual bot run with the distinct
 native approval comment. Reader performs **all** preflight and postdeployment
 GETs; Editor is solely used for the one scoped mutation. The executable
 checks exact blank identity/deployment/version/Cron, independently reviewed
-blank module digest, exact latest immutable version/code and name→ID pin
-immediately before mutation. It hashes every outgoing module and secret.
+blank module digest, latest still resolves to the same immutable source
+version and name→ID pin immediately before mutation. Latest need not repeat
+immutable code bytes; any present blank metadata must still agree. The bounded
+setup operator allows at most 26 requests including four GitHub metadata GETs
+(current review and prior completed run, review, unique artifact). A separate
+GitHub-only preflight verifies those same four records before fetching the
+exact prior ciphertext artifact with the fixed GitHub CLI; no provider
+credential is present during that preflight. The operator verifies exact
+artifact receipt hash and identity frame before its provider reads, then
+rechecks the pinned blank source independently. The sole Editor PUT and
+independent functional read budget are unchanged. It hashes
+every outgoing module and secret.
 
 Cloudflare documents that pending Durable Object migrations cannot be applied
 through versions-only upload; the actual isolated trial on the old

@@ -523,7 +523,24 @@ function createAppOps(provider,runAtomic,{atomicShare=false}={}) {
     if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share failure unconfirmed');
     return confirmShareFailureResult(result[0],room,id,version);
   }
-  async function readShareSnapshot(room,id) {
+  async function readShareSnapshot(room,id,expectedVersion=undefined) {
+    // Existing two-argument fixture/legacy semantics remain unchanged.
+    // An independently authorized owner predecessor requires exact selected
+    // row identity/active slot/config revision in the result, not merely a
+    // WHERE that was sent to the transport. No secret hash is selected.
+    if(expectedVersion!==undefined){
+      const version=configVersion(expectedVersion),r=scope(room),sid=shareId(id);
+      const result=await runAtomic([{sql:'SELECT id,room,CAST(slot AS TEXT) AS slot,CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history,CAST(synced AS TEXT) AS synced FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2)+' AND slot IS NOT NULL AND '+versionSql+'='+param(3),params:[r,sid,version]}]);
+      if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0)||!Array.isArray(result[0])||result[0].length>1)throw Error('Share snapshot predecessor unconfirmed');
+      if(!result[0].length)return null;
+      const row=result[0][0];
+      if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==6||!['id','room','slot','config','history','synced'].every(k=>Object.hasOwn(row,k))||
+        row.id!==sid||row.room!==r||typeof row.slot!=='string'||!/^\d$/.test(row.slot)||typeof row.config!=='string'||typeof row.history!=='string'||
+        (row.synced!==null&&natural64(row.synced)!==row.synced))throw Error('Share snapshot predecessor unconfirmed');
+      const cfg=JSON.parse(canonicalJson(row.config));
+      if(cfg?.source!==sid||cfg.configVersion!==version)throw Error('Share snapshot predecessor unconfirmed');
+      return {config:row.config,history:row.history,synced:row.synced};
+    }
     const [row]=await query(`SELECT CAST(config AS TEXT) AS config,CAST(history AS TEXT) AS history,
       CAST(synced AS TEXT) AS synced
       FROM ytmr_ai_shares_v1 WHERE room=${param(1)} AND id=${param(2)} AND slot IS NOT NULL`,[scope(room),shareId(id)]);

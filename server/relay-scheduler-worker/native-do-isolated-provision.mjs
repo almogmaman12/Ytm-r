@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {canonical,buildQualificationArtifact,validateHostedQualificationPlan,validateQualificationRateKeyProof,deploymentRules,bounds} from './native-do-isolated-qualification-plan.mjs';
-import {blankTargetDigest,blankWorkflow,blankEnvironment,blankProofAAD,validateBlankProofPlan} from './native-do-isolated-blank-proof.mjs';
+import {readBlankWorkerSource} from './native-blank-source-readback.mjs';
+import {blankTargetEnabled,blankTargetDigest,blankWorkflow,blankEnvironment,blankProofAAD,validateBlankProofPlan} from './native-do-isolated-blank-proof.mjs';
 import {qualificationRateKeyProof} from './native-do-isolated-qualification-worker.mjs';
 import {buildSyntheticQualification,qualificationRateIds,verifyQualificationVersion,publicBindingsCommitment} from './native-do-isolated-hosted-functional.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex'),hex=(v,n=64)=>typeof v==='string'&&v.length===n&&/^[a-f0-9]+$/.test(v)&&v!=='0'.repeat(n);
@@ -14,10 +15,10 @@ const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}
 const exact=(x,k)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(n=>Object.hasOwn(x,n)),empty=x=>Array.isArray(x)&&x.length===0,positive=x=>Number.isSafeInteger(x)&&x>0;
 const must=x=>{if(x!==true)throw Error('Isolated DO provisioning not confirmed');};
 const REPO='almogmaman12/Ytm-r',PATH='.github/workflows/native-do-isolated-provision.yml',ENV='isolated-native-do-provisioning',FUNCTIONAL='.github/workflows/native-do-isolated-hosted-functional.yml';
-export const isolatedTargetDigest='4f17886f08a15e40d4aae086ae04693cae3c6d652222921e0a137281c6a4ab1d';
+export const isolatedTargetDigest='c9dd3caeb27481b6a6978c76a6ce3ad599fb52183e0f80cbd4be5e36b29a9eb2';
 const targetFields=['account','workerName','accountSubdomain','blankVersion','functionalEnvironmentId','reviewerId'];
 function validatedTarget(x){
- must(exact(x,targetFields)&&sha(canonical(x))===isolatedTargetDigest&&hex(x.account,32)&&/^ytmr-do-qualification-[a-z0-9][a-z0-9-]{0,32}$/.test(x.workerName)&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(x.accountSubdomain)&&uuid(x.blankVersion)&&positive(x.functionalEnvironmentId)&&positive(x.reviewerId));return x;
+ must(blankTargetEnabled===true);must(exact(x,targetFields)&&sha(canonical(x))===isolatedTargetDigest&&hex(x.account,32)&&/^ytmr-do-qualification-[a-z0-9][a-z0-9-]{0,32}$/.test(x.workerName)&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(x.accountSubdomain)&&uuid(x.blankVersion)&&positive(x.functionalEnvironmentId)&&positive(x.reviewerId));return x;
 }
 const gh='https://api.github.com/repos/'+REPO+'/';
 const secretNames=['QUAL_TOKEN','QUAL_RATE_ROOT','NATIVE_AUTHORITY_READ_KEY','NATIVE_AUTHORITY_CAS_KEY','NATIVE_APP_LOG_READ_KEY','NATIVE_APP_LOG_APPEND_KEY'];
@@ -32,7 +33,7 @@ function checkQuota(q,now,expiry){
 }
 export function validateProvisionPlan(raw,env,now=Date.now()){
  must(typeof raw==='string'&&Buffer.byteLength(raw)<16384&&positive(now));const p=JSON.parse(raw),digest=sha(raw),target=validatedTarget(p.target);
- must(exact(p,fields)&&raw===canonical(p)&&p.format==='ytmr-native-do-isolated-provision-v3'&&p.scope==='Individual Workers Editor and Content Read-Only'&&flags.every(k=>p[k]===true)&&hex(p.sourceSha,40)&&hex(p.artifactDigest)&&hex(p.qualificationId)&&hex(p.keysDigest)&&hex(p.wrapKeyDigest)&&hex(p.editorTokenDigest)&&hex(p.readerTokenDigest)&&p.editorTokenDigest!==p.readerTokenDigest&&hex(p.reviewNonce)&&positive(p.environmentId)&&p.environmentId!==target.functionalEnvironmentId);
+ must(exact(p,fields)&&raw===canonical(p)&&p.format==='ytmr-native-do-isolated-provision-v4'&&p.scope==='Individual Workers Editor and Content Read-Only'&&flags.every(k=>p[k]===true)&&hex(p.sourceSha,40)&&hex(p.artifactDigest)&&hex(p.qualificationId)&&hex(p.keysDigest)&&hex(p.wrapKeyDigest)&&hex(p.editorTokenDigest)&&hex(p.readerTokenDigest)&&p.editorTokenDigest!==p.readerTokenDigest&&hex(p.reviewNonce)&&positive(p.environmentId)&&p.environmentId!==target.functionalEnvironmentId);
  must(positive(p.issuedAt)&&positive(p.expiresAt)&&p.issuedAt<=now&&p.expiresAt-now>=300000&&p.expiresAt-p.issuedAt<=bounds.maxWindowMs);
  for(const [i,e] of [[p.editorIssuedAt,p.editorExpiresAt],[p.readerIssuedAt,p.readerExpiresAt]])must(positive(i)&&positive(e)&&i<=p.issuedAt&&e>=p.expiresAt&&e-i<=bounds.maxWindowMs);
  const blank=p.blankSource;must(blankTargetDigest===isolatedTargetDigest&&exact(blank,['name','bytes','sha256','observedAt','evidenceDigest','readerRunId','readerPlan','artifactId','artifactDigest','receiptDigest','workerId','deploymentId'])&&hex(blank.workerId,32)&&blank.workerId!==target.account&&uuid(blank.deploymentId)&&typeof blank.name==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/.test(blank.name)&&blank.name.split('/').every(part=>part!=='.'&&part!=='..'&&part!=='')&&positive(blank.bytes)&&blank.bytes<=64*1024&&hex(blank.sha256)&&positive(blank.observedAt)&&blank.observedAt<=p.issuedAt&&now-blank.observedAt<=15*60000&&hex(blank.evidenceDigest)&&typeof blank.readerRunId==='string'&&/^[1-9][0-9]{0,18}$/.test(blank.readerRunId)&&typeof blank.readerPlan==='string'&&positive(blank.artifactId)&&hex(blank.artifactDigest)&&hex(blank.receiptDigest));
@@ -47,10 +48,11 @@ export function validateProvisionPlan(raw,env,now=Date.now()){
  const review='ytmr-native-do-provision-v1:'+sha(canonical({domain:'YTM-NATIVE-DO-PROVISION-REVIEW-V1',planDigest:digest,repo:REPO,workflow:PATH,environment:ENV,run:env.GITHUB_RUN_ID,attempt:'1',sha:p.sourceSha,environmentId:p.environmentId,reviewerId:target.reviewerId,expiry:p.expiresAt,targetDigest:isolatedTargetDigest}));
  return {p,digest,review,target,reader};
 }
-async function responseJSON(r,cap){
+async function responseBytes(r,cap){
  const reader=r.body?.getReader();must(!!reader);let n=0;const out=[];try{for(;;){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;must(n<=cap);out.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
- return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(out)));
+ return Buffer.concat(out);
 }
+async function responseJSON(r,cap){return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await responseBytes(r,cap)));}
 async function verifyNativeSetupReview({p,target,review,env,github}){
  // Native review + branch identity proof precede even provider metadata.
  const approvals=await github('actions/runs/'+env.GITHUB_RUN_ID+'/approvals');must(Array.isArray(approvals)&&approvals.length===1);const a=approvals[0];
@@ -111,7 +113,7 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  const state={metadataGets:0,versionsUploaded:0,deploymentsCreated:0,workerRequests:0,workerConfigPatched:false,mutationAttempted:false,stage:'plan'};
  let tmp,cleanup={targetDigest:isolatedTargetDigest,workerId:null,namespaceId:null,discoveryVersion:null,activeVersion:null,opaqueObjectId:null,expiresAt:null};
  try{
- must(typeof now==='function'&&typeof fetchImpl==='function'&&[githubToken,editorToken,readerToken].every(token)&&new Set([githubToken,editorToken,readerToken]).size===3&&typeof syntheticKeys==='string'&&Buffer.byteLength(syntheticKeys)<8192);
+ must(blankTargetEnabled===true);must(typeof now==='function'&&typeof fetchImpl==='function'&&[githubToken,editorToken,readerToken].every(token)&&new Set([githubToken,editorToken,readerToken]).size===3&&typeof syntheticKeys==='string'&&Buffer.byteLength(syntheticKeys)<8192);
  const {p,digest,review,target,reader}=validateProvisionPlan(staticPlan,env,now()),keys=JSON.parse(syntheticKeys);cleanup.expiresAt=p.expiresAt;cleanup.target=target;const origin='https://'+target.workerName+'.'+target.accountSubdomain+'.workers.dev',cf='https://api.cloudflare.com/client/v4/accounts/'+target.account+'/workers/';
  must(JSON.stringify(keys)===syntheticKeys&&exact(keys,fixedKeyNames)&&sha(syntheticKeys)===p.keysDigest&&hex(wrapKey)&&sha(wrapKey)===p.wrapKeyDigest&&![keys.journalKey,...secretNames.map(k=>keys[k])].includes(wrapKey)&&sha(editorToken)===p.editorTokenDigest&&sha(readerToken)===p.readerTokenDigest&&[keys.journalKey,...secretNames.map(k=>keys[k])].every(x=>hex(x))&&new Set([keys.journalKey,...secretNames.map(k=>keys[k])]).size===7);
  // Validate key derivation before any cloud call with an inert fictional object ID.
@@ -121,9 +123,9 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  const modules=await Promise.all(built.artifact.modules.map(async m=>({name:m.name,content_type:m.type==='ESModule'?'application/javascript+module':'application/javascript',content_base64:(await readFile(join(tmp,m.name))).toString('base64')})));
  const start=now();let last=start;
  const clock=()=>{const n=now();must(positive(n)&&n>=last&&n<p.expiresAt&&n-start<150000);last=n;return n;};
- async function call(url,method,credential,body,cap=256*1024){
+ async function call(url,method,credential,body,cap=256*1024,raw=false){
   const at=clock(),multipart=body instanceof FormData,isProvider=url.startsWith(cf);let r;
-  try{r=await fetchImpl(url,{method,headers:{Authorization:'Bearer '+credential,Accept:'application/json',...(url.startsWith(gh)?{'X-GitHub-Api-Version':'2026-03-10'}:{}),...(body&&!multipart?{'Content-Type':'application/json'}:{})},...(body?{body:multipart?body:JSON.stringify(body)}:{}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(Math.min(8000,p.expiresAt-at))});}
+  try{r=await fetchImpl(url,{method,headers:{Authorization:'Bearer '+credential,Accept:raw?'multipart/form-data, application/javascript+module':'application/json',...(url.startsWith(gh)?{'X-GitHub-Api-Version':'2026-03-10'}:{}),...(body&&!multipart?{'Content-Type':'application/json'}:{})},...(body?{body:multipart?body:JSON.stringify(body)}:{}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(Math.min(8000,p.expiresAt-at))});}
   catch(e){if(isProvider)state.providerFailure={httpStatus:null,cloudflareCode:null};throw e;}
   const status=Number.isSafeInteger(r?.status)&&r.status>=100&&r.status<=599?r.status:null;
   // Never record arbitrary error body/text/headers. Only one bounded numeric
@@ -132,8 +134,8 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
   if(r?.status!==200||r.redirected===true||(r.url&&r.url!==url)){
    if(isProvider&&r?.redirected!==true&&(!r?.url||r.url===url)){let value;try{value=await responseJSON(r,16*1024);}catch{}recordFailure(value);}else recordFailure();must(false);
   }
-  let value;try{value=await responseJSON(r,cap);}catch(e){recordFailure();throw e;}
-  if(isProvider&&value?.success!==true)recordFailure(value);clock();return value;
+  let value;try{value=raw?{bytes:await responseBytes(r,cap),contentType:r.headers.get('content-type')}:await responseJSON(r,cap);}catch(e){recordFailure();throw e;}
+  if(isProvider&&!raw&&(value?.success!==true||(Object.hasOwn(value,'errors')&&!empty(value.errors)))){recordFailure(value);must(false);}clock();return value;
  }
  async function github(path){return call(gh+path,'GET',githubToken);}
  state.stage='native_review';const proveMain=await verifyNativeSetupReview({p,target,review,env,github});
@@ -148,14 +150,15 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  await proveMain();
  const script='scripts/'+target.workerName,metadata=script+'/deployments?page=1&per_page=1',schedules=script+'/schedules',workerByName='workers/'+target.workerName;
  // GET using separately scoped Content Read-Only; never write via it.
- const get=async(path,cap)=>{must(++state.metadataGets<=12);const r=await call(cf+path,'GET',readerToken,undefined,cap);must(r?.success===true&&!!r.result);return r.result;};
+ const get=async(path,cap)=>{must(++state.metadataGets<=18);const r=await call(cf+path,'GET',readerToken,undefined,cap);must(r?.success===true&&!!r.result);return r.result;};
  async function mutate(path,method,body){state.mutationAttempted=true;const r=await call(cf+path,method,editorToken,body);must(r?.success===true&&!!r.result);return r.result;}
  state.stage='blank_preflight';const w=await get(workerByName);const id=w?.id;verifyWorker(w,id,false,target,origin);must(id===p.blankSource.workerId);cleanup.workerId=id;const wp='workers/'+id,versions=wp+'/versions';
  const vpath=v=>versions+'/'+v+'?include=modules';
- const blankDeployment=verifyDeployment(await get(metadata),target.blankVersion,p.blankSource.deploymentId);const blank=await get(vpath(target.blankVersion),2*1024*1024);
- must(blank.id===target.blankVersion&&empty(blank.bindings)&&(!Object.hasOwn(blank,'env')||exact(blank.env,[]))&&!blank.migration_tag&&Array.isArray(blank.modules)&&blank.modules.length===1&&!blank.assets&&(!blank.containers||empty(blank.containers)));
- const priorModule=blank.modules[0],expectedBlank=p.blankSource;must(blank.main_module===expectedBlank.name&&priorModule?.name===expectedBlank.name&&priorModule.content_type==='application/javascript+module'&&typeof priorModule.content_base64==='string'&&priorModule.content_base64.length===4*Math.ceil(expectedBlank.bytes/3));
- const priorBytes=Buffer.from(priorModule.content_base64,'base64');must(priorBytes.length===expectedBlank.bytes&&priorBytes.toString('base64')===priorModule.content_base64&&sha(priorBytes)===expectedBlank.sha256);
+ const blankDeployment=verifyDeployment(await get(metadata),target.blankVersion,p.blankSource.deploymentId);
+ const rawGet=async(path,cap)=>{must(path===script&&++state.metadataGets<=18);return call(cf+path,'GET',readerToken,undefined,cap,true);};
+ const blank=await readBlankWorkerSource({workerId:id,workerName:target.workerName,versionId:target.blankVersion,deploymentId:blankDeployment,get,rawGet,mark:stage=>{state.stage=stage;}}),expectedBlank=p.blankSource;
+ must(blank.name===expectedBlank.name&&blank.bytes.length===expectedBlank.bytes&&sha(blank.bytes)===expectedBlank.sha256);
+ state.blankSourceMethod=blank.method;state.stage='blank_schedules';
  must(empty((await get(schedules)).schedules));await proveMain();checkQuota(p.quota,now(),p.expiresAt);
  state.stage='disable_observability';state.workerConfigPatched=true;verifyWorker(await mutate(wp,'PATCH',{subdomain:{enabled:true,previews_enabled:false},logpush:false,observability:{enabled:false},tail_consumers:[]}),id,true,target,origin);
  verifyWorker(await get(wp),id,true,target,origin);
