@@ -115,6 +115,27 @@ function validIndependentBody(body,scope,intent,admission){
  const original=Object.fromEntries(receiptFields.map(k=>[k,k==='kind'?'legacy-native-alert-mark-read':body[k]]));
  return validBody(original,scope,intent);
 }
+// Historical inspection only. Independent receipts require their original
+// independently accepted bound intent, and cannot be classified here.
+function inspectHistoricalReceipt(key,name,raw){
+ const material=keyBytes(key),id=typeof name==='string'&&name.startsWith(PREFIX)?name.slice(PREFIX.length):null;
+ if(!material||!uuid(id))throw rejected();
+ const value=canonicalJson(raw),modes=[
+  ['alert-mark-read','ytmr-native-alert-receipt-v1',name,false,false],
+  ['cloud-warning','ytmr-native-cloud-warning-receipt-v1',warningAAD(id),true,false],
+  ['notification-category','ytmr-native-notification-category-receipt-v1',PREFIX+'notification-category-v1:'+id,true,true]
+ ];
+ for(const [kind,domain,aad,toggle,notification] of modes){
+  let body;try{body=codec(material,domain).open(value,aad);}catch{continue;}
+  if(!body||!hex(body.scope)||body.operationId!==id)throw rejected();
+  const intent=toggle?Object.fromEntries(['version','operationId','at','category','enabled','expectedDigest','expectedRevision','expectedEnabled'].map(k=>[k,body[k]])):
+   {version:body.version,operationId:id,readAt:body.readAt};
+  if(!(toggle?(notification?validNotificationIntent(intent):validWarningIntent(intent))&&validWarningBody(body,body.scope,intent,notification):
+   validIntent(intent)&&validBody(body,body.scope,intent)))throw rejected();
+  return Object.freeze({kind,provider:body.provider,epoch:body.epoch,baseRevision:body.baseRevision,effectRevision:body.effectRevision,receiptDigest:sha(value)});
+ }
+ throw rejected();
+}
 function createNativeAlertReceipts({router,key,now=Date.now}={}){
  const material=keyBytes(key);
  if(!require('./cloud-router').isNativeAlertReceiptSource(router)||!material||typeof now!=='function')return null;
@@ -249,4 +270,4 @@ function createNativeAlertReceipts({router,key,now=Date.now}={}){
  const ordinary=(warning,scope,intent,options={})=>applyKind(warning,scope,intent,{verifyOwner:options.verifyOwner,onMutation:options.onMutation});
  const api=Object.freeze({warningBase,applyRetainedIntent,apply:(...args)=>ordinary(false,...args),applyWarning:(...args)=>ordinary(true,...args),applyNotification:(scope,intent,context)=>applyKind(true,scope,intent,context,true),ordinaryNotification:(scope,intent,context)=>applyKind(true,scope,intent,context,true,true),verifyOrdinaryNotification:(scope,intent,context)=>applyKind(true,scope,intent,context,true,true,true),notificationBase:(scope,verifyOwner)=>warningBase(scope,verifyOwner,true),available:()=>router.nativeAlertReceiptAvailable()===true});adapters.add(api);return api;
 }
-module.exports={createNativeAlertReceipts,isNativeAlertReceiptAttempt:isAttempt,isNativeAlertReceipts:isAdapter,validIntent,validWarningIntent,validNotificationIntent,isExplicitNotificationRecovery:x=>notificationRecovery.has(x),receiptName,warningName,LIMIT};
+module.exports={inspectHistoricalReceipt,createNativeAlertReceipts,isNativeAlertReceiptAttempt:isAttempt,isNativeAlertReceipts:isAdapter,validIntent,validWarningIntent,validNotificationIntent,isExplicitNotificationRecovery:x=>notificationRecovery.has(x),receiptName,warningName,LIMIT};

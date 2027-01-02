@@ -207,7 +207,7 @@ function createNativeFleetAdmission({deployment,initial,validators,admissionVeri
    try{
     await admit(fleet?working:initialPin);
     if(!fleet)fleet=createNativeFleet({initial:initialPin,validators:trusted,configuration:openConfiguration,
-      discover:qualifyCandidates,serviceOptions:{...serviceOptions},requestIdentity,clock});
+      discover:qualifyCandidates,serviceOptions:{...serviceOptions},requestIdentity,clock,elapsed});
     // Discovery is explicitly disabled until this first actual independently
     // signed lease and exact native capture succeed. No proposed transfer
     // based solely on a retained boot pin.

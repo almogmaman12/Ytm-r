@@ -7,6 +7,7 @@ internal static class UpdaterTests
 {
     public static async Task Run()
     {
+        await CloudBackupDeleteIntentTests.Run();
         var root=Path.Combine(Path.GetTempPath(),"ytmr-updater-test-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         using var signer=ECDsa.Create(ECCurve.NamedCurves.nistP256);

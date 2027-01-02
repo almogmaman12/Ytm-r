@@ -13,8 +13,9 @@ it cannot prevent unrelated public Worker ingress from consuming Worker quota.
 
 ## 1. Discover exact immutable identity (read only)
 
-Create one blank Worker with a unique name `ytmr-wake-qualification-...` through
-the existing Cloudflare owner dashboard. Confirm exact account and workers.dev
+Use only the existing explicitly approved blank Worker with the unique name
+`ytmr-wake-qualification-...` pinned to the reviewed isolated resource. Do not
+create another Worker as part of this operator. Confirm exact account and workers.dev
 subdomain, no external bindings, Cron/routes/previews/Builds, and disabled
 observability/logpush/tail consumers. A new Worker requires product-level
 Admin; don't grant an account-wide Admin or Editor token to the operator. Instead,
@@ -57,7 +58,13 @@ may use seven GETs (ten when modern bindings and env are both omitted),
 returning no raw IDs in logs. Modern omission is not evidence: the documented
 legacy script/version settings GET must explicitly report empty bindings,
 flanked by matching exact latest-version IDs and unchanged active deployment. Only the sealed receipt
-contains exact worker/version/deployment identity. Decrypt locally in a private
+contains exact worker/version/deployment identity and `blankCodeDigest`, a
+SHA-256 of canonical JSON over the exact main module name and SHA-256 of its
+single ESM module bytes. The operator reads only that immutable version with
+`include=modules` and refuses missing/malformed module content. Independently
+review that exact blank module and bind its authenticated receipt digest to
+the future mutation plan; do not trust a plan-supplied assertion without that
+prior independently authenticated readback. Decrypt locally in a private
 workspace, not in logs or source:
 
 ```js
@@ -80,7 +87,9 @@ prevent-self-review and disabled administrative bypass. This mutation profile
 never accepts the read-only same-owner reviewPolicy; retain separate authorized
 dispatch/review actors and genuine native approval.
 Replace the plan with operation `deploy`, correct scope, exact discovered
-`workerId`, `blankVersionId`, `blankDeploymentId` and public `vars`, and
+`workerId`, `blankVersionId`, `blankDeploymentId`, authenticated, independently
+reviewed `blankCodeDigest`, `readbackScope: Individual Workers Content Read-Only`
+and `readbackTokenDigest = SHA256(UTF8(scopedReadOnlyToken))`, and public `vars`, and
 `modules` in exact `wakeReviewModuleInputs` order with SHA-256 of the six
 reviewed main repository source files. No arbitrary filenames or paths. Use
 fresh fictional P256 pairs for owner control, passkey, device, issuer and broker;
@@ -99,19 +108,43 @@ value to `secretDigests`. Worker secret names are
 - `YTMR_WAKE_BROKER_PRIVATE`
 
 Also set scoped Editor token, new receipt key and exact plan secrets as in
-discovery. Dispatch operation `deploy`; independently review exact run with
-the distinct native approval comment. The executable first re-reads exact
-blank identity/deployment/version/Cron, checks every source and secret digest,
-then uploads one version with `deploy=false` via the current official Worker
-Versions endpoint (six reviewed ESM modules). It verifies candidate source,
-bindings and initial SQLite migration and rechecks the unchanged blank
-deployment and no Cron. It then requests one 100% deployment with no force,
-readbacks version/binding/namespace/deployment and no Cron. If provider
-readback omits expected fields, the operation stops. There is no retry on
-ambiguous upload/deploy outcome. Sealed receipt contains exact active version,
-deployment and physical namespace IDs. Discovery and deployment never exercise
-the actual wake endpoint. If upload/deploy fails after mutation attempt,
-quarantine and reconcile exact isolated identity before cleanup; do not replay.
+discovery. Deposit the same, distinct Worker-scoped Reader in the upload-only
+secret `YTMR_WAKE_INITIAL_READ_TOKEN` (never mint another token or expose it to
+the dispatcher). Dispatch operation `deploy` through the fixed owner-started
+bot dispatcher; independently review the actual bot run with the distinct
+native approval comment. Reader performs **all** preflight and postdeployment
+GETs; Editor is solely used for the one scoped mutation. The executable
+checks exact blank identity/deployment/version/Cron, independently reviewed
+blank module digest, exact latest immutable version/code and name→ID pin
+immediately before mutation. It hashes every outgoing module and secret.
+
+Cloudflare documents that pending Durable Object migrations cannot be applied
+through versions-only upload; the actual isolated trial on the old
+`POST versions?deploy=false` path returned an unconfirmed upload with no new
+version or namespace visible. The precise HTTP/error code was not retained.
+Do not retry that path or assume modern create+deploy can combine first
+migration and new binding. The documented legacy direct Upload Worker API
+(explicitly supported but deprecated) applies the migration atomically with
+the deployment: one multipart `PUT /accounts/{account}/workers/scripts/{name}`
+with JSON metadata and each of six exact ESM module file parts, pinned to the
+existing blank Worker. Its documented Individual Workers Editor permission
+does not need broader scope. The initial SQLite migration has new tag `v1`,
+no old tag. No alternate endpoint, forced mutation or automated retry exists.
+
+The PUT result is not sufficient qualification: require exact script name and
+applied tag before separate Reader verifies one new 100% active deployment,
+all expected module bytes and binding values/types, namespace/migration, and
+the same immutable Worker identity/no external references/no Cron. An omitted
+or unproven field stops without allowing functional tests. Unconfirmed
+mutations need scoped dashboard reconciliation before cleanup, never replay.
+Only bounded numeric HTTP status and up to eight bounded provider error codes
+may be returned; free-form errors/messages/response body/URLs/credentials
+are never printed. A sealed authenticated receipt contains exact new active
+version/deployment/physical namespace IDs. Discovery and the deployment
+operator never contact the hosted wake endpoint. Revoke Editor immediately
+after upload readback; all seven upload environment secret names must be
+removed, including the separate Reader secret. Reader may be reused only
+within its original approved window for independent functional review.
 
 ## 3. Actual hosted functional test (not local simulation)
 
@@ -165,6 +198,9 @@ does not delete storage. Never touch existing scheduler, D1, KV, production
 worker, live URLs, physical client or settings. No billing activation.
 
 Official version/deployment API references:
+https://developers.cloudflare.com/api/workers/legacy/scripts/methods/update/
+https://developers.cloudflare.com/workers/platform/infrastructure-as-code/#considerations-with-durable-objects
+https://developers.cloudflare.com/workers/versions-and-deployments/deployment-management/#durable-object-migrations
 https://developers.cloudflare.com/api/workers/versions/methods/create/
 https://developers.cloudflare.com/api/workers/deployments/methods/create/
 https://developers.cloudflare.com/api/workers/versions/methods/get/

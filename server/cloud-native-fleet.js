@@ -32,18 +32,18 @@ function rankSuccessors(pin,candidates,at){
  if(current>0)ranked.unshift(...ranked.splice(current,1));
  return ranked.map(x=>x.pin);
 }
-function createNativeFleet({initial,validators,configuration,discover,serviceOptions,requestIdentity=null,clock=Date.now}){
+function createNativeFleet({initial,validators,configuration,discover,serviceOptions,requestIdentity=null,clock=Date.now,elapsed=()=>performance.now()}){
  const trusted=validators.map(v=>({...v,key:crypto.createPublicKey(v.publicKey)}));
  if(trusted.length!==3||trusted.some(v=>v.key.asymmetricKeyType!=='ed25519'||typeof v.transfer!=='function')||
    new Set(trusted.map(v=>hash(v.key.export({type:'spki',format:'der'})))).size!==3)throw fail();
- let pin=Object.freeze({...initial}),host,services,closed=false,flight=null,busy=0,retainedBusy=false,high=0,reviewAt=0;
+ let pin=Object.freeze({...initial}),host,services,closed=false,flight=null,busy=0,retainedBusy=false,high=0,mono=0,reviewAt=0;
  function time(){
-  const now=clock();
-  if(closed||!Number.isSafeInteger(now)||now<=0||now<high){close();throw fail();}
-  high=now;return now;
+  const now=clock(),m=elapsed();
+  if(closed||!Number.isSafeInteger(now)||now<=0||now<high||!Number.isFinite(m)||m<mono){close();throw fail();}
+  high=now;mono=m;return now;
  }
  function close(){closed=true;host?.close();}
- const open=p=>createNativeServiceRuntime({...configuration(p),validators:trusted,pin:p,requestIdentity,clock});
+ const open=p=>createNativeServiceRuntime({...configuration(p),validators:trusted,pin:p,requestIdentity,clock,elapsed});
  host=open(pin);
  async function follow(){
   time();

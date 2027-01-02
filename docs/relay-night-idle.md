@@ -19,3 +19,21 @@ The scheduler report must be less than 15 minutes old. No extra Worker request i
 Run `npm test` in `server/`, including the new phone transition and traffic counter tests. Real WebSocket regression tests exercise the existing protected-playback implementation locally. The isolated tests do not qualify a hosted deployment or demonstrate power savings.
 
 After normal service recovery, compare passive hosting CPU/instance-hour telemetry across a full configured quiet window with the aggregate traffic categories. Verify foreground reconnect, active playback, authorized document synchronization, and scheduled wake. Do not interrupt active users or weaken authority validation merely to obtain a sleep measurement.
+
+
+## Local relay callback fence (not desktop standby activation)
+
+The existing relay callback drain maintains an opaque process-local generation.
+A future wake handoff can capture a fence only while all three tracked callback
+categories (connection, socket message and data HTTP) are empty and revalidate
+the exact same fence synchronously at its final local barrier. A callback that
+starts and finishes in between invalidates the fence even if both aggregate
+snapshots are zero. A fence from another drain/process, a copied/serialized
+token or an in-flight callback cannot pass. The fence is not an admission lock
+and never blocks, cancels or interrupts work.
+
+This is a necessary local component, not proof of application quiescence: the
+existing peer membership, file/AI watch state, update and playback demand,
+provider background work, owner consent and independently qualified broker
+must still be proved before actual idle transition. No desktop disconnect or
+heartbeat suppression is enabled by this change.

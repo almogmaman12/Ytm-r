@@ -14,6 +14,8 @@ internal sealed record CloudAutoState(string Relay,string Token,string RecoveryP
     internal static CloudAutoState Open(string data)=>JsonSerializer.Deserialize<CloudAutoState>(ProtectedData.Unprotect(Convert.FromBase64String(data),null,DataProtectionScope.CurrentUser))??throw new InvalidDataException("Invalid cloud preferences.");
     internal bool Matches(NativeCredentials credentials)=>Relay==NativeCredentials.NormalizeRelay(credentials.RelayUrl)&&Token==credentials.Token;
 }
+internal enum CloudBackupDeleteOutcome {CurrentDeleted,HistoricalNewerRetained}
+
 internal static class CloudBackup
 {
     internal static CloudPreferences Preferences(Settings s)=>new(1,s.ExtensionFolder,s.AutomaticUpdates,s.StartWithWindows);
@@ -42,10 +44,60 @@ internal static class CloudBackup
             return prefs; }
         finally { CryptographicOperations.ZeroMemory(key);CryptographicOperations.ZeroMemory(plain); }
     }
-    internal static async Task<JsonElement> Request(NativeCredentials config,string action,string? envelope=null)
+    // Signed build remains default-off until the server cap and qualification
+    // are verified. A persisted native intent always takes precedence over
+    // this switch, including after restart or rollback to a disabled build.
+    internal static readonly bool NativeDeleteEnabled=false;
+    private static readonly SemaphoreSlim DeleteGate=new(1,1);
+    private static CloudBackupDeleteStore DeleteStore()=>new(Store.Folder);
+    internal static bool HasPendingDelete()=>DeleteStore().HasPending();
+    internal static async Task<CloudBackupDeleteOutcome> DeleteSelected(NativeCredentials config)
+    {
+        await DeleteGate.WaitAsync();
+        try{return await DeleteSelectedCore(config,DeleteStore(),NativeDeleteEnabled,SendDeleteRequest);}
+        finally{DeleteGate.Release();}
+    }
+    // Internal test seam uses synthetic local DPAPI state and no live relay.
+    internal static async Task<CloudBackupDeleteOutcome> DeleteSelectedCore(NativeCredentials config,CloudBackupDeleteStore store,bool enabled,
+        Func<NativeCredentials,string,CloudBackupDeleteIntent?,Task<JsonElement>> send)
     {
         config.Validate();
-        var body=JsonSerializer.SerializeToUtf8Bytes(new {token=config.Token,action,envelope});
+        using var exclusive=store.Acquire();
+        bool resumed=store.HasPending();
+        if(!resumed&&!enabled){await send(config,"delete",null);return CloudBackupDeleteOutcome.CurrentDeleted;}
+        // No new GET / UUID on retry; never use ordinary deletion even when
+        // the new feature is off or the original transport was uncertain.
+        CloudBackupDeleteIntent intent;
+        if(resumed)intent=store.Load(config);
+        else{intent=CloudBackupDeleteIntent.Prepare(config,await send(config,"get",null));store.Create(intent,config);}
+        JsonElement reply;
+        try{reply=await send(config,"delete_native",intent);if(!intent.Confirms(reply))throw new InvalidDataException("Native backup deletion receipt unconfirmed.");}
+        catch when(resumed){var history=await send(config,"verify_delete_native",intent);store.Complete(intent,config,history,historical:true);return CloudBackupDeleteOutcome.HistoricalNewerRetained;}
+        store.Complete(intent,config,reply);
+        return CloudBackupDeleteOutcome.CurrentDeleted;
+    }
+    private static Task<JsonElement> SendDeleteRequest(NativeCredentials config,string action,CloudBackupDeleteIntent? intent)
+    {
+        if(action!="delete_native"&&action!="verify_delete_native")return RequestBody(config,JsonSerializer.SerializeToUtf8Bytes(new {token=config.Token,action,envelope=(string?)null}));
+        if(intent is null)throw new InvalidDataException("Native deletion intent unavailable.");
+        intent.Validate(config);
+        return RequestBody(config,JsonSerializer.SerializeToUtf8Bytes(new {token=config.Token,action,intent=intent.Wire()}));
+    }
+    internal static async Task<JsonElement> Request(NativeCredentials config,string action,string? envelope=null)
+    {
+        if(action=="delete_native"||action=="verify_delete_native"||action=="delete")throw new InvalidOperationException("Use the owner-confirmed backup deletion path.");
+        // No backup refresh may replace a generation while native deletion
+        // is pending. Serialize same-user processes at the same local lock.
+        if(action=="put"){
+            var store=DeleteStore();using var exclusive=store.Acquire();
+            if(store.HasPending())throw new InvalidOperationException("Cloud backup deletion is pending. Retry the original deletion first.");
+            return await RequestBody(config,JsonSerializer.SerializeToUtf8Bytes(new {token=config.Token,action,envelope}));
+        }
+        return await RequestBody(config,JsonSerializer.SerializeToUtf8Bytes(new {token=config.Token,action,envelope}));
+    }
+    private static async Task<JsonElement> RequestBody(NativeCredentials config,byte[] body)
+    {
+        config.Validate();
         string time=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
         string nonce=Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         string hash=Convert.ToHexString(SHA256.HashData(body)).ToLowerInvariant();

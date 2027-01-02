@@ -722,9 +722,12 @@ internal sealed partial class CompanionContext : ApplicationContext
                         }
                         else if(pair.Item2=="delete")
                         {
-                            if(MessageBox.Show("Permanently delete this room's cloud backup?","Backup",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
+                            if(MessageBox.Show(CloudBackup.HasPendingDelete()?"Retry the original pending cloud backup deletion?":"Permanently delete this room's cloud backup?","Backup",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
                             var next=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;next.CloudAutoConfig="";Store.Save(next);settings=next;autoBackup.Checked=false;
-                            await CloudBackup.Request(credentials,"delete");cloudBackupAt=0;cloudBackupStatus="Cloud backup deleted";info.Text=cloudBackupStatus;
+                            var outcome=await CloudBackup.DeleteSelected(credentials);
+                            if(outcome==CloudBackupDeleteOutcome.HistoricalNewerRetained)cloudBackupStatus="Original deletion verified; a newer cloud backup was retained.";
+                            else{cloudBackupAt=0;cloudBackupStatus="Cloud backup deleted";}
+                            info.Text=cloudBackupStatus;
                         }
                         else
                         {

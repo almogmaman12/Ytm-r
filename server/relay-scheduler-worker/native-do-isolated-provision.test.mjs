@@ -10,6 +10,8 @@ import {buildSyntheticQualification,publicBindingsCommitment} from './native-do-
 import {canonical,buildQualificationArtifact} from './native-do-isolated-qualification-plan.mjs';
 import {isolatedTargetDigest,validateProvisionPlan as productionValidator} from './native-do-isolated-provision.mjs';
 import {dispatchIsolatedNativeDoProvision} from './native-do-isolated-provision-dispatch.mjs';
+import {dispatchIsolatedNativeDoBlankProof} from './native-do-isolated-blank-proof-dispatch.mjs';
+import {blankTargetDigest as actualBlankTargetDigest,blankWorkflow,blankEnvironment} from './native-do-isolated-blank-proof.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex'),t=Date.now(),source='a'.repeat(40),serverRoot=dirname(dirname(fileURLToPath(import.meta.url)));
 // Unit-only fixture uses a different immutable tuple and substituted pin in a
 // temporary copy. Production module remains untouched and rejects this tuple.
@@ -20,20 +22,34 @@ for(const name of ['native-do-isolated-qualification-plan.mjs','native-do-isolat
 for(const name of ['cloud-witness-journal.mjs','cloud-native-write-log-protocol.js','cloud-portable.js'])await copyFile(join(serverRoot,name),join(fixtureRoot,name));
 const opPath=join(workerRoot,'native-do-isolated-provision.mjs'),opSource=await readFile(join(serverRoot,'relay-scheduler-worker','native-do-isolated-provision.mjs'),'utf8');assert.equal(opSource.split(isolatedTargetDigest).length,2);
 await writeFile(opPath,opSource.replace(isolatedTargetDigest,sha(canonical(isolatedTarget))));
-const {validateProvisionPlan,provisionIsolatedNativeDo,sealProvisionReport}=await import(pathToFileURL(opPath));
+const blankOpPath=join(workerRoot,'native-do-isolated-blank-proof.mjs'),blankOpSource=await readFile(join(serverRoot,'relay-scheduler-worker','native-do-isolated-blank-proof.mjs'),'utf8');assert.equal(actualBlankTargetDigest,isolatedTargetDigest);assert.equal(blankOpSource.split(actualBlankTargetDigest).length,2);await writeFile(blankOpPath,blankOpSource.replace(actualBlankTargetDigest,sha(canonical(isolatedTarget))));
+const {validateBlankProofPlan,proveIsolatedBlankSource,sealBlankProof}=await import(pathToFileURL(blankOpPath));
+const {validateProvisionPlan,provisionIsolatedNativeDo,sealProvisionReport,preflightBlankArtifactDownload}=await import(pathToFileURL(opPath));
 const wrapKey='f'.repeat(64);
+const blankCode=Buffer.from('export default {fetch(){return new Response(\"synthetic blank\")}};\n');
+const blankPin={name:'index.js',bytes:blankCode.length,sha256:sha(blankCode),observedAt:t-3000};
+const proofRunId='41',blankWrap='c'.repeat(64),artifactDigest='a'.repeat(64),artifactId=44444;
 const owner=isolatedTarget.reviewerId,envId=55555,repo='almogmaman12/Ytm-r',origin='https://'+isolatedTarget.workerName+'.'+isolatedTarget.accountSubdomain+'.workers.dev',workerId='2'.repeat(32),ns='3'.repeat(32),oid='e'.repeat(64),d1='1'.repeat(8)+'-1111-4111-8111-'+'1'.repeat(12),d2='2'.repeat(8)+'-2222-4222-8222-'+'2'.repeat(12),v1='3'.repeat(8)+'-3333-4333-8333-'+'3'.repeat(12),v2='4'.repeat(8)+'-4444-4444-8444-'+'4'.repeat(12),d0='5'.repeat(8)+'-5555-4555-8555-'+'5'.repeat(12);
 const flags=['isolatedOnly','syntheticOnly','freePlanVerified','scopedTokenVerified','zeroApplicationDatabaseBindingsVerified','noProductionCredentialsVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified','soleWriterVerified','cleanupPlanApproved'];
 const pem=()=>generateKeyPairSync('ed25519').privateKey.export({format:'pem',type:'pkcs8'});
 const keys={authorityPrivate:pem(),floorPrivate:pem(),appPrivate:pem(),journalKey:'1'.repeat(64),QUAL_TOKEN:'2'.repeat(64),QUAL_RATE_ROOT:'d'.repeat(64),NATIVE_AUTHORITY_READ_KEY:'3'.repeat(64),NATIVE_AUTHORITY_CAS_KEY:'4'.repeat(64),NATIVE_APP_LOG_READ_KEY:'5'.repeat(64),NATIVE_APP_LOG_APPEND_KEY:'6'.repeat(64)};
 const syntheticKeys=JSON.stringify(keys),githubToken='github-token-'.repeat(3),editorToken='editor-token-'.repeat(3),readerToken='reader-token-'.repeat(3);
-async function fixture(){
- const tmp=await mkdtemp(join(tmpdir(),'ytmr-provision-test-'));let artifact;try{artifact=await buildQualificationArtifact({serverRoot,outputDir:tmp,checkoutSha:source});}finally{await rm(tmp,{recursive:true,force:true});}
- const plan={format:'ytmr-native-do-isolated-provision-v2',sourceSha:source,artifactDigest:artifact.digest,qualificationId:'7'.repeat(64),target:isolatedTarget,keysDigest:sha(syntheticKeys),wrapKeyDigest:sha(wrapKey),editorTokenDigest:sha(editorToken),readerTokenDigest:sha(readerToken),editorIssuedAt:t-2000,readerIssuedAt:t-2000,editorExpiresAt:t+900000,readerExpiresAt:t+900000,issuedAt:t-1000,expiresAt:t+900000,quota:{remainingWorkerRequests:99999,remainingDoRequests:99999,remainingDoReadRows:4999999,remainingDoWriteRows:99999,remainingStorageBytes:4999999999,remainingDurationMs:999999,periodResetAt:t+86400000,observedAt:t-1000,receiptDigest:'9'.repeat(64)},reviewNonce:'8'.repeat(64),environmentId:envId,scope:'Individual Workers Editor and Content Read-Only',rateKeyProof:qualificationRateKeyProof({QUAL_MODE:'discover',QUAL_ID:'7'.repeat(64),QUAL_TOKEN:keys.QUAL_TOKEN,QUAL_RATE_ROOT:keys.QUAL_RATE_ROOT}),...Object.fromEntries(flags.map(k=>[k,true]))};
- const staticPlan=canonical(plan),env={GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:repo+'/.github/workflows/native-do-isolated-provision.yml@refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:source,GITHUB_RUN_ID:'42',EXPECTED_SOURCE_SHA:source,EXPECTED_PLAN_DIGEST:sha(staticPlan),GITHUB_ACTOR:'github-actions[bot]',GITHUB_TRIGGERING_ACTOR:'github-actions[bot]'};
- const context=validateProvisionPlan(staticPlan,env,t);return {staticPlan,env,context};
+async function readerFixture(){
+ const observedAt=t-4000,trafficEvidence={observedAt,invocations:0,receiptDigest:sha(canonical({domain:'YTM-NATIVE-DO-BLANK-TRAFFIC-EVIDENCE-V1',targetDigest:sha(canonical(isolatedTarget)),versionId:isolatedTarget.blankVersion,observedAt,invocations:0}))};
+ const p={format:'ytmr-native-do-isolated-blank-proof-v1',sourceSha:source,target:isolatedTarget,scope:'Individual Workers Content Read-Only',readerTokenDigest:sha(readerToken),wrapKeyDigest:sha(blankWrap),readerIssuedAt:t-5000,readerExpiresAt:t+900000,issuedAt:t-4000,expiresAt:t+900000,reviewNonce:'b'.repeat(64),environmentId:envId,trafficEvidence,...Object.fromEntries(['isolatedOnly','freePlanVerified','scopedTokenVerified','soleWriterVerified','environmentRulesVerified','adminBypassDisabledVerified','cleanupPlanApproved'].map(k=>[k,true]))};
+ const staticPlan=canonical(p),env={GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:repo+'/'+blankWorkflow+'@refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:source,GITHUB_RUN_ID:proofRunId,EXPECTED_SOURCE_SHA:source,EXPECTED_PLAN_DIGEST:sha(staticPlan),GITHUB_ACTOR:'github-actions[bot]',GITHUB_TRIGGERING_ACTOR:'github-actions[bot]'};
+ const context=validateBlankProofPlan(staticPlan,env,t);return {staticPlan,env,context};
 }
-function mock(fx,{badReview=false,badBlank=false,badNamespace=false,unknownUpload=false,advance=false,badRateProof=false}={}){
+async function fixture(){
+ const rf=await readerFixture(),blankReceipt=sealBlankProof({report:{status:'blank_source_readback_review_pending',source:{...blankPin,contentBase64:blankCode.toString('base64'),workerId,versionId:isolatedTarget.blankVersion,deploymentId:d0},planDigest:rf.context.digest,productionEligible:false},wrapKey:blankWrap,staticPlan:rf.staticPlan,env:rf.env});
+ const proof={...blankPin,workerId,deploymentId:d0,readerRunId:proofRunId,readerPlan:rf.staticPlan,artifactId,artifactDigest,receiptDigest:sha(blankReceipt)};
+ const blankSource={...proof,evidenceDigest:sha(canonical({domain:'YTM-NATIVE-DO-BLANK-SOURCE-EVIDENCE-V2',targetDigest:sha(canonical(isolatedTarget)),versionId:isolatedTarget.blankVersion,...blankPin,readerRunId:proofRunId,readerPlanDigest:rf.context.digest,artifactId,artifactDigest,receiptDigest:proof.receiptDigest,workerId,deploymentId:d0}))};
+ const tmp=await mkdtemp(join(tmpdir(),'ytmr-provision-test-'));let artifact;try{artifact=await buildQualificationArtifact({serverRoot,outputDir:tmp,checkoutSha:source});}finally{await rm(tmp,{recursive:true,force:true});}
+ const plan={format:'ytmr-native-do-isolated-provision-v3',sourceSha:source,artifactDigest:artifact.digest,qualificationId:'7'.repeat(64),target:isolatedTarget,blankSource,keysDigest:sha(syntheticKeys),wrapKeyDigest:sha(wrapKey),editorTokenDigest:sha(editorToken),readerTokenDigest:sha(readerToken),editorIssuedAt:t-2000,readerIssuedAt:t-5000,editorExpiresAt:t+900000,readerExpiresAt:t+900000,issuedAt:t-1000,expiresAt:t+900000,quota:{remainingWorkerRequests:99999,remainingDoRequests:99999,remainingDoReadRows:4999999,remainingDoWriteRows:99999,remainingStorageBytes:4999999999,remainingDurationMs:999999,periodResetAt:t+86400000,observedAt:t-1000,receiptDigest:'9'.repeat(64)},reviewNonce:'8'.repeat(64),environmentId:envId,scope:'Individual Workers Editor and Content Read-Only',rateKeyProof:qualificationRateKeyProof({QUAL_MODE:'discover',QUAL_ID:'7'.repeat(64),QUAL_TOKEN:keys.QUAL_TOKEN,QUAL_RATE_ROOT:keys.QUAL_RATE_ROOT}),...Object.fromEntries(flags.map(k=>[k,true]))};
+ const staticPlan=canonical(plan),env={GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:repo+'/.github/workflows/native-do-isolated-provision.yml@refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:source,GITHUB_RUN_ID:'42',EXPECTED_SOURCE_SHA:source,EXPECTED_PLAN_DIGEST:sha(staticPlan),GITHUB_ACTOR:'github-actions[bot]',GITHUB_TRIGGERING_ACTOR:'github-actions[bot]'};
+ const context=validateProvisionPlan(staticPlan,env,t);return {staticPlan,env,context,rf,blankReceipt};
+}
+function mock(fx,{badReview=false,badBlank=false,badNamespace=false,unknownUpload=false,advance=false,badRateProof=false,badInitialDeployment=false,initialProviderError=false,badInitialReadback=false,badBlankCode=false,badBlankName=false,badPriorRun=false,badPriorReview=false,badPriorArtifact=false,badBlankEnv=undefined}={}){
  let active=isolatedTarget.blankVersion,deployment=d0,uploads=0,patch=false;const versions=new Map(),calls=[],mutations=[];
  const response=x=>new Response(JSON.stringify(x),{status:200});
  const cf=x=>response({success:true,result:x});
@@ -42,6 +58,9 @@ function mock(fx,{badReview=false,badBlank=false,badNamespace=false,unknownUploa
  calls.push({url,method:opts.method});assert.equal(opts.redirect,'error');
  if(url.startsWith('https://api.github.com/')){
  assert.equal(opts.headers.Authorization,'Bearer '+githubToken);
+ if(url.endsWith('/actions/runs/'+proofRunId))return response({id:Number(proofRunId),head_sha:source,head_branch:'main',head_repository:{full_name:repo},repository:{full_name:repo},path:blankWorkflow,event:'workflow_dispatch',run_attempt:1,status:'completed',conclusion:badPriorRun?'failure':'success',actor:{login:'github-actions[bot]',type:'Bot'},triggering_actor:{login:'github-actions[bot]',type:'Bot'},display_title:'Isolated native DO blank proof '+fx.rf.context.digest});
+ if(url.endsWith('/actions/runs/'+proofRunId+'/approvals'))return response([{state:'approved',user:{id:owner},environments:[{id:envId,name:blankEnvironment}],comment:badPriorReview?'wrong':fx.rf.context.review}]);
+ if(url.endsWith('/actions/runs/'+proofRunId+'/artifacts?per_page=10'))return response({total_count:1,artifacts:[{id:artifactId,name:'isolated-native-do-blank-readback-'+proofRunId,expired:false,size_in_bytes:1000,digest:'sha256:'+(badPriorArtifact?'0'.repeat(64):artifactDigest)}]});
  if(url.endsWith('/approvals'))return response([{state:'approved',user:{id:owner},environments:[{id:envId,name:'isolated-native-do-provisioning'}],comment:badReview?'wrong':fx.context.review}]);
  if(url.endsWith('/git/ref/heads/main'))return response({ref:'refs/heads/main',object:{type:'commit',sha:advance?'b'.repeat(40):source}});
  if(url.endsWith('/commits/'+source))return response({sha:source,commit:{verification:{verified:true,reason:'valid'}}});
@@ -50,21 +69,30 @@ function mock(fx,{badReview=false,badBlank=false,badNamespace=false,unknownUploa
  if(opts.method==='GET'){
  assert.equal(opts.headers.Authorization,'Bearer '+readerToken);
  if(path==='workers/'+isolatedTarget.workerName||path==='workers/'+workerId)return cf(w());
- if(path.endsWith('/deployments?page=1&per_page=1'))return cf({deployments:[{id:deployment,versions:[{version_id:badBlank?'6'.repeat(36):active,percentage:100}]}]});
+ if(path.endsWith('/deployments?page=1&per_page=1'))return cf({deployments:[{id:deployment,versions:[{version_id:badBlank?'6'.repeat(36):(badInitialDeployment&&uploads===1?isolatedTarget.blankVersion:active),percentage:100}]}]});
  if(path.endsWith('/schedules'))return cf({schedules:[]});
- if(path.includes('/versions/'+isolatedTarget.blankVersion))return cf({id:isolatedTarget.blankVersion,bindings:[],modules:[{name:'index.js'}]});
- if(path.includes('/versions/'))return cf(versions.get(path.split('/versions/')[1].split('?')[0]));
+ if(path.includes('/versions/'+isolatedTarget.blankVersion))return cf({id:isolatedTarget.blankVersion,main_module:'index.js',bindings:[],...(badBlankEnv===undefined?{}:{env:badBlankEnv}),modules:[{name:badBlankName?'wrong.js':'index.js',content_type:'application/javascript+module',content_base64:(badBlankCode?Buffer.from('x'.repeat(blankCode.length)):blankCode).toString('base64')}]});
+ if(path.includes('/versions/')){const v=versions.get(path.split('/versions/')[1].split('?')[0]);return cf(badInitialReadback&&uploads===1?{...v,migration_tag:'wrong'}:v);}
  }else{
- assert.equal(opts.headers.Authorization,'Bearer '+editorToken);const body=JSON.parse(opts.body);mutations.push({path,body});
+ assert.equal(opts.headers.Authorization,'Bearer '+editorToken);
+ if(opts.method==='PUT'){
+  assert.equal(path,'scripts/'+isolatedTarget.workerName);assert.equal(opts.headers['Content-Type'],undefined);assert(opts.body instanceof FormData);
+  uploads++;assert.equal(uploads,1);const metadata=JSON.parse(await opts.body.get('metadata').text());mutations.push({path,method:'PUT'});
+  assert.deepEqual(metadata.migrations,{new_tag:'v1',new_sqlite_classes:['IsolatedQualificationAuthority']});assert.equal(metadata.main_module,'relay-scheduler-worker/native-do-isolated-qualification-worker.mjs');assert.equal(metadata.observability.enabled,false);assert.equal(metadata.logpush,false);assert.deepEqual(metadata.tail_consumers,[]);assert.equal(metadata.modules,undefined);
+  const modules=[];for(const [name,file] of opts.body){if(name==='metadata')continue;const bytes=Buffer.from(await file.arrayBuffer());assert.deepEqual(bytes,await readFile(join(serverRoot,name)));modules.push({name,content_type:file.type,content_base64:bytes.toString('base64')});}
+  assert.equal(modules.length,7);if(unknownUpload)throw Error('unknown mocked result');if(initialProviderError)return new Response(JSON.stringify({success:false,errors:[{code:10211,message:keys.QUAL_TOKEN}]}),{status:400});
+  const safe=metadata.bindings.map(b=>b.type==='secret_text'?{type:b.type,name:b.name}:b.type==='durable_object_namespace'?{...b,namespace_id:ns}:b);
+  versions.set(v1,{...metadata,modules,bindings:safe,id:v1,migration_tag:'v1'});active=v1;deployment=d1;return cf({id:isolatedTarget.workerName,migration_tag:'v1'});
+ }
+ const body=JSON.parse(opts.body);mutations.push({path,method:opts.method,body});
  if(opts.method==='PATCH'){assert.equal(path,'workers/'+workerId);patch=true;assert.equal(body.observability.enabled,false);return cf(w());}
  if(path==='workers/'+workerId+'/versions'){
- uploads++;if(unknownUpload)throw Error('unknown mocked result');
- const id=uploads===1?v1:v2;assert.equal(body.modules.length,7);if(uploads===1)assert.deepEqual(body.migrations,{new_tag:'v1',new_sqlite_classes:['IsolatedQualificationAuthority']});else assert.equal(body.migrations,undefined);
+ uploads++;assert.equal(uploads,2);const id=v2;assert.equal(body.modules.length,7);assert.equal(body.migrations,undefined);
  const safe=body.bindings.map(b=>b.type==='secret_text'?{type:b.type,name:b.name}:b.type==='durable_object_namespace'?{...b,namespace_id:badNamespace&&uploads===2?'9'.repeat(32):ns}:b);
  versions.set(id,{...body,bindings:safe,id,migration_tag:'v1'});return cf({id});
  }
  if(path==='scripts/'+isolatedTarget.workerName+'/deployments'){
- assert.deepEqual(body.versions,[{version_id:uploads===1?v1:v2,percentage:100}]);assert.equal(body.strategy,'percentage');active=body.versions[0].version_id;deployment=uploads===1?d1:d2;return cf({id:deployment});
+ assert.equal(uploads,2);assert.deepEqual(body.versions,[{version_id:v2,percentage:100}]);assert.equal(body.strategy,'percentage');active=v2;deployment=d2;return cf({id:d2});
  }
  }
  }else if(url===origin+'/qualification/native-do/v1/discover'){
@@ -76,7 +104,7 @@ function mock(fx,{badReview=false,badBlank=false,badNamespace=false,unknownUploa
 }
 async function run(fx,m){return provisionIsolatedNativeDo({...fx,serverRoot,githubToken,editorToken,readerToken,syntheticKeys,wrapKey,fetchImpl:m.fetchImpl,now:()=>t});}
 test('provision one isolated discovery + active version, native review and exact provider readback only, no plaintext in evidence',async()=>{
- const f=await fixture(),m=mock(f),r=await run(f,m);assert.equal(r.status,'provisioned_readback_verified_review_pending',JSON.stringify(r.state));assert.equal(r.state.versionsUploaded,2);assert.equal(r.state.deploymentsCreated,2);assert.equal(r.state.workerRequests,1);assert.equal(r.state.metadataGets,11);assert.equal(m.mutations.length,5);assert.equal(r.productionEligible,false);assert.equal(r.hostedQualificationComplete,false);const p=JSON.parse(r.functionalPlan);assert.equal(p.resource.workerId,workerId);assert.equal(p.resource.namespaceId,ns);assert.equal(p.resource.objectId,oid);assert.equal(p.resource.versionId,v2);assert.equal(p.resource.deploymentId,d2);assert.equal(p.rateKeyProof.commitments.admin,f.context.p.rateKeyProof.commitments.admin);assert.equal(Object.keys(p.rateKeyProof.commitments).length,3);assert.equal(sha(r.functionalPlan),r.planDigest);
+ const f=await fixture(),m=mock(f),r=await run(f,m);assert.equal(r.status,'provisioned_readback_verified_review_pending',JSON.stringify(r.state));assert.equal(r.state.versionsUploaded,2);assert.equal(r.state.deploymentsCreated,2);assert.equal(r.state.workerRequests,1);assert.equal(r.state.metadataGets,12);assert.equal(m.mutations.length,4);assert.deepEqual(m.mutations.map(x=>x.method),['PATCH','PUT','POST','POST']);assert.equal(r.productionEligible,false);assert.equal(r.hostedQualificationComplete,false);const p=JSON.parse(r.functionalPlan);assert.equal(p.resource.workerId,workerId);assert.equal(p.resource.namespaceId,ns);assert.equal(p.resource.objectId,oid);assert.equal(p.resource.versionId,v2);assert.equal(p.resource.deploymentId,d2);assert.equal(p.rateKeyProof.commitments.admin,f.context.p.rateKeyProof.commitments.admin);assert.equal(Object.keys(p.rateKeyProof.commitments).length,3);assert.equal(sha(r.functionalPlan),r.planDigest);
  const json=JSON.stringify(r);for(const secret of [githubToken,editorToken,readerToken,keys.authorityPrivate,keys.floorPrivate,keys.appPrivate,keys.QUAL_TOKEN,keys.QUAL_RATE_ROOT,keys.NATIVE_AUTHORITY_READ_KEY,keys.NATIVE_AUTHORITY_CAS_KEY,keys.NATIVE_APP_LOG_READ_KEY,keys.NATIVE_APP_LOG_APPEND_KEY,keys.journalKey])assert.equal(json.includes(secret),false);
 });
 test('bad native review or advanced main does not contact Cloudflare',async()=>{for(const options of [{badReview:true},{advance:true}]){const f=await fixture(),m=mock(f,options),r=await run(f,m);assert.equal(r.status,'provisioning_incomplete_cleanup_required');assert.equal(m.calls.some(c=>!c.url.startsWith('https://api.github.com/')),false);assert.equal(m.mutations.length,0);}});
@@ -111,4 +139,54 @@ test('public commitment exact domain/KDF, salt binding, no secret field, and nat
 test('setup validates exact versioned rate-key proof and rejects stale or mismatched actual discovery before second upload',async()=>{
  const f=await fixture(),m=mock(f,{badRateProof:true}),r=await run(f,m);assert.equal(r.status,'provisioning_incomplete_cleanup_required');assert.equal(r.state.versionsUploaded,1);assert.equal(r.state.workerRequests,1);assert.equal(r.functionalPlan,undefined);
  const legacy=JSON.parse(f.staticPlan);delete legacy.rateKeyProof;legacy.isolatedRateNamespacesVerified=true;const raw=canonical(legacy);assert.throws(()=>validateProvisionPlan(raw,{...f.env,EXPECTED_PLAN_DIGEST:sha(raw)},t));
+});
+
+test('initial migration is one exact direct upload; ambiguous/rejected upload or wrong readback never retries or reaches synthetic runtime',async()=>{
+ for(const options of [{unknownUpload:true},{initialProviderError:true},{badInitialDeployment:true},{badInitialReadback:true}]){
+  const f=await fixture(),m=mock(f,options),r=await run(f,m);assert.equal(r.status,'provisioning_incomplete_cleanup_required');assert.equal(r.functionalPlan,undefined);assert.equal(r.state.versionsUploaded,1);assert.equal(r.state.deploymentsCreated,1);assert.equal(r.state.workerRequests,0);assert.deepEqual(m.mutations.map(x=>x.method),['PATCH','PUT']);
+  if(options.initialProviderError)assert.deepEqual(r.state.providerFailure,{httpStatus:400,cloudflareCode:10211});
+  if(options.unknownUpload)assert.deepEqual(r.state.providerFailure,{httpStatus:null,cloudflareCode:null});
+  assert.equal(JSON.stringify(r).includes(keys.QUAL_TOKEN),false);
+ }
+});
+
+test('independently reviewed exact blank module digest is mandatory before configuration patch or PUT',async()=>{
+ for(const options of [{badBlankCode:true},{badBlankName:true},{badBlankEnv:null},{badBlankEnv:[]},{badBlankEnv:{unexpected:{type:'secret_text'}}}]){const f=await fixture(),m=mock(f,options),r=await run(f,m);assert.equal(r.status,'provisioning_incomplete_cleanup_required');assert.equal(m.mutations.length,0);assert.equal(r.state.workerRequests,0);}
+ const f=await fixture();for(const mutate of [p=>{delete p.blankSource;},p=>{p.blankSource.evidenceDigest='f'.repeat(64);},p=>{p.blankSource.observedAt=t-20*60000;},p=>{p.format='ytmr-native-do-isolated-provision-v2';}]){const p=JSON.parse(f.staticPlan);mutate(p);const raw=canonical(p);assert.throws(()=>validateProvisionPlan(raw,{...f.env,EXPECTED_PLAN_DIGEST:sha(raw)},t));}
+});
+
+test('Reader-only prior proof obtains exact bytes with four GETs, sealed evidence, no provider mutation or runtime',async()=>{
+ const f=await readerFixture(),calls=[];const response=x=>new Response(JSON.stringify(x),{status:200});
+ const fetchImpl=async(url,opts)=>{calls.push({url,method:opts.method});assert.equal(opts.method,'GET');if(url.startsWith('https://api.github.com/')){assert.equal(opts.headers.Authorization,'Bearer '+githubToken);if(url.endsWith('/approvals'))return response([{state:'approved',user:{id:owner},environments:[{id:envId,name:blankEnvironment}],comment:f.context.review}]);if(url.endsWith('/git/ref/heads/main'))return response({ref:'refs/heads/main',object:{type:'commit',sha:source}});if(url.endsWith('/commits/'+source))return response({sha:source,commit:{verification:{verified:true,reason:'valid'}}});}
+ else{assert(url.startsWith('https://api.cloudflare.com/'));assert.equal(opts.headers.Authorization,'Bearer '+readerToken);const path=url.split('/workers/').slice(1).join('/workers/');const cf=x=>response({success:true,result:x});if(path==='workers/'+isolatedTarget.workerName)return cf({id:workerId,name:isolatedTarget.workerName,subdomain:{url:origin,enabled:true},tail_consumers:[],references:{domains:[],workers:[],queues:[],durable_objects:[],dispatch_namespace_outbounds:[]}});if(path.endsWith('/deployments?page=1&per_page=1'))return cf({deployments:[{id:d0,versions:[{version_id:isolatedTarget.blankVersion,percentage:100}]}]});if(path.endsWith('?include=modules'))return cf({id:isolatedTarget.blankVersion,main_module:'index.js',bindings:[],modules:[{name:'index.js',content_type:'application/javascript+module',content_base64:blankCode.toString('base64')}]});if(path.endsWith('/schedules'))return cf({schedules:[]});}throw Error('unexpected');};
+ const r=await proveIsolatedBlankSource({...f,githubToken,readerToken,wrapKey:blankWrap,fetchImpl,now:()=>t});assert.equal(r.status,'blank_source_readback_review_pending');assert.equal(r.state.providerGets,4);assert.equal(r.source.contentBase64,blankCode.toString('base64'));assert.equal(r.source.sha256,sha(blankCode));assert(calls.every(c=>c.method==='GET'));const sealed=sealBlankProof({report:r,wrapKey:blankWrap,staticPlan:f.staticPlan,env:f.env});for(const value of [blankCode.toString('base64'),readerToken,blankWrap,isolatedTarget.account,workerId])assert.equal(sealed.includes(value),false);const e=JSON.parse(sealed),dec=createDecipheriv('aes-256-gcm',Buffer.from(blankWrap,'hex'),Buffer.from(e.iv,'base64'));dec.setAAD(Buffer.from(canonical(e.aad)));dec.setAuthTag(Buffer.from(e.tag,'base64'));assert.deepEqual(JSON.parse(Buffer.concat([dec.update(Buffer.from(e.ciphertext,'base64')),dec.final()])),r);
+ for(const invalidEnv of [null,[],{unexpected:{type:'secret_text'}}]){const bad=await proveIsolatedBlankSource({...f,githubToken,readerToken,wrapKey:blankWrap,now:()=>t,fetchImpl:async(url,opts)=>{const res=await fetchImpl(url,opts);if(url.includes('?include=modules')){const obj=await res.json();obj.result.env=invalidEnv;return response(obj);}return res;}});assert.equal(bad.status,'blank_source_unconfirmed');assert.equal(bad.state.providerGets,3);}
+ let attempted=0;const invalid=await proveIsolatedBlankSource({...f,githubToken,readerToken:'wrong-reader-token-'.repeat(3),wrapKey:blankWrap,fetchImpl:async()=>{attempted++;throw Error();},now:()=>t});assert.equal(invalid.status,'blank_source_unconfirmed');assert.equal(attempted,0);await assert.rejects(dispatchIsolatedNativeDoBlankProof({env:{GITHUB_TOKEN:githubToken,EXPECTED_SOURCE_SHA:source,EXPECTED_PLAN_DIGEST:'3'.repeat(64)},fetchImpl:async()=>{attempted++;throw Error();}}));assert.equal(attempted,0);
+});
+test('setup rejects altered prior Reader run, native review, artifact hash or sealed receipt before provider contact',async()=>{
+ for(const options of [{badPriorRun:true},{badPriorReview:true},{badPriorArtifact:true},{badReceipt:true}]){const f=await fixture(),m=mock(f,options);if(options.badReceipt)f.blankReceipt+=' ';const r=await run(f,m);assert.equal(r.status,'provisioning_incomplete_cleanup_required');assert.equal(m.calls.some(c=>!c.url.startsWith('https://api.github.com/')),false);assert.equal(m.mutations.length,0);}
+});
+
+test('blank proof dispatcher is owner-started, exact signed native-main gated, one fixed bot dispatch only',async()=>{
+ const f=await readerFixture(),digest=f.context.digest,run=Number(proofRunId),host='https://api.github.com/repos/'+repo+'/',calls=[];
+ const env={...f.env,GITHUB_WORKFLOW_REF:repo+'/.github/workflows/native-do-isolated-blank-proof-dispatch.yml@refs/heads/main',GITHUB_ACTOR:'almogmaman12',GITHUB_TRIGGERING_ACTOR:'almogmaman12',GITHUB_TOKEN:githubToken};
+ const out=await dispatchIsolatedNativeDoBlankProof({env,fetchImpl:async(url,opts)=>{assert(url.startsWith(host));const path=url.slice(host.length);calls.push({path,method:opts.method});assert.equal(opts.headers.Authorization,'Bearer '+githubToken);let x;
+ if(path==='git/ref/heads/main')x={ref:'refs/heads/main',object:{sha:source,type:'commit'}};
+ else if(path==='commits/'+source)x={sha:source,commit:{verification:{verified:true,reason:'valid'}}};
+ else if(path.startsWith('actions/workflows/installation-compatibility.yml/runs?'))x={total_count:1,workflow_runs:[{head_sha:source,head_branch:'main',event:'push',repository:{full_name:repo},head_repository:{full_name:repo},path:'.github/workflows/installation-compatibility.yml',status:'completed',conclusion:'success',id:100,run_attempt:1}]};
+ else if(path==='actions/runs/100/jobs?filter=all&per_page=100')x={total_count:1,jobs:[{name:'Compatibility gate',status:'completed',conclusion:'success'}]};
+ else if(path.startsWith('actions/workflows/native-do-isolated-blank-proof.yml/runs?'))x={total_count:0,workflow_runs:[]};
+ else if(path==='actions/workflows/native-do-isolated-blank-proof.yml/dispatches'){assert.equal(opts.method,'POST');assert.deepEqual(JSON.parse(opts.body),{ref:'main',inputs:{source_sha:source,plan_digest:digest}});x={workflow_run_id:run,run_url:host+'actions/runs/'+run,html_url:'https://github.com/'+repo+'/actions/runs/'+run};}
+ else if(path==='actions/runs/'+run)x={id:run,head_sha:source,head_branch:'main',head_repository:{full_name:repo},repository:{full_name:repo},path:blankWorkflow,event:'workflow_dispatch',run_attempt:1,actor:{login:'github-actions[bot]',type:'Bot'},triggering_actor:{login:'github-actions[bot]',type:'Bot'},display_title:'Isolated native DO blank proof '+digest,status:'waiting'};else throw Error('unexpected path');
+ return new Response(JSON.stringify(x),{status:200});}});
+ assert.equal(out.runId,run);assert.equal(out.independentOwnerReviewRequired,true);assert.equal(out.providerCalls,0);assert.equal(calls.length,8);assert.equal(calls.filter(c=>c.method==='POST').length,1);
+});
+
+test('Editor is strictly post-Reader source observation, at least ten minutes remain, and wrapping digests differ',async()=>{
+ const f=await fixture();for(const change of [p=>{p.editorIssuedAt=p.blankSource.observedAt;},p=>{p.editorIssuedAt=p.blankSource.observedAt-1;},p=>{p.readerExpiresAt=t+550000;p.expiresAt=t+500000;p.editorExpiresAt=t+550000;const r=JSON.parse(p.blankSource.readerPlan);r.readerExpiresAt=p.readerExpiresAt;r.expiresAt=p.expiresAt;p.blankSource.readerPlan=canonical(r);},p=>{p.wrapKeyDigest=JSON.parse(p.blankSource.readerPlan).wrapKeyDigest;}]){const p=JSON.parse(f.staticPlan);change(p);const raw=canonical(p);assert.throws(()=>validateProvisionPlan(raw,{...f.env,EXPECTED_PLAN_DIGEST:sha(raw)},t));}
+});
+test('prior artifact download preflight verifies canonical setup plan, native owner review, exact signed main, prior Reader run and artifact before returning fixed ID',async()=>{
+ const f=await fixture(),m=mock(f);assert.equal(await preflightBlankArtifactDownload({staticPlan:f.staticPlan,env:f.env,githubToken,fetchImpl:m.fetchImpl,now:()=>t}),proofRunId);assert.equal(m.calls.length,7);assert(m.calls.every(c=>c.method==='GET'&&c.url.startsWith('https://api.github.com/')));
+ for(const options of [{badReview:true},{advance:true},{badPriorRun:true},{badPriorReview:true},{badPriorArtifact:true}]){const bad=mock(f,options);await assert.rejects(preflightBlankArtifactDownload({staticPlan:f.staticPlan,env:f.env,githubToken,fetchImpl:bad.fetchImpl,now:()=>t}));assert(bad.calls.every(c=>c.method==='GET'&&c.url.startsWith('https://api.github.com/')));}
+ for(const env of [{...f.env,EXPECTED_PLAN_DIGEST:'f'.repeat(64)},{...f.env,GITHUB_SHA:'b'.repeat(40)}]){const bad=mock(f);await assert.rejects(preflightBlankArtifactDownload({staticPlan:f.staticPlan,env,githubToken,fetchImpl:bad.fetchImpl,now:()=>t}));assert.equal(bad.calls.length,0);}
 });

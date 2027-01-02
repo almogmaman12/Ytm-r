@@ -56,6 +56,7 @@ jobs:
           WAKE_OPERATION: ${{ inputs.operation }}
           YTMR_WAKE_HOST_PLAN: ${{ secrets.YTMR_WAKE_HOST_PLAN }}
           YTMR_WAKE_SCOPED_CLOUD_TOKEN: ${{ secrets.YTMR_WAKE_SCOPED_CLOUD_TOKEN }}
+          YTMR_WAKE_INITIAL_READ_TOKEN: ${{ inputs.operation == 'deploy' && secrets.YTMR_WAKE_INITIAL_READ_TOKEN || '' }}
           YTMR_WAKE_RECEIPT_KEY: ${{ secrets.YTMR_WAKE_RECEIPT_KEY }}
           YTMR_WAKE_TEST_BEARER: ${{ secrets.YTMR_WAKE_TEST_BEARER }}
           YTMR_WAKE_ISSUER_PRIVATE: ${{ secrets.YTMR_WAKE_ISSUER_PRIVATE }}
@@ -70,11 +71,17 @@ jobs:
           if(process.env.WAKE_OPERATION==='deploy')await guardWakeBotTarget({env:process.env,operation:'deploy',staticPlan:process.env.YTMR_WAKE_HOST_PLAN,fetchImpl:globalThis.fetch});
           const r=await runWakeHostedOperator({staticPlan:process.env.YTMR_WAKE_HOST_PLAN,
             env:process.env,githubToken:process.env.GITHUB_TOKEN,cloudToken:process.env.YTMR_WAKE_SCOPED_CLOUD_TOKEN,
+            readbackToken:process.env.YTMR_WAKE_INITIAL_READ_TOKEN,
             receiptKey:process.env.YTMR_WAKE_RECEIPT_KEY,
             secretValues:{WAKE_QUALIFICATION_TOKEN:process.env.YTMR_WAKE_TEST_BEARER,
               WAKE_QUALIFICATION_ISSUER_PRIVATE:process.env.YTMR_WAKE_ISSUER_PRIVATE,
               WAKE_QUALIFICATION_BROKER_PRIVATE:process.env.YTMR_WAKE_BROKER_PRIVATE},fetchImpl:globalThis.fetch});
           console.log('Isolated wake hosted operator: '+r.status+'; requests='+r.requests+'; cleanupRequired='+!!r.cleanupRequired);
           if(r.status==='ok')console.log('Sealed isolated wake receipt: '+r.sealedReceipt);
-          else process.exitCode=1;
+          else {
+            const http=Number.isSafeInteger(r.providerHttpStatus)&&r.providerHttpStatus>=100&&r.providerHttpStatus<=599?r.providerHttpStatus:null;
+            const codes=Array.isArray(r.providerErrorCodes)?r.providerErrorCodes.slice(0,8).filter(n=>Number.isSafeInteger(n)&&n>0&&n<=999999):[];
+            console.log('Isolated provider numeric status: '+(http??'unavailable')+'; codes='+codes.join(','));
+            process.exitCode=1;
+          }
           NODE

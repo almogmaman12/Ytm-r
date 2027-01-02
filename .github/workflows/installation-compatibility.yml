@@ -46,8 +46,8 @@ jobs:
       - run: npm ci --prefix server --ignore-scripts
       - name: Install pinned offline Worker bundle test dependencies
         run: npm ci --prefix server/relay-scheduler-worker --ignore-scripts
-      - name: Isolated wake dispatch offline contract
-        run: node --test server/relay-scheduler-worker/wake-isolated-dispatch.test.mjs
+      - name: Isolated wake dispatch and migration offline contracts
+        run: node --test server/relay-scheduler-worker/wake-isolated-dispatch.test.mjs server/relay-scheduler-worker/wake-isolated-deploy-operator.test.mjs
       - run: npm test --prefix server
       - run: node server/phone-visual.test.js
       - name: Build site and published release inventory

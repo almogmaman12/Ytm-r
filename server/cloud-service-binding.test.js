@@ -201,6 +201,34 @@ test('relay shutdown tracks admitted async work without retaining payloads, defe
   assert.throws(()=>drain.waitForSettled(1201),/timeout/);
 });
 
+test('wake local-work fence rejects ABA drain, in-flight work and foreign/forged tokens without cancelling any callback',async()=>{
+  const {createRelayWorkDrain}=require('./relay-service-startup');
+  const drain=createRelayWorkDrain(),other=createRelayWorkDrain();
+  const first=drain.captureIdleFence();
+  assert.ok(first);assert.equal(drain.isIdleFenceCurrent(first),true);
+  assert.equal(other.isIdleFenceCurrent(first),false);assert.equal(drain.isIdleFenceCurrent(Object.freeze(Object.create(null))),false);
+  assert.equal(drain.isIdleFenceCurrent(JSON.parse(JSON.stringify(first))),false);
+  let executed=0;
+  assert.equal(drain.track('socketMessage',()=>++executed),1);
+  assert.equal(drain.isIdleFenceCurrent(first),false,'completed work invalidates even when both snapshots are zero');
+  const second=drain.captureIdleFence();assert.notEqual(first,second);
+  let finish;
+  const pending=drain.track('dataHttp',()=>new Promise(r=>{finish=r}));
+  assert.equal(drain.captureIdleFence(),null);
+  assert.equal(drain.isIdleFenceCurrent(second),false);
+  assert.equal(drain.isIdleFenceCurrent(null),false);
+  finish('payload');assert.equal(await pending,'payload');
+  const third=drain.captureIdleFence();assert.ok(third);assert.notEqual(second,third);
+  assert.throws(()=>drain.track('connection',()=>{throw Error('callback failed');}),/callback failed/);
+  assert.equal(drain.isIdleFenceCurrent(third),false);
+  const fourth=drain.captureIdleFence();
+  await assert.rejects(drain.track('connection',async()=>{throw Error('async callback failed');}),/async callback failed/);
+  assert.equal(drain.isIdleFenceCurrent(fourth),false);
+  assert.equal(drain.isIdleFenceCurrent(drain.captureIdleFence()),true);
+  assert.deepEqual(drain.snapshot(),{connection:0,socketMessage:0,dataHttp:0});
+  assert.equal(executed,1);
+});
+
 test('calendar subscription startup retry replaces a revoked endpoint and never publishes an incomplete load',()=>{
   const {replaceCalendarSubscriptions}=require('./relay-service-startup');
   const push=require('./calendar-push'),now=1700000000000,scope='a'.repeat(64);
