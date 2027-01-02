@@ -84,7 +84,7 @@ function createRequestScope(identity=null){
  };
  return Object.freeze({run,runPrepared,runRetainedRead,retainedReadLease,requestContext,settleContext,current});
 }
-function createNativeServiceRuntime({pin,transports,validators,journal,authorize,budget,requestIdentity=null,clock=Date.now,elapsed=()=>performance.now()}){
+function createNativeServiceRuntime({pin,transports,validators,journal,authorize,budget,requestIdentity=null,clock=Date.now,elapsed=()=>performance.now(),ownerLayoutWrite=null}){
  const p=Object.freeze({...pin}),owner=transports[p.provider];
  if(typeof authorize!=='function'||!owner||owner.resourceDigest!==p.resourceDigest)throw fail();
  const provider=createNativeProvider({...owner,provider:p.provider});
@@ -118,7 +118,7 @@ function createNativeServiceRuntime({pin,transports,validators,journal,authorize
   return sql?createQuorumLog({...options,authorityNamespace,members}):
     createNativeDoWriteLog({...journal.doTransport,...options,verificationKey,retainedLatestHead:retainedHead});
  };
- const runtime=createOwnerRuntime({pin:p,provider,validators,retention,openLog,budget,clock,elapsed,requestContext:scope.requestContext,settleContext:scope.settleContext,retainedReadLease:scope.retainedReadLease,
+ const runtime=createOwnerRuntime({pin:p,provider,validators,retention,openLog,budget,clock,elapsed,ownerLayoutWrite,requestContext:scope.requestContext,settleContext:scope.settleContext,retainedReadLease:scope.retainedReadLease,
   authorize:async ctx=>scope.current(ctx.scope)&&await authorize(ctx)===true&&scope.current(ctx.scope)});
  async function runRetainedRead(roomScope,fn){
   const lease=runtime.retainedLease();

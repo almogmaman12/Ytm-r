@@ -90,7 +90,7 @@ const retainers=new WeakSet();
 function createRecoveryRetention({key,loadBase,putIfAbsent,read,verifyPin,budget}){
  if(![loadBase,putIfAbsent,read,verifyPin,budget].every(fn=>typeof fn==='function'))throw fail();
  const recovery=createJournalRecovery(key);
- const retain=async function retain({log,db,lease,state,rows}){
+ const retain=async function retain({log,db,lease,state,rows,readOnly=false}){
   const {isNativeDoWriteLog}=require('./cloud-native-do-write-log');
   if(!(isNativeDoWriteLog(log)||require('./cloud-native-quorum-log').isQuorumLog(log))||state?.state!=='result'||budget()!==true)throw fail();
   const {slot,authorityNamespace}=log,b=slot.binding;
@@ -127,9 +127,11 @@ function createRecoveryRetention({key,loadBase,putIfAbsent,read,verifyPin,budget
   // Results are retained inside the encrypted image. A native receipt
   // alone can drain an uncertain slot but never invent RETURNING rows.
   const reply=valid(rows)?{binding,rows}:null;
-  const entry=recovery.seal({before:data,after,from,to,reply});
-  if(budget()!==true)throw fail();
-  await putIfAbsent(to,entry);
+  if(!readOnly){
+   const entry=recovery.seal({before:data,after,from,to,reply});
+   if(budget()!==true)throw fail();
+   await putIfAbsent(to,entry);
+  }
   if(budget()!==true)throw fail();
   const saved=await read(to);
   if(!same(pin(saved.to),to))throw fail();

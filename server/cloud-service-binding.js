@@ -31,7 +31,7 @@ function createTelemetryServices({query,operations=null,schemaInitializer=null,n
   });
 }
 function createApplicationServices({query,operations=null,schemaInitializer=null,now=Date.now,
-  pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null,calendarJournal=null,nativeShareRevokeReceipts=null,nativeBackupDeleteReceipts=null,ownerSnapshotRead=false}){
+  pcCode,calendarSecure,leases=false,isOnline=()=>false,layoutJournal=null,calendarJournal=null,nativeShareRevokeReceipts=null,nativeBackupDeleteReceipts=null,ownerSnapshotRead=false,ownerLayoutWrite=null}){
   const opts={operations,schemaInitializer,now};
   if(calendarJournal!==null){
     if(layoutJournal!==null)throw Error('Staged service capabilities must remain separate');
@@ -48,14 +48,14 @@ function createApplicationServices({query,operations=null,schemaInitializer=null
     activity:createActivity(query,opts),
     aiShares:createAiShares(query,{...opts,isOnline,nativeShareRevokeReceipts,ownerSnapshotRead}),
     companionBackup:createCompanionBackup(query,pcCode,calendarSecure,operations,{schemaInitializer,nativeBackupDeleteReceipts}),
-    phoneLayout:createPhoneLayoutStore(query,{...opts,leases,layoutJournal}),
+    phoneLayout:createPhoneLayoutStore(query,{...opts,leases,layoutJournal,ownerLayoutWrite}),
     listening:createListeningStore(query,now,{...opts,schemaInitializer:schemaInitializer??undefined})
   });
 }
 
 function createPortableServices({operations,telemetryOperations=operations,verifyExistingSchema,
   pcCode,calendarSecure,leases=false,now=Date.now,isOnline=()=>false,onAlert=()=>{},
-  onRawQuery=()=>{},ownerReadOptions=null}={}){
+  onRawQuery=()=>{},ownerReadOptions=null,ownerLayoutWrite=null}={}){
   for(const adapter of [operations,telemetryOperations]){
     if(!adapter||methods.some(name=>typeof adapter[name]!=='function'))
       throw Error('Complete named operation adapter required');
@@ -76,7 +76,7 @@ function createPortableServices({operations,telemetryOperations=operations,verif
   };
   return Object.freeze({
     rawQuery,
-    ...createApplicationServices({query:rawQuery,operations,schemaInitializer,now,pcCode,calendarSecure,leases,isOnline,ownerSnapshotRead:ownerReadOptions?.shareSnapshotRead===true}),
+    ...createApplicationServices({query:rawQuery,operations,schemaInitializer,now,pcCode,calendarSecure,leases,isOnline,ownerSnapshotRead:ownerReadOptions?.shareSnapshotRead===true,ownerLayoutWrite}),
     ...createTelemetryServices({query:rawQuery,operations:telemetryOperations,schemaInitializer,now,onAlert,ownerRelaySessionPin:ownerReadOptions?.relaySessionPin??null})
   });
 }

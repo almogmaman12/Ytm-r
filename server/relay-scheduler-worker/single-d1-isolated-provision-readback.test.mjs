@@ -29,7 +29,7 @@ function fakeTransport(review,{fault}={}){
  const ok=x=>new Response(JSON.stringify(x),{status:200,headers:{'Content-Type':'application/json'}});
  const cf=x=>ok({success:true,result:x});
  const fetchImpl=async(url,o)=>{
-  const u=new URL(url),method=o.method;calls.push({host:u.hostname,path:u.pathname,method});
+  const u=new URL(url),method=o.method;calls.push({host:u.hostname,path:u.pathname,query:u.search,method});
   if(u.hostname==='api.github.com'){assert.equal(o.headers.Authorization,'Bearer '+githubToken);const p=u.pathname.split('/repos/'+repo+'/')[1];assert.equal(method,'GET');
    if(p.startsWith('environments/')){const f=p.includes('functional'),name=f?'isolated-single-d1-functional':'isolated-single-d1-provisioning',id=f?456:789;
     if(p.endsWith('/deployment-branch-policies'))return ok({total_count:1,branch_policies:[{name:'main',type:'branch'}]});
@@ -47,6 +47,11 @@ function fakeTransport(review,{fault}={}){
   if(method==='PATCH'){assert.equal(p,'workers/'+w.id);w.configured=true;return cf(shape(w));}
   if(method==='GET'&&p==='workers/'+w.id){const a=shape(w);if(fault==='foreign-inbound'&&linked&&w===auth)a.references.durable_objects.push({...a.references.durable_objects[0],worker_id:'f'.repeat(32)});return cf(a);}
   if(method==='GET'&&p.endsWith('/schedules'))return cf({schedules:[]});
+  if(method==='GET'&&p==='scripts/'+w.name+'/settings')return cf({bindings:[]});
+  if(method==='GET'&&p==='scripts/'+w.name){
+   assert.equal(fault,'legacy-both');assert.equal(o.headers.Accept,'multipart/form-data');
+   const body=new FormData();body.append('worker.mjs',new Blob([blank],{type:'application/javascript+module'}),'worker.mjs');return new Response(body);
+  }
   if(method==='GET'&&p.endsWith('/deployments'))return cf({deployments:[{id:w.deployment,versions:[{version_id:w.current,percentage:100}]}]});
   if(method==='PUT'){
    assert.equal(w,auth);assert.equal(p,'scripts/'+auth.name);assert.equal(o.headers['Content-Type'],undefined);assert.ok(o.body instanceof FormData);++posts;
@@ -63,7 +68,7 @@ function fakeTransport(review,{fault}={}){
    w.versions.set(id,{...v,id});return cf({id});
   }
   if(method==='POST'&&p.endsWith('/deployments')){w.current=JSON.parse(o.body).versions[0].version_id;w.deployment=uuid(next++);if(w===app)linked=true;return cf({id:w.deployment});}
-  if(method==='GET'&&p.includes('/versions/')){const v=structuredClone(w.versions.get(p.split('/').at(-1)));assert.ok(v);if(fault==='blank-drift'&&v.id===w.blank)v.modules[0].content_base64=Buffer.from('wrong').toString('base64');if(fault==='blank-env'&&v.id===w.blank)v.env={unexpected:{type:'plain_text',text:'bad'}};if(fault==='wrong-d1'&&v.bindings.some(b=>b.type==='d1'))v.bindings.find(b=>b.type==='d1').database_id=target.excludedDatabaseIds[0];if(v.id!==w.blank)v.env=Object.fromEntries(v.bindings.map(({name,...b})=>[name,b]));if(fault==='bad-discovery-env'&&w===auth&&v.id!==w.blank)v.env.unknown={type:'plain_text',text:'bad'};return cf(v);}
+  if(method==='GET'&&p.includes('/versions/')){const suffix=p.split('/').at(-1),v=structuredClone(w.versions.get(suffix==='latest'?w.current:suffix));assert.ok(v);if(v.id===w.blank){if(fault==='blank-http')return new Response('denied',{status:403});if(fault==='blank-contradictory')return ok({success:true,result:v,errors:[{code:1000}]});if(fault==='legacy-both'){delete v.bindings;delete v.env;delete v.modules;}}if(fault==='blank-drift'&&v.id===w.blank)v.modules[0].content_base64=Buffer.from('wrong').toString('base64');if(fault==='blank-env'&&v.id===w.blank)v.env={unexpected:{type:'plain_text',text:'bad'}};if(fault==='wrong-d1'&&v.bindings.some(b=>b.type==='d1'))v.bindings.find(b=>b.type==='d1').database_id=target.excludedDatabaseIds[0];if(v.id!==w.blank)v.env=Object.fromEntries(v.bindings.map(({name,...b})=>[name,b]));if(fault==='bad-discovery-env'&&w===auth&&v.id!==w.blank)v.env.unknown={type:'plain_text',text:'bad'};return cf(v);}
   throw Error('unrecognized Cloudflare mock route');
  };
  return {fetchImpl,calls};
@@ -80,11 +85,11 @@ test('two-worker provisioning completes exact mocked readback and fails closed o
   const artifacts=await buildSingleD1HostedArtifacts();
   const plan={format:'ytmr-single-d1-provision-v3',sourceSha:sha,target,artifactDigests:{app:artifacts.app.digest,authority:artifacts.authority.digest},qualificationId:h('qualification id'),rateKeyProof:singleD1RateProof(JSON.parse(syntheticKeys)[rateRootName],h('qualification id')),operationId:uuid(6),keysDigest:h(syntheticKeys),wrapKeyDigest:h(wrapKey),credentials:Object.fromEntries(Object.entries(tokens).map(([k,v])=>[k,{digest:h(v),issuedAt:at-1000,expiresAt:at+1000000}])),issuedAt:at-100,expiresAt:at+900000,activeIssuedAt:at+600000,quota:{observedAt:at-1000,periodEnd:at+1100000,freePlan:true,remainingReads:400000,remainingWrites:20000,remainingStorageBytes:4194304,remainingWorkerRequests:200,remainingDoRequests:200,remainingDoReads:800000,remainingDoWrites:20000},quotaReceiptDigest:h('quota'),inventoryDigest:h('inventory'),localCrossScriptReviewDigest:h('local'),reviewNonce:h('review'),environmentId:789,...Object.fromEntries(flags.map(k=>[k,true]))};
   const raw=canonical(plan),e=env(raw),review=module.validateProvisionPlan(raw,e,at).review;
-  for(const fault of [undefined,'ambiguous-upload','foreign-inbound','wrong-d1','blank-drift','blank-env','bad-discovery-env']){
+  for(const fault of [undefined,'legacy-both','blank-http','blank-contradictory','ambiguous-upload','foreign-inbound','wrong-d1','blank-drift','blank-env','bad-discovery-env']){
    const transport=fakeTransport(review,{fault});
    const result=await module.provisionIsolatedSingleD1({staticPlan:raw,env:e,githubToken,tokens,syntheticKeys,wrapKey,fetchImpl:transport.fetchImpl,now:()=>at});
-   if(!fault){
-    assert.equal(result.status,'provisioned_readback_verified_review_pending',result.stage);assert.equal(result.discoveryCalls,1);assert.equal(result.mutations,9);assert.ok(result.metadataGets<=28);
+   if(!fault||fault==='legacy-both'){
+    assert.equal(result.status,'provisioned_readback_verified_review_pending',result.stage);assert.equal(result.discoveryCalls,1);assert.equal(result.mutations,9);assert.equal(result.metadataGets,fault==='legacy-both'?35:23);assert.equal(transport.calls.filter(c=>c.method==='GET'&&c.host==='api.cloudflare.com'&&[target.appName,target.authorityName].some(n=>c.path.endsWith('/scripts/'+n))).length,fault==='legacy-both'?2:0);
     const pp=JSON.parse(result.functionalPlan);assert.equal(pp.recipeInput.issuedAt,plan.activeIssuedAt);assert.equal(pp.recipeInput.expiresAt-plan.activeIssuedAt,240000);assert.equal(pp.namespaceId,namespaceId);
     assert.throws(()=>functional.validateSingleD1HostedOperatorPlan(result.functionalPlan,env(result.functionalPlan,true),at));
     assert.ok(functional.validateSingleD1HostedOperatorPlan(result.functionalPlan,env(result.functionalPlan,true),plan.activeIssuedAt));
@@ -97,7 +102,7 @@ test('two-worker provisioning completes exact mocked readback and fails closed o
     if(fault==='foreign-inbound')assert.equal(result.stage,'active_versions');
     if(fault==='wrong-d1')assert.equal(result.stage,'active_versions');
     if(fault==='bad-discovery-env'){assert.equal(result.stage,'authority_discovery');assert.equal(result.discoveryCalls,0);}
-    if(fault==='blank-drift'||fault==='blank-env'){assert.equal(result.stage,'blank_preflight');assert.equal(result.mutations,0);}
+    if(['blank-drift','blank-env','blank-http','blank-contradictory'].includes(fault)){assert.equal(result.stage,'blank_preflight');assert.equal(result.mutations,0);if(['blank-http','blank-contradictory'].includes(fault))assert.equal(transport.calls.filter(c=>c.host==='api.cloudflare.com').length,3);}
    }
    assert.equal(transport.calls.filter(c=>c.host==='api.cloudflare.com'&&c.method==='DELETE').length,0);
   }
