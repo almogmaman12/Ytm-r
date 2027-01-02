@@ -345,6 +345,17 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
      return {prefs:p,expectedDigest:result.expectedDigest,expectedRevision:result.expectedRevision};
    });prefTail=run.catch(()=>{});return run;
  }
+ // A prepared independent scope admits a predetermined monotonic effect,
+ // not a lossy cache-based merge. Never populate a current cache from a
+ // historical RETURNING reply: the ordinary authenticated refresh owns it.
+ async function markReadIndependent(key,intent,verifyOwner){
+   if(typeof schemaInitializer!=='function'||!operations||!require('./cloud-native-alert-receipt').validIntent(intent)||
+      typeof verifyOwner!=='function'||await verifyOwner()!==true)throw Error('Independent mark-read unavailable');
+   uncertainPrefs.add(key);
+   const rows=await operations.savePreferences({scope:key,readAt:intent.readAt},true);
+   if(await verifyOwner()!==true||!Array.isArray(rows)||rows.length!==1||rows[0]?.scope!==key)throw Error('Independent mark-read unconfirmed');
+   return {status:'verified'};
+ }
  const markReadNative=(...args)=>applyNativePreference(...args,false);
  const setCloudWarningNative=(...args)=>applyNativePreference(...args,true);
  const setNotificationNative=(token,intent,verifyOwner)=>applyNativePreference(token,intent,verifyOwner,true,true);
@@ -387,6 +398,6 @@ function createOps(raw,{operations=null,schemaInitializer=null,now=Date.now,id=(
  function recentAlerts(key,after){return local.filter(r=>r.at>after&&cloudEnabled(key,r.kind)&&(r.scope===key||r.scope==='*')&&ALERTS.has(r.kind)&&!['document_changed','calendar_reminder'].includes(r.kind));}
  function pushEnabled(key){return preferenceStateKnown(key)&&prefs.get(key)?.push===true;}
  function categoryEnabled(key,kind){return preferenceStateKnown(key)&&['documents','calendar'].includes(kind)&&prefs.get(key)?.[kind]!==false;}
- return {cloudAlert,cloudEnabled,cloudDeliveryEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,...(nativeAlertReceipts?{markReadNative,setCloudWarningNative,setNotificationNative,nativeNotificationBase,ordinaryNotificationNative,nativeWarningBase}:{}),analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
+ return {cloudAlert,cloudEnabled,cloudDeliveryEnabled,init,flush,emit,emitScope,conn,tick,sample,measure,list,preference,setPreference,...(typeof schemaInitializer==='function'&&operations?{markReadIndependent}:{}),...(nativeAlertReceipts?{markReadNative,setCloudWarningNative,setNotificationNative,nativeNotificationBase,ordinaryNotificationNative,nativeWarningBase}:{}),analytics,breakdown,recentAlerts,pushEnabled,categoryEnabled,mode:raw?'neon':'memory'};
 }
 module.exports={createOps,feature,preferenceDocument};

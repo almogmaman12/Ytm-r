@@ -4,6 +4,7 @@
 import {createHash} from 'node:crypto';
 import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {resolve,join,dirname} from 'node:path';
+import {qualificationRateKeyPolicyDigest,qualificationRateIds} from './native-do-isolated-qualification-worker.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex'),hex=(x,n=64)=>typeof x==='string'&&x.length===n&&/^[a-f0-9]+$/.test(x)&&x!=='0'.repeat(n);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const positive=x=>Number.isSafeInteger(x)&&x>0;
@@ -24,7 +25,7 @@ const sourceFiles=Object.freeze([
 export const mainModule=sourceFiles[0][0];
 export const deploymentRules=Object.freeze({compatibilityDate:'2026-12-25',compatibilityFlags:Object.freeze(['nodejs_compat']),mainModule,
  className:'IsolatedQualificationAuthority',migrationTag:'v1',namespaceType:'sqlite',applicationDatabases:0,cron:0,routes:0,previewUrls:false,logpush:false,observability:false,
- bindingNames:Object.freeze(['NATIVE_AUTHORITY_DO','NATIVE_AUTHORITY_RATE_LIMITER','NATIVE_APP_LOG_RATE_LIMITER']),noBundle:true});
+ bindingNames:Object.freeze(['NATIVE_AUTHORITY_DO','NATIVE_AUTHORITY_RATE_LIMITER','NATIVE_APP_LOG_RATE_LIMITER']),noBundle:true,rateKeyPolicyDigest:qualificationRateKeyPolicyDigest()});
 export const bounds=Object.freeze({maxWindowMs:20*60000,maxWorkerRequests:80,maxAuthorityChargedRequests:48,maxAuthorityReservedReads:48*4096,maxAuthorityReservedWrites:48*64,
  maxStorageBytes:1024*1024,maxDoActiveDurationMs:120000,maxProviderMetadataGets:12,maxResetAttempts:1,maxSeedAttempts:1,maxCloseAttempts:1,maxVersionDeployments:2});
 export function canonical(x,depth=0){
@@ -46,16 +47,21 @@ export async function buildQualificationArtifact({serverRoot,outputDir,checkoutS
 }
 // Actual functional workflow requires a separately reviewed future operator.
 // This canonical plan binds the exact future run and native approval comment.
-const flags=['isolatedOnly','syntheticOnly','freePlanVerified','scopedTokenVerified','zeroApplicationDatabaseBindingsVerified','noProductionCredentialsVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified','soleWriterVerified','cleanupPlanApproved','isolatedRateNamespacesVerified'];
+const flags=['isolatedOnly','syntheticOnly','freePlanVerified','scopedTokenVerified','zeroApplicationDatabaseBindingsVerified','noProductionCredentialsVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified','soleWriterVerified','cleanupPlanApproved'];
 const resourceFields=['account','workerId','workerName','accountSubdomain','namespaceId','objectId','versionId','deploymentId'];
-const planFields=['format','artifactDigest','sourceSha','scope','qualificationId','issuedAt','expiresAt','seedDigest','publicBindingsDigest','secretBindingDigests','resource','quota','reviewNonce','environmentId','reviewerId',...flags];
-const secretNames=['QUAL_TOKEN','NATIVE_AUTHORITY_READ_KEY','NATIVE_AUTHORITY_CAS_KEY','NATIVE_APP_LOG_READ_KEY','NATIVE_APP_LOG_APPEND_KEY'];
+const planFields=['format','artifactDigest','sourceSha','scope','qualificationId','issuedAt','expiresAt','seedDigest','publicBindingsDigest','secretBindingDigests','resource','quota','reviewNonce','environmentId','reviewerId','rateKeyProof',...flags];
+const secretNames=['QUAL_TOKEN','QUAL_RATE_ROOT','NATIVE_AUTHORITY_READ_KEY','NATIVE_AUTHORITY_CAS_KEY','NATIVE_APP_LOG_READ_KEY','NATIVE_APP_LOG_APPEND_KEY'];
 const quotaFields=['remainingWorkerRequests','remainingDoRequests','remainingDoReadRows','remainingDoWriteRows','remainingStorageBytes','remainingDurationMs','periodResetAt','observedAt','receiptDigest'];
+export function validateQualificationRateKeyProof(proof,qualificationId,active){
+ const ids=qualificationRateIds(qualificationId),channels=active?['admin','authority','application']:['admin'];
+ must(new Set(ids).size===2&&exact(proof,['format','policyDigest','namespaceIds','commitments'])&&proof.format==='ytmr-isolated-do-rate-key-proof-v2'&&proof.policyDigest===qualificationRateKeyPolicyDigest()&&exact(proof.namespaceIds,['authority','application'])&&proof.namespaceIds.authority===ids[0]&&proof.namespaceIds.application===ids[1]&&exact(proof.commitments,channels)&&Object.values(proof.commitments).every(x=>hex(x))&&new Set(Object.values(proof.commitments)).size===channels.length);return proof;
+}
 export function validateHostedQualificationPlan(staticPlan,env,now=Date.now()){
  must(typeof staticPlan==='string'&&Buffer.byteLength(staticPlan)<=16384&&positive(now));const p=JSON.parse(staticPlan);
- must(exact(p,planFields)&&staticPlan===canonical(p)&&p.format==='ytmr-native-do-isolated-functional-plan-v2'&&flags.every(k=>p[k]===true)&&
+ must(exact(p,planFields)&&staticPlan===canonical(p)&&p.format==='ytmr-native-do-isolated-functional-plan-v3'&&flags.every(k=>p[k]===true)&&
   hex(p.artifactDigest)&&hex(p.sourceSha,40)&&p.scope==='Individual Workers Content Read-Only'&&hex(p.qualificationId)&&hex(p.seedDigest)&&hex(p.publicBindingsDigest)&&hex(p.reviewNonce)&&positive(p.environmentId)&&positive(p.reviewerId)&&
   positive(p.issuedAt)&&positive(p.expiresAt)&&p.issuedAt<=now&&now<p.expiresAt&&p.expiresAt-p.issuedAt<=bounds.maxWindowMs&&p.expiresAt-now>=120000);
+ validateQualificationRateKeyProof(p.rateKeyProof,p.qualificationId,true);
  const r=p.resource;must(exact(r,resourceFields)&&[r.account,r.workerId,r.namespaceId].every(x=>hex(x,32))&&new Set([r.account,r.workerId,r.namespaceId]).size===3&&hex(r.objectId)&&uuid(r.versionId)&&uuid(r.deploymentId)&&
   /^ytmr-do-qualification-[a-z0-9][a-z0-9-]{0,32}$/.test(r.workerName)&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(r.accountSubdomain));
  must(exact(p.secretBindingDigests,secretNames)&&Object.values(p.secretBindingDigests).every(x=>hex(x))&&new Set(Object.values(p.secretBindingDigests)).size===secretNames.length);
@@ -70,4 +76,4 @@ export function validateHostedQualificationPlan(staticPlan,env,now=Date.now()){
 // A complete later hosted run must provide all these observed conditions;
 // this is an acceptance checklist, not a signature or claim of execution.
 export const requiredEvidenceSteps=Object.freeze([
- 'native_github_review_verified','exact_current_main_verified','exact_worker_active_version_and_modules','exact_single_sqlite_do_two_rate_limit_bindings_no_app_db','zero_cron_routes_logs_or_preview','free_quota_headroom_before','exact_synthetic_seed_once','signed_authority_read','typed_opaque_intent_append','same_uuid_duplicate_no_second_row','same_uuid_different_commitment_denied','open_intent_blocks_authority_cas','encrypted_synthetic_result_append','lost_ack_readback_no_duplicate','same_object_abort_observed','different_constructor_boot_same_durable_heads','stale_owner_delayed_result_denied','exact_numeric_suffix_9_10_11','bounded_private_quota_guard_denial','opaque_metadata_no_plain_scope_uuid_time','free_quota_headroom_after','qualification_closed','cleanup_worker_namespace_and_token_verified']);
+ 'native_github_review_verified','exact_current_main_verified','exact_worker_active_version_and_modules','exact_single_sqlite_do_two_rate_limit_bindings_no_app_db','private_counter_key_isolation_proved','zero_cron_routes_logs_or_preview','free_quota_headroom_before','exact_synthetic_seed_once','signed_authority_read','typed_opaque_intent_append','same_uuid_duplicate_no_second_row','same_uuid_different_commitment_denied','open_intent_blocks_authority_cas','encrypted_synthetic_result_append','lost_ack_readback_no_duplicate','same_object_abort_observed','different_constructor_boot_same_durable_heads','stale_owner_delayed_result_denied','exact_numeric_suffix_9_10_11','bounded_private_quota_guard_denial','opaque_metadata_no_plain_scope_uuid_time','free_quota_headroom_after','qualification_closed','cleanup_worker_namespace_and_token_verified']);
