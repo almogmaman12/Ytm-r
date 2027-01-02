@@ -56,7 +56,7 @@ jobs:
           smoke_dir="$(mktemp -d "${RUNNER_TEMP}/ytmr-single-d1-smoke.XXXXXX")"
           trap 'rm -rf -- "$smoke_dir"' EXIT
           mkdir "$smoke_dir/home" "$smoke_dir/tmp"
-          env -i PATH="$PATH" HOME="$smoke_dir/home" TMPDIR="$smoke_dir/tmp" NODE_ENV=test CI=1 node --test server/relay-scheduler-worker/single-d1-hosted-runtime.test.mjs
+          env -i PATH="$PATH" HOME="$smoke_dir/home" TMPDIR="$smoke_dir/tmp" NODE_ENV=test CI=1 node --test --test-concurrency=1 server/relay-scheduler-worker/single-d1-public-fixture.test.mjs server/relay-scheduler-worker/single-d1-hosted-runtime.test.mjs
       - run: npm test --prefix server
       - run: node server/phone-visual.test.js
       - name: Build site and published release inventory

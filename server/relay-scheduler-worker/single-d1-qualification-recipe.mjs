@@ -2,7 +2,6 @@
 // explicitly authorized fictional keys and verified resource metadata.
 // No default network transport, provider credentials, or deployment.
 import {createHash,createPrivateKey,createPublicKey,sign} from 'node:crypto';
-import {fictionalDoAuthority} from './native-do-isolated-qualification-fixture.mjs';
 import {applicationConfig,appResourceDigest} from './native-independent-application-log-do.mjs';
 import {createNativeDoAuthorityClient} from './native-independent-authority-do.mjs';
 import protocol from '../cloud-native-write-log-protocol.js';
@@ -17,21 +16,30 @@ function signer(pem){
  const k=createPrivateKey(pem),pub=createPublicKey(k);if(k.asymmetricKeyType!=='ed25519'||k.export({type:'pkcs8',format:'pem'})!==pem)fail();
  return {pem:pub.export({type:'spki',format:'pem'}),digest:sha(pub.export({type:'spki',format:'der'})),envelope:v=>{const body=raw(v);return {body,signature:sign(null,Buffer.from(body),k).toString('base64url')};}};
 }
-function fictional(qualificationId,scope){
- const f=fictionalDoAuthority(qualificationId),cp=singleD1SeedCheckpoint(scope),retired=structuredClone(f.retired);
- retired.checkpoint=cp;retired.legacy.checkpoint=cp;retired.retirement.checkpoint=cp;
- for(const n of ['Neon','Supabase'])retired.retirement.floors[n].checkpointDigest=cp.digest;
- const pending={...retired,index:'2',phase:'pending',epoch:'21',owner:'Cloudflare D1',transfer:{...f.active.transfer,target:'Cloudflare D1',checkpoint:cp}},active={...pending,index:'3',phase:'active'};
+// Exact public deterministic synthetic authority records only. The generic
+// DO fixture includes unused transfer and receipt scenarios; the D1 recipe
+// constructs only its own incumbent path. No signing key, read credential,
+// journal key or other secret is accepted by this public record builder.
+// Labels/field order retain the existing native protocol bytes exactly.
+export function singleD1PublicAuthorityFixture(qualificationId,scope){
+ if(!hex(qualificationId)||scope!==sha(raw(['single-d1-fictional-room-v1',qualificationId])))fail();
+ const publicId=label=>sha(raw(['ytmr-isolated-hosted-do-v1',qualificationId,label]));
+ const namespace=publicId('authority namespace'),generation=publicId('generation'),deploymentDigest=publicId('deployment'),cp=singleD1SeedCheckpoint(scope);
+ const legacy={migrationId:publicId('migration'),witnessDigest:publicId('witness'),migrationWitnessDigest:publicId('migration witness'),retiredWitnessDigest:publicId('retired witness'),source:'Supabase',epoch:'19',checkpoint:cp};
+ const retirement={namespace,migrationId:legacy.migrationId,legacyWitnessDigest:legacy.witnessDigest,migrationWitnessDigest:legacy.migrationWitnessDigest,retiredWitnessDigest:legacy.retiredWitnessDigest,legacySource:'Supabase',legacyEpoch:'19',retiredEpoch:'20',checkpoint:cp,floors:Object.fromEntries(['Neon','Supabase'].map(n=>[n,{epoch:'20',phase:'retired_v2:'+legacy.migrationId,checkpointDigest:cp.digest,proofDigest:publicId(n+' floor')}]))};
+ const retired={version:3,namespace,index:'1',phase:'retired_read_only',epoch:'20',owner:null,legacy,retirement,checkpoint:cp,transfer:null};
+ const pending={...retired,index:'2',phase:'pending',epoch:'21',owner:'Cloudflare D1',transfer:{id:publicId('transfer'),from:null,target:'Cloudflare D1',priorEpoch:'20',checkpoint:cp}},active={...pending,index:'3',phase:'active'};
  const ptr=x=>({index:x.index,epoch:x.epoch,digest:sha(raw(x)),raw:raw(x)});
- const j=(sequence,committed,proposal=null)=>raw({version:1,namespace:f.namespace,sequence:String(sequence),phase:proposal?'pending':'committed',committed:ptr(committed),proposal:proposal?ptr(proposal):null});
+ const j=(sequence,committed,proposal=null)=>raw({version:1,namespace,sequence:String(sequence),phase:proposal?'pending':'committed',committed:ptr(committed),proposal:proposal?ptr(proposal):null});
  const initial=[j(1,retired),j(2,retired,pending),j(3,pending),j(4,pending,active),j(5,active)];
- return {...f,cp,retired,active,initial,genesisDigest:sha(initial[0])};
+ const ownerResources=Object.fromEntries(['Neon','Supabase','Cloudflare D1','Turso'].map(n=>[n,publicId(n+' synthetic resource')]));
+ return {namespace,generation,deploymentDigest,cp,retired,active,initial,genesisDigest:sha(initial[0]),ownerResources};
 }
 export async function buildSingleD1SyntheticRecipe({sourceSha,qualificationId,accountDigest,workerName,authorityWorkerName,origin,databaseId,excludedDatabaseIds,doObjectId,operationId,issuedAt,expiresAt,quota,keys,now=Date.now}={}){
  if(!keys||Object.keys(keys).length!==keysNames.length||keysNames.some(k=>!Object.hasOwn(keys,k))||!keysNames.slice(3).every(k=>hex(keys[k]))||new Set(keysNames.slice(3).map(k=>keys[k])).size!==6)fail();
  const transition=signer(keys.authorityPrivate),floor=signer(keys.floorPrivate),app=signer(keys.appPrivate);
  if(new Set([transition.digest,floor.digest,app.digest]).size!==3)fail();
- const scope=sha(raw(['single-d1-fictional-room-v1',qualificationId])),f=fictional(qualificationId,scope);
+ const scope=sha(raw(['single-d1-fictional-room-v1',qualificationId])),f=singleD1PublicAuthorityFixture(qualificationId,scope);
  const budget={requests:64,reads:64*4096,writes:64*64};
  const pin={namespace:f.namespace,generation:f.generation,deploymentDigest:f.deploymentDigest,objectId:doObjectId,genesisDigest:f.genesisDigest,endpointDigest:sha(origin+authPath),verifierDigest:transition.digest,floorVerifierDigest:floor.digest,budgetDigest:sha(raw(budget))};
  const pinDigest=sha(raw(pin)),ownerResources={...f.ownerResources,'Cloudflare D1':sha(databaseId)},appPin={version:1,authorityPinDigest:pinDigest,namespace:protocol.nativeWriteLogNamespace(f.deploymentDigest),generation:f.generation,journalResourceDigest:appResourceDigest(pin),journalKeyDigest:protocol.nativeWriteLogKeyDigest(keys.journalKey),grantVerifierDigest:app.digest,ownerResources,authorityReserveRequests:4};
