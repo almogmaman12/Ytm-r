@@ -1,6 +1,8 @@
 'use strict';
 const {createD1}=require('./cloudflare-d1');
 const {endpoint}=require('./cloud-probes');
+const nativeReceiptHistoryBackupStores=new WeakMap();
+const isNativeReceiptHistoryBackupStore=x=>!!x&&typeof x.preserveNativeReceiptHistory==='function'&&typeof x.nativeReceiptHistoryAvailable==='function'&&nativeReceiptHistoryBackupStores.get(x)?.write===x.preserveNativeReceiptHistory&&nativeReceiptHistoryBackupStores.get(x)?.available===x.nativeReceiptHistoryAvailable;
 const DAY=86400000;
 const HOUR=3600000;
 
@@ -164,6 +166,7 @@ function storage(env,fetchImpl,now){
   turso.size=()=>turso.meter(async()=>Number(await tursoQuery('SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()',[])));
   const bucket='ytmr-private-backups-v1';
   supabase.save=async(path,value)=>{
+    if(typeof path==='string'&&path.startsWith('native-receipt-history-v1:'))throw Error('Immutable receipt history slot');
     if((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL)){
       await supabase.run(()=>require('./supabase-postgres').savePostgres((env.SUPABASE_BACKUP_DATABASE_URL||env.SUPABASE_DATABASE_URL),path,value,supabase.run));
       supabase.verify();
@@ -179,6 +182,38 @@ function storage(env,fetchImpl,now){
     if(await read.text()!==value)throw Error('Snapshot verification failed');
     supabase.verify();
   };
+  // Only the dedicated backup URL in the *same* verified official Supabase
+  // usage project as the restricted live replica. No admin/primary URL
+  // fallback, new bucket/table, API upload or quota probe.
+  function dedicatedHistoryDestination(){
+    try{
+      const ref=env.SUPABASE_USAGE_PROJECT_REF,backup=new URL(env.SUPABASE_BACKUP_DATABASE_URL),live=new URL(env.SUPABASE_REPLICA_DATABASE_URL);
+      if(!/^[a-z0-9]{20}$/.test(ref)||decodeURIComponent(backup.username)!=='ytmr_backup.'+ref||
+       decodeURIComponent(live.username)!=='ytmr_live.'+ref||!/^([a-z0-9-]+)\.pooler\.supabase\.com$/.test(live.hostname)||
+       backup.hostname!==live.hostname&&backup.hostname!=='db.'+ref+'.supabase.co'||backup.pathname!=='/postgres'||live.pathname!=='/postgres'||
+       backup.search||backup.hash||!['','5432','6543'].includes(backup.port)||!backup.password)return null;
+      const scoped=require('./supabase-postgres').connection(backup.toString());
+      if(scoped.user!=='ytmr_backup.'+ref)return null;
+      return backup.toString();
+    }catch{return null;}
+  }
+  const historyUrl=dedicatedHistoryDestination();
+  if(historyUrl){
+    // Existing management collector and local optional budget are both
+    // mandatory. No measured/estimated/provisional metric can authorize.
+    const historyBudget=needed=>{const info=supabase.info();return dedicatedHistoryDestination()===historyUrl&&
+      supabase.providerPressure?.()==='normal'&&supabase.manualPromotionReady?.()===true&&!supabase.deferOptional&&
+      info.pressure==='normal'&&!info.clockRollback&&Number.isFinite(info.limit)&&Number.isFinite(info.used)&&
+      info.limit-info.used>=Math.ceil(info.limit*.25)+needed;};
+    supabase.nativeReceiptHistoryAvailable=()=>historyBudget(8);
+    supabase.preserveNativeReceiptHistory=async(plan,verifyOwner)=>{
+      const current=()=>typeof verifyOwner==='function'&&verifyOwner()===true&&historyBudget(1);
+      if(!current()||!historyBudget(8))throw Error('Native receipt preservation unavailable');
+      const result=await supabase.run(()=>require('./supabase-postgres').preserveNativeReceiptHistoryPostgres(historyUrl,plan,supabase.run,current));
+      if(!current())throw Error('Native receipt preservation unconfirmed');supabase.verify();return result;
+    };
+    nativeReceiptHistoryBackupStores.set(supabase,Object.freeze({write:supabase.preserveNativeReceiptHistory,available:supabase.nativeReceiptHistoryAvailable,identity:require('./supabase-postgres').nativeReceiptHistoryDestinationDigest(historyUrl)}));
+  }
   return stores;
 }
-module.exports={storage,budget};
+module.exports={storage,budget,isNativeReceiptHistoryBackupStore,nativeReceiptHistoryBackupIdentity:x=>isNativeReceiptHistoryBackupStore(x)?nativeReceiptHistoryBackupStores.get(x).identity:null};

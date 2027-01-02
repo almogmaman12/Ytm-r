@@ -13,7 +13,11 @@ const nativeLayoutSources=new WeakMap();
 const isNativeLayoutReceiptSource=x=>!!x&&typeof x.writeNativeLayoutReceipt==='function'&&nativeLayoutSources.get(x)===x.writeNativeLayoutReceipt;
 const nativeShareRevokeSources=new WeakMap();
 const nativeDeviceRevokeSources=new WeakMap();
+const nativeDeviceRenameSources=new WeakMap();
+const isNativeDeviceRenameReceiptSource=x=>!!x&&typeof x.writeNativeDeviceRenameReceipt==='function'&&nativeDeviceRenameSources.get(x)===x.writeNativeDeviceRenameReceipt;
 const nativeBackupDeleteSources=new WeakMap();
+const nativeReceiptHistorySources=new WeakMap();
+const isNativeReceiptHistorySource=x=>!!x&&typeof x.captureNativeReceiptHistory==='function'&&nativeReceiptHistorySources.get(x)===x.captureNativeReceiptHistory;
 const isNativeBackupDeleteReceiptSource=x=>!!x&&typeof x.writeNativeBackupDeleteReceipt==='function'&&nativeBackupDeleteSources.get(x)===x.writeNativeBackupDeleteReceipt;
 const isNativeDeviceRevokeReceiptSource=x=>!!x&&typeof x.writeNativeDeviceRevokeReceipt==='function'&&nativeDeviceRevokeSources.get(x)===x.writeNativeDeviceRevokeReceipt;
 const isNativeShareRevokeReceiptSource=x=>!!x&&typeof x.writeNativeShareRevokeReceipt==='function'&&nativeShareRevokeSources.get(x)===x.writeNativeShareRevokeReceipt;
@@ -600,6 +604,10 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     // use this bounded primary confirmation.
     return writeNativeReceipt(attempt,true);
   }
+  async function writeNativeDeviceRenameReceipt(attempt){
+    if(!require('./cloud-native-device-rename-receipt').isNativeDeviceRenameReceiptAttempt(attempt))throw Error('Native receipt unavailable');
+    return writeNativeReceipt(attempt);
+  }
   async function writeNativeDeviceRevokeReceipt(attempt){
     if(!require('./cloud-native-device-revoke-receipt').isNativeDeviceRevokeReceiptAttempt(attempt))throw Error('Native receipt unavailable');
     return writeNativeReceipt(attempt);
@@ -956,6 +964,40 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       return result;
     });
   }
+  // Explicit private historical read, never an election or live data write.
+  // Only already active, currently sealed, quota-verified native owner.
+  async function captureNativeReceiptHistory(attempt){
+    return serial(async()=>{
+      const a=require('./cloud-native-receipt-history-preservation').consumeCaptureAttempt(attempt);
+      const prior=state,name=prior?.source;
+      const reserve=(store,needed)=>{
+        const v=store?.info?.();return !!v&&v.pressure==='normal'&&!v.clockRollback&&!store.deferOptional&&
+          Number.isFinite(v.limit)&&Number.isFinite(v.used)&&v.limit-v.used>=needed+Math.ceil(v.limit*.25);
+      };
+      const budget=()=>!background.stopped()&&coldVerified&&state===prior&&prior?.ready===true&&!reason&&!syncing&&
+        witnessStatus==='verified'&&databaseStatus==='verified'&&isActive?.()===true&&a.verifyOwner()===true&&
+        initialized.has(name)&&health[name]==='connected'&&health.Supabase==='connected'&&pressure(name)==='normal'&&
+        providerPressure(name)==='normal'&&stores[name.toLowerCase()]?.manualPromotionReady?.()===true&&reserve(stores[name.toLowerCase()],2)&&
+        stores.d1?.providerPressure?.()==='normal'&&stores.d1?.witnessRowsReserveReady?.()===true&&reserve(stores.d1,2);
+      if(!budget())throw Error('Native receipt preservation unavailable');
+      const proof=sealToken(prior);
+      const extraction=require('./cloud-native-receipt-history-extraction');
+      const captured=await db[name].transaction(async q=>extraction.captureGuardedNativeReceiptHistory({
+        endpoint:db[name],query:q,expectedSeal:proof,isCurrentSeal:p=>p===proof&&state===prior&&budget(),
+        readWitnessReadOnly:witness.loadReadOnly,observedSealedDigest:live=>authority.observedSealedDigest?.(live)??null,
+        budget,receiptKey:a.receiptKey,archiveKey:a.archiveKey,namespace:a.namespace,names:a.names}));
+      // Postcapture local guard only: exact same state object and observed
+      // raw witness seal. An intervening local write, promotion, uncertain
+      // witness or revoked guard fails closed without another provider read.
+      // This cannot certify global latest-state during another DB commit.
+      const capturedCurrent=()=>!background.stopped()&&coldVerified&&state===prior&&sameSeal(state,proof)&&
+        witnessStatus==='verified'&&databaseStatus==='verified'&&!reason&&!syncing&&isActive?.()===true&&
+        health[name]==='connected'&&health.Supabase==='connected'&&pressure(name)==='normal'&&providerPressure(name)==='normal'&&
+        stores[name.toLowerCase()]?.manualPromotionReady?.()===true&&stores.d1?.providerPressure?.()==='normal'&&stores.d1?.witnessRowsReserveReady?.()===true&&
+        authority.observedSealedDigest?.(prior)===captured.checkpoint.authorityDigest&&endpointResourceDigest(db[name])===captured.checkpoint.resourceDigest;
+      return extraction.bindGuardedNativeReceiptCurrent(captured,capturedCurrent);
+    });
+  }
   const issuedShadowProofs=new WeakSet();
   const sealToken=prior=>Object.freeze({source:prior.source,epoch:String(prior.epoch),
     cursor:prior.cursor,digest:prior.digest,verifiedAt:prior.verifiedAt,tables:prior.tables});
@@ -1053,14 +1095,16 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // Stop scheduling only; admitted transactions and final validated service
   // flushes still use the original serial/fenced database APIs.
   const api={init,start,stopBackground:()=>{background.stop();checkpointObserver=null;pendingCheckpointNotice=null;lastCheckpointNotice=null;},
-    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,coordinationInventory,tick,named,requestPromotion,standbySnapshot,sealedOwnerArchiveSnapshot,nativeAlertReceiptAvailable,writeNativeAlertReceipt,writeNativeShareRevokeReceipt,writeNativeDeviceRevokeReceipt,writeNativeBackupDeleteReceipt,writeNativeLayoutReceipt,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
+    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,coordinationInventory,tick,named,requestPromotion,standbySnapshot,sealedOwnerArchiveSnapshot,captureNativeReceiptHistory,nativeAlertReceiptAvailable,writeNativeAlertReceipt,writeNativeShareRevokeReceipt,writeNativeDeviceRevokeReceipt,writeNativeDeviceRenameReceipt,writeNativeBackupDeleteReceipt,writeNativeLayoutReceipt,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>observeRoute('rawBatch',null,()=>execute(batch[0].sql,batch[0].params,batch)));}};
   nativeAlertSources.set(api,writeNativeAlertReceipt);
   nativeShareRevokeSources.set(api,writeNativeShareRevokeReceipt);
   nativeDeviceRevokeSources.set(api,writeNativeDeviceRevokeReceipt);
+  nativeDeviceRenameSources.set(api,writeNativeDeviceRenameReceipt);
   nativeBackupDeleteSources.set(api,writeNativeBackupDeleteReceipt);
+  nativeReceiptHistorySources.set(api,captureNativeReceiptHistory);
   nativeLayoutSources.set(api,writeNativeLayoutReceipt);
   return api;
 }
@@ -1128,4 +1172,4 @@ function createRouter(env,stores,isActive){
     return blockedRouter('configuration_invalid');
   }
 }
-module.exports={router,createRouter,isUnconfirmedMutation,isNativeAlertReceiptSource,isNativeShareRevokeReceiptSource,isNativeDeviceRevokeReceiptSource,isNativeBackupDeleteReceiptSource,isNativeLayoutReceiptSource};
+module.exports={router,createRouter,isUnconfirmedMutation,isNativeAlertReceiptSource,isNativeShareRevokeReceiptSource,isNativeDeviceRevokeReceiptSource,isNativeDeviceRenameReceiptSource,isNativeBackupDeleteReceiptSource,isNativeLayoutReceiptSource,isNativeReceiptHistorySource};

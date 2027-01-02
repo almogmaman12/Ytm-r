@@ -177,3 +177,19 @@ test('exact prior native run/approval/artifact and sealed frame verified before 
  for(const f of [(r,u)=>{if(u.endsWith('/runs/122'))r.run_attempt=2;},(r,u)=>{if(u.endsWith('/runs/122'))r.actor={id:8,login:'other'};},(r,u)=>{if(u.endsWith('/runs/122/approvals'))r[0].bypassed=true;},(r,u)=>{if(u.endsWith('/runs/122/artifacts?per_page=10'))r.artifacts[0].digest='sha256:'+'f'.repeat(64);},(r,u)=>{if(u.endsWith('/runs/122/artifacts?per_page=10'))r.total_count=2;}]){const bad=harness({d:true,priorFault:f});const r=await bad.run();assert.equal(r.status,'prior_discovery_provenance_unconfirmed');assert(bad.calls.every(c=>c.url.startsWith('https://api.github.com/')));}
  const bad=harness({d:true});assert.equal((await bad.run({blankReceipt:'forged'})).status,'prior_discovery_receipt_unconfirmed');assert.equal(bad.calls.length,1);
 });
+
+
+test('post-deploy diagnostic is bounded static predicate and path only, original strict denial and single PUT preserved',async()=>{
+ const cases=[
+  ['version_module_shape',(r,url)=>{if(url.includes('/versions/'+newVersionId))delete r.modules;}],
+  ['version_module_digest',(r,url)=>{if(url.includes('/versions/'+newVersionId))r.modules[0].content_base64='YQ==';}],
+  ['version_binding_shape',(r,url)=>{if(url.includes('/versions/'+newVersionId))delete r.bindings;}],
+  ['version_namespace_shape',(r,url)=>{if(url.includes('/versions/'+newVersionId))r.bindings.find(b=>b.type==='durable_object_namespace').namespace_id=null;}],
+  ['version_migration_tag',(r,url)=>{if(url.includes('/versions/'+newVersionId))delete r.migration_tag;}],
+  ['version_env_mirror',(r,url)=>{if(url.includes('/versions/'+newVersionId))r.env={unexpected:{text:'never-log-provider-value'}};}],
+  ['active_deployment_shape',(r,url)=>{if(url.includes('/deployments?')&&r.deployments[0].id===newDeploymentId)r.deployments.push(deployment.deployments[0]);}],
+ ];
+ for(const [step,mutate] of cases){const h=harness({d:true,mutate});const r=await h.run();assert.equal(r.status,'deployment_readback_unconfirmed');assert.equal(r.readbackStep,step);assert.equal(r.blankSourceMethod,'immutable_modules');assert.equal(r.cleanupRequired,true);assert.equal(h.calls.filter(x=>x.method==='PUT').length,1);assert(!JSON.stringify(r).includes('never-log-provider-value'));}
+ let uploaded=false;const h=harness({d:true,mutate:(r,url,opt)=>{if(opt.method==='PUT')uploaded=true;if(url.endsWith('/versions/'+versionId+'?include=modules'))delete r.bindings;if(uploaded&&url.endsWith('/workers/'+worker.id))r.references.durable_objects=[{worker_name:'never-log-provider-value'}];}});
+ const r=await h.run();assert.equal(r.status,'deployment_readback_unconfirmed');assert.equal(r.blankSourceMethod,'immutable_modules_with_settings');assert.equal(r.readbackStep,'worker_references');assert.equal(r.requests,23);assert.equal(h.calls.filter(x=>x.method==='PUT').length,1);assert(!JSON.stringify(r).includes('never-log-provider-value'));
+});

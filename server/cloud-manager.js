@@ -714,6 +714,11 @@ function createManager({notify=()=>{},databaseRouter,primary,query,nativeLayoutR
     try{if(typeof removeCheckpointObserver==='function')removeCheckpointObserver();}catch{/* optional scheduling hint */}
     removeCheckpointObserver=null;background.stop();
   }
-  return {layout,report,start,stopBackground,backup,runIsolatedTursoV2:()=>v2Admin.run(),runIsolatedTursoConfigV3:()=>configV3Admin.run(),runIsolatedTursoSizeV4:()=>sizeV4Admin.run(),refreshRecovery:()=>background.stopped()?Promise.resolve():usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
+  // Private explicit maintenance only; never scheduled by backup/report or
+  // selected by a public request. Existing rotating backup flow unchanged.
+  const nativeReceiptHistory=portableArchive?null:require('./cloud-native-receipt-history-preservation').createLegacyReceiptHistoryPreserver({
+    router:databaseRouter,store:stores.supabase,receiptKey:env.YTMR_NATIVE_ALERT_RECEIPT_KEY,
+    available:()=>!background.stopped()&&!deferReplicaWork()&&!isolatedTursoAdminActive()&&!backupFlight&&!secondaryArchiveFlight&&!appFlight&&!validationFlight&&!planFlight});
+  return {layout,report,start,stopBackground,backup,...(nativeReceiptHistory?{preserveNativeReceiptHistory:(names,verifyOwner)=>nativeReceiptHistory.preserve(names,verifyOwner)}:{}),runIsolatedTursoV2:()=>v2Admin.run(),runIsolatedTursoConfigV3:()=>configV3Admin.run(),runIsolatedTursoSizeV4:()=>sizeV4Admin.run(),refreshRecovery:()=>background.stopped()?Promise.resolve():usage.refresh(true),recoveryQuota:()=>usage.recoveryQuota(),recoveryMeasurements:()=>usage.recoveryMeasurements(),prepare:()=>primary.init()};
 }
 module.exports={createManager,codec,snapshot,secondaryArchiveDue};

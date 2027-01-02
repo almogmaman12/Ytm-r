@@ -71,7 +71,12 @@ async function boundedBytes(r,cap){
  return Buffer.concat(chunks);
 }
 const bounded=async(r,cap)=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await boundedBytes(r,cap)));
-function refsBlank(w,a){const r=w.references;must(hex(w.id,32)&&w.name===a.workerName&&w.id!==a.account&&w.subdomain?.url==='https://'+a.workerName+'.'+a.accountSubdomain+'.workers.dev'&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false&&empty(w.tail_consumers)&&!!r&&['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'].every(k=>empty(r[k])));}
+function refsBlank(w,a,mark=()=>{}){const r=w.references;
+ mark('worker_identity');must(hex(w.id,32)&&w.name===a.workerName&&w.id!==a.account);
+ mark('worker_origin');must(w.subdomain?.url==='https://'+a.workerName+'.'+a.accountSubdomain+'.workers.dev'&&w.subdomain.enabled===true&&w.subdomain.previews_enabled===false);
+ mark('worker_observability');must(w.logpush===false&&w.observability?.enabled===false&&empty(w.tail_consumers));
+ mark('worker_references');must(!!r&&['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'].every(k=>empty(r[k])));}
+
 function current(d){must(Array.isArray(d.deployments)&&d.deployments.length===1);const x=d.deployments[0];must(uuid(x.id)&&Array.isArray(x.versions)&&x.versions.length===1&&x.versions[0]?.percentage===100&&uuid(x.versions[0]?.version_id));return {deploymentId:x.id,versionId:x.versions[0].version_id};}
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
 const unspecified=v=>v===undefined||v===null;
@@ -126,24 +131,30 @@ function validateSecrets(a,values){
   must(Buffer.concat([Buffer.from([4]),Buffer.from(p.x,'base64url'),Buffer.from(p.y,'base64url')]).toString('hex')===pin);
  }
 }
-function verifyUpload(v,a,id){
- must(v.id===id&&v.main_module===names[0]&&v.compatibility_date==='2026-12-25'&&(!Object.hasOwn(v,'compatibility_flags')||empty(v.compatibility_flags))&&Array.isArray(v.modules)&&v.modules.length===names.length&&Array.isArray(v.bindings)&&v.bindings.length===publicVars.length+secrets.length+1&&new Set(v.bindings.map(b=>b.name)).size===v.bindings.length&&!v.assets&&(!v.containers||empty(v.containers)));
+function verifyUpload(v,a,id,mark=()=>{}){
+ mark('version_identity');must(v.id===id&&v.main_module===names[0]&&v.compatibility_date==='2026-12-25'&&(!Object.hasOwn(v,'compatibility_flags')||empty(v.compatibility_flags)));
+ mark('version_module_shape');must(Array.isArray(v.modules)&&v.modules.length===names.length);
+ mark('version_binding_shape');must(Array.isArray(v.bindings)&&v.bindings.length===publicVars.length+secrets.length+1&&new Set(v.bindings.map(b=>b.name)).size===v.bindings.length);
+ mark('version_resource_shape');must(!v.assets&&(!v.containers||empty(v.containers)));
+ mark('version_module_digest');
  for(const m of a.modules){const x=v.modules.find(x=>x.name===m.name);must(x?.content_type==='application/javascript+module'&&typeof x.content_base64==='string');const raw=Buffer.from(x.content_base64,'base64');must(raw.toString('base64')===x.content_base64&&sha(raw)===m.sha256);}
- for(const k of publicVars){const b=v.bindings.find(b=>b.name===k);must(b?.type==='plain_text'&&b.text===a.vars[k]);}
- for(const k of secrets){const b=v.bindings.find(b=>b.name===k);must(b?.type==='secret_text'&&!Object.hasOwn(b,'text')&&!Object.hasOwn(b,'value'));}
- const d=v.bindings.find(b=>b.name==='WAKE_QUALIFICATION');must(d?.type==='durable_object_namespace'&&d.class_name==='WakeQualification'&&(!d.script_name||d.script_name===a.workerName)&&!d.environment&&!d.dispatch_namespace);
- must(hex(d.namespace_id,32)&&d.namespace_id!==a.workerId&&d.namespace_id!==a.account&&v.migration_tag==='v1');
+ mark('version_public_binding');for(const k of publicVars){const b=v.bindings.find(b=>b.name===k);must(b?.type==='plain_text'&&b.text===a.vars[k]);}
+ mark('version_secret_shape');for(const k of secrets){const b=v.bindings.find(b=>b.name===k);must(b?.type==='secret_text'&&!Object.hasOwn(b,'text')&&!Object.hasOwn(b,'value'));}
+ mark('version_namespace_shape');const d=v.bindings.find(b=>b.name==='WAKE_QUALIFICATION');must(d?.type==='durable_object_namespace'&&d.class_name==='WakeQualification'&&(!d.script_name||d.script_name===a.workerName)&&!d.environment&&!d.dispatch_namespace);
+ must(hex(d.namespace_id,32)&&d.namespace_id!==a.workerId&&d.namespace_id!==a.account);
+ mark('version_migration_tag');must(v.migration_tag==='v1');
  // Official version GET may derive an env mirror keyed by binding name.
  // It must match the verified binding payload exactly (without name);
  // unknown/extra/conflicting data or exposed secret values fail closed.
- if(Object.hasOwn(v,'env')){
+ mark('version_env_mirror');if(Object.hasOwn(v,'env')){
   must(plain(v.env)&&exact(v.env,v.bindings.map(b=>b.name)));
   for(const {name,...binding} of v.bindings)must(plain(v.env[name])&&canonicalWakeReviewPlan(v.env[name])===canonicalWakeReviewPlan(binding));
  }
  return d.namespace_id;
 }
 export async function runWakeHostedOperator({staticPlan,env,githubToken,cloudToken,readbackToken,receiptKey,secretValues,blankReceipt,fetchImpl,now=Date.now}={}){
- let stage='review_configuration',mutationAttempted=false,calls=0,providerHttpStatus=null,providerErrorCodes=[];
+ let stage='review_configuration',mutationAttempted=false,calls=0,providerHttpStatus=null,providerErrorCodes=[],readbackStep=null,blankSourceMethod=null;
+ const markReadback=step=>{readbackStep=step;};
  try{
   must(githubToken!==cloudToken&&hex(receiptKey,64)&&typeof fetchImpl==='function');
   stage='review_github_token';must(token(githubToken,8192));
@@ -196,7 +207,7 @@ export async function runWakeHostedOperator({staticPlan,env,githubToken,cloudTok
    else if(p==='scripts/'+a.workerName+'/settings'){blankResourceMetadata(v);must(empty(v.bindings));explicitEmptyVersionBindings(v);}
    return v;
   }});
-  const codeDigest=blankCodeDigest(source);stage='discovery';
+  blankSourceMethod=source.method;const codeDigest=blankCodeDigest(source);stage='discovery';
   must(empty((await cf(cronPath)).schedules));
   const w2=await cf(wp);refsBlank(w2,a);must(w.id===w2.id&&JSON.stringify(current(await cf(depPath)))===JSON.stringify(d));
   if(a.operation==='discover')return {status:'ok',productionEligible:false,sealedReceipt:protectReceipt({workerId:w.id,...d,workerName:a.workerName,blankCodeDigest:codeDigest,blankSourceProof:{format:'ytmr-wake-blank-source-proof-v2',runId:env.GITHUB_RUN_ID,sha:env.GITHUB_SHA,documentDigest:sha(staticPlan),reviewCommentDigest:sha(comment),moduleName:source.name,moduleSha256:sha(source.bytes),sourceMethod:source.method,moduleContentBase64:source.bytes.toString('base64')}},receiptKey,staticPlan,env),requests:calls};
@@ -220,10 +231,14 @@ export async function runWakeHostedOperator({staticPlan,env,githubToken,cloudTok
   // not an immutable version/deployment ID. Resolve those independently by
   // exact subsequent readback. Never rely on transport ACK alone.
   must(applied?.id===a.workerName&&applied.migration_tag==='v1'&&applied.has_modules===true&&applied.has_assets!==true&&applied.logpush===false&&applied.observability?.enabled===false);
-  stage='deployment_readback';const final=current(await cf(depPath));must(final.deploymentId!==d.deploymentId&&final.versionId!==d.versionId);
-  const namespaceId=verifyUpload(await cf(wp+'/versions/'+final.versionId+'?include=modules','GET',undefined,2*1024*1024),a,final.versionId);
-  const endWorker=await cf(wp);refsBlank(endWorker,a);must(endWorker.id===w.id&&JSON.stringify(current(await cf(depPath)))===JSON.stringify(final)&&empty((await cf(cronPath)).schedules));
+  stage='deployment_readback';markReadback('active_deployment_get');const activeDeployment=await cf(depPath);
+  markReadback('active_deployment_shape');const final=current(activeDeployment);must(final.deploymentId!==d.deploymentId&&final.versionId!==d.versionId);
+  markReadback('version_get');const namespaceId=verifyUpload(await cf(wp+'/versions/'+final.versionId+'?include=modules','GET',undefined,2*1024*1024),a,final.versionId,markReadback);
+  markReadback('final_worker_get');const endWorker=await cf(wp);refsBlank(endWorker,a,markReadback);
+  markReadback('final_worker_identity');must(endWorker.id===w.id);
+  markReadback('final_deployment_get');const endDeployment=await cf(depPath);markReadback('final_deployment_shape');must(JSON.stringify(current(endDeployment))===JSON.stringify(final));
+  markReadback('final_schedules_get');const endSchedules=await cf(cronPath);markReadback('final_schedules_shape');must(empty(endSchedules.schedules));
   return {status:'ok',productionEligible:false,sealedReceipt:protectReceipt({workerName:a.workerName,workerId:w.id,namespaceId,...final},receiptKey,staticPlan,env),requests:calls};
- }catch{return {status:stage+'_unconfirmed',productionEligible:false,cleanupRequired:mutationAttempted,requests:calls,...(providerHttpStatus!==null?{providerHttpStatus}:{}),...(providerErrorCodes.length?{providerErrorCodes}: {})};}
+ }catch{return {status:stage+'_unconfirmed',productionEligible:false,cleanupRequired:mutationAttempted,requests:calls,...(stage==='deployment_readback'?{readbackStep,blankSourceMethod}:{}),...(providerHttpStatus!==null?{providerHttpStatus}:{}),...(providerErrorCodes.length?{providerErrorCodes}: {})};}
 }
 export const wakeReviewModuleInputs=Object.freeze([...names]);

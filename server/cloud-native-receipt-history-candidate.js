@@ -9,6 +9,7 @@ const inspectors=[
  require('./cloud-native-layout-receipt').inspectHistoricalReceipt,
  require('./cloud-native-share-revoke-receipt').inspectHistoricalReceipt,
  require('./cloud-native-device-revoke-receipt').inspectHistoricalReceipt,
+ require('./cloud-native-device-rename-receipt').inspectHistoricalReceipt,
  require('./cloud-native-backup-delete-receipt').inspectHistoricalReceipt
 ];
 const fail=()=>Error('Historical receipt candidate unconfirmed');

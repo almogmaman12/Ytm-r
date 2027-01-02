@@ -47,7 +47,13 @@ function fakeTransport(review,{fault,pairedPrior,functionalReview=false}={}){
   const w=[app,auth].find(w=>p===('workers/'+w.id)||p.startsWith('workers/'+w.id+'/')||p==='scripts/'+w.name||p.startsWith('scripts/'+w.name+'/'));assert.ok(w);
   assert.equal(o.headers.Authorization,'Bearer '+tokens[w.which+(method==='GET'?'Reader':'Editor')]);
   if(method==='PATCH'){assert.equal(p,'workers/'+w.id);w.configured=true;return cf(shape(w));}
-  if(method==='GET'&&p==='workers/'+w.id){const a=shape(w);if(fault==='foreign-inbound'&&linked&&w===auth)a.references.durable_objects.push({...a.references.durable_objects[0],worker_id:'f'.repeat(32)});return cf(a);}
+  if(method==='GET'&&p==='workers/'+w.id){const a=shape(w);if(fault==='foreign-inbound'&&linked&&w===auth)a.references.durable_objects.push({...a.references.durable_objects[0],worker_id:'f'.repeat(32)});
+   if(w===auth&&w.current!==w.blank&&!linked){
+    if(fault==='authority-self-inbound')a.references.durable_objects.push({namespace_id:namespaceId,namespace_name:'sensitive-fictional-provider-name',worker_id:auth.id,worker_name:auth.name});
+    if(fault==='authority-observability')a.observability.enabled=true;
+    if(fault==='authority-worker-get')return new Response(null,{status:503});
+   }
+   return cf(a);}
   if(method==='GET'&&p.endsWith('/schedules'))return cf({schedules:[]});
   if(method==='GET'&&p==='scripts/'+w.name+'/settings')return cf({bindings:[]});
   if(method==='GET'&&p==='scripts/'+w.name){
@@ -87,7 +93,7 @@ test('two-worker provisioning completes exact mocked readback and fails closed o
   const artifacts=await buildSingleD1HostedArtifacts();
   const plan={format:'ytmr-single-d1-provision-v3',sourceSha:sha,target,artifactDigests:{app:artifacts.app.digest,authority:artifacts.authority.digest},qualificationId:h('qualification id'),rateKeyProof:singleD1RateProof(JSON.parse(syntheticKeys)[rateRootName],h('qualification id')),operationId:uuid(6),keysDigest:h(syntheticKeys),wrapKeyDigest:h(wrapKey),credentials:Object.fromEntries(Object.entries(tokens).map(([k,v])=>[k,{digest:h(v),issuedAt:at-1000,expiresAt:at+1000000}])),issuedAt:at-100,expiresAt:at+900000,activeIssuedAt:at+600000,quota:{observedAt:at-1000,periodEnd:at+1100000,freePlan:true,remainingReads:400000,remainingWrites:20000,remainingStorageBytes:4194304,remainingWorkerRequests:200,remainingDoRequests:200,remainingDoReads:800000,remainingDoWrites:20000},quotaReceiptDigest:h('quota'),inventoryDigest:h('inventory'),localCrossScriptReviewDigest:h('local'),reviewNonce:h('review'),environmentId:789,...Object.fromEntries(flags.map(k=>[k,true]))};
   const raw=canonical(plan),e=env(raw),review=module.validateProvisionPlan(raw,e,at).review;
-  for(const fault of [undefined,'legacy-both','blank-http','blank-contradictory','ambiguous-upload','foreign-inbound','wrong-d1','blank-drift','blank-env','bad-discovery-env']){
+  for(const fault of [undefined,'legacy-both','blank-http','blank-contradictory','ambiguous-upload','foreign-inbound','wrong-d1','blank-drift','blank-env','bad-discovery-env','authority-self-inbound','authority-observability','authority-worker-get']){
    const transport=fakeTransport(review,{fault});
    const result=await module.provisionIsolatedSingleD1({staticPlan:raw,env:e,githubToken,tokens,syntheticKeys,wrapKey,fetchImpl:transport.fetchImpl,now:()=>at});
    if(!fault||fault==='legacy-both'){
@@ -101,7 +107,15 @@ test('two-worker provisioning completes exact mocked readback and fails closed o
    }else{
     assert.equal(result.status,'provisioning_incomplete_cleanup_required');assert.ok(result.cleanup.targetDigest===pin);assert.ok(result.mutations<=9);
     if(fault==='ambiguous-upload'){assert.equal(result.stage,'authority_discovery');assert.equal(transport.calls.filter(c=>c.method==='PUT').length,1);}
-    if(fault==='foreign-inbound')assert.equal(result.stage,'active_versions');
+    if(fault==='foreign-inbound'){assert.equal(result.stage,'active_versions');assert.deepEqual(result.readbackFailure,{step:'active_versions',worker:'authority',field:'references_do_link_count'});}
+    const postMigrationFields={'authority-self-inbound':'references_do_unlinked_empty','authority-observability':'worker_observability','authority-worker-get':'worker_get_response'};
+    if(Object.hasOwn(postMigrationFields,fault)){
+     assert.equal(result.stage,'authority_discovery');assert.equal(result.discoveryCalls,0);assert.equal(result.cleanup.namespaceId,namespaceId);
+     assert.deepEqual(result.readbackFailure,{step:'authority_discovery',worker:'authority',field:postMigrationFields[fault]});
+     assert.ok(!JSON.stringify(result.readbackFailure).includes('sensitive-fictional-provider-name'));
+     assert.equal(transport.calls.filter(c=>c.method==='PUT').length,1);
+     assert.equal(transport.calls.filter(c=>c.host==='api.cloudflare.com'&&c.method==='POST').length,0);
+    }
     if(fault==='wrong-d1')assert.equal(result.stage,'active_versions');
     if(fault==='bad-discovery-env'){assert.equal(result.stage,'authority_discovery');assert.equal(result.discoveryCalls,0);}
     if(['blank-drift','blank-env','blank-http','blank-contradictory'].includes(fault)){assert.equal(result.stage,'blank_preflight');assert.equal(result.mutations,0);if(['blank-http','blank-contradictory'].includes(fault))assert.equal(transport.calls.filter(c=>c.host==='api.cloudflare.com').length,3);}

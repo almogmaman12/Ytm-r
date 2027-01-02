@@ -142,7 +142,7 @@ $('deviceName').onchange = () => {
   const n = $('deviceName').value.replace(/[^\p{L}\p{N} ._'’-]/gu, '').trim().slice(0, 24);
   $('deviceName').value = n;
   try { n ? localStorage.setItem('deviceName', n) : localStorage.removeItem('deviceName'); } catch {}
-  sendName();phoneSettingsStatus();
+  sendName(true);phoneSettingsStatus();
 };
 $('codeOk').onclick = () => {
   const c = $('codeInput').value;

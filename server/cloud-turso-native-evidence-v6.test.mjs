@@ -168,7 +168,18 @@ test('isolated full native GET transport verifies real local first-parent claim 
     actor:first?owner:bot,triggering_actor:first?owner:bot,status:first?'completed':'in_progress',...(first?{conclusion:'success'}:{}),
     display_title:'Turso scoped Reader v6 '+(first?'dispatch':'hosted')+' '+resourcePairDigest+' '+staticPlanDigest,created_at:iso(first?stamp.dispatcher:stamp.target)};
   }else if(p==='actions/runs/2/jobs?per_page=10')v={total_count:1,jobs:[{name:'read',status:'in_progress',run_attempt:1,head_sha:sourceSha,run_id:2}]};
-  else if(p==='environments/'+envName)v={id:altered==='wrong-env'?3:32967450417,name:envName,can_admins_bypass:altered==='admin-bypass',deployment_branch_policy:{protected_branches:false,custom_branch_policies:true},protection_rules:[{type:'required_reviewers',prevent_self_review:true,reviewers:[{type:'User',reviewer:owner}]}]};
+  else if(p==='environments/'+envName){
+   const reviewer={id:79180994,node_id:'GA_kwDOVUePe84EuDTC',type:'required_reviewers',prevent_self_review:altered!=='self-review-allowed',reviewers:[{type:'User',reviewer:owner}]},branch={id:79180995,node_id:'GA_kwDOVUePe84EuDTD',type:'branch_policy'};
+   let protection_rules=[reviewer,branch];
+   if(altered==='missing-branch-marker')protection_rules=[reviewer];
+   if(altered==='duplicate-branch-marker')protection_rules=[branch,branch];
+   if(altered==='extra-protection')protection_rules.push({type:'wait_timer'});
+   if(altered==='unknown-protection')protection_rules=[reviewer,{type:'unknown'}];
+   if(altered==='malformed-branch-marker')protection_rules=[reviewer,{...branch,node_id:null}];
+   if(altered==='wrong-branch-marker-id')protection_rules=[reviewer,{...branch,id:1}];
+   if(altered==='wrong-reviewer-marker-id')protection_rules=[{...reviewer,id:1},branch];
+   v={id:altered==='wrong-env'?3:32967450417,name:envName,can_admins_bypass:altered==='admin-bypass',deployment_branch_policy:{protected_branches:false,custom_branch_policies:true},protection_rules};
+  }
   else if(p==='environments/'+envName+'/deployment-branch-policies?per_page=100')v={total_count:1,branch_policies:[{id:altered==='wrong-branch-rule'?1:73753441,name:'main',type:'branch'}]};
   else if(p==='actions/runs/2/approvals')v=[{state:'approved',user:owner,environments:[{id:32967450417,name:envName}],comment:['wrong-comment','omitted-wrong-comment'].includes(altered)?'not exact':comment}];
   else assert.fail('unplanned GitHub request');
@@ -181,7 +192,7 @@ test('isolated full native GET transport verifies real local first-parent claim 
  assert.deepEqual(reviewed.ownerObservedOmittedBypassRuleIds,expectedMainRuleIdsV6);assert.equal(reviewed.providerPermit,false);assert.equal(nativeClaimProvenanceV6(reviewed),null);
  await assert.rejects(verifySyntheticNativeClaimContractV6({...args,protectionRaw:undefined}));
  for(const change of [{YTMR_TURSO_V6_ENVIRONMENT_ID:'1'},{YTMR_TURSO_V6_REVIEWER_ID:'1'},{EXPECTED_RESOURCE_PAIR_DIGEST:h('wrong pair')},{YTMR_TURSO_V6_ARMED_TARGET_RUN_ID:'999'}])await assert.rejects(verifySyntheticNativeClaimContractV6({...args,env:{...env,...change}}));
- for(const mode of ['wrong-comment','omitted-wrong-comment','nonempty-bypass','wrong-origin','wrong-rule-name','suite-bypass','bad-pr','wrong-env','admin-bypass','wrong-branch-rule']){
+ for(const mode of ['wrong-comment','omitted-wrong-comment','nonempty-bypass','wrong-origin','wrong-rule-name','suite-bypass','bad-pr','wrong-env','admin-bypass','wrong-branch-rule','missing-branch-marker','duplicate-branch-marker','extra-protection','unknown-protection','malformed-branch-marker','wrong-branch-marker-id','wrong-reviewer-marker-id','self-review-allowed']){
   altered=mode;await assert.rejects(verifySyntheticNativeClaimContractV6(args));
  }
  altered='omitted-bypass';
