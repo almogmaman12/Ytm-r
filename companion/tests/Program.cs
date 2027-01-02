@@ -7,7 +7,6 @@ if (args.Length == 1 && args[0] == "native")
     if(NativeMonitor.RetrySeconds(1)!=3||NativeMonitor.RetrySeconds(2)!=6||NativeMonitor.RetrySeconds(6)!=120||NativeMonitor.RetrySeconds(1,4003)!=900)throw new Exception("Reconnect backoff or auth cooldown incorrect.");
     await FilePreviewTests.Run();
     await WakeReconnectProofTests.Run();
-    NativeCustodianCiphertextStageTests.Run();
     if(!new Settings().NativeFiles||new Settings().NativeFilesDocuments||new Settings().NativeFilesDownloads)throw new Exception("File permission defaults incorrect.");
     var folder=Path.Combine(Path.GetTempPath(),"ytmr-files-"+Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(folder);

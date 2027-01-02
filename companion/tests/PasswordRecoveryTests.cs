@@ -162,10 +162,6 @@ internal static class PasswordRecoveryTests
                 var restarted=New();
                 Check(restarted.MatchesCurrent(handler,settings,proposalDigest,approval.ReceiptDigest)&&
                     !restarted.MatchesCurrent(handler,settings,proposalDigest,Tag("old receipt")),"Durable custody receipt pin mismatch");
-                Check(restarted.MatchesCurrentTerm(handler,settings,proposalDigest,approval.ReceiptDigest,p.TermId,p.TermFloorDigest)&&
-                    !restarted.MatchesCurrentTerm(handler,settings,proposalDigest,approval.ReceiptDigest,Tag("wrong term"),p.TermFloorDigest)&&
-                    !restarted.MatchesCurrentTerm(handler,settings,proposalDigest,approval.ReceiptDigest,p.TermId,Tag("wrong floor")),
-                    "Fixed-term ciphertext stage consent binding failed");
                 string file=Path.Combine(custodyDir,"custodian-enrollment-receipt.v1.dpapi");
                 Check(!Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains(assertion,StringComparison.Ordinal),"Passkey assertion persisted in plaintext");
                 at+=120001;elapsed+=120001;

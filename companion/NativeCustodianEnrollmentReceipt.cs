@@ -174,22 +174,4 @@ internal sealed class NativeCustodianEnrollmentReceipt
         if(!enabled)return false;
         lock(gate){try{return ValidRecord(Read(),vault,current,expectedProposalDigest,expectedReceiptDigest,false);}catch{return false;}}
     }
-    // Fixed-term binding for future encrypted segment custody. This still
-    // proves only consent, not independent journal/authority acceptance.
-    internal bool MatchesCurrentTerm(PasswordVault vault,Settings current,string expectedProposalDigest,string expectedReceiptDigest,
-        string expectedTermId,string expectedEnrolledTermFloorDigest)
-    {
-        if(!enabled||!Hex(expectedTermId)||!Hex(expectedEnrolledTermFloorDigest))return false;
-        lock(gate)
-        {
-            try
-            {
-                var r=Read();
-                return r.Proposal.Proposal.TermId==expectedTermId&&r.Proposal.Proposal.TermFloorDigest==expectedEnrolledTermFloorDigest&&
-                    ValidRecord(r,vault,current,expectedProposalDigest,expectedReceiptDigest,false);
-            }
-            catch{return false;}
-        }
-    }
-
 }
