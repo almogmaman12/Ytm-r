@@ -168,3 +168,53 @@ test('approved logical SQLite measurement requires actual native bounded receipt
  const old=fixture();old.reports[2].version=1;delete old.reports[2].operations.measureTableStorage.measurement;assert.equal(assess(old).status,'blocked');
  const reused=fixture();reused.reports[2].operations.measureTableStorage.measurement.meterReservationReceiptDigest=reused.reports[2].operations.measureTableStorage.nativeReceiptDigest;assert.equal(assess(reused).status,'blocked');
 });
+
+test('private immutable production enrollment recognizes DO-only proof, never universal alternate authority or production activation',async t=>{
+ const {mkdtemp,mkdir,writeFile,chmod,symlink,rm,readFile}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const {default:loader}=await import('./cloud-native-production-enrollment.js');
+ const dir=await mkdtemp(join(tmpdir(),'ytmr-enrollment-fixture-'));t.after(()=>rm(dir,{recursive:true,force:true}));await chmod(dir,0o700);
+ const f=fixture(),entrypointDigest=h(await readFile(new URL('./server.js',import.meta.url)));
+ f.plan.entrypointDigest=entrypointDigest;f.pins.currentEntrypointDigest=entrypointDigest;f.pins.expectedPlanDigest=digest(f.plan);
+ for(const r of f.reports){r.entrypointDigest=entrypointDigest;r.planDigest=f.pins.expectedPlanDigest;}
+ const reports=f.reports.map(envelope),qualificationEvidenceDigest=h(JSON.stringify(reports.map(x=>h(x.body))));
+ const ek=generateKeyPairSync('ed25519'),bk=generateKeyPairSync('ed25519'),keyId=k=>h(k.publicKey.export({type:'spki',format:'der'})),pem=k=>k.publicKey.export({type:'spki',format:'pem'});
+ const signed=(k,v)=>{const body=JSON.stringify(v);return {body,signature:sign(null,Buffer.from(body),k.privateKey).toString('base64url')};};
+ const releaseDigest=h('synthetic release'),legacyRetirementEvidenceDigest=h('synthetic retirement'),escrowEvidenceDigest=h('synthetic escrow');
+ const initial={provider:'Neon',namespace:h('ns'),deploymentDigest:h('dep'),resourceDigest:h('app'),qualificationDigest:h('qual'),journalResourceDigest:h('log'),
+  verificationKeyDigest:h('journal verifier'),journalKeyDigest:h('journal key'),generation:h('incumbent'),epoch:'1',revision:'0',index:'1',authorityDigest:h('authority'),headDigest:h('head'),digest:h('state'),commitMarginMs:1000,uncertaintyMs:1000};
+ const profile={provider:initial.provider,resourceDigest:initial.resourceDigest,qualificationDigest:initial.qualificationDigest,journalDomain:'Cloudflare DO',journalResourceDigest:initial.journalResourceDigest,
+  verificationKeyDigest:initial.verificationKeyDigest,journalKeyDigest:initial.journalKeyDigest,custodyDigest:escrowEvidenceDigest,budgetDigest:h('budget'),retentionResourceDigest:h('retention')};
+ const deployment={namespace:initial.namespace,deploymentDigest:initial.deploymentDigest,releaseDigest,hostedEvidenceDigest:qualificationEvidenceDigest,legacyRetirementDigest:legacyRetirementEvidenceDigest,profiles:[profile]};
+ const e={version:1,kind:'ytmr-production-independent-host-enrollment-v1',authorityProfile:'do-capability-only-v1',releaseDigest,deployment,initial,
+  custodians:[0,1,2,3].map(i=>({mode:i===3?'admission':'lease',signerDigest:h('signer '+i),endpointDigests:[h('endpoint '+i)]})),
+  hostBootstrapVerifierDigest:h('bootstrap'),qualificationEvidenceDigest,journalEvidenceDigest:h('journal evidence'),retentionEvidenceDigest:h('retention evidence'),
+  escrowEvidenceDigest,legacyRetirementEvidenceDigest,issuedAt:now-1000,expiresAt:now+10000};
+ const {expectedPlanDigest,...currentBuild}=f.pins;
+ const buildProof=signed(bk,{version:1,kind:'ytmr-authenticated-current-deployed-build-v1',...currentBuild,releaseDigest,issuedAt:now-500,expiresAt:now+10000});
+ const file=join(dir,'enrollment.json'),opts={file,enrollmentKey:pem(ek),enrollmentKeyDigest:keyId(ek),buildKey:pem(bk),buildKeyDigest:keyId(bk),
+  qualificationKey:verificationKey,qualificationKeyDigest:verificationKeyDigest,expectedReleaseDigest:releaseDigest,expectedLegacyRetirementDigest:legacyRetirementEvidenceDigest,expectedPlanDigest,currentBuild,clock:()=>now,elapsed:()=>100};
+ const write=async(e,proofs=reports)=>{const raw=JSON.stringify({enrollment:signed(ek,e),buildProof,plan:f.plan,reports:proofs});await writeFile(file,raw,{mode:0o600});return h(raw);};
+ const expectedFileDigest=await write(e);
+ const result=await loader.inspectEnrollmentFile({...opts,expectedFileDigest});
+ assert.deepEqual(result,{status:'do_only_capability_preflight',authorityProfile:'do-capability-only-v1',universalSingleSurvivorVerified:false,productionEligible:false,authorityGranted:false,applicationAck:false});
+ assert.throws(()=>loader.createEnrolledBootstrapView(result,{}));
+ await assert.rejects(loader.loadProductionIndependentEnrollment());
+ // A valid independent-signer envelope naming a different architecture is
+ // insufficient; no equivalent non-DO hosted verifier exists.
+ await assert.rejects(loader.inspectEnrollmentFile({...opts,expectedFileDigest:await write({...e,authorityProfile:'independent-custodian-v1'})}));
+ await assert.rejects(loader.inspectEnrollmentFile({...opts,expectedFileDigest:await write(e,reports.slice(0,3))}));
+ await write(e);await chmod(file,0o644);await assert.rejects(loader.inspectEnrollmentFile({...opts,expectedFileDigest}));await chmod(file,0o600);
+ const linked=join(dir,'symlink.json');await symlink(file,linked);await assert.rejects(loader.inspectEnrollmentFile({...opts,file:linked,expectedFileDigest}));
+ // Immediate dirname is a real private directory, but one of its
+ // ancestors is a symlink. O_NOFOLLOW on the leaf alone is insufficient.
+ const trueParent=join(dir,'real'),privateChild=join(trueParent,'private');
+ await mkdir(trueParent,{mode:0o700});await mkdir(privateChild,{mode:0o700});
+ await writeFile(join(privateChild,'enrollment.json'),await readFile(file),{mode:0o600});
+ const linkedAncestor=join(dir,'ancestor');await symlink(trueParent,linkedAncestor,'dir');
+ await assert.rejects(loader.inspectEnrollmentFile({...opts,file:join(linkedAncestor,'private','enrollment.json'),expectedFileDigest}));
+ await chmod(trueParent,0o777);
+ await assert.rejects(loader.inspectEnrollmentFile({...opts,file:join(privateChild,'enrollment.json'),expectedFileDigest}));
+ await chmod(trueParent,0o700);
+
+ await assert.rejects(loader.inspectEnrollmentFile({...opts,expectedFileDigest:h('tampered')}));
+});

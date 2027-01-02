@@ -8,7 +8,8 @@ const inspectors=[
  require('./cloud-native-alert-receipt').inspectHistoricalReceipt,
  require('./cloud-native-layout-receipt').inspectHistoricalReceipt,
  require('./cloud-native-share-revoke-receipt').inspectHistoricalReceipt,
- require('./cloud-native-device-revoke-receipt').inspectHistoricalReceipt
+ require('./cloud-native-device-revoke-receipt').inspectHistoricalReceipt,
+ require('./cloud-native-backup-delete-receipt').inspectHistoricalReceipt
 ];
 const fail=()=>Error('Historical receipt candidate unconfirmed');
 const exact=(x,fields)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===fields.length&&fields.every(k=>Object.hasOwn(x,k));

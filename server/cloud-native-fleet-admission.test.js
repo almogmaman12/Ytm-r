@@ -557,3 +557,48 @@ test('owner predecessor named row identity and active slot are checked, relay ex
  assert.deepEqual(helper.stageRelayPredecessor(room,pin,[{...relay,observed_ms:'150'}]),{status:'relay_session_predecessor_staged',applicationAck:false,productionEligible:false});
  assert.throws(()=>helper.stageSharePredecessor(room,{shareId:id,configVersion:version},{config:cfg,history:'[]',synced:null,secret_hash:hash('private')}));
 });
+
+test('custodian-bound HTTPS composition forwards exact branded host startup proof for three fixed actual native projections',async t=>{
+ const f=await fixture(t),{createNativeAuthorityCustodianClient,createCustodianBoundNativeFleetAdmission,custodianHostIdentity}=require('./cloud-native-authority-custodian-client');
+ const {createHostDeviceBootstrapVerifier}=require('./cloud-native-host-device-bootstrap');
+ const p=f.initial,d=f.options.deployment,leaseSigners=[keys(),keys(),keys()],a=keys(),bootstrap=keys();
+ const ids=leaseSigners.map(k=>k.digest).sort(),validatorSetDigest=hash(JSON.stringify(ids));
+ const profileDigest=hash(JSON.stringify(['ytmr-native-host-profile-v1',...Object.values(d.profiles[0])]));
+ const deploymentBindingDigest=hash(JSON.stringify(['ytmr-native-host-deployment-v1',d.namespace,d.deploymentDigest,d.releaseDigest,d.hostedEvidenceDigest,d.legacyRetirementDigest,[profileDigest],validatorSetDigest]));
+ const fields=['namespace','generation','authorityDigest','resourceDigest','qualificationDigest','journalResourceDigest','deploymentDigest','verificationKeyDigest','journalKeyDigest'];
+ const subject=hash(JSON.stringify(['ytmr-lease-membership-v1',...fields.map(k=>p[k]),p.provider,p.epoch,p.uncertaintyMs,p.commitMarginMs,ids]));
+ let reads=0,admissions=0,proofs=0;
+ function client(mode,k,i){
+  const url='https://isolated-'+i+'.invalid/v1/ytmr/native-authority/'+(mode==='lease'?'lease-read':'admission-read'),scopeDigest=hash('scope '+i),authenticationKey=crypto.randomBytes(32).toString('hex');
+  const pins=crypto.pbkdf2Sync(Buffer.from(authenticationKey,'hex'),JSON.stringify(['ytmr-native-authority-custodian-pins-v2',mode,url,scopeDigest,k.digest]),600000,64,'sha256');
+  const endpoint={url,scopeDigest,endpointDigest:pins.subarray(32).toString('hex'),authenticationKey,authenticationKeyDigest:pins.subarray(0,32).toString('hex')};pins.fill(0);
+  return createNativeAuthorityCustodianClient({mode,signerPublicKey:k.pem,signerDigest:k.digest,endpoints:[endpoint],
+   ...(mode==='lease'?{leaseSubject:subject}:{admissionPin:{deploymentBindingDigest,validatorSetDigest,profileDigests:[profileDigest]}}),
+   reserve:()=>true,clock:f.options.clock,elapsed:f.options.elapsed,fetchImpl:async(url,o)=>{
+    const r=JSON.parse(o.body);let v;
+    if(mode==='lease'){reads++;const {revision,digest,index,headDigest}=p;v={revision,digest,index,headDigest,signature:crypto.sign(null,Buffer.from(JSON.stringify([r,revision,digest,index,headDigest])),k.privateKey).toString('base64url')};}
+    else{admissions++;v=signed(k,r);}
+    const response=new Response(JSON.stringify(v),{status:200,headers:{'content-type':'application/json'}});Object.defineProperty(response,'url',{value:url});return response;
+   }});
+ }
+ const leaseCustodians=leaseSigners.map((k,i)=>client('lease',k,i)),admissionCustodian=client('admission',a,3);
+ t.after(()=>{for(const c of [...leaseCustodians,admissionCustodian])c.close();});
+ const args={deployment:d,initial:p,leaseCustodians,admissionCustodian,configuration:f.options.configuration,serviceOptions:f.options.serviceOptions,clock:f.options.clock,elapsed:f.options.elapsed};
+ const absent=createCustodianBoundNativeFleetAdmission(args);
+ await absent.start();const beforeAbsent=f.counts().transactions;await assert.rejects(absent.readHostDeviceBootstrap());assert.equal(f.counts().transactions,beforeAbsent);absent.close();
+ assert.throws(()=>createCustodianBoundNativeFleetAdmission({...args,hostDeviceBootstrap:{authorize:()=>true}}));
+ const proof=createHostDeviceBootstrapVerifier({verificationKey:bootstrap.pem,verificationKeyDigest:bootstrap.digest,pushKeyId:hash('synthetic push'),clock:f.options.clock,elapsed:f.options.elapsed,readProof:r=>{proofs++;return signed(bootstrap,r);}});
+ const host=createCustodianBoundNativeFleetAdmission({...args,hostDeviceBootstrap:proof});
+ const brand=custodianHostIdentity(host);
+ assert.equal(brand.hostBootstrapVerifierDigest,bootstrap.digest);assert.equal(custodianHostIdentity({...host}),null);
+ assert.equal(Object.isFrozen(brand.initial),true);assert.equal(brand.custodians.length,4);
+ await host.start();const before=f.counts().transactions;
+ assert.equal((await host.readHostDeviceBootstrap()).deviceCount,0);
+ assert.equal((await host.readHostCalendarBootstrap()).calendarCount,0);
+ assert.equal((await host.readHostPushBootstrap()).subscriptionCount,0);
+ assert.equal(f.counts().transactions,before+3);assert.equal(proofs,3);assert.equal(reads,6);assert.equal(admissions,2);
+ assert.equal(f.external().journalCalls,0);assert.equal(f.external().transfers,0);
+ assert.equal(host.status().productionEligible,false);assert.equal(host.status().authorizationReady,false);
+ await assert.rejects(host.readHostDeviceBootstrap());assert.equal(f.counts().transactions,before+3);
+ host.close();
+});

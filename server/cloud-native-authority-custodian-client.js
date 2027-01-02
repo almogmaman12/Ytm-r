@@ -11,7 +11,7 @@ const exact=(x,k)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).l
 const leaseFields=['kind','subject','nonce','issuedAt','expiresAt'];
 const admissionFields=['version','kind','deploymentBindingDigest','pinDigest','profileDigest','validatorSetDigest','nonce','issuedAt','expiresAt'];
 const paths={lease:'/v1/ytmr/native-authority/lease-read',admission:'/v1/ytmr/native-authority/admission-read'};
-const maxResponse=8192,brand=new WeakMap();
+const maxResponse=8192,brand=new WeakMap(),hostBrands=new WeakMap();
 function keyOf(pem,id){
  let key;try{key=crypto.createPublicKey(pem);}catch{throw fail();}
  if(!hex(id)||key.type!=='public'||key.asymmetricKeyType!=='ed25519'||key.export({type:'spki',format:'pem'})!==pem||sha(key.export({type:'spki',format:'der'}))!==id)throw fail();
@@ -160,7 +160,7 @@ function createNativeAuthorityCustodianClient({mode,signerPublicKey,signerDigest
 // current trusted deployment must separately provide a native data/journal
 // configuration and real qualified signer/retention resources.
 function createCustodianBoundNativeFleetAdmission({deployment,initial,leaseCustodians,admissionCustodian,configuration,
- serviceOptions,requestIdentity=null,clock=Date.now,elapsed=()=>performance.now()}={}){
+ serviceOptions,requestIdentity=null,hostDeviceBootstrap=null,clock=Date.now,elapsed=()=>performance.now()}={}){
  if(!Array.isArray(leaseCustodians)||leaseCustodians.length!==3||typeof configuration!=='function')throw fail();
  const leases=leaseCustodians.map(c=>brand.get(c)),admit=brand.get(admissionCustodian);
  if(leases.some(x=>x?.mode!=='lease')||admit?.mode!=='admission'||new Set(leases.map(x=>x.signerDigest)).size!==3||
@@ -176,7 +176,14 @@ function createCustodianBoundNativeFleetAdmission({deployment,initial,leaseCusto
  // the actual signed challenge before any native pool is built.
  const host=require('./cloud-native-fleet-admission').createNativeFleetAdmission({deployment,initial,validators:leaseCustodians,
   admissionVerificationKey:admit.signerPublicKey,admissionVerificationKeyDigest:admit.signerDigest,
-  readAdmission:admissionCustodian.readAdmission,configuration,discover:async()=>[],serviceOptions,requestIdentity,clock,elapsed});
+  readAdmission:admissionCustodian.readAdmission,configuration,discover:async()=>[],serviceOptions,requestIdentity,hostDeviceBootstrap,clock,elapsed});
+ // Preserve exact provenance for private startup composition. This proves
+ // construction from real branded HTTPS clients, not hosted qualification.
+ const freeze=v=>{if(v&&typeof v==='object'){Object.values(v).forEach(freeze);Object.freeze(v);}return v;};
+ hostBrands.set(host,freeze({deployment:structuredClone(deployment),initial:structuredClone(initial),
+  custodians:[...leases.map(x=>({mode:x.mode,signerDigest:x.signerDigest,endpointDigests:[...x.endpointDigests]})),
+   {mode:admit.mode,signerDigest:admit.signerDigest,endpointDigests:[...admit.endpointDigests]}],
+  hostBootstrapVerifierDigest:require('./cloud-native-host-device-bootstrap').hostDeviceBootstrapVerifierDigest(hostDeviceBootstrap)}));
  return host;
 }
-module.exports={createNativeAuthorityCustodianClient,createCustodianBoundNativeFleetAdmission,custodianClientIdentity:client=>brand.get(client)||null};
+module.exports={createNativeAuthorityCustodianClient,createCustodianBoundNativeFleetAdmission,custodianClientIdentity:client=>brand.get(client)||null,custodianHostIdentity:host=>hostBrands.get(host)||null};

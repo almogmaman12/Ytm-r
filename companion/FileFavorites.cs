@@ -32,6 +32,61 @@ internal sealed class FileFavorites
         }finally{CryptographicOperations.ZeroMemory(plain);}
     }
     internal Bookmark[] Read(){lock(Gate)return Load();}
+    // Stronger than the ordinary optional bookmark read: missing, inaccessible,
+    // malformed or ambiguous local metadata is NEVER evidence of no work.
+    // Called only by a future explicit standby proof, never by periodic sync.
+    private static bool OrdinaryWakeMetadataPath(string path)
+    {
+        string current=Path.GetFullPath(path);
+        if(!Path.IsPathFullyQualified(path)||current.StartsWith(@"\\",StringComparison.Ordinal))return false;
+        bool file=true;
+        while(true)
+        {
+            var attributes=File.GetAttributes(current);
+            if((attributes&FileAttributes.ReparsePoint)!=0||((attributes&FileAttributes.Directory)!=0)==file)return false;
+            var parent=Path.GetDirectoryName(current);
+            if(parent==null)return true;
+            if(StringComparer.OrdinalIgnoreCase.Equals(parent,current))return false;
+            current=parent;file=false;
+        }
+    }
+    internal string? NoWakeWorkDigest(bool watches)
+    {
+        lock(Gate)
+        {
+            try
+            {
+                if(!OrdinaryWakeMetadataPath(path))return null;
+                using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+                if(input.Length<=0||input.Length>MaxBytes)return null;
+                byte[] encrypted=new byte[(int)input.Length];
+                input.ReadExactly(encrypted);
+                if(input.ReadByte()!=-1||!OrdinaryWakeMetadataPath(path))return null;
+                byte[] plain=ProtectedData.Unprotect(encrypted,null,DataProtectionScope.CurrentUser);
+                try
+                {
+                    var rows=JsonSerializer.Deserialize<Bookmark[]>(plain);
+                    if(rows==null||rows.Length>Max||rows.Any(x=>x==null||string.IsNullOrEmpty(x.Root)||string.IsNullOrEmpty(x.Path)||x.Root.Length>32767||x.Path.Length>32767))return null;
+                    // An existing watch or AI grant blocks handoff even when a
+                    // policy flag is off. No grant is revoked by this check.
+                    bool empty=watches?rows.Length==0:rows.All(x=>x.AiGrants==null||x.AiGrants.Length==0);
+                    if(!empty)return null;
+                    // Exact bytes produced by Save(), not JSON that silently
+                    // drops unknown/duplicate properties or legacy ambiguity.
+                    byte[] canonical=JsonSerializer.SerializeToUtf8Bytes(rows);
+                    try
+                    {
+                        if(!plain.AsSpan().SequenceEqual(canonical))return null;
+                        for(int i=0;i<rows.Length;i++)for(int j=0;j<i;j++)if(Same(rows[i],rows[j]))return null;
+                        return Convert.ToHexString(SHA256.HashData(encrypted));
+                    }
+                    finally{CryptographicOperations.ZeroMemory(canonical);}
+                }
+                finally{CryptographicOperations.ZeroMemory(plain);}
+            }
+            catch{return null;}
+        }
+    }
     internal AiGrant AuthorizeAi(Bookmark bookmark,string mode,bool unsaved,string? employee,string? aliases,string? weeklyPrefix=null)
     {
         lock(Gate)

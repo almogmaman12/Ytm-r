@@ -68,3 +68,18 @@ test('nonoverlapping historical receipt revision gaps are allowed without claimi
  const result=prepare(rows);assert.deepEqual(result.evidence.map(x=>x.effectRevision).sort(),['22','27']);
  assert.equal(result.independentAcceptance,false);assert.equal(result.publicationAuthorized,false);assert.equal(result.pruneAllowed,false);
 });
+
+test('backup-delete history exact purpose, UUID and owner revision; no generation, raw digest or room leakage and no cap authorization',()=>{
+ const id=crypto.randomUUID(),name=HOT_PREFIX+id;
+ const body={version:1,kind:'legacy-native-backup-delete',room:scope,operationId:id,expectedUpdated:String(createdAt),expectedDigest:hash('encrypted backup'),provider:'Supabase',epoch:'9',baseRevision:'30',effectRevision:'32'};
+ const crypt=require('./cloud-archive-codec').codec(Buffer.from(crypto.hkdfSync('sha256',key,'ytmr-native-backup-delete-v1','legacy-native-receipts',32)));
+ const backup=patch=>({name,raw:canonicalJson(JSON.stringify({version:1,ciphertext:crypt.seal(JSON.stringify({...body,...patch}),'ytmr-native-backup-delete-v1:'+name)}))});
+ const row=backup({}),result=prepare([alert(revisions('28')),row]);
+ assert.deepEqual(result.evidence.find(e=>e.name===name),{name,kind:'companion-backup-delete',provider:'Supabase',epoch:'9',baseRevision:'30',effectRevision:'32',receiptDigest:hash(row.raw)});
+ assert.equal(result.independentAcceptance,false);assert.equal(result.publicationAuthorized,false);assert.equal(result.pruneAllowed,false);assert.equal(result.applicationAck,false);
+ const opened=createNativeReceiptArchiveCodec({key:archiveKey,namespace}).openSegment(result.segment.name,result.segment.raw);
+ assert.deepEqual(opened.entries.find(e=>e.name===name),row);
+ for(const invalid of [backup({operationId:crypto.randomUUID()}),backup({expectedUpdated:'01'}),backup({expectedDigest:'bad'}),backup({room:'bad'}),backup({effectRevision:'33'}),backup({epoch:'8'}),backup({kind:'legacy-native-alert-mark-read'}),backup({extra:'not allowed'}),{...row,name:HOT_PREFIX+crypto.randomUUID()}])assert.throws(()=>prepare([invalid]));
+ assert.throws(()=>prepare([alert(),row])); // same (base,effect] overlap
+ assert.throws(()=>prepare([row],{receiptKey:crypto.randomBytes(32).toString('hex')}));
+});

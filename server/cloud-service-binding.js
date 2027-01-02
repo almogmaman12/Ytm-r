@@ -17,7 +17,7 @@ const {createOps}=require('./system-ops');
 // Shared construction used by the existing PostgreSQL/local relay and, only
 // after independent authority qualification, by the portable mode. Neither
 // factory makes a provider eligible or performs database initialization.
-function createTelemetryServices({query,operations=null,schemaInitializer=null,now=Date.now,onAlert=()=>{},alertJournal=null,warningJournal=null,nativeAlertReceipts=null,ownerRelaySessionPin=null}){
+function createTelemetryServices({query,operations=null,schemaInitializer=null,now=Date.now,onAlert=()=>{},alertJournal=null,warningJournal=null,nativeAlertReceipts=null,ownerRelaySessionPin=null,ownerPreferenceWrite=null}){
   // The explicitly staged factory is an alert-only capability; building
   // the ordinary system telemetry service here would reopen mixed writes.
   if(warningJournal!==null){
@@ -27,7 +27,7 @@ function createTelemetryServices({query,operations=null,schemaInitializer=null,n
   if(alertJournal!==null)return Object.freeze({ops:createOps(query,{operations,schemaInitializer,now,onAlert,alertJournal})});
   return Object.freeze({
     system:createSystem(query,{operations,schemaInitializer,now,ownerRelaySessionPin}),
-    ops:createOps(query,{operations,schemaInitializer,now,onAlert,alertJournal,nativeAlertReceipts})
+    ops:createOps(query,{operations,schemaInitializer,now,onAlert,alertJournal,nativeAlertReceipts,ownerPreferenceWrite})
   });
 }
 function createApplicationServices({query,operations=null,schemaInitializer=null,now=Date.now,
@@ -55,7 +55,7 @@ function createApplicationServices({query,operations=null,schemaInitializer=null
 
 function createPortableServices({operations,telemetryOperations=operations,verifyExistingSchema,
   pcCode,calendarSecure,leases=false,now=Date.now,isOnline=()=>false,onAlert=()=>{},
-  onRawQuery=()=>{},ownerReadOptions=null,ownerLayoutWrite=null}={}){
+  onRawQuery=()=>{},ownerReadOptions=null,ownerLayoutWrite=null,ownerPreferenceWrite=null}={}){
   for(const adapter of [operations,telemetryOperations]){
     if(!adapter||methods.some(name=>typeof adapter[name]!=='function'))
       throw Error('Complete named operation adapter required');
@@ -77,7 +77,7 @@ function createPortableServices({operations,telemetryOperations=operations,verif
   return Object.freeze({
     rawQuery,
     ...createApplicationServices({query:rawQuery,operations,schemaInitializer,now,pcCode,calendarSecure,leases,isOnline,ownerSnapshotRead:ownerReadOptions?.shareSnapshotRead===true,ownerLayoutWrite}),
-    ...createTelemetryServices({query:rawQuery,operations:telemetryOperations,schemaInitializer,now,onAlert,ownerRelaySessionPin:ownerReadOptions?.relaySessionPin??null})
+    ...createTelemetryServices({query:rawQuery,operations:telemetryOperations,schemaInitializer,now,onAlert,ownerRelaySessionPin:ownerReadOptions?.relaySessionPin??null,ownerPreferenceWrite})
   });
 }
 module.exports={createPortableServices,createApplicationServices,createTelemetryServices};

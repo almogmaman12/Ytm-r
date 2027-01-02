@@ -1491,6 +1491,13 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
             if(msg.cmd==='ops_mark_read_native'&&Object.keys(msg.value).length===2&&require('./cloud-native-alert-receipt').validIntent(intent)&&verifyOwner()){
               try{await databaseRouter.independentCold.markOwnerRead?.({ws,roomScope:roomKey(token),request,intent,stillOwner:verifyOwner});}catch{/* No retry or ordinary fallback. */}
             }
+            if(['ops_cloud_warning_native','ops_notification_pref_native'].includes(msg.cmd)&&Object.keys(msg.value).length===2&&verifyOwner()){
+              const native=require('./cloud-native-preference-toggle-intent');
+              if((msg.cmd==='ops_cloud_warning_native'?native.validWarningIntent(intent):native.validNotificationIntent(intent))){
+                try{await databaseRouter.independentCold.toggleOwnerPreference?.({ws,roomScope:roomKey(token),request,intent,stillOwner:verifyOwner});}
+                catch{/* Original UUID only, no retry, legacy ACK or ordinary fallback. */}
+              }
+            }
             if(!verifyOwner())return;
             return send(ws,{type:msg.cmd,request,outcome:'pending_confirmation',error:'Independent preference receipt is unavailable or unconfirmed. Verify the same request.'});
           }
@@ -1570,14 +1577,22 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
                Object.keys(msg.value).length!==2||!Object.hasOwn(msg.value,'nativeReceiptIntent')||!native.validNotificationIntent(intent))
               return send(ws,{type:msg.cmd,request,outcome:'pending_confirmation',error:'Native preference receipt is unavailable or unconfirmed. Do not use a different request.'});
             try{
-              data=msg.cmd==='ops_notification_pref_native'?await ops.setNotificationNative(token,intent,verifyOwner):await ops.ordinaryNotificationNative(token,intent,verifyOwner,msg.cmd==='ops_notification_pref_verify');
+              // Serialize master-push changes with existing subscription
+              // mutations; only new enabling effects require a current
+              // subscription. Historical verification must not re-enable.
+              const apply=()=>intent.category==='push'?
+                (msg.cmd==='ops_notification_pref_native'?ops.setNotificationNative(token,intent,verifyOwner,()=>subscriptionsFor(token).length>0):
+                  ops.ordinaryNotificationNative(token,intent,verifyOwner,msg.cmd==='ops_notification_pref_verify',()=>subscriptionsFor(token).length>0)):
+                (msg.cmd==='ops_notification_pref_native'?ops.setNotificationNative(token,intent,verifyOwner):
+                  ops.ordinaryNotificationNative(token,intent,verifyOwner,msg.cmd==='ops_notification_pref_verify'));
+              data=intent.category==='push'?await serializeSubscription(apply):await apply();
               if(!verifyOwner())throw Error('Owner access unavailable');
             }catch(e){
-              if(e?.code==='NATIVE_WARNING_STALE_BASE'&&!isUnconfirmedMutation(e)&&verifyOwner())
-                return send(ws,{type:msg.cmd,request,outcome:'not_admitted_stale_predecessor',data:{nativeReceiptStale:{version:1,scope:roomKey(token),
+              if((e?.code==='NATIVE_WARNING_STALE_BASE'||e?.code==='NATIVE_PUSH_SUBSCRIPTION_REQUIRED'&&intent.category==='push'&&intent.enabled===true)&&!isUnconfirmedMutation(e)&&verifyOwner())
+                return send(ws,{type:msg.cmd,request,outcome:e.code==='NATIVE_PUSH_SUBSCRIPTION_REQUIRED'?'not_admitted_subscription_required':'not_admitted_stale_predecessor',data:{nativeReceiptStale:{version:1,scope:roomKey(token),
                   operationId:intent.operationId,at:intent.at,category:intent.category,enabled:intent.enabled,expectedDigest:intent.expectedDigest,
                   expectedRevision:intent.expectedRevision,expectedEnabled:intent.expectedEnabled,mutationDispatched:false,
-                  independentAcceptance:false,durableJournalAck:false}},error:'Cloud preference changed. Refresh and choose again.'});
+                  independentAcceptance:false,durableJournalAck:false}},error:e.code==='NATIVE_PUSH_SUBSCRIPTION_REQUIRED'?'Enable calendar notifications on your owner phone first.':'Cloud preference changed. Refresh and choose again.'});
               if(msg.cmd==='ops_notification_pref_native'&&e?.code==='NATIVE_ALERT_RECEIPT_CAPACITY'&&!isUnconfirmedMutation(e)&&verifyOwner())
                 return send(ws,{type:msg.cmd,request,outcome:'not_admitted_capacity',data:{nativeReceiptFull:{version:1,scope:roomKey(token),
                   operationId:intent.operationId,at:intent.at,category:intent.category,enabled:intent.enabled,expectedDigest:intent.expectedDigest,
@@ -1594,6 +1609,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
             const base=await ops.nativeNotificationBase(token,verifyOwner);
             if(!verifyOwner())throw Error('Owner access unavailable');
             data={prefs:base.prefs,nativeNotificationReceipt:{version:1,mode:'native_only',scope:roomKey(token),expectedDigest:base.expectedDigest,expectedRevision:base.expectedRevision}};
+            data.nativePushReceiptSupported=true;
           }
           else if(msg.cmd==='ops_cloud_warning_native'){
             const verifyOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady;
@@ -1657,6 +1673,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
             data={prefs:await ops.setPreference(token,{readAt:Date.now()})};
           }
           else if(msg.cmd==='ops_push'){
+            if(Object.hasOwn(msg.value,'nativeReceiptIntent'))return send(ws,{type:msg.cmd,request,outcome:'pending_confirmation',error:'Native push intent cannot use the ordinary route.'});
             if(typeof msg.value.enabled!=='boolean')return;
             if(msg.value.enabled&&!subscriptionsFor(token).length)return send(ws,{type:msg.cmd,request,error:'Enable calendar notifications on your owner phone first.'});
             data={prefs:await ops.setPreference(token,{push:msg.value.enabled})};
@@ -1682,6 +1699,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
             if(msg.cmd==='ops_overview'&&process.env.YTMR_NATIVE_NOTIFICATION_RECEIPTS==='1'&&calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)){
               const verifyOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady;
               data.nativeNotificationReceipt={version:1,mode:'unavailable',scope:roomKey(token)};
+              data.nativePushReceiptSupported=true;
               try{
                 if(!verifyOwner()||databaseRouter?.uncertain()!==false||!nativeAlertReceipts?.available()||!ops.setNotificationNative)throw Error('Native base unavailable');
                 const base=await ops.nativeWarningBase(token,verifyOwner);

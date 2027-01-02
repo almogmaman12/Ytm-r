@@ -14,13 +14,22 @@ const reads=new Set([
 ]);
 const mutations=Object.freeze(methods.filter(name=>!reads.has(name)));
 const fail=()=>Error('Named journal outcome unconfirmed');
-function createNativeNamedJournal({serialize,select,providers,authorize,openLog,retention,onRetained=null,now=Date.now,ownerLayoutWrite=null}){
+function createNativeNamedJournal({serialize,select,providers,authorize,openLog,retention,onRetained=null,now=Date.now,ownerLayoutWrite=null,ownerPreferenceWrite=null,requestIdentity=null}){
  if(![serialize,select,authorize,openLog,now].every(fn=>typeof fn==='function'))throw fail();
  const layoutContract=require('./cloud-native-independent-layout-cas');
+ const preferenceContract=require('./cloud-native-independent-preference-core');
+ if(ownerPreferenceWrite!==null&&(!preferenceContract.isIndependentPreferenceBaseVerifier(ownerPreferenceWrite)||!require('./cloud-native-request-identity').isDurableRequestIdentity(requestIdentity)))throw fail();
  if(ownerLayoutWrite!==null&&!layoutContract.isIndependentLayoutBaseVerifier(ownerLayoutWrite))throw fail();
- async function invoke(name,args,{scope,operationIds}={}){
+ async function invoke(name,args,context={}){
+  const {scope,operationIds}=context;
   if(!methods.includes(name)||!Array.isArray(args)||typeof scope!=='string'||!/^[a-f0-9]{64}$/.test(scope))throw fail();
   const input=structuredClone(args);
+  // Do not let JavaScript's ignored extra arguments or default parameters
+  // downgrade a typed effect into the ordinary named mutation branch.
+  if(name==='savePreferences'&&!(input.length===1||input.length===2||input.length===3&&input[1]===false&&input[2]!==undefined)||
+     name==='saveLayoutIfCurrent'&&!(input.length===3||input.length===4&&input[3]!==undefined))throw fail();
+  const typedLayout=name==='saveLayoutIfCurrent'&&input.length===4?layoutContract.checkNamedLayoutEffect(...input):null;
+  const typedPreference=name==='savePreferences'&&input.length===3?preferenceContract.checkNamedPreferenceEffect(...input):null;
   const ids=Array.isArray(operationIds)?[...operationIds]:[];
   let index=0;
   const dispatcher=createNamedDispatch({serialize:fn=>serialize(fn,name),select,atomicShare:true,dispatch:async(current,batch,method)=>{
@@ -38,7 +47,9 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog,
     return rows;
    }
    if(!operationId||!require('./cloud-native-journal-recovery').isRecoveryRetention(retention))throw fail();
-   const typedLayout=name==='saveLayoutIfCurrent'&&input.length===4?layoutContract.checkNamedLayoutEffect(...input):null;
+   if(typedPreference&&(!ownerPreferenceWrite||scope!==input[0].scope||
+    !require('./cloud-native-request-identity').isPreparedEffectContext(context,{scope,requestId:typedPreference.intent.operationId,name,args:input,identity:requestIdentity})||
+    ownerPreferenceWrite.verifyRetained(scope,input[2].intent,input[2].base,input[2].baseProof)!==true))throw fail();
    if(typedLayout&&(!ownerLayoutWrite||scope!==input[0]||ownerLayoutWrite.verifyRetained(scope,input[3].intent,input[3].base,input[3].baseProof)!==true))throw fail();
    // Neither current journal transport proves an independently enforced
    // remote *admission* deadline at the atomic insert. In particular DO
@@ -51,19 +62,20 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog,
     const baseRevision=typedLayout.base.pin.revision;
     if(lease.revision!==String(BigInt(baseRevision)+1n))throw fail();
    }
+   if(typedPreference){const p=typedPreference.base.pin;if(p.provider!==lease.provider||p.namespace!==lease.namespace||p.resourceDigest!==lease.resourceDigest||p.epoch!==lease.epoch||![p.revision,String(BigInt(p.revision)+1n)].includes(lease.revision))throw fail();}
    const statementDigest=createHash('sha256').update(JSON.stringify(batch.map(s=>s.sql))).digest('hex');
    const describe=baseRevision=>({name,ordinal,baseRevision,statementDigest,parameters:batch.map(s=>[...s.params])});
-   const log=await openLog({lease,scope,operationId,namedBatch:describe(lease.revision),...(typedLayout?{expectedBase:typedLayout.base.pin}:{})});
+   const log=await openLog({lease,scope,operationId,namedBatch:describe(lease.revision),...((typedLayout||typedPreference)?{expectedBase:(typedLayout||typedPreference).base.pin}:{})});
    if(!(isNativeDoWriteLog(log)||require('./cloud-native-quorum-log').isQuorumLog(log))||log.authorityNamespace!==lease.namespace)throw fail();
    const slot=log.slot,b=slot.binding;
    if(slot.operation.type!=='named-batch'||b.scope!==scope||b.operationId!==operationId||
       b.ownerProvider!==lease.provider||b.ownerEpoch!==lease.epoch||b.ownerResourceDigest!==lease.resourceDigest)throw fail();
    const original=slot.operation.batch;
    if(JSON.stringify(original)!==JSON.stringify(describe(original.baseRevision)))throw fail();
-   if(name==='saveLayoutIfCurrent'&&input.length===4){
-    const p=typedLayout.base.pin;
+   if(typedLayout||typedPreference){
+    const typed=typedLayout||typedPreference,p=typed.base.pin;
     if(p.provider!==lease.provider||p.namespace!==lease.namespace||p.resourceDigest!==lease.resourceDigest||p.epoch!==lease.epoch||
-     p.revision!==original.baseRevision||typedLayout.base.acceptedAt!==b.acceptedAt||p.generation!==b.generation||p.authorityDigest!==b.authorityDigest||
+     p.revision!==original.baseRevision||typed.base.acceptedAt!==b.acceptedAt||p.generation!==b.generation||p.authorityDigest!==b.authorityDigest||
      p.index!==slot.floor.index||p.headDigest!==slot.floor.headDigest)throw fail();
    }
    const next=String(BigInt(original.baseRevision)+1n);
@@ -78,8 +90,9 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog,
    // admit even if an awaited log resolution or authorization crossed the
    // fixed lease, or if a caller supplies a forged/long-lived grant.
    if(typedLayout&&lease.revision!==next)throw fail();
-   const state=typedLayout?await log.confirmResult():await log.admit();
-   if(typedLayout&&state.state!=='result')throw fail();
+   const terminalOnly=!!typedLayout||!!typedPreference&&lease.revision===next;
+   const state=terminalOnly?await log.confirmResult():await log.admit();
+   if(terminalOnly&&state.state!=='result')throw fail();
    const receipt=slot.batchReceipt(state.intentHead);
    let rows;
    if(lease.revision===original.baseRevision){
@@ -95,7 +108,7 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog,
    const result=state.state==='intent'?await log.finalize(state.admission,receipt):state;
    if(result.state!=='result')throw fail();
    await check(committed);
-   const retained=await retention({log,db,lease:committed,state:result,rows,...(typedLayout?{readOnly:true}:{})});
+   const retained=await retention({log,db,lease:committed,state:result,rows,...(terminalOnly?{readOnly:true}:{})});
    if(retained?.headDigest!==result.resultHead.headDigest||retained.revision!==next)throw fail();
    // Retention can span several remote calls. Recheck both the exact
    // pinned head and the native revision before releasing RETURNING rows.
@@ -121,9 +134,9 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog,
  // Resolve credentials inside each service operation. Background jobs
  // cannot inherit a previous caller's scope or fall through to raw queries.
  function bindServices({requestContext,settleContext=null,verifyExistingSchema,pcCode,calendarSecure,
-                        leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions=null,ownerReadAuthorized=()=>false,ownerLayoutWrite:serviceLayoutWrite=ownerLayoutWrite}){
+                        leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions=null,ownerReadAuthorized=()=>false,ownerLayoutWrite:serviceLayoutWrite=ownerLayoutWrite,ownerPreferenceWrite:servicePreferenceWrite=ownerPreferenceWrite}){
   if(typeof requestContext!=='function'||settleContext!==null&&typeof settleContext!=='function')throw fail();
-  if(serviceLayoutWrite!==ownerLayoutWrite)throw fail();
+  if(serviceLayoutWrite!==ownerLayoutWrite||servicePreferenceWrite!==ownerPreferenceWrite)throw fail();
   let ownerReads=null;
   if(ownerReadOptions!==null){
    if(!ownerReadOptions||typeof ownerReadOptions!=='object'||Object.keys(ownerReadOptions).length!==2||typeof ownerReadOptions.shareSnapshotRead!=='boolean'||
@@ -145,7 +158,7 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog,
    finally{if(settleContext!==null)await settleContext(context,ok);}
   }])));
   return require('./cloud-service-binding').createPortableServices({operations,
-   verifyExistingSchema,pcCode,calendarSecure,leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions:ownerReads,ownerLayoutWrite});
+   verifyExistingSchema,pcCode,calendarSecure,leases,now,isOnline,onAlert,onRawQuery,ownerReadOptions:ownerReads,ownerLayoutWrite,ownerPreferenceWrite});
  }
  return Object.freeze({invoke,bindServices,productionEligible:false,authorityGranted:false,applicationAck:false});
 }

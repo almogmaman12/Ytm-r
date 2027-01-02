@@ -57,3 +57,50 @@ The native authenticated receiver now understands the exact closed issuer frame,
 The browser bridge similarly checks the exact existing paired owner pin and its private-state digest locally, requires the authenticated guarded socket, verifies issuer signatures against the already persisted possession key before any broker requests, checks the independent nonce-floor key pinned in construction, and revalidates local consent around proof and installation. It passes only the signed public envelope/challenge/proof to the broker and reconstructs the local binding after independent readback, never sending the local configuration or lock digest. It refuses the same ticket again after a broker request, including ambiguous responses; current issuance and durable replay enforcement are still required independently.
 
 Neither bridge is constructed with a production broker. The ordinary relay path still has no enabled issuer, and no hosted broker, current authority floor, owner session approval, trusted installation registration or signed release is claimed. Native key/bridge tests must execute in the existing Windows Compatibility gate before publication. The Chromium tests exercise the changed local bridge and the actual persistent nonextractable store with synthetic pins and broker callbacks; no real provider or live client is contacted.
+
+
+### Native callback work and permanent document guard (staged, no standby)
+
+The native client now has a separate **process-local** opaque work fence on its
+actual authenticated receiver and sender, asynchronous password and wake
+enrollment callbacks, settings requests (including awaiting the response), and
+resume requests. Work tracked while an optional native enrollment/key store is
+present invalidates any previous empty-work token even if started and completed
+between observations. Overlapping callbacks retain their own leases; a token
+from another monitor or authentication generation cannot pass. Tracking is
+in-memory only and the tracker is not constructed in the default production
+constructor. No
+ordinary receive wait is held as pending work, and no callback is blocked or
+cancelled to achieve idle. Periodic snapshot/ping and all received frame forms
+are treated conservatively; their transmission/cadence remains unchanged.
+
+The prospective internal capture and revalidation seam checks the exact
+current authenticated session/config/attempt, actual open guarded inner
+WebSocket, running sender and receiver tasks and its noncancelled linked
+lifetime (cleared from the monitor in
+the exact session finally, never merely an outer Connected status), absence of pending preferences or
+resume, unchanged file policy, and exact protected existing local favorites and
+watch metadata under the current Windows user. It reads file metadata only when
+called by a future handoff, not by routine traffic. The original existing DPAPI
+bookmark read path is unchanged. Missing, inaccessible, malformed, ambiguous,
+noncanonical or changed protected metadata denies; UNC and observed reparse
+point file/ancestor paths deny before and after the bounded read (not a claim
+of atomic filesystem path custody or coherent rollback protection); a nonempty saved watch or
+**any** existing AI grant denies even if its current policy flag is off. A
+stored favorite by itself is not an active authorization. No paths, document
+bytes or credentials are emitted, no store is created/rewritten, and no grant
+is revoked. The opaque proof holds only private process-local fields and exact
+protected metadata digests; it is not serializable or a network credential.
+
+This is not proof of complete host inactivity or an admission lock. Local UI
+updates outside this monitor, real media playback, remote participants, broker
+reachability, owner consent and independent durable issuance/rollback floor
+still need qualified proofs; cross-process or coherent profile rollback cannot
+be inferred from these local checks. There is **no** standby caller or dormant
+handoff activation. A permanent AI link or active document-watch still requires
+ordinary relay availability until a separately qualified event/wake transport
+can preserve its existing synchronization promise. The newly added Windows
+regression covers opaque/foreign markers, concurrent and completed work,
+default-off monitor, missing/corrupt and contradictory metadata, existing versus
+revoked document grant, and exact digest changes; execute it via the existing
+Windows Companion Compatibility workflow before any signed release.

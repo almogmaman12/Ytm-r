@@ -46,7 +46,11 @@ test('real guarded backup delete uses one immutable generation, encrypted receip
  await assert.rejects(apply({...intent,expectedDigest:sha('wrong')}));await assert.rejects(apply(intent,other));assert.deepEqual(await guard(),before);assert.equal(count(),0);
  authorized=false;await assert.rejects(apply(intent));authorized=true;
  const result=await apply(intent);assert.equal(result.status,'confirmed_receipt');assert.equal(result.nativeReceipt.durableJournalAck,false);assert.equal(await get(room),undefined);assert.equal(await get(other),replacement);assert.equal(BigInt((await guard()).revision),BigInt(before.revision)+2n);
- const stored=(await native.query("SELECT data::text FROM ytmr_live.ytmr_private_config_v1 WHERE name=$1",['native-alert-receipt-v1:'+intent.operationId])).rows[0].data;assert(!stored.includes(original)&&!stored.includes(token));const n=count();assert.deepEqual(await apply(intent),result);assert.equal(count(),n);await assert.rejects(verifyHistorical(intent));
+ const stored=(await native.query("SELECT data::text FROM ytmr_live.ytmr_private_config_v1 WHERE name=$1",['native-alert-receipt-v1:'+intent.operationId])).rows[0].data;assert(!stored.includes(original)&&!stored.includes(token));const inspector=require('./cloud-native-backup-delete-receipt').inspectHistoricalReceipt,name='native-alert-receipt-v1:'+intent.operationId;
+ const evidence=inspector(key,name,stored);assert.deepEqual(evidence,{kind:'companion-backup-delete',provider:'Supabase',epoch:before.epoch,baseRevision:before.revision,effectRevision:(await guard()).revision,receiptDigest:result.nativeReceipt.receiptDigest});
+ assert.throws(()=>inspector(key,'native-alert-receipt-v1:'+crypto.randomUUID(),stored));
+ assert.throws(()=>inspector('ab'.repeat(31)+'aa',name,stored));assert.throws(()=>inspector(key,name,'{}'));
+ const n=count();assert.deepEqual(await apply(intent),result);assert.equal(count(),n);await assert.rejects(verifyHistorical(intent));
  at+=1;await put(room,replacement);await assert.rejects(apply(intent));assert.equal(await get(room),replacement);assert.equal(count(),n);
  const historyGuard=await guard(),historyWitness=witnessWrites,historyCount=count();
  const history=await verifyHistorical(intent);assert.deepEqual(history,{status:'confirmed_historical',currentState:'newer_backup_retained',nativeReceipt:result.nativeReceipt});

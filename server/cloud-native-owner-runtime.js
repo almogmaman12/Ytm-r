@@ -11,7 +11,7 @@ const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)&&v!=='0'.repeat(64);
 const counter=v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
 const fields=['namespace','generation','authorityDigest','resourceDigest','qualificationDigest','journalResourceDigest','deploymentDigest','verificationKeyDigest','journalKeyDigest'];
 const providers=['Neon','Supabase','Cloudflare D1','Turso'];
-function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize,requestContext,settleContext=null,retainedReadLease=()=>null,budget,clock=Date.now,elapsed=()=>performance.now(),ownerLayoutWrite=null}){
+function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize,requestContext,settleContext=null,retainedReadLease=()=>null,budget,clock=Date.now,elapsed=()=>performance.now(),ownerLayoutWrite=null,ownerPreferenceWrite=null,requestIdentity=null}){
  const p=Object.freeze({...pin});
  if(!fields.every(k=>hex(p[k]))||!providers.includes(p.provider)||!counter(p.epoch)||p.epoch==='0'||
     !counter(p.revision)||!hex(p.digest)||!hex(p.headDigest)||!counter(p.index)||p.index==='0'||
@@ -108,7 +108,7 @@ function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize
   if(token!==null&&!retainedReady(token)||!live()||dirty)throw fail();
   return lease;
  };
- const journal=createNativeNamedJournal({providers:{[p.provider]:provider},select,retention,now:clock,ownerLayoutWrite,
+ const journal=createNativeNamedJournal({providers:{[p.provider]:provider},select,retention,now:clock,ownerLayoutWrite,ownerPreferenceWrite,requestIdentity,
   serialize:(fn,name)=>serial(async()=>{
    const token=retainedReadLease();
    if(token!==null){

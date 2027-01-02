@@ -74,10 +74,17 @@ function createProductionIndependentColdEntry(){
  // adapter or signed test proof cannot bind this immutable production entry.
  const route=layoutBoundary();
  return Object.freeze({
-   startup:async()=>{throw fail();},
+   startup:async()=>{
+     // Private no-argument trust loader: no fixture or environment can
+     // supply a production enrollment. Even the existing DO-only hosted
+     // capability contract is not the required universal authority proof.
+     await require('./cloud-native-production-enrollment').loadProductionIndependentEnrollment();
+     throw fail();
+   },
    loadOwnerLayout:route.loadOwnerLayout,
    revokeOwnerShare:async()=>pendingShare(),
    markOwnerRead:async()=>pendingShare(),
+   toggleOwnerPreference:async()=>pendingShare(),
    status:()=>Object.freeze({authorityVerified:false,authorizationReady:false,servicesReady:false,reason:'independent_authority_unqualified'}),
    productionEligible:false
  });
@@ -89,7 +96,7 @@ function createFixtureIndependentOwnerLayoutEntry(options){return layoutBoundary
 // The production entry above cannot instantiate this from a request,
 // imported fixture or environment toggle. A real provisioned authority
 // loader and qualified owner-auth routing remain separate prerequisites.
-function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null,layoutBaseVerifier=null}={}){
+function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null,layoutBaseVerifier=null,preferenceBaseVerifier=null}={}){
  if(!require('./cloud-native-fleet-admission').isNativeFleetAdmission(admission)||
     !require('./cloud-native-request-identity').isDurableRequestIdentity(requestIdentity)||!admission.matchesRequestIdentity(requestIdentity)||send!==null&&typeof send!=='function')throw fail();
  const sessions=new WeakMap(),inflight=new WeakMap();
@@ -244,9 +251,27 @@ function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null
    if(!fresh()||value?.applicationAck!==false)return pendingShare();return value;
   }catch{return pendingShare();}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
  }
+ // Existing owner socket / exact room / pinned generation only.
+ // This route never sends a legacy receipt or updates the preference cache.
+ async function toggleOwnerPreference({ws,roomScope,request:rid,intent,stillOwner}={}){
+  if(!preferenceBaseVerifier||!socket(ws)||!scope(roomScope)||!request(rid)||!current(stillOwner)||inflight.has(ws))return pendingShare();
+  const session=sessions.get(ws);
+  if(!session||session.roomScope!==roomScope||session.g!==generation()||!current(session.stillOwner))return pendingShare();
+  const call=Object.freeze({});inflight.set(ws,call);
+  const pinFresh=()=>sessions.get(ws)===session&&inflight.get(ws)===call&&session.g===admission.currentPinnedGeneration()&&current(session.stillOwner)&&current(stillOwner);
+  const fresh=()=>pinFresh()&&session.g===generation();
+  try{
+   const route=require('./cloud-native-independent-preference-cas').createOwnerIndependentPreferenceRoute({requestIdentity,baseVerifier:preferenceBaseVerifier,
+    runPrepared:(plan,fn)=>admission.runPrepared(plan,fn,pinFresh),verifyFleet:fresh,
+    // Same exact retained checkpoint/owner verification, not an ordinary layout read.
+    verifyCurrentBase:p=>fresh()&&admission.verifyCurrentLayoutBase(p)});
+   const value=await route.save({roomScope,intent,stillOwner:pinFresh});
+   if(!fresh()||value?.applicationAck!==false)return pendingShare();return value;
+  }catch{return pendingShare();}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
+ }
  function removeSocket(ws){if(socket(ws)){sessions.delete(ws);inflight.delete(ws);}}
  function close(){closed=true;stagedHost.clear();admission.close();}
- return Object.freeze({startup:admission.start,stageHostDevices,stageHostCalendar,stageHostPushSubscriptions,bindOwner,revokeOwnerShare,markOwnerRead,
+ return Object.freeze({startup:admission.start,stageHostDevices,stageHostCalendar,stageHostPushSubscriptions,bindOwner,revokeOwnerShare,markOwnerRead,toggleOwnerPreference,
   loadOwnerLayout,readOwnerSharePredecessor,readOwnerRelayPredecessor,saveOwnerLayoutIndependent,status:admission.status,removeSocket,close,productionEligible:false});
 }
 module.exports={createProductionIndependentColdEntry,createFixtureIndependentOwnerLayoutEntry,createFixtureIndependentFleetEntry};

@@ -371,6 +371,7 @@ function createAppOps(provider,runAtomic,{atomicShare=false}={}) {
     return confirmLayoutRead(result[0],room,true);
   }
   async function saveLayoutIfCurrent(room,input,expected,typed=undefined) {
+    if(!(arguments.length===3||arguments.length===4&&typed!==undefined))throw Error('Invalid layout effect arity');
     if(typed!==undefined){
       // Strict independent named effect: same immutable signed predecessor,
       // version and deterministic accepted clock on every dispatch. Native
