@@ -5,6 +5,7 @@
 const postgres=require('./cloud-postgres');
 const {prepareReceiptHistory}=require('./cloud-native-receipt-history-candidate');
 const {HOT_PREFIX,MAX_ENTRIES,MAX_HOT}=require('./cloud-native-receipt-archive-codec');
+const captures=new WeakSet(),currentGuards=new WeakMap();
 const fail=()=>Object.assign(Error('Guarded native receipt capture unconfirmed'),{code:'NATIVE_RECEIPT_CAPTURE_UNCONFIRMED'});
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)&&x!=='0'.repeat(64);
 const dec=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(x)&&BigInt(x)<=9223372036854775807n;
@@ -85,8 +86,19 @@ async function captureGuardedNativeReceiptHistory({endpoint,query,expectedSeal,i
   // proof of history completeness, publication authority or cap admission.
   const candidate=prepareReceiptHistory({receiptKey,archiveKey,namespace,checkpoint,entries});
   current();
-  return Object.freeze({status:'captured_guarded_legacy_receipt_candidate',checkpoint,candidate,
+  const captured=Object.freeze({status:'captured_guarded_legacy_receipt_candidate',checkpoint,candidate,
    independentAcceptance:false,publicationAuthorized:false,pruneAllowed:false,applicationAck:false,productionEligible:false});
+  captures.add(captured);return captured;
  }catch{throw fail();}
 }
-module.exports={captureGuardedNativeReceiptHistory};
+// Only the actual serialized router binds its captured exact prior state
+// to this postcapture *local* guard. It is not a fresh provider or lease
+// observation, and cannot establish cross-provider currentness at commit.
+function bindGuardedNativeReceiptCurrent(captured,current){
+ if(!captures.has(captured)||currentGuards.has(captured)||typeof current!=='function'||current()!==true)throw fail();
+ currentGuards.set(captured,current);return captured;
+}
+function isGuardedNativeReceiptCurrent(captured){
+ try{return captures.has(captured)&&currentGuards.get(captured)?.()===true;}catch{return false;}
+}
+module.exports={captureGuardedNativeReceiptHistory,isGuardedNativeReceiptHistory:x=>captures.has(x),bindGuardedNativeReceiptCurrent,isGuardedNativeReceiptCurrent};

@@ -26,11 +26,19 @@ export function verifyFunctionalTarget(x,pin){
 // Cloudflare Get Worker references are INBOUND consumers, not outgoing
 // binding rows. The application has no consumers; only the known app may
 // consume the authority class. The separate version check pins class/script.
-export function verifiedReferences(refs,{target,authorityOnly,linked,namespaceId}){
- must(exact(refs,['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'])&&['domains','workers','queues','dispatch_namespace_outbounds'].every(k=>Array.isArray(refs[k])&&refs[k].length===0)&&Array.isArray(refs.durable_objects));
+export function verifiedReferences(refs,{target,authorityOnly,linked,namespaceId},onFailure=()=>{}){
+ // Report a fixed predicate class, never the provider's reference values.
+ const check=(label,value)=>{if(value!==true)onFailure(label);must(value);};
+ check('references_shape',exact(refs,['domains','workers','queues','durable_objects','dispatch_namespace_outbounds']));
+ for(const k of ['domains','workers','queues','dispatch_namespace_outbounds'])check('references_'+k,Array.isArray(refs[k])&&refs[k].length===0);
+ check('references_do_shape',Array.isArray(refs.durable_objects));
  if(authorityOnly&&linked){
-  must(refs.durable_objects.length===1&&hex(namespaceId,32));const r=refs.durable_objects[0];
-  must(exact(r,['namespace_id','namespace_name','worker_id','worker_name'])&&r.namespace_id===namespaceId&&r.worker_id===target.appWorkerId&&r.worker_name===target.appName&&typeof r.namespace_name==='string'&&r.namespace_name.length>0&&r.namespace_name.length<=256);
- }else must(refs.durable_objects.length===0);
+  check('references_do_link_count',refs.durable_objects.length===1);check('references_do_namespace_format',hex(namespaceId,32));const r=refs.durable_objects[0];
+  check('references_do_link_shape',exact(r,['namespace_id','namespace_name','worker_id','worker_name']));
+  check('references_do_namespace',r.namespace_id===namespaceId);
+  check('references_do_worker_id',r.worker_id===target.appWorkerId);
+  check('references_do_worker_name',r.worker_name===target.appName);
+  check('references_do_namespace_name',typeof r.namespace_name==='string'&&r.namespace_name.length>0&&r.namespace_name.length<=256);
+ }else check('references_do_unlinked_empty',refs.durable_objects.length===0);
  return sha(canonical(refs));
 }

@@ -112,9 +112,12 @@ export async function preflightBlankArtifactDownload({staticPlan,env,githubToken
  const proveMain=await verifyNativeSetupReview({...context,env,github});const id=await verifyPriorBlankArtifact({...context,github});await proveMain();return id;
 }
 const refKeys=['domains','workers','queues','durable_objects','dispatch_namespace_outbounds'];
-function verifyWorker(w,id,disabled,target,origin){
- must(w?.id===id&&hex(id,32)&&id!==target.account&&w.name===target.workerName&&w.subdomain?.url===origin&&w.subdomain?.enabled===true&&empty(w.tail_consumers)&&refKeys.every(k=>empty(w.references?.[k])));
- if(disabled)must(w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false);
+function verifyWorker(w,id,disabled,target,origin,mark=()=>{}){
+ mark('worker_identity');must(w?.id===id&&hex(id,32)&&id!==target.account&&w.name===target.workerName);
+ mark('worker_origin');must(w.subdomain?.url===origin&&w.subdomain?.enabled===true);
+ mark('worker_tail_consumers');must(empty(w.tail_consumers));
+ mark('worker_references');must(refKeys.every(k=>empty(w.references?.[k])));
+ if(disabled){mark('worker_observability');must(w.subdomain.previews_enabled===false&&w.logpush===false&&w.observability?.enabled===false);}
 }
 function verifyDeployment(r,version,expected){
  must(Array.isArray(r?.deployments)&&r.deployments.length===1);const d=r.deployments[0];
@@ -210,12 +213,17 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  // Do not infer a version/deployment from the legacy upload response. Read
  // back the new exact single active version and verify its source, bindings,
  // migration, namespace and disabled telemetry before any runtime request.
- const discoveryActive=await get(metadata),discoveryVersion=discoveryActive?.deployments?.[0]?.versions?.[0]?.version_id;
- must(uuid(discoveryVersion)&&discoveryVersion!==target.blankVersion);
+ // Static diagnostics only, carried in the existing encrypted receipt.
+ const markDiscovery=step=>{state.discoveryReadbackStep=step;};
+ markDiscovery('active_deployment_get');const discoveryActive=await get(metadata),discoveryVersion=discoveryActive?.deployments?.[0]?.versions?.[0]?.version_id;
+ markDiscovery('active_deployment_shape');must(uuid(discoveryVersion)&&discoveryVersion!==target.blankVersion);
  const discoveryDeployment=verifyDeployment(discoveryActive,discoveryVersion);must(discoveryDeployment!==blankDeployment);
  cleanup.discoveryVersion=discoveryVersion;
- const dv=await get(vpath(cleanup.discoveryVersion),2*1024*1024);cleanup.namespaceId=verifyDiscovery(dv,built.artifact,discover,p,cleanup.discoveryVersion,target);must(cleanup.namespaceId!==id);
- verifyWorker(await get(wp),id,true,target,origin);
+ markDiscovery('version_get');const dv=await get(vpath(cleanup.discoveryVersion),2*1024*1024);
+ markDiscovery('version_exact_proof');cleanup.namespaceId=verifyDiscovery(dv,built.artifact,discover,p,cleanup.discoveryVersion,target);
+ markDiscovery('namespace_distinct');must(cleanup.namespaceId!==id);
+ markDiscovery('final_worker_get');verifyWorker(await get(wp),id,true,target,origin,markDiscovery);
+ delete state.discoveryReadbackStep;
  state.stage='discovery_request';must(++state.workerRequests===1);const at=clock(),url=origin+'/qualification/native-do/v1/discover';
  const res=await fetchImpl(url,{method:'POST',headers:{'Content-Type':'application/json','x-qualification-token':keys.QUAL_TOKEN},body:'{}',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(Math.min(8000,p.expiresAt-at))});
  must(res?.status===200&&res.redirected!==true&&(!res.url||res.url===url));const discovered=await responseJSON(res,4096);must(exact(discovered,['version','objectId','storageInitialized','rateKeyProof'])&&discovered.version===1&&discovered.storageInitialized===false&&isDeepStrictEqual(discovered.rateKeyProof,p.rateKeyProof)&&hex(discovered.objectId));cleanup.opaqueObjectId=discovered.objectId;clock();

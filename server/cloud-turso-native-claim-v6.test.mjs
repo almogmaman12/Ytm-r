@@ -32,7 +32,7 @@ test('eligible v6 source is inert without exact independent runtime arm and nati
   const base={cwd:process.cwd(),env:process.env,fetchImpl:globalThis.fetch};
   // Actual process.env and expected public GitHub context, but no independent
   // run/plan/pair arm variables. Dispatch must stop before Git or network.
-  await assert.rejects(dispatchNativeTursoV6(base));
+  await assert.rejects(dispatchNativeTursoV6(base),e=>e.message==='Turso native claim v6 unconfirmed'&&e.dispatchStage==='runtime_arm');
   const digests={finalEvidenceDigest:'d'.repeat(64),protectionEvidenceDigest:'e'.repeat(64)};
   await assert.rejects(verifyNativeClaimAuthorizationV6({...base,...digests}));
   // Even a matching dummy final evidence digest does not rescue a wrong

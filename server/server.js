@@ -249,6 +249,12 @@ const nativeBackupDeleteReceipts=process.env.YTMR_NATIVE_BACKUP_DELETE_RECEIPTS=
  require('./cloud-native-backup-delete-receipt').createNativeBackupDeleteReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY}):null;
 const nativeDeviceRevokeReceipts=process.env.YTMR_NATIVE_DEVICE_REVOKE_RECEIPTS==='1'?
  require('./cloud-native-device-revoke-receipt').createNativeDeviceRevokeReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY}):null;
+// Non-security self name only, behind the existing native legacy journal
+// key/policy. A full hot receipt cap leaves the server name unchanged.
+const nativeDeviceRenameEnabled=(process.env.YTMR_NATIVE_DEVICE_RENAME_RECEIPTS||'enabled')==='enabled'&&
+ (process.env.YTMR_ALERT_JOURNAL_POLICY||'disabled')==='disabled'&&!!databaseRouter;
+const nativeDeviceRenameReceipts=nativeDeviceRenameEnabled?
+ require('./cloud-native-device-rename-receipt').createNativeDeviceRenameReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY}):null;
 // Separate native layout path, using the existing actual PG lease and key.
 const nativeLayoutReceipts=(process.env.YTMR_NATIVE_LAYOUT_RECEIPTS||'enabled')==='enabled'&&
   !!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)?
@@ -342,6 +348,7 @@ function nativeReceiptCapabilities(){
 const relayStarted=Date.now();
 const pendingPairs=new Map();
 const deviceAccessPending=new Set();
+const deviceNamePending=new Set();
 const devicePermissionUnconfirmed=new Map();
 try {
   const saved = JSON.parse(fs.readFileSync(DEVICES_FILE, 'utf8'));
@@ -821,6 +828,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
     return setTimeout(() => ws.close(1000, 'paired'), 200);
   }
   let viaDevice = null;
+  let renameBaseName=null,renameGenerationReady=false,nativeRenameNegotiated=false;
   if (info.devKey) {
     viaDevice = deviceFromKey(info.devKey);
     if (!viaDevice) { const f = noteBadCode(ip);ops.emit(null,'device_key_failed'); log('------', `unknown or removed device key from ${device}, ${ip}  (${f.n} of ${MAX_BAD_CODES})`); return ws.close(4005, 'removed'); }
@@ -836,6 +844,9 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
         const result=pairedPermissionState(viaDevice,current,d=>devices.get(d.id)===d&&!devicePermissionUnconfirmed.has(d.id),profileOf);
         if(result==='removed')return ws.close(4005,'removed');
         if(result==='changed')return ws.close(1013,'permissions changed');
+        // Exact already authenticated native device row supplies the
+        // name-only predecessor; no additional connect-time query.
+        if(current.created===viaDevice.created&&Number.isSafeInteger(current.created)){renameGenerationReady=true;renameBaseName=current.name??'';nativeRenameNegotiated=Object.hasOwn(current,'nativeNameReceiptProtocol');}
       }catch{return ws.close(1013,'authorization unavailable');}
     }
     if(viaDevice.paused===true){log(roomId(viaDevice.token),'paused paired device attempted to reconnect');pauseSocket(ws);return;}
@@ -912,7 +923,13 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
       if (room.lastYtQueue) send(ws, room.lastYtQueue);
       if (room.pc) send(room.pc, { type: 'cmd', cmd: 'get_state' });
     }
-    send(ws, { type: 'authed', serverTime:Date.now(), guarded: !!codeFor(role), calendar: calendarReader(), ...(viaDevice?{profile:profileOf(viaDevice)}:{}), ...(calendarOwner() ? { pushKey: push.publicKey } : {}) });
+    let nativeDeviceRename;
+    if(viaDevice&&nativeDeviceRenameEnabled){
+      nativeDeviceRename={version:1,mode:'unavailable'};
+      try{if(renameGenerationReady&&deviceActive(viaDevice)&&nativeDeviceRenameReceipts?.available())nativeDeviceRename=nativeDeviceRenameReceipts.base(viaDevice,token,renameBaseName);}
+      catch{/* Unavailable is not a legacy fallback capability. */}
+    }
+    send(ws, { type: 'authed', serverTime:Date.now(), guarded: !!codeFor(role), calendar: calendarReader(), ...(viaDevice?{profile:profileOf(viaDevice)}:{}), ...(nativeDeviceRename?{nativeDeviceRename}:{}), ...(calendarOwner() ? { pushKey: push.publicKey } : {}) });
     if(calendarReader())send(ws,calendarFor(room,token));
   };
 
@@ -1133,10 +1150,41 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
       if(msg.type==='direct_answer'&&currentPC&&peer?.pc===ws&&peer.id===id&&!peer.answered&&peer.phone.readyState===1){peer.answered=true;send(peer.phone,{type:'direct_answer',id,sdp});}
       return;
     }
+    if(role==='phone'&&msg.type==='name_native'){
+      // This is authenticated *self* pairing only, never an owner-selected
+      // device or a profile/permission/revocation change.
+      const native=require('./cloud-native-device-rename-receipt'),intent=msg.intent,d=viaDevice;
+      if(!authed||!d||!renameGenerationReady||!deviceActive(d)||!databaseReady||!ws.joined||!room.phones.has(ws)||ws.readyState!==1||
+         Object.keys(msg).length!==2||!native.validIntent(intent))return;
+      nativeRenameNegotiated=true;
+      const reply=value=>{if(ws.joined&&ws.readyState===1&&room.phones.has(ws)&&deviceActive(d))send(ws,{type:'name_native',...value});};
+      if(!nativeDeviceRenameReceipts||deviceNamePending.has(d.id))return reply({outcome:'pending_confirmation'});
+      deviceNamePending.add(d.id);const expectedHash=d.hash,expectedCreated=d.created;
+      const verifyOwner=()=>authed&&role==='phone'&&viaDevice===d&&devices.get(d.id)===d&&deviceActive(d)&&d.hash===expectedHash&&
+        d.created===expectedCreated&&d.token===token&&deviceNamePending.has(d.id)&&ws.joined&&ws.readyState===1&&room.phones.has(ws)&&databaseReady;
+      try{
+        const result=await nativeDeviceRenameReceipts.apply(token,d,intent,{verifyOwner});
+        if(!verifyOwner()||result?.status!=='confirmed_receipt'||result.nativeReceipt?.verified!==true||result.nativeReceipt.operationId!==intent.operationId||
+           result.nativeReceipt.generationDigest!==intent.generationDigest||result.nativeReceipt.expectedNameDigest!==intent.expectedNameDigest||
+           result.nativeReceipt.independentAcceptance!==false||result.nativeReceipt.durableJournalAck!==false||result.requestedName!==intent.name)throw Error('Native name unconfirmed');
+        const previous=d.name;d.name=result.currentName;d.nativeNameReceiptProtocol=1;setName(result.currentName);
+        if(Number.isSafeInteger(Number(result.currentObserved)))d.lastSeen=Math.max(d.lastSeen,Number(result.currentObserved));
+        renameBaseName=result.currentName;saveDevices();
+        if(result.committedNow&&previous!==result.currentName)activity.record(token,d,'renamed');
+        notifyDeviceOwners(room,token);return reply(result);
+      }catch(e){
+        if(verifyOwner()&&!isUnconfirmedMutation(e)&&['NATIVE_DEVICE_RENAME_CAPACITY','NATIVE_DEVICE_RENAME_STALE'].includes(e?.code))
+          return reply({outcome:e.code==='NATIVE_DEVICE_RENAME_CAPACITY'?'not_admitted_capacity':'not_admitted_stale',nativeNotAdmitted:{version:1,
+            operationId:intent.operationId,generationDigest:intent.generationDigest,expectedNameDigest:intent.expectedNameDigest,requestedName:intent.name,
+            mutationDispatched:false,independentAcceptance:false,durableJournalAck:false}});
+        return reply({outcome:'pending_confirmation'});
+      }finally{deviceNamePending.delete(d.id);}
+    }
     if (role === 'phone' && msg.type === 'name') {
+      if(Object.hasOwn(msg,'intent')||Object.hasOwn(msg,'nativeReceiptIntent'))return;
       const before = who;
       setName(msg.name);
-      if (viaDevice && name && viaDevice.name !== name) {
+      if (viaDevice && name && viaDevice.name !== name && !nativeRenameNegotiated && !deviceNamePending.has(viaDevice.id) && !Object.hasOwn(viaDevice,'nativeNameReceiptProtocol')) {
         const d=devices.get(viaDevice.id);
         if(d&&d.token===token){
           const wanted=name;

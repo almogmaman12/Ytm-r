@@ -134,9 +134,158 @@ let needCode = false;
 const getCode = () => { try { return localStorage.getItem('code') || ''; } catch { return ''; } };
 function setCode(c) { const before=getCode();try { c ? localStorage.setItem('code', c) : localStorage.removeItem('code'); } catch {} if(before!==getCode())collectionCredentialsChanged(); }
 const getName = () => { try { return localStorage.getItem('deviceName') || ''; } catch { return ''; } };
-function sendName() {
-  const n = getName();
-  if (n && ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'name', name: n }));
+// The paired-device self name uses the persisted original operation UUID
+// only when an authenticated server negotiates the narrow native receipt
+// lane. Owner/local names use the existing ordinary frame unchanged.
+const nativeNameHex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+const nativeNameUUID=s=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(s);
+const nativeNameText=s=>typeof s==='string'&&s.length<=24&&s===s.replace(/[^\p{L}\p{N} ._'’-]/gu,'').trim();
+const nativeNameExact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+function nativeNameBase(x){return nativeNameExact(x,['version','mode','generationDigest','expectedNameDigest','currentName'])&&x.version===1&&x.mode==='native_only'&&nativeNameHex(x.generationDigest)&&nativeNameHex(x.expectedNameDigest)&&nativeNameText(x.currentName);}
+function nativeNameRecord(x){
+  if(x?.phase==='observed'){
+    if(!nativeNameExact(x,['version','phase','generationDigest','name'])||x.version!==1||!nativeNameHex(x.generationDigest)||!nativeNameText(x.name))throw Error();
+  }else{
+    const fields=['version','phase','operationId','generationDigest','expectedNameDigest','name',...(x?.phase==='confirmed'?['receiptDigest']:[])];
+    if(!nativeNameExact(x,fields)||x.version!==1||!['pending','confirmed','not_admitted_capacity','not_admitted_stale'].includes(x.phase)||!nativeNameUUID(x.operationId)||
+       !nativeNameHex(x.generationDigest)||!nativeNameHex(x.expectedNameDigest)||!nativeNameText(x.name)||!x.name||x.phase==='confirmed'&&!nativeNameHex(x.receiptDigest))throw Error();
+  }
+  return x;
+}
+function nativeNameStored(scope){
+  const marker='ytmr:native-paired-name-ever-v1:'+scope,key='ytmr:native-paired-name-op-v1:'+scope,editKey='ytmr:native-paired-name-edit-v1:'+scope;
+  const marked=localStorage.getItem(marker),raw=localStorage.getItem(key),editRaw=localStorage.getItem(editKey);
+  if(marked!==null&&marked!=='1'||marked===null&&raw!==null)throw Error();
+  const previous=raw===null?null:nativeNameRecord(JSON.parse(raw));if(previous&&JSON.stringify(previous)!==raw)throw Error();
+  const edit=editRaw===null?null:JSON.parse(editRaw);
+  if(editRaw!==null&&(!nativeNameExact(edit,['version','operationId','name'])||edit.version!==1||!nativeNameUUID(edit.operationId)||!nativeNameText(edit.name)||!edit.name||JSON.stringify(edit)!==editRaw))throw Error();
+  return {marker,marked,key,raw,previous,editKey,editRaw,edit};
+}
+function nativeNameMark(stored){
+  localStorage.setItem(stored.marker,'1');
+  if(localStorage.getItem(stored.marker)!=='1'||localStorage.getItem(stored.key)!==stored.raw)throw Error();
+}
+function nativeNamePersist(record,stored){
+  const raw=JSON.stringify(nativeNameRecord(record));
+  nativeNameMark(stored);
+  localStorage.setItem(stored.key,raw);if(localStorage.getItem(stored.key)!==raw)throw Error();
+}
+function nativeNameOwner(sock){return !!sock&&ws===sock&&sock.readyState===1&&sock.phoneAuthed===true&&!sock.relayDegraded&&!phonePaused&&!getToken()&&!!getDevice()&&phoneContextMatches(sock);}
+async function nativeNameCredentialScope(){
+  const credential=getDevice();
+  if(!credential||getToken())throw Error();
+  const hashed=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('ytmr-paired-name-storage-v1:'+credential));
+  if(getToken()||getDevice()!==credential)throw Error();
+  return Array.from(new Uint8Array(hashed),x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function nativeNameScope(sock){
+  if(!nativeNameOwner(sock))throw Error();
+  const scope=await nativeNameCredentialScope();if(!nativeNameOwner(sock))throw Error();return scope;
+}
+function nativeNameClearEdit(stored){
+  if(!stored.edit)return;
+  if(localStorage.getItem(stored.editKey)!==stored.editRaw)throw Error();
+  localStorage.removeItem(stored.editKey);if(localStorage.getItem(stored.editKey)!==null)throw Error();
+}
+// Explicit phone setting edit, even while disconnected. The original UUID
+// exists before reconnect; no predecessor is guessed while offline. An
+// unadmitted queued edit can be superseded by another explicit local edit,
+// but an already persisted pending operation is never discarded.
+async function nativeNameRecordExplicitEdit(){
+  const credential=getDevice(),wanted=getName(),scope=await nativeNameCredentialScope();
+  if(!navigator.locks?.request)throw Error();
+  await navigator.locks.request('ytmr:native-paired-name:'+scope,{ifAvailable:true},async lock=>{
+    if(!lock||getToken()||getDevice()!==credential||getName()!==wanted)throw Error();
+    const stored=nativeNameStored(scope);
+    if(!wanted){nativeNameClearEdit(stored);return;}
+    if(!nativeNameText(wanted))throw Error();
+    if(stored.previous?.phase==='pending'&&stored.previous.name===wanted){nativeNameClearEdit(stored);return;}
+    if(stored.edit?.name===wanted)return;
+    const raw=JSON.stringify({version:1,operationId:crypto.randomUUID(),name:wanted});
+    localStorage.setItem(stored.editKey,raw);if(localStorage.getItem(stored.editKey)!==raw)throw Error();
+  });
+}
+async function nativePairedNameSend(sock,explicit){
+  try{
+    const scope=await nativeNameScope(sock);
+    const available=sock.nativeDeviceRename;
+    if(!navigator.locks?.request)throw Error();
+    await navigator.locks.request('ytmr:native-paired-name:'+scope,{ifAvailable:true},async lock=>{
+      if(!lock||!nativeNameOwner(sock))throw Error();
+      const stored=nativeNameStored(scope),p=stored.previous,wanted=getName();
+      if(available!==undefined)nativeNameMark(stored); // authenticated capability, never downgrade even if unavailable/malformed
+      if(!nativeNameBase(available)){
+        // An old server can keep plain behavior only before this authenticated
+        // pairing has ever negotiated native persistence. Never downgrade.
+        if(stored.marked===null&&!p&&available===undefined&&wanted)sock.send(JSON.stringify({type:'name',name:wanted}));
+        else if(explicit||p?.phase==='pending')toast('Device name update not confirmed. Refresh before retrying.');
+        return;
+      }
+      if(p&&p.generationDigest!==available.generationDigest)throw Error();
+      let edit=stored.edit,record=p;
+      if(edit&&p?.operationId===edit.operationId){if(p.name!==edit.name)throw Error();nativeNameClearEdit(stored);edit=null;}
+      if(edit&&edit.name!==wanted)throw Error();
+      if(p?.phase==='pending'){
+        if(sock.nativeNameIntentId===p.operationId)return;
+        if(explicit&&wanted!==p.name)toast('Previous device name update is still unconfirmed.');
+      }else{
+        // Only initial reconciliation or explicit newly edited name may
+        // allocate a new UUID. Later reconnects never undo a newer name
+        // after an old operation's historical receipt.
+        if((p||stored.marked!==null)&&!edit)return;
+        if(!wanted||wanted===available.currentName){
+          nativeNamePersist({version:1,phase:'observed',generationDigest:available.generationDigest,name:wanted},stored);if(edit)nativeNameClearEdit(stored);return;
+        }
+        if(!nativeNameText(wanted))throw Error();
+        record={version:1,phase:'pending',operationId:edit?.operationId??crypto.randomUUID(),generationDigest:available.generationDigest,expectedNameDigest:available.expectedNameDigest,name:wanted};
+        nativeNamePersist(record,stored);if(edit)nativeNameClearEdit(stored);
+      }
+      if(!nativeNameOwner(sock))throw Error();
+      const {phase,...intent}=record;sock.nativeNameIntentId=record.operationId;
+      sock.send(JSON.stringify({type:'name_native',intent}));
+      setTimeout(()=>{if(nativeNameOwner(sock)&&sock.nativeNameIntentId===record.operationId){sock.nativeNameIntentId=null;toast('Device name update not confirmed. Refresh before retrying.');}},25000);
+    });
+  }catch{if(nativeNameOwner(sock))toast('Device name update not confirmed. Refresh before retrying.');}
+}
+async function nativePairedNameReceive(m,sock){
+  try{
+    const scope=await nativeNameScope(sock);
+    await navigator.locks.request('ytmr:native-paired-name:'+scope,{ifAvailable:true},async lock=>{
+      if(!lock||!nativeNameOwner(sock))throw Error();
+      const stored=nativeNameStored(scope),p=stored.previous;
+      if(!p||p.phase!=='pending'||sock.nativeNameIntentId!==p.operationId)return;
+      const matches=r=>r&&r.version===1&&r.operationId===p.operationId&&r.generationDigest===p.generationDigest&&r.expectedNameDigest===p.expectedNameDigest&&r.independentAcceptance===false&&r.durableJournalAck===false;
+      let next;
+      if(['not_admitted_capacity','not_admitted_stale'].includes(m.outcome)){
+        const r=m.nativeNotAdmitted;
+        if(!nativeNameExact(r,['version','operationId','generationDigest','expectedNameDigest','requestedName','mutationDispatched','independentAcceptance','durableJournalAck'])||!matches(r)||r.requestedName!==p.name||r.mutationDispatched!==false)throw Error();
+        next={...p,phase:m.outcome};
+        if(m.outcome==='not_admitted_stale')sock.nativeDeviceRename={version:1,mode:'unavailable'};
+        toast(m.outcome==='not_admitted_capacity'?'Device name receipt journal full. The server name was not changed.':'Device name changed. Reconnect before another edit.');
+      }else{
+        const r=m.nativeReceipt,b=m.nativeRenameBase;
+        if(m.status!=='confirmed_receipt'||typeof m.committedNow!=='boolean'||!nativeNameExact(r,['version','kind','operationId','generationDigest','expectedNameDigest','desiredNameDigest','receiptDigest','verified','independentAcceptance','durableJournalAck'])||
+           !matches(r)||r.kind!=='legacy-native-only-device-rename'||r.verified!==true||!nativeNameHex(r.desiredNameDigest)||!nativeNameHex(r.receiptDigest)||m.requestedName!==p.name||
+           !nativeNameBase(b)||b.generationDigest!==p.generationDigest||b.currentName!==m.currentName)throw Error();
+        next={...p,phase:'confirmed',receiptDigest:r.receiptDigest};sock.nativeDeviceRename=b;
+        // A historical result verifies the original edit, not the current
+        // desired local name. Never allocate another edit from this response.
+        if(getName()!==p.name)toast('Previous device name update verified. Save the new name again.');
+      }
+      if(!nativeNameOwner(sock))throw Error();nativeNamePersist(next,stored);sock.nativeNameIntentId=null;
+    });
+  }catch{if(nativeNameOwner(sock)){sock.nativeNameIntentId=null;toast('Device name update not confirmed. Refresh before retrying.');}}
+}
+function sendName(explicit=false) {
+  const n=getName(),sock=ws;
+  if(getToken()||!getDevice()){if(n&&sock?.readyState===1)sock.send(JSON.stringify({type:'name',name:n}));return;}
+  if(explicit===true){
+    // Persist the actual explicit edit before considering transport, even
+    // if this phone is currently disconnected.
+    void nativeNameRecordExplicitEdit().then(()=>{if(nativeNameOwner(ws))void nativePairedNameSend(ws,true);}).catch(()=>toast('Device name update not confirmed. Refresh before retrying.'));
+    return;
+  }
+  if(nativeNameOwner(sock))void nativePairedNameSend(sock,false);
 }
 function phoneConnectionContext(){
   const owner=getToken(),device=owner?'':getDevice(),loginToken=owner|| (device?'paired':null);
@@ -202,6 +351,7 @@ function connect() {
     if(m.type==='device_paused'&&m.paused===true){phoneSetPaused(true);return;}
     if(phonePaused&&m.type!=='authed'&&m.type!=='pc_status'&&m.type!=='state'&&m.type!=='ytqueue')return;
     if(m.type==='direct_answer'||m.type==='direct_close')directSignal(m,sock);
+    else if(m.type==='name_native')void nativePairedNameReceive(m,sock);
     else if(m.type==='command_receipt')commandReceive(m);
     else if(m.type==='connection_check')connectionCheckReceive(m);
     else if(m.type==='native_status'&&connectionCheckNativeReceive(m))return;
@@ -249,7 +399,7 @@ function connect() {
     else if(m.type==='calendar_access'){calendarAuth(m);}
     else if (m.type === 'calendar_push') $('calendarPushStatus').textContent = m.message;
     else if(m.type==='device_profile'){showPairedProfile(m.profile);toast('Your music permission profile changed.');}
-    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.relayDegraded=m.degraded===true;sock.directGuarded=m.guarded===true&&m.calendar===true&&!!getToken();sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);if(sock.relayDegraded){protectedPlaybackMode=true;protectedPlaybackClear();collectionEnterProtected();const saved=calendarEnterProtected();if(view==='pc')pcRequest();if(view==='dashboard')dashboardDraw();toast(phoneLocale==='he'?(saved?'מצב מוגן: ניגון ועותק היומן האחרון זמינים לקריאה.':'מצב מוגן: ניגון בסיסי וגישה ישירה ל-Google Calendar זמינים.'):(saved?'Protected recovery: playback and your previously saved calendar view are available.':'Protected recovery: basic playback and a direct Google Calendar shortcut are available.'));return;}if(protectedPlaybackMode){protectedPlaybackMode=false;protectedPlaybackSeenAt=null;renderPlaybackIndicator();if(last)syncMedia();}collectionLeaveProtected();sendName();calendarAuth(m);notificationRoute();if($('app').dataset.pc==='on')cmd('block_list');if(view==='library')loadLibrary(false);checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
+    else if (m.type === 'authed') { if(m.profile)showPairedProfile(m.profile);sock.phoneAuthed=true;sock.nativeDeviceRename=m.nativeDeviceRename;sock.relayDegraded=m.degraded===true;sock.directGuarded=m.guarded===true&&m.calendar===true&&!!getToken();sock.serverOffset=Number.isFinite(m.serverTime)?m.serverTime-Date.now():0;clearTimeout(phoneConnectTimer);retry=1000;needCode=false;phoneSetPaused(false);if(sock.relayDegraded){protectedPlaybackMode=true;protectedPlaybackClear();collectionEnterProtected();const saved=calendarEnterProtected();if(view==='pc')pcRequest();if(view==='dashboard')dashboardDraw();toast(phoneLocale==='he'?(saved?'מצב מוגן: ניגון ועותק היומן האחרון זמינים לקריאה.':'מצב מוגן: ניגון בסיסי וגישה ישירה ל-Google Calendar זמינים.'):(saved?'Protected recovery: playback and your previously saved calendar view are available.':'Protected recovery: basic playback and a direct Google Calendar shortcut are available.'));return;}if(protectedPlaybackMode){protectedPlaybackMode=false;protectedPlaybackSeenAt=null;renderPlaybackIndicator();if(last)syncMedia();}collectionLeaveProtected();sendName();calendarAuth(m);notificationRoute();if($('app').dataset.pc==='on')cmd('block_list');if(view==='library')loadLibrary(false);checkAppUpdate(false);dashboardApply();if(view==='pc')pcRequest();if(view==='dashboard'){dashboardDraw();dashboardRequest();} }
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;

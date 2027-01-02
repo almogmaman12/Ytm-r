@@ -117,6 +117,10 @@ jobs:
             const http=Number.isSafeInteger(r.providerHttpStatus)&&r.providerHttpStatus>=100&&r.providerHttpStatus<=599?r.providerHttpStatus:null;
             const codes=Array.isArray(r.providerErrorCodes)?r.providerErrorCodes.slice(0,8).filter(n=>Number.isSafeInteger(n)&&n>0&&n<=999999):[];
             console.log('Isolated provider numeric status: '+(http??'unavailable')+'; codes='+codes.join(','));
+            // Static allowlists only: never log provider field values, source, IDs, or credentials.
+            const steps=['active_deployment_get','active_deployment_shape','version_get','version_identity','version_module_shape','version_binding_shape','version_resource_shape','version_module_digest','version_public_binding','version_secret_shape','version_namespace_shape','version_migration_tag','version_env_mirror','final_worker_get','worker_identity','worker_origin','worker_observability','worker_references','final_worker_identity','final_deployment_get','final_deployment_shape','final_schedules_get','final_schedules_shape'];
+            const methods=['immutable_modules','immutable_modules_with_settings','bracketed_legacy'];
+            if(r.status==='deployment_readback_unconfirmed')console.log('Isolated readback step: '+(steps.includes(r.readbackStep)?r.readbackStep:'unavailable')+'; blank source method='+(methods.includes(r.blankSourceMethod)?r.blankSourceMethod:'unavailable'));
             process.exitCode=1;
           }
           NODE

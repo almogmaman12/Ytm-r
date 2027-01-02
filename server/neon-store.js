@@ -201,7 +201,7 @@ function createDeviceStore(query,operations=null,{schemaInitializer=null}={}) {
     if(operations)return operations.renameDevice(id,name,lastSeen,token);
     // Update only existing rows. A delayed rename never resurrects a revoked key.
     const rows=await query("UPDATE ytmr_devices_v1 SET data=data || jsonb_build_object('name',$2::text,'lastSeen',$3::bigint) WHERE id=$1"+
-      (token===undefined?'':" AND data->>'token'=$4::text")+" RETURNING id,data->>'name' AS applied,data->>'lastSeen' AS observed",
+      (token===undefined?'':" AND data->>'token'=$4::text")+" AND NOT (data ? 'nativeNameReceiptProtocol') RETURNING id,data->>'name' AS applied,data->>'lastSeen' AS observed",
       [id,name,String(lastSeen),...(token===undefined?[]:[token])]);
     return confirmedDeviceMutation(rows,id,{applied:name,observed:String(lastSeen)});
   }

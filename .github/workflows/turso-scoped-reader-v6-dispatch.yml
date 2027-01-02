@@ -71,8 +71,9 @@ jobs:
           try {
             const r=await dispatchNativeTursoV6({cwd:process.cwd(),env:process.env,fetchImpl:globalThis.fetch});
             console.log('Exact isolated native bot run awaiting owner review: '+r.targetRunId+'; '+r.bypassStatus);
-          } catch {
-            console.error('Turso scoped dispatch unconfirmed; do not retry.');
+          } catch (e) {
+            const stages=['source_eligibility','execution_identity','runtime_arm','unclaimed_history','github_read_configuration','main_ref','environment_policy','main_protection','signed_push_gate','source_pr','dispatch_history','target_history','duplicate_and_self_gate','final_main_ref','final_environment_policy','single_post','post_response','target_readback'];
+            console.error('Turso scoped dispatch unconfirmed; stage='+(stages.includes(e?.dispatchStage)?e.dispatchStage:'unavailable')+'; do not retry.');
             process.exitCode=1;
           }
           NODE

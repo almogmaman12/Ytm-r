@@ -52,7 +52,7 @@ async function fixture(historical=false){
  const staticPlan=canonical(plan),env={GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:repo+'/.github/workflows/native-do-isolated-provision.yml@refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:source,GITHUB_RUN_ID:'42',EXPECTED_SOURCE_SHA:source,EXPECTED_PLAN_DIGEST:sha(staticPlan),GITHUB_ACTOR:'github-actions[bot]',GITHUB_TRIGGERING_ACTOR:'github-actions[bot]'};
  const context=validateProvisionPlan(staticPlan,env,t);return {staticPlan,env,context,rf,blankReceipt};
 }
-function mock(fx,{badReview=false,badBlank=false,badNamespace=false,unknownUpload=false,advance=false,badRateProof=false,badInitialDeployment=false,initialProviderError=false,badInitialReadback=false,badBlankCode=false,badBlankName=false,badPriorRun=false,badPriorReview=false,badPriorArtifact=false,badPriorJob=false,badArtifactTime=false,badBlankEnv=undefined,blankLegacy=false,blankDrift=false}={}){
+function mock(fx,{badReview=false,badBlank=false,badNamespace=false,unknownUpload=false,advance=false,badRateProof=false,badInitialDeployment=false,initialProviderError=false,badInitialReadback=false,badBlankCode=false,badBlankName=false,badPriorRun=false,badPriorReview=false,badPriorArtifact=false,badPriorJob=false,badArtifactTime=false,badBlankEnv=undefined,blankLegacy=false,blankDrift=false,discoveryWorkerFault=null}={}){
  let active=isolatedTarget.blankVersion,deployment=d0,uploads=0,patch=false,blankDeployRead=0;const versions=new Map(),calls=[],mutations=[];
  const response=x=>new Response(JSON.stringify(x),{status:200});
  const iso=x=>new Date(Math.floor(x/1000)*1000).toISOString().replace('.000Z','Z'),obs=fx.context.p.blankSource.observedAt;
@@ -73,7 +73,7 @@ function mock(fx,{badReview=false,badBlank=false,badNamespace=false,unknownUploa
  const path=url.split('/workers/').slice(1).join('/workers/'); // strip account workers prefix only
  if(opts.method==='GET'){
  assert.equal(opts.headers.Authorization,'Bearer '+readerToken);
- if(path==='workers/'+isolatedTarget.workerName||path==='workers/'+workerId)return cf(w());
+ if(path==='workers/'+isolatedTarget.workerName||path==='workers/'+workerId){const r=w();if(uploads===1&&discoveryWorkerFault)discoveryWorkerFault(r);return cf(r);}
  if(path.endsWith('/deployments?page=1&per_page=1'))return cf({deployments:[{id:blankDrift&&++blankDeployRead===2?d1:deployment,versions:[{version_id:badBlank?'6'.repeat(36):(badInitialDeployment&&uploads===1?isolatedTarget.blankVersion:active),percentage:100}]}]});
  if(path.endsWith('/schedules'))return cf({schedules:[]});
  if(path.endsWith('/versions/latest'))return cf({id:isolatedTarget.blankVersion});
@@ -298,5 +298,20 @@ test('native setup signature gate uses lightweight Git Data for large signed mai
  for(const malformed of [{sha:'b'.repeat(40),verification:valid.verification},{sha:source},{sha:source,verification:{verified:false,reason:'valid'}},{sha:source,verification:{verified:true,reason:'invalid'}},{sha:source,commit:{verification:valid.verification}}, {...valid,unexpected:'x'.repeat(256*1024)}]){
   const m=mock(f),counts=scoped(m,malformed),result=await run(f,m);assert.equal(result.state.stage,'native_review');assert.equal(result.state.metadataGets,0);assert.equal(result.state.workerRequests,0);assert.equal(result.state.mutationAttempted,false);assert.deepEqual(counts(),{heavyCalls:0,lightCalls:1});
   if(Buffer.byteLength(JSON.stringify(malformed))<=256*1024){const missing=mock(f),nc=scoped(missing,malformed);await assert.rejects(preflightBlankArtifactDownload({staticPlan:f.staticPlan,env:f.env,githubToken,fetchImpl:missing.fetchImpl,now:()=>t}));assert.deepEqual(nc(),{heavyCalls:0,lightCalls:1});}
+ }
+});
+
+
+test('discovery post-deploy diagnostic identifies exact static Worker predicate, no runtime or extra mutation',async()=>{
+ for(const [step,fault] of [
+  ['worker_identity',w=>{w.name='never-log-provider-value';}],
+  ['worker_origin',w=>{w.subdomain.url='https://never-log-provider-value.invalid';}],
+  ['worker_tail_consumers',w=>{w.tail_consumers=[{}];}],
+  ['worker_references',w=>{w.references.durable_objects=[{worker_name:'never-log-provider-value'}];}],
+  ['worker_observability',w=>{w.observability.enabled=true;}],
+ ]){const f=await fixture(),m=mock(f,{discoveryWorkerFault:fault}),r=await run(f,m);
+  assert.equal(r.status,'provisioning_incomplete_cleanup_required');assert.equal(r.state.stage,'discovery_upload');assert.equal(r.state.discoveryReadbackStep,step);
+  assert.equal(r.cleanup.namespaceId,ns);assert.equal(r.cleanup.discoveryVersion,v1);assert.equal(r.cleanup.activeVersion,null);assert.equal(r.state.workerRequests,0);
+  assert.equal(r.state.versionsUploaded,1);assert.deepEqual(m.mutations.map(x=>x.method),['PATCH','PUT']);assert(!JSON.stringify(r.state).includes('never-log-provider-value'));
  }
 });

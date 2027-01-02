@@ -322,7 +322,10 @@ function createAppOps(provider,runAtomic,{atomicShare=false}={}) {
     const projection=pg?"data->>'name' AS applied,data->>'lastSeen' AS observed":
       "json_extract(data,'$.name') AS applied,CAST(json_extract(data,'$.lastSeen') AS TEXT) AS observed";
     const observed=natural64(lastSeen);
-    const rows=await deviceMutationQuery(`UPDATE ytmr_devices_v1 SET data=${data} WHERE id=${param(1)}${deviceScopePredicate(token,4)} RETURNING id,${projection}`,
+    // An ordinary old client may rename only before the durable native
+    // protocol marker is installed by the same atomic receipt transaction.
+    const ordinary=pg?"NOT (data ? 'nativeNameReceiptProtocol')":"json_type(data,'$.nativeNameReceiptProtocol') IS NULL";
+    const rows=await deviceMutationQuery(`UPDATE ytmr_devices_v1 SET data=${data} WHERE id=${param(1)}${deviceScopePredicate(token,4)} AND ${ordinary} RETURNING id,${projection}`,
       [deviceId(id),encodeValue('text',name),observed,...(token===undefined?[]:[token])]);
     return confirmedDeviceMutation(rows,id,{applied:name,observed});
   }

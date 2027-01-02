@@ -249,7 +249,13 @@ function githubReadOnly(token,fetchImpl,clock){
 async function verifyPinnedEnvironmentV6(g){
  const e=await g('environments/'+ENV),required=e?.protection_rules;
  must(e?.id===nativeEnvironmentV6.id&&e.name===ENV&&e.can_admins_bypass===false&&e.deployment_branch_policy?.protected_branches===false&&e.deployment_branch_policy.custom_branch_policies===true&&
-  required?.length===1&&required[0].type==='required_reviewers'&&required[0].prevent_self_review===true&&required[0].reviewers?.length===1&&required[0].reviewers[0].type==='User'&&human(required[0].reviewers[0].reviewer));
+  Array.isArray(required)&&required.length===2&&required.filter(r=>r?.type==='required_reviewers').length===1&&required.filter(r=>r?.type==='branch_policy').length===1);
+ // GitHub returns the branch-policy protection rule marker separately from
+ // the custom deployment-branch policy resource. Both are mandatory; the
+ // marker's opaque IDs are not the separately pinned main branch policy ID.
+ const reviewer=required.find(r=>r.type==='required_reviewers'),branch=required.find(r=>r.type==='branch_policy');
+ must(exact(branch,['id','node_id','type'])&&branch.id===79180995&&branch.node_id==='GA_kwDOVUePe84EuDTD'&&
+  exact(reviewer,['id','node_id','prevent_self_review','reviewers','type'])&&reviewer.id===79180994&&reviewer.node_id==='GA_kwDOVUePe84EuDTC'&&reviewer.prevent_self_review===true&&reviewer.reviewers?.length===1&&reviewer.reviewers[0].type==='User'&&human(reviewer.reviewers[0].reviewer));
  const branches=await g('environments/'+ENV+'/deployment-branch-policies?per_page=100');
  must(branches?.total_count===1&&branches.branch_policies?.length===1&&branches.branch_policies[0].id===nativeEnvironmentV6.branchPolicyId&&branches.branch_policies[0].name==='main'&&branches.branch_policies[0].type==='branch');
 }
@@ -367,42 +373,45 @@ function verifyUnclaimedHistoryV6(cwd,sha,pair,anchor){
  must(checks.length===history.length&&checks.every((v,i)=>v===history[i][0]+':'+file+' missing'));
 }
 export async function dispatchNativeTursoV6({cwd,env,fetchImpl=globalThis.fetch,clock=Date.now}={}){
+ let stage='source_eligibility';
+ try{
  must(nativeClaimV6Enabled===true); // reviewed source eligible; no env override
- must(fetchImpl===globalThis.fetch&&clock===Date.now&&env===process.env&&cwd===process.cwd());
- const sourceSha=env.EXPECTED_SOURCE_SHA,staticPlanDigest=env.EXPECTED_PLAN_DIGEST,resourcePairDigest=env.EXPECTED_RESOURCE_PAIR_DIGEST,runId=Number(env.GITHUB_RUN_ID);
+ stage='execution_identity';must(fetchImpl===globalThis.fetch&&clock===Date.now&&env===process.env&&cwd===process.cwd());
+ stage='runtime_arm';const sourceSha=env.EXPECTED_SOURCE_SHA,staticPlanDigest=env.EXPECTED_PLAN_DIGEST,resourcePairDigest=env.EXPECTED_RESOURCE_PAIR_DIGEST,runId=Number(env.GITHUB_RUN_ID);
  must(hex(sourceSha,40)&&hex(staticPlanDigest)&&hex(resourcePairDigest)&&pos(runId)&&String(runId)===env.GITHUB_RUN_ID&&env.GITHUB_REPOSITORY===REPO&&
  env.GITHUB_WORKFLOW_REF===REPO+'/'+DISPATCH+'@refs/heads/main'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_RUN_ATTEMPT==='1'&&
  env.GITHUB_SHA===sourceSha&&env.GITHUB_ACTOR===OWNER&&env.GITHUB_TRIGGERING_ACTOR===OWNER&&env.YTMR_TURSO_V6_ARMED_SOURCE_SHA===sourceSha&&
  env.YTMR_TURSO_V6_ARMED_PLAN_DIGEST===staticPlanDigest&&env.YTMR_TURSO_V6_ARMED_PAIR_DIGEST===resourcePairDigest);
- verifyUnclaimedHistoryV6(cwd,sourceSha,resourcePairDigest,supplementalHistoryProtectionV6.anchorSha);
- const g=githubReadOnly(env.GITHUB_TOKEN,fetchImpl,clock);
+ stage='unclaimed_history';verifyUnclaimedHistoryV6(cwd,sourceSha,resourcePairDigest,supplementalHistoryProtectionV6.anchorSha);
+ stage='github_read_configuration';const g=githubReadOnly(env.GITHUB_TOKEN,fetchImpl,clock);
  const main=async()=>{const x=await g('git/ref/heads/main');must(x?.ref==='refs/heads/main'&&x.object?.type==='commit'&&x.object.sha===sourceSha);};
- await main();await verifyPinnedEnvironmentV6(g);const inertProtection=await protectedMain(g,{inertOnly:true});const sourcePushCompletedAt=await signedPushGate(g,sourceSha);
- const parents=gitReader(cwd)(['rev-list','--parents','-n','1',sourceSha]).trim().split(' ').slice(1);const sourcePR=await verifyOrdinaryPR(g,sourceSha,parents);must(sourcePR.mergedAt>=nativeEnvironmentV6.observedAt&&sourcePR.mergedAt<=sourcePushCompletedAt);
+ stage='main_ref';await main();stage='environment_policy';await verifyPinnedEnvironmentV6(g);stage='main_protection';const inertProtection=await protectedMain(g,{inertOnly:true});stage='signed_push_gate';const sourcePushCompletedAt=await signedPushGate(g,sourceSha);
+ stage='source_pr';const parents=gitReader(cwd)(['rev-list','--parents','-n','1',sourceSha]).trim().split(' ').slice(1);const sourcePR=await verifyOrdinaryPR(g,sourceSha,parents);must(sourcePR.mergedAt>=nativeEnvironmentV6.observedAt&&sourcePR.mergedAt<=sourcePushCompletedAt);
  const list=async(p,kind)=>{
   const x=await g('actions/workflows/'+p.split('/').at(-1)+'/runs?event=workflow_dispatch&per_page=100');
   must(Array.isArray(x?.workflow_runs)&&x.total_count===x.workflow_runs.length&&x.total_count<=100&&x.workflow_runs.every(r=>r?.path===p&&r.event==='workflow_dispatch'&&
    r.repository?.full_name===REPO&&r.repository.id===nativeRepositoryV6.id&&r.head_repository?.full_name===REPO&&r.head_repository.id===nativeRepositoryV6.id&&r.head_branch==='main'&&r.run_attempt===1&&typeof r.display_title==='string'&&new RegExp('^Turso scoped Reader v6 '+kind+' [a-f0-9]{64} [a-f0-9]{64}$').test(r.display_title)));
   return x.workflow_runs;
  };
- const ds=await list(DISPATCH,'dispatch'),ts=await list(TARGET,'hosted'),titlePrefix=kind=>'Turso scoped Reader v6 '+kind+' '+resourcePairDigest+' ';
- const self=ds.find(x=>x.id===runId);
+ stage='dispatch_history';const ds=await list(DISPATCH,'dispatch');stage='target_history';const ts=await list(TARGET,'hosted'),titlePrefix=kind=>'Turso scoped Reader v6 '+kind+' '+resourcePairDigest+' ';
+ stage='duplicate_and_self_gate';const self=ds.find(x=>x.id===runId);
  must(!!self&&repoRun(self,sourceSha,DISPATCH,human)&&self.status==='in_progress'&&self.display_title===title('dispatch',{resourcePairDigest,staticPlanDigest})&&
  ds.filter(x=>x.id!==runId).every(x=>x.status==='completed'&&!x.display_title.startsWith(titlePrefix('dispatch')))&&
  ts.every(x=>x.status==='completed'&&!x.display_title.startsWith(titlePrefix('hosted'))));
- await main();await verifyPinnedEnvironmentV6(g);
+ stage='final_main_ref';await main();stage='final_environment_policy';await verifyPinnedEnvironmentV6(g);
  const url='https://api.github.com/repos/'+REPO+'/actions/workflows/'+TARGET.split('/').at(-1)+'/dispatches';
  // Exactly one native POST after all gates; never retry unknown response.
- const r=await fetchImpl(url,{method:'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),
+ stage='single_post';const r=await fetchImpl(url,{method:'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),
  headers:{Authorization:'Bearer '+env.GITHUB_TOKEN,Accept:'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2026-03-10'},
  body:JSON.stringify({ref:'main',return_run_details:true,inputs:{source_sha:sourceSha,plan_digest:staticPlanDigest,resource_pair_digest:resourcePairDigest,dispatcher_run_id:String(runId)}})});
- must(r?.status===200&&r.redirected!==true&&r.url===url);
+ stage='post_response';must(r?.status===200&&r.redirected!==true&&r.url===url);
  const body=r.body?.getReader();must(!!body);let size=0;const chunks=[];
  try{for(;;){const {done,value}=await body.read();if(done)break;size+=value.length;must(size<=8192);chunks.push(Buffer.from(value));}}
  finally{await body.cancel().catch(()=>{});body.releaseLock();}
  const answer=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
  must(pos(answer?.workflow_run_id)&&answer.run_url==='https://api.github.com/repos/'+REPO+'/actions/runs/'+answer.workflow_run_id&&answer.html_url==='https://github.com/'+REPO+'/actions/runs/'+answer.workflow_run_id);
- const target=await g('actions/runs/'+answer.workflow_run_id);must(target?.id===answer.workflow_run_id&&repoRun(target,sourceSha,TARGET,bot)&&target.display_title===title('hosted',{resourcePairDigest,staticPlanDigest})&&
+ stage='target_readback';const target=await g('actions/runs/'+answer.workflow_run_id);must(target?.id===answer.workflow_run_id&&repoRun(target,sourceSha,TARGET,bot)&&target.display_title===title('hosted',{resourcePairDigest,staticPlanDigest})&&
  ['queued','requested','waiting','pending','in_progress'].includes(target.status));
  return Object.freeze({status:'inert_native_target_created_claim_required',targetRunId:target.id,dispatcherRunId:runId,sourceSha,staticPlanDigest,resourcePairDigest,bypassStatus:inertProtection.bypassUnresolved?'bypass_unresolved_native_owner_observation_required':'supplemental_empty_old_bypasses_preserved_current_only',providerCalls:0,productionEligible:false});
+ }catch{throw Object.assign(fail(),{dispatchStage:stage});}
 }
