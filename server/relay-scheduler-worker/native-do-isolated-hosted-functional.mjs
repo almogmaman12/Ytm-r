@@ -1,6 +1,6 @@
 // Manual isolated qualification only. No default transport, no deployment or
 // cleanup API mutation. Native GitHub review must be proved before Cloudflare.
-import {createHash,createPrivateKey,createPublicKey,sign,randomBytes,randomUUID,createCipheriv,hkdfSync,timingSafeEqual} from 'node:crypto';
+import {createHash,createPrivateKey,createPublicKey,sign,randomBytes,randomUUID,createCipheriv,hkdfSync,pbkdf2Sync,timingSafeEqual} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -24,6 +24,17 @@ const secretNames=qualificationBindings.nativeSecrets;
 export const qualificationRateIds=id=>['authority','application'].map(label=>String(1000000+parseInt(sha('ytmr-isolated-do-rate:'+id+':'+label).slice(0,7),16)));
 const publicNames=[...qualificationBindings.common.filter(k=>!['QUAL_TOKEN',...deploymentRules.bindingNames].includes(k)),...qualificationBindings.nativeVars,'QUAL_SEED_DIGEST'];
 const keyNames=['authorityPrivate','floorPrivate','appPrivate','journalKey','QUAL_TOKEN',...secretNames];
+// Commitment to the exact public binding payload, not a password, secret
+// credential or native authority hash. Use a versioned, domain-separated KDF
+// to make this plan-level commitment robust even if a future mistake exposes
+// a lower-entropy field; the allowlist forbids private keys and bearers.
+// This runs only in the Node provisioning/functional controllers, not Workers.
+export function publicBindingsCommitment(vars,qualificationId){
+ must(hex(qualificationId)&&exact(vars,publicNames)&&vars.QUAL_ID===qualificationId&&Object.values(vars).every(v=>typeof v==='string'&&Buffer.byteLength(v)<=8192));
+ const payload=canonical(vars),salt='YTM-NATIVE-DO-PUBLIC-BINDINGS-COMMITMENT-V2:'+qualificationId;
+ return pbkdf2Sync(payload,salt,600000,32,'sha256').toString('hex');
+}
+
 function signer(pem){
  must(typeof pem==='string'&&pem.length<=512);const privateKey=createPrivateKey(pem);must(privateKey.asymmetricKeyType==='ed25519'&&privateKey.export({type:'pkcs8',format:'pem'})===pem);
  const publicKey=createPublicKey(privateKey);return {pem:publicKey.export({type:'spki',format:'pem'}),digest:sha(publicKey.export({type:'spki',format:'der'})),envelope:v=>{const body=raw(v);return {body,signature:sign(null,Buffer.from(body),privateKey).toString('base64url')};}};
@@ -95,7 +106,7 @@ export async function runHostedNativeDoQualification({staticPlan,env,githubToken
   const context=validateHostedQualificationPlan(staticPlan,env,now()),p0=JSON.parse(staticPlan),keys=JSON.parse(syntheticKeys);must(raw(keys)===syntheticKeys&&exact(keys,keyNames));
   const f=buildSyntheticQualification({qualificationId:p0.qualificationId,origin:context.origin,objectId:p0.resource.objectId,issuedAt:p0.issuedAt,expiresAt:p0.expiresAt,keys});
   const {p,appPin,config,baseline,seedRaw,fixture,transition,floor,app,proofAt,budget,vars}=f,pinDigest=sha(raw(p)),journalKey=keys.journalKey;
-  must(sha(seedRaw)===p0.seedDigest&&sha(canonical(vars))===p0.publicBindingsDigest&&['QUAL_TOKEN',...secretNames].every(k=>sha(keys[k])===p0.secretBindingDigests[k]&&githubToken!==keys[k]&&cloudToken!==keys[k]));
+  must(sha(seedRaw)===p0.seedDigest&&publicBindingsCommitment(vars,p0.qualificationId)===p0.publicBindingsDigest&&['QUAL_TOKEN',...secretNames].every(k=>sha(keys[k])===p0.secretBindingDigests[k]&&githubToken!==keys[k]&&cloudToken!==keys[k]));
   tmp=await mkdtemp(join(tmpdir(),'ytmr-native-do-artifact-'));const built=await buildQualificationArtifact({serverRoot,outputDir:tmp,checkoutSha:p0.sourceSha});must(built.digest===p0.artifactDigest);passed('exact_artifact_digest');
   t=guardedTransport({plan:p0,origin:context.origin,env,githubToken,cloudToken,qualToken:keys.QUAL_TOKEN,fetchImpl,now});
   stage='native_review';verifyReview(await t.github(),p0,context);passed('native_github_review_verified');

@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {canonical,buildQualificationArtifact,validateHostedQualificationPlan,deploymentRules,bounds} from './native-do-isolated-qualification-plan.mjs';
-import {buildSyntheticQualification,qualificationRateIds,verifyQualificationVersion} from './native-do-isolated-hosted-functional.mjs';
+import {buildSyntheticQualification,qualificationRateIds,verifyQualificationVersion,publicBindingsCommitment} from './native-do-isolated-hosted-functional.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex'),hex=(v,n=64)=>typeof v==='string'&&v.length===n&&/^[a-f0-9]+$/.test(v)&&v!=='0'.repeat(n);
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 const exact=(x,k)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(n=>Object.hasOwn(x,n)),empty=x=>Array.isArray(x)&&x.length===0,positive=x=>Number.isSafeInteger(x)&&x>0;
@@ -122,7 +122,7 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  state.stage='active_upload';await proveMain();cleanup.activeVersion=await upload({...config,bindings:bindings(f.vars,keys,p,cleanup.namespaceId,true)});must(new Set([target.blankVersion,cleanup.discoveryVersion,cleanup.activeVersion]).size===3);
  const deploymentId=await activate(cleanup.activeVersion);const v=await get(vpath(cleanup.activeVersion),2*1024*1024);
  const resource={account:target.account,workerId:id,workerName:target.workerName,accountSubdomain:target.accountSubdomain,namespaceId:cleanup.namespaceId,objectId:cleanup.opaqueObjectId,versionId:cleanup.activeVersion,deploymentId};
- const plan={format:'ytmr-native-do-isolated-functional-plan-v1',artifactDigest:p.artifactDigest,sourceSha:p.sourceSha,scope:'Individual Workers Content Read-Only',qualificationId:p.qualificationId,issuedAt:p.issuedAt,expiresAt:p.expiresAt,seedDigest:sha(f.seedRaw),publicBindingsDigest:sha(canonical(f.vars)),secretBindingDigests:Object.fromEntries(secretNames.map(k=>[k,sha(keys[k])])),resource,quota:p.quota,reviewNonce:p.reviewNonce,environmentId:target.functionalEnvironmentId,reviewerId:target.reviewerId,...Object.fromEntries(flags.map(k=>[k,true]))};
+ const plan={format:'ytmr-native-do-isolated-functional-plan-v2',artifactDigest:p.artifactDigest,sourceSha:p.sourceSha,scope:'Individual Workers Content Read-Only',qualificationId:p.qualificationId,issuedAt:p.issuedAt,expiresAt:p.expiresAt,seedDigest:f.vars.QUAL_SEED_DIGEST,publicBindingsDigest:publicBindingsCommitment(f.vars,p.qualificationId),secretBindingDigests:Object.fromEntries(secretNames.map(k=>[k,sha(keys[k])])),resource,quota:p.quota,reviewNonce:p.reviewNonce,environmentId:target.functionalEnvironmentId,reviewerId:target.reviewerId,...Object.fromEntries(flags.map(k=>[k,true]))};
  state.stage='final_readback';verifyQualificationVersion(v,plan,built.artifact,f.vars);verifyDeployment(await get(metadata),cleanup.activeVersion,deploymentId);verifyWorker(await get(wp),id,true,target,origin);must(empty((await get(schedules)).schedules));await proveMain();checkQuota(p.quota,now(),p.expiresAt);
  const functionalPlan=canonical(plan);must(p.expiresAt-now()>=240000);
  // Validate the canonical functional plan against its actual constraints using

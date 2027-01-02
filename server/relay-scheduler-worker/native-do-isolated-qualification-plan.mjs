@@ -53,7 +53,7 @@ const secretNames=['QUAL_TOKEN','NATIVE_AUTHORITY_READ_KEY','NATIVE_AUTHORITY_CA
 const quotaFields=['remainingWorkerRequests','remainingDoRequests','remainingDoReadRows','remainingDoWriteRows','remainingStorageBytes','remainingDurationMs','periodResetAt','observedAt','receiptDigest'];
 export function validateHostedQualificationPlan(staticPlan,env,now=Date.now()){
  must(typeof staticPlan==='string'&&Buffer.byteLength(staticPlan)<=16384&&positive(now));const p=JSON.parse(staticPlan);
- must(exact(p,planFields)&&staticPlan===canonical(p)&&p.format==='ytmr-native-do-isolated-functional-plan-v1'&&flags.every(k=>p[k]===true)&&
+ must(exact(p,planFields)&&staticPlan===canonical(p)&&p.format==='ytmr-native-do-isolated-functional-plan-v2'&&flags.every(k=>p[k]===true)&&
   hex(p.artifactDigest)&&hex(p.sourceSha,40)&&p.scope==='Individual Workers Content Read-Only'&&hex(p.qualificationId)&&hex(p.seedDigest)&&hex(p.publicBindingsDigest)&&hex(p.reviewNonce)&&positive(p.environmentId)&&positive(p.reviewerId)&&
   positive(p.issuedAt)&&positive(p.expiresAt)&&p.issuedAt<=now&&now<p.expiresAt&&p.expiresAt-p.issuedAt<=bounds.maxWindowMs&&p.expiresAt-now>=120000);
  const r=p.resource;must(exact(r,resourceFields)&&[r.account,r.workerId,r.namespaceId].every(x=>hex(x,32))&&new Set([r.account,r.workerId,r.namespaceId]).size===3&&hex(r.objectId)&&uuid(r.versionId)&&uuid(r.deploymentId)&&

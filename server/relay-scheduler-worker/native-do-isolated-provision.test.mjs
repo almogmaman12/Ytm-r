@@ -1,10 +1,11 @@
 import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash,generateKeyPairSync,createDecipheriv} from 'node:crypto';
+import {createHash,generateKeyPairSync,createDecipheriv,pbkdf2Sync} from 'node:crypto';
 import {mkdtemp,rm,mkdir,readFile,writeFile,copyFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {buildSyntheticQualification,publicBindingsCommitment} from './native-do-isolated-hosted-functional.mjs';
 import {canonical,buildQualificationArtifact} from './native-do-isolated-qualification-plan.mjs';
 import {isolatedTargetDigest,validateProvisionPlan as productionValidator} from './native-do-isolated-provision.mjs';
 import {dispatchIsolatedNativeDoProvision} from './native-do-isolated-provision-dispatch.mjs';
@@ -93,4 +94,15 @@ test('production immutable target rejects fixture tuple; encrypted report authen
  for(const v of [isolatedTarget.account,isolatedTarget.workerName,isolatedTarget.blankVersion,workerId,ns,oid,r.functionalPlan,wrapKey,keys.journalKey,editorToken,readerToken])assert.equal(sealed.includes(v),false);
  function open(header,key=wrapKey){const dec=createDecipheriv('aes-256-gcm',Buffer.from(key,'hex'),Buffer.from(e.iv,'base64'));dec.setAAD(Buffer.from(canonical(header)));dec.setAuthTag(Buffer.from(e.tag,'base64'));return JSON.parse(Buffer.concat([dec.update(Buffer.from(e.ciphertext,'base64')),dec.final()]));}
  assert.deepEqual(open(e.aad),r);assert.throws(()=>open({...e.aad,runId:'43'}));assert.throws(()=>open(e.aad,'0'.repeat(64)));
+});
+
+test('public commitment exact domain/KDF, salt binding, no secret field, and native seed wire digest unchanged',async()=>{
+ const f=await fixture(),m=mock(f),r=await run(f,m);assert.equal(r.status,'provisioned_readback_verified_review_pending');const p=JSON.parse(r.functionalPlan);
+ assert.equal(p.format,'ytmr-native-do-isolated-functional-plan-v2');
+ const builtSeed=buildSyntheticQualification({qualificationId:p.qualificationId,origin,objectId:p.resource.objectId,issuedAt:p.issuedAt,expiresAt:p.expiresAt,keys});
+ assert.equal(p.seedDigest,builtSeed.vars.QUAL_SEED_DIGEST);
+ const expected=pbkdf2Sync(canonical(builtSeed.vars),'YTM-NATIVE-DO-PUBLIC-BINDINGS-COMMITMENT-V2:'+p.qualificationId,600000,32,'sha256').toString('hex');
+ assert.equal(p.publicBindingsDigest,expected);assert.equal(publicBindingsCommitment(builtSeed.vars,p.qualificationId),expected);
+ assert.notEqual(expected,publicBindingsCommitment({...builtSeed.vars,NATIVE_AUTHORITY_DAILY_REQUESTS:'47'},p.qualificationId));
+ assert.throws(()=>publicBindingsCommitment(builtSeed.vars,'8'.repeat(64)));assert.throws(()=>publicBindingsCommitment({...builtSeed.vars,QUAL_TOKEN:keys.QUAL_TOKEN},p.qualificationId));
 });
