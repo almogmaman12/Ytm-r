@@ -1,12 +1,11 @@
-// Source-only prerequisite. No workflow trigger, provider credential acquisition,
-// D1 REST call or production admission. Keep null until an independently
-// reviewed signed source change pins one owner-approved disposable tuple.
+// Only one independently reviewed owner-approved disposable tuple. No D1 REST
+// call or production admission. Retire this exact pin after cleanup.
 import {createHash,createCipheriv,createDecipheriv,randomBytes,timingSafeEqual} from 'node:crypto';
 import {canonical} from './native-do-isolated-qualification-plan.mjs';
 import {inflateRawSync,crc32} from 'node:zlib';
 import {readBlankWorkerSource} from './native-blank-source-readback.mjs';
 import {verifyTarget,verifiedReferences} from './single-d1-isolated-scope.mjs';
-export const initialTargetDigest=null;
+export const initialTargetDigest='3f4f506910dc9eda1ffa9aad69d257a1de2dec6ed705657c6688a1f7f5216913';
 const repo='almogmaman12/Ytm-r', workflow='.github/workflows/single-d1-paired-blank-discovery.yml', environment='isolated-single-d1-provisioning';
 const sha=v=>createHash('sha256').update(v).digest('hex'),hex=(v,n=64)=>typeof v==='string'&&v.length===n&&/^[a-f0-9]+$/.test(v)&&v!=='0'.repeat(n),uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v),pos=v=>Number.isSafeInteger(v)&&v>0;
 const exact=(o,k)=>!!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x)),empty=v=>Array.isArray(v)&&v.length===0,token=v=>typeof v==='string'&&/^[\x21-\x7e]{20,8192}$/.test(v),runId=v=>typeof v==='string'&&/^[1-9][0-9]{0,14}$/.test(v)&&Number.isSafeInteger(Number(v));

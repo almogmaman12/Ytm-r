@@ -56,7 +56,7 @@ jobs:
           smoke_dir="$(mktemp -d "${RUNNER_TEMP}/ytmr-single-d1-smoke.XXXXXX")"
           trap 'rm -rf -- "$smoke_dir"' EXIT
           mkdir "$smoke_dir/home" "$smoke_dir/tmp"
-          env -i PATH="$PATH" HOME="$smoke_dir/home" TMPDIR="$smoke_dir/tmp" NODE_ENV=test CI=1 node --test --test-concurrency=1 server/relay-scheduler-worker/single-d1-public-fixture.test.mjs server/relay-scheduler-worker/single-d1-hosted-runtime.test.mjs
+          env -i PATH="$PATH" HOME="$smoke_dir/home" TMPDIR="$smoke_dir/tmp" NODE_ENV=test CI=1 node --test --test-concurrency=1 server/relay-scheduler-worker/single-d1-public-fixture.test.mjs server/relay-scheduler-worker/single-d1-hosted-runtime.test.mjs server/relay-scheduler-worker/single-d1-listening-service-evidence.test.mjs
       - name: Local synthetic D1 exact blank-source compatibility (no provider access)
         timeout-minutes: 3
         run: |
