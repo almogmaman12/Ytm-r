@@ -48,4 +48,24 @@ function checkpointCost(copy,capacity){
   }
   return {fraction:Math.min(1,fraction),observedAt:copy.observedAt};
 }
-module.exports={createSelectionObservations,checkpointCost};
+// Observational transfer burden per provider for the exact already-sealed
+// checkpoint. Stream counters include both directions; they are not egress,
+// an account billing delta, a transfer forecast, or a safe upper bound.
+function checkpointTransferEvidence(copy,capacity,at){
+  if(!copy||!NAMES.includes(copy.source)||!NAMES.includes(copy.target)||copy.source===copy.target||
+      !validTime(at)||!validTime(copy.observedAt)||copy.observedAt>at||at-copy.observedAt>=MAX_AGE)return null;
+  const providers={};
+  for(const name of NAMES){
+    const bytes=copy.transactionBytes?.[name],m=capacity?.[name]?.transferEvidence;
+    if(!validTime(bytes))continue;
+    const good=m&&validTime(m.limitBytes)&&validTime(m.observedAt)&&m.observedAt<=at&&at-m.observedAt<MAX_AGE&&
+      m.metric===(name==='Neon'?'transfer':'egress')&&m.scope===(name==='Neon'?'project':'account')&&
+      ['provider_observation','hourly_provisional'].includes(m.quality)&&Number.isFinite(m.reportedUsedFraction)&&m.reportedUsedFraction>=0;
+    providers[name]={transactionBytes:bytes,...(good?{observedQuota:{metric:m.metric,scope:m.scope,quality:m.quality,
+      observedAt:m.observedAt,limitBytes:m.limitBytes,reportedUsedFraction:m.reportedUsedFraction,
+      transactionToAllowanceFraction:bytes/m.limitBytes}}:{})};
+  }
+  return Object.keys(providers).length?{observedAt:copy.observedAt,source:copy.source,target:copy.target,
+    basis:'stream_bytes_vs_reported_transfer_allowance',electionEvidence:false,billedEgress:false,providers}:null;
+}
+module.exports={createSelectionObservations,checkpointCost,checkpointTransferEvidence};

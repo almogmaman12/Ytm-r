@@ -107,7 +107,7 @@ function project(used,limit,points,at,period,window){
   return {forecast:Math.round((used+rate*(end-at))*100)/100,...(exhaustAt<=end?{exhaustAt}:{})};
 }
 function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
-  const samples={},diagnostics={},local={},due={},failures={},success={};
+  const samples={},diagnostics={},local={},due={},failures={},success={},refreshStarted={};
   let computeState,lastIdleAt,stateAt=0,matched=false,supabaseDenial=null,neonBranchId=null,neonBranchSample=null;
   const emit=(name,key,value,scope,extra={})=>{
     const {sampleAt,...metadata}=extra,at=now();
@@ -230,10 +230,27 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
     // Alpha billing meter lacks a documented completeness watermark. Its
     // observations are useful in the UI and to protect against high usage,
     // but they must not authorize an elective ownership change.
-    const electionReady=complete&&!referenceUsed&&!provisional;
     const transferKey=name==='neon'?'transfer':name==='supabase'?'egress':null;
-    const allowance=electionReady&&transferKey?Math.floor(samples[name+'.'+transferKey].limit*1e6):null;
-    return {complete,electionReady,
+    // Separate exact transfer-meter evidence is useful even if an unrelated
+    // storage/compute gauge is missing. Never equate provisional reported
+    // consumption or a stream byte count with billable egress/headroom.
+    const m=transferKey?samples[name+'.'+transferKey]:null;
+    const freshTransfer=m&&freshProvider(name)&&valid(refreshStarted[name])&&
+      valid(m.receivedAt)&&m.receivedAt>=refreshStarted[name]&&m.receivedAt<=success[name]&&
+      currentSample(m,at,'month')&&at-m.at<2*HOUR&&m.scope===metricScope(name,transferKey)&&
+      m.source==='provider'&&m.limitSource==='provider'&&valid(m.used)&&valid(m.limit)&&m.limit>0&&Number.isFinite(m.used/m.limit)&&
+      Number.isSafeInteger(Math.floor(m.limit*1e6))&&Math.floor(m.limit*1e6)>0&&
+      (name!=='neon'||matched&&stateAt<=at&&at-stateAt<2*HOUR);
+    // A successful refresh that omitted the transfer meter cannot reuse
+    // its cached entitlement as present-cycle elective proof. Other provider
+    // gates and all emergency/manual behavior remain unchanged.
+    const electionReady=complete&&!referenceUsed&&!provisional&&(!transferKey||!!freshTransfer);
+    const allowance=electionReady&&transferKey?Math.floor(m.limit*1e6):null;
+    const transferEvidence=freshTransfer?{metric:transferKey,scope:m.scope,observedAt:m.at,
+      limitBytes:Math.floor(m.limit*1e6),reportedUsedFraction:m.used/m.limit,
+      quality:m.quality==='hourly_provisional'?'hourly_provisional':'provider_observation',
+      electionReady}:null;
+    return {complete,electionReady,transferEvidence,
       ...(Number.isSafeInteger(allowance)&&allowance>0?{transferLimitBytes:allowance}:{}),
       quality:provisional?'hourly_provisional':complete&&!referenceUsed?'verified':'incomplete',
       remainingFraction:ratios.length?Math.min(...ratios):null,missing,missingReasons,unverifiedLimits,
@@ -444,7 +461,7 @@ function usage(env,stores,now=Date.now,fetchImpl=globalThis.fetch){
   async function load(name,managementOnly=false){
     const store=stores[name];
     if(!store?.configured||now()<(due[name]||0))return;
-    const started=now();
+    const started=now();refreshStarted[name]=started;
     try{
       const status=api[name]?await api[name]():await store.meter(()=>cloudflare(name));
       diagnostics[name]=status||'available';

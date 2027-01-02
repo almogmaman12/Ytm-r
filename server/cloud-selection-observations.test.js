@@ -60,3 +60,16 @@ test('PG traffic excludes other pool users and failed commits, observation canno
  fail=true;await assert.rejects(db.transaction(work,v=>counts.push(v)),/lost commit/);
  assert.deepEqual(counts,[90]);
 });
+
+test('sealed stream burden reports partial official limits without synthesizing election evidence',()=>{
+ const {checkpointTransferEvidence,checkpointCost}=require('./cloud-selection-observations');
+ const copy={source:'Supabase',target:'Neon',transactionBytes:{Neon:100,Supabase:250},observedAt:base};
+ const m={metric:'egress',scope:'account',quality:'hourly_provisional',observedAt:base,limitBytes:2500,reportedUsedFraction:.4};
+ const c={Supabase:{electionReady:false,complete:false,transferEvidence:m}};
+ const e=checkpointTransferEvidence(copy,c,base+1);assert.equal(e.electionEvidence,false);assert.equal(e.billedEgress,false);
+ assert.deepEqual(e.providers.Neon,{transactionBytes:100});assert.equal(e.providers.Supabase.observedQuota.transactionToAllowanceFraction,.1);
+ assert.equal(e.providers.Supabase.observedQuota.quality,'hourly_provisional');assert.equal(checkpointCost(copy,c),null);
+ for(const change of [{scope:'project'},{observedAt:base+2},{limitBytes:0},{reportedUsedFraction:NaN}])
+  assert.deepEqual(checkpointTransferEvidence(copy,{Supabase:{transferEvidence:{...m,...change}}},base+1).providers.Supabase,{transactionBytes:250});
+ assert.equal(checkpointTransferEvidence(copy,c,base+2*HOUR),null);
+});

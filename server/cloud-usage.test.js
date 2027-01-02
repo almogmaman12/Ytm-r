@@ -311,6 +311,7 @@ test('Supabase SQL credentials and size never imply organization egress or wake 
   assert.deepEqual(c.missing,['egress','cached_egress']);
   assert.equal(c.missingReasons.egress,'management_evidence_unavailable');
   assert.deepEqual(c.unverifiedLimits,['storage']);assert.equal(c.forecastRemainingFraction,null);
+  assert.equal(c.transferEvidence,null);
   assert.equal(c.managementDiagnostic,'management_key_missing');
   assert.equal(supabase.providerPressure(),'unknown');assert.equal(supabase.manualPromotionReady(),false);
 });
@@ -338,11 +339,12 @@ test('capacity timestamps and forecasts require complete fresh scoped evidence a
   await u.refresh();
   let c=neon.providerCapacity();assert.equal(c.complete,true);assert.equal(c.observedAt,storageAt);
   assert.deepEqual(c.unverifiedLimits,['storage']);assert.equal(c.forecastRemainingFraction,null);
+  assert.equal(c.transferEvidence.limitBytes,5000000000);assert.equal(c.transferEvidence.electionReady,false);
   u.record('neon','storage',50,'provider',storageAt,{scope:'project',limit:1000,limitSource:'provider'});
   c=neon.providerCapacity();assert.equal(c.observedAt,storageAt);assert.equal(c.forecastObservedAt,storageAt);
   assert(c.forecastRemainingFraction>0&&c.forecastRemainingFraction<c.remainingFraction);
   at+=3*HOUR;c=neon.providerCapacity();assert.equal(c.complete,false);assert.equal(c.observedAt,null);assert.equal(c.forecastObservedAt,null);
-  assert.equal(c.missingReasons.storage,'stale');
+  assert.equal(c.missingReasons.storage,'stale');assert.equal(c.transferEvidence,null);
 });
 
 function supabaseUsageFixture(at=Date.parse('2026-03-02T12:30:00Z')){
@@ -372,6 +374,7 @@ test('optional Supabase scoped metadata binds live membership, billing cycle and
   const u=usage(f.env,{supabase},()=>f.at,f.fetch);await u.refresh(true);
   const c=supabase.providerCapacity();assert.equal(c.complete,true);assert.equal(c.observedAt,f.sampleAt);assert.equal(c.limitBasis,'provider');assert.equal(c.remainingFraction,.76);
   assert.equal(supabase.providerPressure(),'unknown');assert.equal(supabase.manualPromotionReady(),false);assert.equal(c.electionReady,false);assert.equal(c.quality,'hourly_provisional');
+  assert.deepEqual(c.transferEvidence,{metric:'egress',scope:'account',observedAt:f.sampleAt,limitBytes:5000000000,reportedUsedFraction:.24,quality:'hourly_provisional',electionReady:false});
   const view=u.describe('supabase',info);assert.equal(get(view,'egress').used,1200);assert.equal(get(view,'cached_egress').used,300);assert.equal(get(view,'egress').resetAt,f.end);assert.equal(get(view,'storage').used,100);
   assert.equal(supabase.providerCapacity().limitBasis,'provider','active DB measurement cannot erase provider gauge');
   const recovery=u.recoveryMeasurements();
@@ -869,4 +872,13 @@ test('connected Neon branch size uses matched management metadata without qualif
   assert.equal(report().branchStorage,null);assert.equal(report().diagnostic,'available');
   const before=branchCalls();at+=HOUR;await u.refresh(true);assert.equal(branchCalls(),before,'denied branch metadata backs off independently');
   assert.equal(neon.providerCapacity().electionReady,false);
+});
+
+test('new Neon metadata refresh omitting transfer cannot reuse the previous meter for election or burden',async()=>{
+ let at=Date.parse('2026-03-02T12:00:00Z'),omit=false;const start=Date.UTC(2026,2,1),end=Date.UTC(2026,3,1),neon=store();
+ const env={DATABASE_URL:'postgresql://fixture@ep-safe-pooler.example.neon.tech/db',NEON_API_KEY:'fixture',NEON_PROJECT_ID:'project-one'};
+ const u=usage(env,{neon},()=>at,async url=>({ok:true,json:async()=>url.endsWith('/endpoints')?{endpoints:[{project_id:'project-one',host:'ep-safe.example.neon.tech',current_state:'idle'}]}:{project:{id:'project-one',compute_time_seconds:3600,...(!omit?{data_transfer_bytes:3000000}:{}),consumption_period_start:new Date(start).toISOString(),consumption_period_end:new Date(end).toISOString(),settings:{quota:{compute_time_seconds:500*3600,data_transfer_bytes:5000000000}}}}}));
+ await u.refresh();u.record('neon','storage',10,'provider',at,{scope:'project',limit:1000,limitSource:'provider'});
+ assert.equal(neon.providerCapacity().electionReady,true);assert.equal(neon.providerCapacity().transferEvidence.limitBytes,5000000000);
+ omit=true;at+=HOUR;await u.refresh();const c=neon.providerCapacity();assert.equal(c.complete,true,'cached meter may be displayed');assert.equal(c.transferEvidence,null);assert.equal(c.electionReady,false);assert.equal(c.transferLimitBytes,undefined);
 });
