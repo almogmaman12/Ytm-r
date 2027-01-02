@@ -73,6 +73,21 @@ tests validate the verifier only. They do not constitute hosted evidence.
    native commit **before** ACK for every mutation. Compare all 18 canonical
    expected table digests with separately read native results. Negative named
    invocation paths may not replace successful-path evidence.
+   The approved version-2 storage-measurement semantic is provider-specific:
+   Neon/Supabase exercise actual physical relation bytes; D1/Turso exercise
+   an actual one-batch native guarded, bounded SQLite logical payload-byte
+   read on the fixed nonempty synthetic table. SQLite physical capability
+   is explicitly unavailable and physicalBytes must be null. Distinct
+   logical bytes are exact only for the defined bounded projection; passive
+   retained estimates, zero-native unsupported returns, capped lower bounds,
+   extrapolation and physical substitutes do not satisfy qualification.
+   Require distinct authenticated measurement and meter-reservation receipts,
+   tied by the independent reviewer to actual native and application results.
+   Actual official provider quota readings remain the only quota evidence;
+   logical/physical SQL measurement is never a billing meter or permission
+   to wake or scan production. The explicit typed registry seam is default
+   closed, with no automatic storage scans. All seven reviewed named-ingress
+   gaps in the staged common planner remain unresolved.
 7. Run all fixed fault cases including stale epoch, competing owner, rollback,
    expired lease, pre-accept kill, post-accept/pre-native kill, post-native/pre-ACK
    kill, lost ACK deduplication, ordered replay and actual DO restart.

@@ -1,0 +1,112 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto';
+import {mkdtemp,cp,readFile,writeFile,rm,symlink} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {canonical} from './native-do-isolated-qualification-plan.mjs';
+import {verifyFunctionalTarget,verifiedReferences} from './single-d1-isolated-scope.mjs';
+import {rateRootName,singleD1RateProof} from './single-d1-isolated-rate.mjs';
+import {buildSingleD1HostedArtifacts} from './single-d1-qualification-artifacts.mjs';
+const h=x=>createHash('sha256').update(x).digest('hex'),at=1800000000000,sha='a'.repeat(40),repo='almogmaman12/Ytm-r';
+const uuid=n=>String(n).padStart(8,'0')+'-1234-4234-8234-123456789abc';
+const blank=Buffer.from('export default {fetch(){return new Response(null,{status:404})}};');
+const target={account:'b'.repeat(32),appName:'ytmr-d1-qualification-synthetic',authorityName:'ytmr-d1-authority-synthetic',appWorkerId:'c'.repeat(32),authorityWorkerId:'d'.repeat(32),accountSubdomain:'fictional',appBlankVersion:uuid(1),authorityBlankVersion:uuid(2),appBlankDeploymentId:uuid(10),authorityBlankDeploymentId:uuid(11),appBlankModuleName:'worker.mjs',authorityBlankModuleName:'worker.mjs',appBlankModuleBytes:blank.length,authorityBlankModuleBytes:blank.length,appBlankModuleDigest:h(blank),authorityBlankModuleDigest:h(blank),databaseId:uuid(3),excludedDatabaseIds:[uuid(4),uuid(5)],reviewerId:123,functionalEnvironmentId:456};
+const pin=h(canonical(target)),namespaceId='e'.repeat(32),objectId=h('fictional object'),origin='https://'+target.appName+'.fictional.workers.dev';
+const refs=()=>({domains:[],workers:[],queues:[],durable_objects:[],dispatch_namespace_outbounds:[]});
+const linkedRefs=()=>({...refs(),durable_objects:[{namespace_id:namespaceId,namespace_name:'fictional class namespace',worker_id:target.appWorkerId,worker_name:target.appName}]});
+const syntheticKeys=JSON.stringify({authorityPrivate:generateKeyPairSync('ed25519').privateKey.export({type:'pkcs8',format:'pem'}),floorPrivate:generateKeyPairSync('ed25519').privateKey.export({type:'pkcs8',format:'pem'}),appPrivate:generateKeyPairSync('ed25519').privateKey.export({type:'pkcs8',format:'pem'}),...Object.fromEntries(['journalKey','SINGLE_D1_TOKEN','NATIVE_AUTHORITY_READ_KEY','NATIVE_AUTHORITY_CAS_KEY','NATIVE_APP_LOG_READ_KEY','NATIVE_APP_LOG_APPEND_KEY',rateRootName].map(k=>[k,randomBytes(32).toString('hex')]))});
+const wrapKey=randomBytes(32).toString('hex'),githubToken='mock-github-no-access-0000000';
+const tokens=Object.fromEntries(['appEditor','authorityEditor','appReader','authorityReader'].map(k=>[k,'mock-no-access-'+k+'-0000000']));
+const flags=['isolatedOnly','syntheticOnly','freePlanVerified','fourScopedTokensVerified','blankD1Verified','blankWorkersVerified','noProductionCredentialsVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified','cleanupApproved'];
+const env=(raw,func=false)=>({GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:repo+'/.github/workflows/single-d1-isolated-'+(func?'hosted-functional':'provision')+'.yml@refs/heads/main',GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:sha,EXPECTED_SOURCE_SHA:sha,EXPECTED_PLAN_DIGEST:h(raw),GITHUB_ACTOR:'github-actions[bot]',GITHUB_TRIGGERING_ACTOR:'github-actions[bot]',GITHUB_RUN_ID:'123'});
+function fakeTransport(review,{fault}={}){
+ const app={name:target.appName,id:target.appWorkerId,blank:target.appBlankVersion,configured:false,which:'app',versions:new Map()},auth={name:target.authorityName,id:target.authorityWorkerId,blank:target.authorityBlankVersion,configured:false,which:'authority',versions:new Map()};
+ for(const w of [app,auth]){w.current=w.blank;w.deployment=uuid(w===app?10:11);w.versions.set(w.blank,{id:w.blank,main_module:'worker.mjs',bindings:[],env:{},modules:[{name:'worker.mjs',content_type:'application/javascript+module',content_base64:blank.toString('base64')}]});}
+ const calls=[];let next=20,linked=false,posts=0;
+ const shape=w=>({id:w.id,name:w.name,tail_consumers:[],references:w===auth&&linked?linkedRefs():refs(),subdomain:{enabled:w===app&&w.configured,previews_enabled:false,url:origin},logpush:false,observability:{enabled:false}});
+ const ok=x=>new Response(JSON.stringify(x),{status:200,headers:{'Content-Type':'application/json'}});
+ const cf=x=>ok({success:true,result:x});
+ const fetchImpl=async(url,o)=>{
+  const u=new URL(url),method=o.method;calls.push({host:u.hostname,path:u.pathname,method});
+  if(u.hostname==='api.github.com'){assert.equal(o.headers.Authorization,'Bearer '+githubToken);const p=u.pathname.split('/repos/'+repo+'/')[1];assert.equal(method,'GET');
+   if(p.startsWith('environments/')){const f=p.includes('functional'),name=f?'isolated-single-d1-functional':'isolated-single-d1-provisioning',id=f?456:789;
+    if(p.endsWith('/deployment-branch-policies'))return ok({total_count:1,branch_policies:[{name:'main',type:'branch'}]});
+    return ok({id,name,can_admins_bypass:false,deployment_branch_policy:{protected_branches:false,custom_branch_policies:true},protection_rules:[{type:'required_reviewers',prevent_self_review:true,reviewers:[{type:'User',reviewer:{id:123}}]}]});}
+   if(p.endsWith('/approvals'))return ok([{state:'approved',user:{id:123},environments:[{id:789,name:'isolated-single-d1-provisioning'}],comment:review}]);
+   if(p==='git/ref/heads/main')return ok({ref:'refs/heads/main',object:{type:'commit',sha}});
+   if(p==='commits/'+sha)return ok({sha,commit:{verification:{verified:true,reason:'valid'}}});
+   throw Error('unrecognized GitHub mock route');
+  }
+  if(u.origin===origin){assert.equal(method,'POST');assert.equal(u.pathname,'/qualification/single-d1/v1/discover');return ok({version:1,objectId,storageInitialized:false});}
+  assert.equal(u.hostname,'api.cloudflare.com');
+  const p=u.pathname.split('/accounts/'+target.account+'/workers/')[1];
+  const w=[app,auth].find(w=>p===('workers/'+w.id)||p.startsWith('workers/'+w.id+'/')||p==='scripts/'+w.name||p.startsWith('scripts/'+w.name+'/'));assert.ok(w);
+  assert.equal(o.headers.Authorization,'Bearer '+tokens[w.which+(method==='GET'?'Reader':'Editor')]);
+  if(method==='PATCH'){assert.equal(p,'workers/'+w.id);w.configured=true;return cf(shape(w));}
+  if(method==='GET'&&p==='workers/'+w.id){const a=shape(w);if(fault==='foreign-inbound'&&linked&&w===auth)a.references.durable_objects.push({...a.references.durable_objects[0],worker_id:'f'.repeat(32)});return cf(a);}
+  if(method==='GET'&&p.endsWith('/schedules'))return cf({schedules:[]});
+  if(method==='GET'&&p.endsWith('/deployments'))return cf({deployments:[{id:w.deployment,versions:[{version_id:w.current,percentage:100}]}]});
+  if(method==='PUT'){
+   assert.equal(w,auth);assert.equal(p,'scripts/'+auth.name);assert.equal(o.headers['Content-Type'],undefined);assert.ok(o.body instanceof FormData);++posts;
+   const v=JSON.parse(await o.body.get('metadata').text());assert.deepEqual(v.migrations,{new_tag:'single-d1-authority-v1',new_sqlite_classes:['SingleD1QualificationAuthority']});assert.equal(v.modules,undefined);assert.equal(v.observability.enabled,false);
+   const modules=[];for(const [name,file] of o.body)if(name!=='metadata')modules.push({name,content_type:file.type,content_base64:Buffer.from(await file.arrayBuffer()).toString('base64')});assert.equal(modules.length,1);
+   for(const b of v.bindings){if(b.type==='secret_text')delete b.text;if(b.type==='durable_object_namespace')b.namespace_id=namespaceId;}
+   if(fault==='ambiguous-upload')throw Error('mock lost response');const id=uuid(next++);w.versions.set(id,{...v,id,modules,migration_tag:'single-d1-authority-v1'});w.current=id;w.deployment=uuid(next++);return cf({id:auth.name,migration_tag:'single-d1-authority-v1'});
+  }
+  if(method==='POST'&&p.endsWith('/versions')){
+   const v=JSON.parse(o.body);++posts;assert.equal(v.migrations,undefined);
+   const id=uuid(next++);for(const b of v.bindings){if(b.type==='secret_text')delete b.text;if(b.type==='durable_object_namespace')b.namespace_id=namespaceId;}
+   if(w===auth)v.migration_tag='single-d1-authority-v1';
+   if(v.bindings.some(b=>b.type==='d1')){assert.equal(w,app);assert.ok(v.bindings.some(b=>b.database_id===target.databaseId));assert.equal(v.bindings.find(b=>b.type==='d1').id,undefined);}
+   w.versions.set(id,{...v,id});return cf({id});
+  }
+  if(method==='POST'&&p.endsWith('/deployments')){w.current=JSON.parse(o.body).versions[0].version_id;w.deployment=uuid(next++);if(w===app)linked=true;return cf({id:w.deployment});}
+  if(method==='GET'&&p.includes('/versions/')){const v=structuredClone(w.versions.get(p.split('/').at(-1)));assert.ok(v);if(fault==='blank-drift'&&v.id===w.blank)v.modules[0].content_base64=Buffer.from('wrong').toString('base64');if(fault==='blank-env'&&v.id===w.blank)v.env={unexpected:{type:'plain_text',text:'bad'}};if(fault==='wrong-d1'&&v.bindings.some(b=>b.type==='d1'))v.bindings.find(b=>b.type==='d1').database_id=target.excludedDatabaseIds[0];if(v.id!==w.blank)v.env=Object.fromEntries(v.bindings.map(({name,...b})=>[name,b]));if(fault==='bad-discovery-env'&&w===auth&&v.id!==w.blank)v.env.unknown={type:'plain_text',text:'bad'};return cf(v);}
+  throw Error('unrecognized Cloudflare mock route');
+ };
+ return {fetchImpl,calls};
+}
+// Temporary exact-source COPY with synthetic digest only, never alter source
+// pin or enable default transport. All network attempts go to this in-memory
+// fake; no Miniflare, Workerd, SQL, database or provider resource involved.
+test('two-worker provisioning completes exact mocked readback and fails closed on drift or ambiguous upload',async()=>{
+ const tmp=await mkdtemp(join(tmpdir(),'ytmr-d1-provision-mock-'));const server=fileURLToPath(new URL('../',import.meta.url));
+ try{
+  await cp(server,join(tmp,'server'),{recursive:true,filter:s=>!s.includes('/node_modules')&&!s.includes('/.git')});await symlink(join(server,'relay-scheduler-worker/node_modules'),join(tmp,'server/relay-scheduler-worker/node_modules'),'dir');
+  const pinFile=join(tmp,'server/relay-scheduler-worker/single-d1-isolated-target-pin.mjs'),original=await readFile(pinFile,'utf8');assert.ok(original.includes('isolatedTargetDigest=null;'));await writeFile(pinFile,original.replace('isolatedTargetDigest=null;','isolatedTargetDigest='+JSON.stringify(pin)+';'));
+  const module=await import(pathToFileURL(join(tmp,'server/relay-scheduler-worker/single-d1-isolated-provision.mjs'))),functional=await import(pathToFileURL(join(tmp,'server/relay-scheduler-worker/single-d1-isolated-hosted-functional.mjs')));
+  const artifacts=await buildSingleD1HostedArtifacts();
+  const plan={format:'ytmr-single-d1-provision-v3',sourceSha:sha,target,artifactDigests:{app:artifacts.app.digest,authority:artifacts.authority.digest},qualificationId:h('qualification id'),rateKeyProof:singleD1RateProof(JSON.parse(syntheticKeys)[rateRootName],h('qualification id')),operationId:uuid(6),keysDigest:h(syntheticKeys),wrapKeyDigest:h(wrapKey),credentials:Object.fromEntries(Object.entries(tokens).map(([k,v])=>[k,{digest:h(v),issuedAt:at-1000,expiresAt:at+1000000}])),issuedAt:at-100,expiresAt:at+900000,activeIssuedAt:at+600000,quota:{observedAt:at-1000,periodEnd:at+1100000,freePlan:true,remainingReads:400000,remainingWrites:20000,remainingStorageBytes:4194304,remainingWorkerRequests:200,remainingDoRequests:200,remainingDoReads:800000,remainingDoWrites:20000},quotaReceiptDigest:h('quota'),inventoryDigest:h('inventory'),localCrossScriptReviewDigest:h('local'),reviewNonce:h('review'),environmentId:789,...Object.fromEntries(flags.map(k=>[k,true]))};
+  const raw=canonical(plan),e=env(raw),review=module.validateProvisionPlan(raw,e,at).review;
+  for(const fault of [undefined,'ambiguous-upload','foreign-inbound','wrong-d1','blank-drift','blank-env','bad-discovery-env']){
+   const transport=fakeTransport(review,{fault});
+   const result=await module.provisionIsolatedSingleD1({staticPlan:raw,env:e,githubToken,tokens,syntheticKeys,wrapKey,fetchImpl:transport.fetchImpl,now:()=>at});
+   if(!fault){
+    assert.equal(result.status,'provisioned_readback_verified_review_pending',result.stage);assert.equal(result.discoveryCalls,1);assert.equal(result.mutations,9);assert.ok(result.metadataGets<=28);
+    const pp=JSON.parse(result.functionalPlan);assert.equal(pp.recipeInput.issuedAt,plan.activeIssuedAt);assert.equal(pp.recipeInput.expiresAt-plan.activeIssuedAt,240000);assert.equal(pp.namespaceId,namespaceId);
+    assert.throws(()=>functional.validateSingleD1HostedOperatorPlan(result.functionalPlan,env(result.functionalPlan,true),at));
+    assert.ok(functional.validateSingleD1HostedOperatorPlan(result.functionalPlan,env(result.functionalPlan,true),plan.activeIssuedAt));
+    assert.throws(()=>functional.validateSingleD1HostedOperatorPlan(result.functionalPlan,env(result.functionalPlan,true),plan.activeIssuedAt+120001));
+    const bad=structuredClone(pp);bad.recipeInput.databaseId=target.excludedDatabaseIds[0];const rawBad=canonical(bad);assert.throws(()=>functional.validateSingleD1HostedOperatorPlan(rawBad,env(rawBad,true),plan.activeIssuedAt));
+    assert.ok(!module.sealProvisionReport({report:result,wrapKey,staticPlan:raw,env:e}).includes(result.functionalPlan));
+   }else{
+    assert.equal(result.status,'provisioning_incomplete_cleanup_required');assert.ok(result.cleanup.targetDigest===pin);assert.ok(result.mutations<=9);
+    if(fault==='ambiguous-upload'){assert.equal(result.stage,'authority_discovery');assert.equal(transport.calls.filter(c=>c.method==='PUT').length,1);}
+    if(fault==='foreign-inbound')assert.equal(result.stage,'active_versions');
+    if(fault==='wrong-d1')assert.equal(result.stage,'active_versions');
+    if(fault==='bad-discovery-env'){assert.equal(result.stage,'authority_discovery');assert.equal(result.discoveryCalls,0);}
+    if(fault==='blank-drift'||fault==='blank-env'){assert.equal(result.stage,'blank_preflight');assert.equal(result.mutations,0);}
+   }
+   assert.equal(transport.calls.filter(c=>c.host==='api.cloudflare.com'&&c.method==='DELETE').length,0);
+  }
+ }finally{await rm(tmp,{recursive:true,force:true});}
+});
+test('functional target and inbound reference proof reject arbitrary resources and extra consumer',()=>{
+ const p={target,targetDigest:pin,account:target.account,app:{workerId:target.appWorkerId,versionId:uuid(8),deploymentId:uuid(12)},authority:{workerId:target.authorityWorkerId,versionId:uuid(9),deploymentId:uuid(13)},reviewerId:target.reviewerId,environmentId:target.functionalEnvironmentId,namespaceId,recipeInput:{workerName:target.appName,authorityWorkerName:target.authorityName,origin,databaseId:target.databaseId,excludedDatabaseIds:target.excludedDatabaseIds}};
+ assert.equal(verifyFunctionalTarget(p,pin),target);
+ for(const change of [x=>x.account='f'.repeat(32),x=>x.app.workerId='f'.repeat(32),x=>x.recipeInput.databaseId=target.excludedDatabaseIds[0],x=>x.recipeInput.origin='https://wrong.example',x=>x.target.authorityWorkerId='f'.repeat(32),x=>x.namespaceId=target.appWorkerId]){const q=structuredClone(p);change(q);assert.throws(()=>verifyFunctionalTarget(q,pin));}
+ const a={target,authorityOnly:true,linked:true,namespaceId};assert.match(verifiedReferences(linkedRefs(),a),/^[a-f0-9]{64}$/);assert.throws(()=>verifiedReferences(refs(),a));assert.throws(()=>verifiedReferences(linkedRefs(),{...a,authorityOnly:false}));
+ const foreign=linkedRefs();foreign.durable_objects.push({...foreign.durable_objects[0],worker_id:'f'.repeat(32)});assert.throws(()=>verifiedReferences(foreign,a));
+});

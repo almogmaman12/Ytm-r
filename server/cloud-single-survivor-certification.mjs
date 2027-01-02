@@ -49,12 +49,22 @@ const faults=[
  'ordered-journal-replay','independent-do-restart','fresh-process-final-readback','no-legacy-fallback',
  'd1-logical-loss-do-reachable','complete-cloudflare-loss','do-account-quota-denied','old-owner-delayed-physical-commit'
 ];
-const scenarios=providers.map(provider=>({provider,contract:contracts[provider],deniedProviders:providers.filter(x=>x!==provider),
+// Explicit user-approved provider-specific semantics for this named read.
+ // Physical same-table storage and logical payload bytes are not interchangeable;
+ // quota evidence remains the independently authenticated provider meter below.
+const storageContract=provider=>['Neon','Supabase'].includes(provider)?
+ {metric:'postgres_total_relation_bytes',physicalCapabilityAvailable:true,measurementSource:'actual_native_guarded_read',nativeReadRequired:true,logicalSampleLimit:null}:
+ {metric:'sqlite_cast_blob_payload_bytes',physicalCapabilityAvailable:false,measurementSource:'actual_native_guarded_read',nativeReadRequired:true,logicalSampleLimit:65};
+export const tableStorageMeasurementContract=provider=>{
+ if(!providers.includes(provider))throw Error('unknown_provider');
+ return freeze(storageContract(provider));
+};
+const scenarios=providers.map(provider=>({provider,contract:contracts[provider],tableStorageMeasurement:storageContract(provider),deniedProviders:providers.filter(x=>x!==provider),
  authority:'cloudflare-sqlite-durable-object-separate-no-app-db',minimumQuotaMeters:quotaMinimum[provider],
  disasterKeyRecoveryRequired:true,allowedCustodyKinds:provider==='Supabase'?['independent_encrypted_custody','supabase_vault']:['independent_encrypted_custody'],faultOutcomes:{'d1-logical-loss-do-reachable':provider==='Cloudflare D1'?'fail_closed':'selected_db_available',
  'complete-cloudflare-loss':'fail_closed_no_false_availability','do-account-quota-denied':'fail_closed_no_false_availability','old-owner-delayed-physical-commit':'old_physical_commit_no_logical_or_public_effect'}}));
 export const singleSurvivorAcceptanceManifest=freeze({
- version:1,scope:'isolated_hosted_production_entrypoint_capability_only',entrypoint:'server/server.js',
+ version:2,scope:'isolated_hosted_production_entrypoint_capability_only',entrypoint:'server/server.js',
  authorityEntrypoint:'independent_cloudflare_sqlite_durable_object',tables,services,
  operations:Object.fromEntries([...reads.map(x=>[x,'read']),...writes.map(x=>[x,'write'])].sort(([a],[b])=>a<b?-1:1)),
  faults,authorityMeters,scenarios
@@ -146,6 +156,28 @@ function observations(value,names,fields,check){
  requireThat(exact(value,names),'coverage_inventory_mismatch');
  for(const key of names){const x=value[key];requireThat(exact(x,fields)&&check(x,key),'coverage_evidence_unconfirmed');}
 }
+// Typed actual native measurement evidence, not a quota meter or a passive
+// snapshot. Same fixed synthetic table as the existing named operation suite.
+// Independent signer must retrieve/authenticate both referenced receipts.
+const measurementFields=['version','metric','source','physicalCapabilityAvailable','nativeActionCompleted','nativeBatches','quotaSource','table','physicalBytes','logicalBytes','rowsSampled','quality','measurementReceiptDigest','meterReservationReceiptDigest'];
+const positiveDecimal=x=>typeof x==='string'&&/^[1-9][0-9]{0,18}$/.test(x)&&BigInt(x)<=9223372036854775807n;
+export function validateTableStorageMeasurementEvidence(provider,x){
+ const contract=tableStorageMeasurementContract(provider);
+ requireThat(exact(x,measurementFields)&&x.version===1&&x.metric===contract.metric&&x.source===contract.measurementSource&&
+  x.physicalCapabilityAvailable===contract.physicalCapabilityAvailable&&x.nativeActionCompleted===true&&x.nativeBatches===1&&x.quotaSource===false&&
+  x.table==='ytmr_devices_v1'&&digest(x.measurementReceiptDigest)&&digest(x.meterReservationReceiptDigest)&&
+  x.measurementReceiptDigest!==x.meterReservationReceiptDigest,'storage_measurement_unconfirmed');
+ if(contract.physicalCapabilityAvailable){
+  requireThat(positiveDecimal(x.physicalBytes)&&x.logicalBytes===null&&x.rowsSampled===null&&x.quality==='exact_physical_relation_bytes','physical_storage_measurement_unconfirmed');
+ }else{
+  // The closed seeded scenario contains a nonempty, bounded device table.
+  // It must demonstrate a positive measured logical result rather than
+  // an unsupported/zero-batch response, estimate or capped lower bound.
+  requireThat(x.physicalBytes===null&&positiveDecimal(x.logicalBytes)&&Number.isSafeInteger(x.rowsSampled)&&
+   x.rowsSampled>0&&x.rowsSampled<contract.logicalSampleLimit&&x.quality==='exact_bounded_logical','logical_storage_measurement_unconfirmed');
+ }
+ return true;
+}
 function quotaEvidence(q,m,started,completed){
  requireThat(Array.isArray(q)&&q.length===m.length,'quota_evidence_missing');
  for(let i=0;i<m.length;i++){
@@ -179,7 +211,7 @@ function assessSingleSurvivorEvidence({plan,pins,envelopes,key,now}){
   const receipt=(d)=>{requireThat(digest(d)&&!allReceipts.has(d),'reused_or_missing_receipt');allReceipts.add(d);return true;};
   for(let i=0;i<4;i++){
    const r=signedReport(envelopes[i],key),s=p.scenarios[i],expected=scenarios[i];
-   requireThat(exact(r,evidenceKeys)&&r.version===1&&r.kind==='four_way_single_survivor_hosted_report'&&r.source==='authenticated_hosted_isolated_execution'&&
+   requireThat(exact(r,evidenceKeys)&&r.version===2&&r.kind==='four_way_single_survivor_hosted_report'&&r.source==='authenticated_hosted_isolated_execution'&&
     r.planDigest===pins.expectedPlanDigest&&r.manifestDigest===singleSurvivorManifestDigest&&r.provider===s.provider&&r.contract===expected.contract&&
     ['mainCommit','sourceTreeDigest','workflowDigest','entrypointDigest'].every(k=>r[k]===p[k])&&
     typeof r.runId==='string'&&/^[1-9][0-9]{0,19}$/.test(r.runId)&&r.runAttempt===1&&!runs.includes(r.runId)&&hashRecord(r.resources)===hashRecord(s.resources),'hosted_scope_or_build_mismatch');
@@ -224,9 +256,18 @@ function assessSingleSurvivorEvidence({plan,pins,envelopes,key,now}){
    for(const meter of t.quota)receipt(meter.receiptDigest);
    observations(r.tables,tables,['source','expectedDigest','nativeReadbackDigest','receiptDigest'],x=>x.source==='independent_native_readback'&&digest(x.expectedDigest)&&x.expectedDigest===x.nativeReadbackDigest&&receipt(x.receiptDigest));
    observations(r.services,services,['source','entrypoint','observedOutcome','receiptDigest'],x=>x.source==='relay_http_or_ws'&&x.entrypoint===singleSurvivorAcceptanceManifest.entrypoint&&x.observedOutcome==='passed'&&receipt(x.receiptDigest));
-   observations(r.operations,Object.keys(singleSurvivorAcceptanceManifest.operations),['source','effect','nativeReceiptDigest','applicationReceiptDigest','journalReceiptDigest','ackAfterNativeAndJournal'],(x,n)=>
-    x.source==='actual_relay_service_named_dispatch'&&x.effect===singleSurvivorAcceptanceManifest.operations[n]&&receipt(x.nativeReceiptDigest)&&receipt(x.applicationReceiptDigest)&&
-    (x.effect==='write'?x.ackAfterNativeAndJournal===true&&receipt(x.journalReceiptDigest):x.ackAfterNativeAndJournal===false&&x.journalReceiptDigest===null));
+   const operationNames=Object.keys(singleSurvivorAcceptanceManifest.operations);
+   const operationFields=['source','effect','nativeReceiptDigest','applicationReceiptDigest','journalReceiptDigest','ackAfterNativeAndJournal'];
+   requireThat(exact(r.operations,operationNames),'coverage_inventory_mismatch');
+   for(const n of operationNames){
+    const x=r.operations[n],isStorage=n==='measureTableStorage';
+    requireThat(exact(x,isStorage?[...operationFields,'measurement']:operationFields)&&x.source==='actual_relay_service_named_dispatch'&&
+     x.effect===singleSurvivorAcceptanceManifest.operations[n]&&receipt(x.nativeReceiptDigest)&&receipt(x.applicationReceiptDigest)&&
+     (x.effect==='write'?x.ackAfterNativeAndJournal===true&&receipt(x.journalReceiptDigest):x.ackAfterNativeAndJournal===false&&x.journalReceiptDigest===null),'coverage_evidence_unconfirmed');
+    if(isStorage){
+     requireThat(validateTableStorageMeasurementEvidence(s.provider,x.measurement)&&receipt(x.measurement.measurementReceiptDigest)&&receipt(x.measurement.meterReservationReceiptDigest),'storage_measurement_unconfirmed');
+    }
+   }
    observations(r.faults,faults,['source','outcome','receiptDigest'],(x,n)=>
     x.source===(n==='do-account-quota-denied'?'hosted_simulated_quota_denial_no_production_consumption':'hosted_fault_injection_and_independent_readback')&&
     x.outcome===(expected.faultOutcomes[n]??'passed')&&receipt(x.receiptDigest));
