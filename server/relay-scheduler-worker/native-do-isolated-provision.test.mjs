@@ -23,7 +23,7 @@ for(const name of ['native-blank-source-readback.mjs','native-do-isolated-qualif
 for(const name of ['cloud-witness-journal.mjs','cloud-native-write-log-protocol.js','cloud-portable.js'])await copyFile(join(serverRoot,name),join(fixtureRoot,name));
 const opPath=join(workerRoot,'native-do-isolated-provision.mjs'),opSource=await readFile(join(serverRoot,'relay-scheduler-worker','native-do-isolated-provision.mjs'),'utf8');assert.equal(opSource.split(isolatedTargetDigest).length,2);
 await writeFile(opPath,opSource.replace(isolatedTargetDigest,sha(canonical(isolatedTarget))));
-const blankOpPath=join(workerRoot,'native-do-isolated-blank-proof.mjs'),blankOpSource=await readFile(join(serverRoot,'relay-scheduler-worker','native-do-isolated-blank-proof.mjs'),'utf8');assert.equal(actualBlankTargetDigest,isolatedTargetDigest);assert.equal(blankOpSource.split(actualBlankTargetDigest).length,2);assert.equal(blankTargetEnabled,true);assert.equal(blankOpSource.split('export const blankTargetEnabled=true;').length,2);const disabledBlankOpPath=join(workerRoot,'disabled-blank-proof.mjs');await writeFile(disabledBlankOpPath,blankOpSource.replace(actualBlankTargetDigest,sha(canonical(isolatedTarget))).replace('export const blankTargetEnabled=true;','export const blankTargetEnabled=false;'));await writeFile(blankOpPath,blankOpSource.replace(actualBlankTargetDigest,sha(canonical(isolatedTarget))));
+const blankOpPath=join(workerRoot,'native-do-isolated-blank-proof.mjs'),blankOpSource=await readFile(join(serverRoot,'relay-scheduler-worker','native-do-isolated-blank-proof.mjs'),'utf8');assert.equal(actualBlankTargetDigest,isolatedTargetDigest);assert.equal(blankOpSource.split(actualBlankTargetDigest).length,2);assert.equal(blankTargetEnabled,false);assert.equal(blankOpSource.split('export const blankTargetEnabled=false;').length,2);const disabledBlankOpPath=join(workerRoot,'disabled-blank-proof.mjs');await writeFile(disabledBlankOpPath,blankOpSource.replace(actualBlankTargetDigest,sha(canonical(isolatedTarget))));await writeFile(blankOpPath,blankOpSource.replace(actualBlankTargetDigest,sha(canonical(isolatedTarget))).replace('export const blankTargetEnabled=false;','export const blankTargetEnabled=true;'));
 const disabledProvisionPath=join(workerRoot,'disabled-provision.mjs');await writeFile(disabledProvisionPath,opSource.replace(isolatedTargetDigest,sha(canonical(isolatedTarget))).replace('./native-do-isolated-blank-proof.mjs','./disabled-blank-proof.mjs'));
 const {validateBlankProofPlan,proveIsolatedBlankSource,sealBlankProof}=await import(pathToFileURL(blankOpPath));
 const {validateProvisionPlan,provisionIsolatedNativeDo,sealProvisionReport,preflightBlankArtifactDownload}=await import(pathToFileURL(opPath));
@@ -68,7 +68,7 @@ function mock(fx,{badReview=false,badBlank=false,badNamespace=false,unknownUploa
  if(url.endsWith('/actions/runs/'+proofRunId+'/artifacts?per_page=10'))return response({total_count:1,artifacts:[{id:artifactId,name:'isolated-native-do-blank-readback-'+proofRunId,expired:false,size_in_bytes:1000,created_at:iso(badArtifactTime?obs-10000:obs+300),digest:'sha256:'+(badPriorArtifact?'0'.repeat(64):artifactDigest)}]});
  if(url.endsWith('/approvals'))return response([{state:'approved',user:{id:owner},environments:[{id:envId,name:'isolated-native-do-provisioning'}],comment:badReview?'wrong':fx.context.review}]);
  if(url.endsWith('/git/ref/heads/main'))return response({ref:'refs/heads/main',object:{type:'commit',sha:advance?'b'.repeat(40):source}});
- if(url.endsWith('/commits/'+source))return response({sha:source,commit:{verification:{verified:true,reason:'valid'}}});
+ if(url.endsWith('/git/commits/'+source))return response({sha:source,verification:{verified:true,reason:'valid'}});
  }else if(url.startsWith('https://api.cloudflare.com/')){
  const path=url.split('/workers/').slice(1).join('/workers/'); // strip account workers prefix only
  if(opts.method==='GET'){
@@ -277,4 +277,26 @@ test('prior artifact wrap cannot be reused as any synthetic secret, even with a 
  const f=await fixture(),p=JSON.parse(f.staticPlan),reused=JSON.stringify({...keys,journalKey:blankWrap});p.keysDigest=sha(reused);const raw=canonical(p),env={...f.env,EXPECTED_PLAN_DIGEST:sha(raw)},m=mock(f);
  const r=await provisionIsolatedNativeDo({...f,staticPlan:raw,env,serverRoot,githubToken,editorToken,readerToken,syntheticKeys:reused,wrapKey,priorBlankWrapKey:blankWrap,fetchImpl:m.fetchImpl,now:()=>t});
  assert.equal(r.status,'provisioning_incomplete_cleanup_required');assert.equal(r.state.stage,'plan');assert.equal(m.calls.length,0);
+});
+
+
+test('native setup signature gate uses lightweight Git Data for large signed main commits in both preflight and full review',async()=>{
+ const f=await fixture(),gh='https://api.github.com/repos/'+repo+'/',heavyPath=gh+'commits/'+source,lightPath=gh+'git/commits/'+source;
+ // The observed failure shape was a signed 49-file merge commit with >256KiB
+ // in file patches, below preflight's 512KiB cap. Never request that payload.
+ const heavy={sha:source,commit:{verification:{verified:true,reason:'valid'}},files:Array.from({length:49},(_,i)=>({filename:'fixture-'+i,patch:'x'.repeat(7611)}))};
+ assert(Buffer.byteLength(JSON.stringify(heavy))>256*1024);assert(Buffer.byteLength(JSON.stringify(heavy))<512*1024);
+ const valid={sha:source,verification:{verified:true,reason:'valid'},tree:{sha:'b'.repeat(40)},parents:[{sha:'c'.repeat(40)}]};
+ function scoped(m,light){const original=m.fetchImpl;let heavyCalls=0,lightCalls=0;m.fetchImpl=async(url,opts)=>{
+   if(url===heavyPath){heavyCalls++;return new Response(JSON.stringify(heavy),{status:200});}
+   if(url===lightPath){lightCalls++;return new Response(JSON.stringify(light),{status:200});}
+   return original(url,opts);
+  };return ()=>({heavyCalls,lightCalls});}
+ const pre=mock(f),preCounts=scoped(pre,valid);assert.equal(await preflightBlankArtifactDownload({staticPlan:f.staticPlan,env:f.env,githubToken,fetchImpl:pre.fetchImpl,now:()=>t}),proofRunId);assert.deepEqual(preCounts(),{heavyCalls:0,lightCalls:1});
+ const full=mock(f,{badPriorRun:true}),fullCounts=scoped(full,valid),r=await run(f,full);
+ assert.equal(r.state.stage,'blank_source_provenance');assert.equal(r.state.metadataGets,0);assert.equal(r.state.workerRequests,0);assert.equal(r.state.mutationAttempted,false);assert.deepEqual(fullCounts(),{heavyCalls:0,lightCalls:1});
+ for(const malformed of [{sha:'b'.repeat(40),verification:valid.verification},{sha:source},{sha:source,verification:{verified:false,reason:'valid'}},{sha:source,verification:{verified:true,reason:'invalid'}},{sha:source,commit:{verification:valid.verification}}, {...valid,unexpected:'x'.repeat(256*1024)}]){
+  const m=mock(f),counts=scoped(m,malformed),result=await run(f,m);assert.equal(result.state.stage,'native_review');assert.equal(result.state.metadataGets,0);assert.equal(result.state.workerRequests,0);assert.equal(result.state.mutationAttempted,false);assert.deepEqual(counts(),{heavyCalls:0,lightCalls:1});
+  if(Buffer.byteLength(JSON.stringify(malformed))<=256*1024){const missing=mock(f),nc=scoped(missing,malformed);await assert.rejects(preflightBlankArtifactDownload({staticPlan:f.staticPlan,env:f.env,githubToken,fetchImpl:missing.fetchImpl,now:()=>t}));assert.deepEqual(nc(),{heavyCalls:0,lightCalls:1});}
+ }
 });

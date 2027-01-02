@@ -1,0 +1,78 @@
+name: Explicit isolated Turso scoped Reader bot dispatch (manual only)
+run-name: Turso scoped Reader v6 dispatch ${{ inputs.resource_pair_digest }} ${{ inputs.plan_digest }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact signed current-main source SHA
+        required: true
+        type: string
+      plan_digest:
+        description: Canonical static plan digest (no token or raw DB identifiers)
+        required: true
+        type: string
+      resource_pair_digest:
+        description: Stable exact two disposable DB identity commitment
+        required: true
+        type: string
+permissions:
+  contents: read
+  checks: read
+  actions: write
+concurrency:
+  group: isolated-turso-scoped-reader-v6-owner-dispatch
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: github.repository == 'almogmaman12/Ytm-r' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.actor == 'almogmaman12' && github.triggering_actor == 'almogmaman12' && github.sha == inputs.source_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify immutable clean checkout before credentials
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          git diff --quiet HEAD --
+          git diff --cached --quiet HEAD --
+      - name: Verify reviewed native v6 source is enabled before credential step
+        run: |
+          node --input-type=module <<'NODE'
+          import {nativeClaimV6Enabled} from './server/cloud-turso-native-claim-v6.mjs';
+          if(nativeClaimV6Enabled!==true)process.exitCode=1;
+          NODE
+      - name: Dispatch one exact inert native bot target
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+          EXPECTED_RESOURCE_PAIR_DIGEST: ${{ inputs.resource_pair_digest }}
+          YTMR_TURSO_V6_ARMED_SOURCE_SHA: ${{ vars.YTMR_TURSO_V6_ARMED_SOURCE_SHA }}
+          YTMR_TURSO_V6_ARMED_PLAN_DIGEST: ${{ vars.YTMR_TURSO_V6_ARMED_PLAN_DIGEST }}
+          YTMR_TURSO_V6_ARMED_PAIR_DIGEST: ${{ vars.YTMR_TURSO_V6_ARMED_PAIR_DIGEST }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          git diff --quiet HEAD --
+          git diff --cached --quiet HEAD --
+          node --input-type=module <<'NODE'
+          import {dispatchNativeTursoV6} from './server/cloud-turso-native-claim-v6.mjs';
+          try {
+            const r=await dispatchNativeTursoV6({cwd:process.cwd(),env:process.env,fetchImpl:globalThis.fetch});
+            console.log('Exact isolated native bot run awaiting owner review: '+r.targetRunId+'; '+r.bypassStatus);
+          } catch {
+            console.error('Turso scoped dispatch unconfirmed; do not retry.');
+            process.exitCode=1;
+          }
+          NODE
