@@ -693,15 +693,16 @@ const tursoMetadataBridge=tursoOperatorMetadata.createTursoOperatorMetadataBridg
 });
 const server = http.createServer((req, res) => {
   try {
+    const countHttpTraffic=()=>relayTraffic.http(req.url);
     if(req.url===tursoOperatorMetadata.operatorMetadataPathV6){
       if(!tursoMetadataBridge.enabled||isBlocked(clientIp(req)))
         return plain(res,404,'Not found',{'Cache-Control':'no-store','Connection':'close'});
       void tursoOperatorMetadata.serveOperatorMetadataV6(req,res,tursoMetadataBridge,SECURITY_HEADERS,task=>{
-        relayTraffic.http(req.url);
+        countHttpTraffic();
         return relayWorkDrain.track('dataHttp',task);
       });return;
     }
-    relayTraffic.http(req.url);
+    countHttpTraffic();
     const dataRoute=classifyRelayDataRequest(req);
     if((!databaseReady||databaseRouter?.uncertain())&&dataRoute){
       // Shape is not authorization; it only requests lazy database startup.
