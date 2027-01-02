@@ -153,7 +153,7 @@ function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize
    revision:head.revision,epoch:p.epoch,validThrough:usable?lease.validThrough:null,productionEligible:false});
  }
  return Object.freeze({checkpoint:()=>closed||dirty||pending?null:Object.freeze({revision:head.revision,index:head.index,digest:head.digest,headDigest:head.headDigest}),refresh:()=>serial(refresh),status,close:()=>{closed=true;lease=null;},
-  retainedLease,invoke:journal.invoke,bindServices:options=>journal.bindServices({...options,requestContext,settleContext,
+  retainedLease,invoke:journal.invoke,bindServices:options=>journal.bindServices({...options,requestContext,settleContext,ownerReadAuthorized:()=>{const token=retainedReadLease();return token!==null&&retainedReady(token);},
    verifyExistingSchema:()=>serial(async()=>{
     const token=retainedReadLease();
     if(token!==null)return retainedReady(token);

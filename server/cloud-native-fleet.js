@@ -127,6 +127,18 @@ function createNativeFleet({initial,validators,configuration,discover,serviceOpt
    return result;
   }finally{retainedBusy=false;busy--;}
  }
- return Object.freeze({tick,run,runPrepared,runRetainedRead,status:()=>host.status(),close});
+ async function readHostBootstrap(grant,method){
+  time();if(closed||flight||busy||host.status().state!=='verified')throw fail();
+  const h=host;retainedBusy=true;busy++;
+  try{
+   const result=await h[method](grant);
+   if(closed||host!==h||h.status().state!=='verified')throw fail();
+   return result;
+  }finally{retainedBusy=false;busy--;}
+ }
+ const readHostDeviceBootstrap=grant=>readHostBootstrap(grant,'readHostDeviceBootstrap');
+ const readHostCalendarBootstrap=grant=>readHostBootstrap(grant,'readHostCalendarBootstrap');
+ const readHostPushBootstrap=grant=>readHostBootstrap(grant,'readHostPushBootstrap');
+ return Object.freeze({tick,run,runPrepared,runRetainedRead,readHostDeviceBootstrap,readHostCalendarBootstrap,readHostPushBootstrap,status:()=>host.status(),close});
 }
 module.exports={createNativeFleet,rankSuccessors};
