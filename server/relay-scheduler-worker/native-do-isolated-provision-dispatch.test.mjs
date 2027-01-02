@@ -13,7 +13,7 @@ function fixture(change={},envOverride={}){
   assert.ok(url.startsWith(host));
   const p=url.slice(host.length);seen.push([opt.method,p]);assert.equal(opt.redirect,'error');assert.equal(opt.headers.Authorization,'Bearer '+e.GITHUB_TOKEN);
   if(p==='git/ref/heads/main')return response({ref:'refs/heads/main',object:{type:'commit',sha:++mainReads===2&&change.advance?'3'.repeat(40):sha}});
-  if(p==='commits/'+sha)return response({sha,commit:{verification:{verified:!change.unsigned,reason:change.unsigned?'unsigned':'valid'}}});
+  if(p==='git/commits/'+sha)return response(change.nested?{sha,commit:{verification:{verified:true,reason:'valid'}}}:{sha,verification:{verified:!change.unsigned,reason:change.unsigned?'unsigned':'valid'}});
   if(p.startsWith('actions/workflows/installation-compatibility.yml/runs?')){
    const rs=[{...same,path:'.github/workflows/installation-compatibility.yml',event:change.manualGate?'workflow_dispatch':'push',status:'completed',conclusion:'success',id:88,run_attempt:1}];return response({total_count:rs.length,workflow_runs:rs});
   }
@@ -38,7 +38,7 @@ test('rejects incorrect actor, rerun or source before any request',async()=>{
  for(const change of [{GITHUB_ACTOR:'other'},{GITHUB_RUN_ATTEMPT:'2'},{GITHUB_SHA:'3'.repeat(40)},{EXPECTED_PLAN_DIGEST:'unbound'}]){const f=fixture({},change);await assert.rejects(f.run());assert.equal(f.seen.length,0);}
 });
 test('unsigned commit, failed gate, active or repeated plan, and advanced main never dispatch',async()=>{
- for(const change of [{unsigned:true},{failedGate:true},{manualGate:true},{duplicate:true},{pending:true},{advance:true}]){const f=fixture(change);await assert.rejects(f.run());assert.equal(f.seen.filter(x=>x[0]==='POST').length,0);}
+ for(const change of [{unsigned:true},{nested:true},{failedGate:true},{manualGate:true},{duplicate:true},{pending:true},{advance:true}]){const f=fixture(change);await assert.rejects(f.run());assert.equal(f.seen.filter(x=>x[0]==='POST').length,0);}
 });
 test('ambiguous POST or unverified resulting bot actor stops after one dispatch, without retry',async()=>{
  for(const change of [{ambiguous:true},{wrongActor:true}]){const f=fixture(change);await assert.rejects(f.run());assert.equal(f.seen.filter(x=>x[0]==='POST').length,1);}

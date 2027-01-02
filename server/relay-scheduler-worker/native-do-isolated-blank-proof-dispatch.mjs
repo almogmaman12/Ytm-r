@@ -36,7 +36,7 @@ export async function dispatchIsolatedNativeDoBlankProof({env,fetchImpl}={}){
   const main=await request('git/ref/heads/main');must(main?.ref==='refs/heads/main'&&main?.object?.sha===sha&&main?.object?.type==='commit');
  }
  await verifyMain();
- const c=await request('commits/'+sha);must(c?.sha===sha&&c?.commit?.verification?.verified===true&&c.commit.verification.reason==='valid');
+ const c=await request('git/commits/'+sha);must(c?.sha===sha&&c?.verification?.verified===true&&c.verification.reason==='valid');
  // Qualifying check must have completed on this actual immutable SHA. Do not
  // require a separate tag or branch. One successful main run is required.
  const gates=await request('actions/workflows/installation-compatibility.yml/runs?head_sha='+sha+'&status=success&per_page=10');
