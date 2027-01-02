@@ -173,8 +173,8 @@ function createPhoneLayoutStore(query,{leases=false,operations=null,schemaInitia
     }catch{return outcome('pending_confirmation');}
   }
   async function saveIndependentLayout(scope,input,expected,typed,verifyOwner){
-    if(!require('./cloud-native-independent-layout-cas').isIndependentLayoutBaseVerifier(ownerLayoutWrite)||layoutJournal||!operations||typeof schemaInitializer!=='function'||typeof verifyOwner!=='function'||await verifyOwner()!==true)throw Error('Independent layout unavailable');
-    const x=require('./cloud-native-independent-layout-cas').checkNamedLayoutEffect(key(scope),input,expected,typed);
+    if(!require('./cloud-native-independent-layout-core').isIndependentLayoutBaseVerifier(ownerLayoutWrite)||layoutJournal||!operations||typeof schemaInitializer!=='function'||typeof verifyOwner!=='function'||await verifyOwner()!==true)throw Error('Independent layout unavailable');
+    const x=require('./cloud-native-independent-layout-core').checkNamedLayoutEffect(key(scope),input,expected,typed);
     if(ownerLayoutWrite.verifyRetained(scope,typed.intent,typed.base,typed.baseProof)!==true)throw Error('Independent layout base signature unavailable');
     await init();if(await verifyOwner()!==true)throw Error('Independent layout unavailable');
     const result=await operations.saveLayoutIfCurrent(scope,input,expected,typed);

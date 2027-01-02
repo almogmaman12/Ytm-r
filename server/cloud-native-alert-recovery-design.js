@@ -104,7 +104,7 @@ function originalIntent(originalSlot,intentHead,recoveryBinding){
 }
 function parsePreference(raw){
  if(typeof raw!=='string'||Buffer.byteLength(raw)>MAX_PREF)throw fail();
- const {fields}=require('./system-ops.js').preferenceDocument(raw);
+ const {fields}=require('./cloud-preference-document.js').preferenceDocument(raw);
  const readAt=fields.has('readAt')?JSON.parse(fields.get('readAt')):0;
  if(!clock(readAt))throw fail();return {fields,readAt};
 }

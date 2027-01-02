@@ -375,7 +375,7 @@ function createAppOps(provider,runAtomic,{atomicShare=false}={}) {
       // Strict independent named effect: same immutable signed predecessor,
       // version and deterministic accepted clock on every dispatch. Native
       // zero-row CAS aborts the entire transaction (receipt + guard included).
-      const r=scope(room),x=require('./cloud-native-independent-layout-cas').checkNamedLayoutEffect(r,input,expected,typed);
+      const r=scope(room),x=require('./cloud-native-independent-layout-core').checkNamedLayoutEffect(r,input,expected,typed);
       if(pg?!['Neon','Supabase'].includes(x.base.pin.provider):x.base.pin.provider!==(provider==='d1'?'Cloudflare D1':'Turso'))throw Error('Layout CAS provider mismatch');
       const values=[r,JSON.stringify(x.layout),x.applied,x.leaseUntil,x.base.expectedRaw,x.base.expectedVersion,x.base.expectedLease];
       const rawEqual=pg?'CAST(layout AS TEXT) COLLATE "C"='+param(5):'CAST(layout AS TEXT) COLLATE BINARY='+param(5);

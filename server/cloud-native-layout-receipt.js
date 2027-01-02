@@ -31,17 +31,7 @@ function cleanRaw(raw){
  if(canonicalJson(JSON.stringify(parsed))!==canonicalJson(raw))throw bad();
  return parsed;
 }
-const fields=['version','operationId','at','expectedVersion','expectedDigest','expectedLease','layout'];
-function intentOf(x){
- if(!exact(x,fields)||x.version!==1||!uuid(x.operationId)||!clock(x.at)||
-    !(x.expectedVersion===null?x.expectedDigest===null&&x.expectedLease===null:version(x.expectedVersion)&&hex(x.expectedDigest)&&lease(x.expectedLease)))
-   throw bad();
- const layout=cleanLayout(x.layout),raw=canonicalJson(JSON.stringify(x.layout)),canonical=canonicalJson(JSON.stringify(layout));
- if(raw!==canonical||Buffer.byteLength(canonical)>MAX_RAW)throw bad();
- return Object.freeze({version:1,operationId:x.operationId,at:x.at,expectedVersion:x.expectedVersion,expectedDigest:x.expectedDigest,expectedLease:x.expectedLease,layout,canonical});
-}
-const validLayoutIntent=x=>{try{intentOf(x);return true;}catch{return false;}};
-const layoutIntentProof=x=>{const i=intentOf(x);return {version:1,operationId:i.operationId,at:i.at,expectedVersion:i.expectedVersion,expectedDigest:i.expectedDigest,expectedLease:i.expectedLease,layoutDigest:sha(i.canonical)};};
+const {intentOf,validLayoutIntent,layoutIntentProof}=require('./cloud-native-layout-intent');
 function codec(secret){
  const key=crypto.hkdfSync('sha256',secret,'ytmr-native-phone-layout-receipt-v1','legacy-native-receipts',32);
  return {

@@ -154,3 +154,13 @@ test('old UUID exact preexisting signed terminal can read original native receip
  stored=null;await assert.rejects(journal.invoke('saveLayoutIfCurrent',args,{scope,operationIds:[operationId]}));
  assert.equal(puts,1);assert.equal(applies,0);assert.deepEqual(counts(),initial);
 });
+
+test('portable layout core shares the exact unforgeable verifier and legacy intent contract with the host route',()=>{
+ const leaf=require('./cloud-native-independent-layout-core'),host=require('./cloud-native-independent-layout-cas'),portableIntent=require('./cloud-native-layout-intent'),legacy=require('./cloud-native-layout-receipt');
+ for(const name of ['isIndependentLayoutBaseVerifier','createIndependentLayoutBaseVerifier','namedArgs','checkNamedLayoutEffect'])assert.equal(leaf[name],host[name],name);
+ assert.equal(portableIntent.validLayoutIntent,legacy.validLayoutIntent);assert.equal(portableIntent.layoutIntentProof,legacy.layoutIntentProof);
+ const k=c.generateKeyPairSync('ed25519'),verifier=host.createIndependentLayoutBaseVerifier({verificationKey:k.publicKey.export({type:'spki',format:'pem'}),verificationKeyDigest:h(k.publicKey.export({type:'spki',format:'der'})),readBaseProof:()=>assert.fail('no proof read')});
+ assert.equal(leaf.isIndependentLayoutBaseVerifier(verifier),true);assert.equal(host.isIndependentLayoutBaseVerifier(Object.freeze({...verifier})),false);
+ assert.throws(()=>leaf.checkNamedLayoutEffect(scope,layout,null,{intent:{...intent(),layout:{...layout,unknown:true}},base:{},baseProof:{}}));
+ const i=intent();assert.deepEqual(portableIntent.layoutIntentProof(i),legacy.layoutIntentProof(i));
+});
