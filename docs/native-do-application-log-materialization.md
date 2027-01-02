@@ -59,18 +59,20 @@ and named admissions cannot materialize legacy alerts. The named native
 receipt column contains a keyed commitment over the signed slot, intent,
 operation and revision. No application data is stored in that column.
 The serialized intent and result use their own AES-GCM domain. An expired
-grant, oversized slot or missing RETURNING rows withholds the response.
+grant, missing encrypted payload chunks or missing authenticated RETURNING rows withholds the response. Large named operations use authenticated 48 KiB chunks with a signed commitment and independent retention verification. See cloud-native-journal-store.js for bounded insert-only image and payload storage.
 See DOT-HANDOFF.md for coverage and remaining limitations.
 
-Actual v3 native materialization/commit-fence adapters, all four hosted
-qualifications, and a durable external pin/grant issuer are still required.
+Native transaction adapters and the signed owner runtime are implemented locally.
+An exact latest-slot retry can recover an encrypted reply after image insertion.
+A native receipt by itself cannot reconstruct missing rows. Hosted qualification,
+trusted release bindings and a durable external pin/grant issuer remain required.
 
 Each client instance binds one fixed slot. Current DO authority and
 global log head must match the slot; historical reads after later slots or
 authority transitions are not yet available through this path. A pending
 accepted operation blocks automatic transfer. No safe forced transfer,
-terminal rejection/compaction, cross-epoch replay, general outbox or all 68
-operation coverage is implemented. No claim is made about simultaneous provider
+terminal rejection/compaction, cross-epoch replay, general outbox or end-to-end certification of all 68
+operations is available. No claim is made about simultaneous provider
 failure or absolute physical database commit deadline. DO and D1 are correlated
 Cloudflare services. Independent escrow of the existing root journal key and
 current-head storage outside a failed domain remain a separate requirement.

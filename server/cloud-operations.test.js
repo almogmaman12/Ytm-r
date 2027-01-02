@@ -1,4 +1,5 @@
 'use strict';
+const nativeCoverage=require('./cloud-native-coverage-fixture');
 const {trackSuccessful,createOperationTrace,noteFixtureNativeBatch}=require('./cloud-operation-coverage-fixture');
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
@@ -68,7 +69,7 @@ function hrana(db){
     return {step_results,step_errors};
   };
 }
-async function postgres(t){
+async function postgres(t,label){
   const db=new PGlite();
   t.after(()=>db.close());
   const query=async(sql,params)=>(await db.query(sql,params)).rows;
@@ -79,15 +80,20 @@ async function postgres(t){
   await require('./system-ops').createOps(query).init();
   await require('./listening-stats').createListeningStore(query).init();
   const run=atomic.postgres(fn=>{noteFixtureNativeBatch('local_postgres_transaction');return db.transaction(tx=>fn(async(sql,params)=>(await tx.query(sql,params)).rows));});
+  if(nativeCoverage.enabled){
+    const guarded=await nativeCoverage.nativeRun(db,label);
+    return batch=>nativeCoverage.context.getStore()?guarded(batch):run(batch);
+  }
   return run;
 }
 
 test('named calendar, push, companion and activity operations across PostgreSQL and SQLite',async t=>{
-  const variants=[['Neon',await postgres(t)],['Supabase',await postgres(t)]];
+  const variants=[['Neon',await postgres(t,'Neon')],['Supabase',await postgres(t,'Supabase')]];
   if(DatabaseSync){
     const d1=memoryDb(),turso=memoryDb();
     t.after(()=>{d1.close();turso.close();});
-    variants.push(['Cloudflare D1',atomic.d1(worker(d1))],['Turso',atomic.turso(hrana(turso))]);
+    if(nativeCoverage.enabled)variants.push(['Cloudflare D1',await nativeCoverage.nativeRun(d1,'Cloudflare D1')],['Turso',await nativeCoverage.nativeRun(turso,'Turso')]);
+    else variants.push(['Cloudflare D1',atomic.d1(worker(d1))],['Turso',atomic.turso(hrana(turso))]);
   }
   for(const [provider,run] of variants){
     const trace=createOperationTrace(provider,'operations',run,provider==='Cloudflare D1'?'local_mock_d1_primary_batch':provider==='Turso'?'local_mock_turso_hrana_pipeline':'local_postgres_transaction');

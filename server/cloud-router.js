@@ -265,7 +265,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
       capacity[name]=c;
       observations[name]={certified,connected:certified&&health[name]==='connected',
         synchronized:certified&&ready,checkpointAt:certified&&ready?state.verifiedAt:null,
-        observedAt:certified&&health[name]==='connected'?lastHealth:null,
+        observedAt:certified&&health[name]==='connected'&&healthAt[name]<=at?Math.min(lastHealth,healthAt[name]):null,
         healthySince:certified?healthySince:null,
         quota:{complete:c.complete===true&&(intelligentSelection?c.electionReady===true:c.electionReady!==false)&&c.limitBasis==='provider',observedAt:c.observedAt,remainingFraction:c.remainingFraction,pressure:p},
         forecast:{remainingFraction:c.forecastRemainingFraction,observedAt:c.forecastObservedAt}};

@@ -26,12 +26,29 @@ for(const provider of ['Cloudflare D1','Turso','Neon','Supabase'])test(provider+
   for(const {sql} of [...pg?postgresRecoveryMigration():migration(undefined,dialect),...nativeProviderMigration(provider),
     {sql:`INSERT INTO ytmr_native_owner_binding VALUES(1,'${namespace}','${provider}','${resourceDigest}')`},
     {sql:`UPDATE ${GUARD} SET epoch=${epoch},phase='active',revision=${epoch}`}] )await db.exec(sql);
+  const {journalStoreDDL,createJournalStore}=require('./cloud-native-journal-store');
+  await db.exec(journalStoreDDL);
+  const store=()=>createJournalStore({...opts,reserve:()=>true,verifyRetained:()=>true});
+  const to={namespace,generation:resourceDigest,authorityDigest:'4'.repeat(64),headDigest:'5'.repeat(64),
+    digest:'6'.repeat(64),epoch,index:'3',revision:'1'};
+  const image={to,ciphertext:require('node:crypto').randomBytes(220000).toString('base64')};
+  await store().putIfAbsent(to,image);
+  await store().putIfAbsent(to,{to,ciphertext:receipt.ciphertext});
+  assert.deepEqual(await store().read(to),image);
+  await assert.rejects(store().read({...to,index:'5'}));
+  await store().payloadStore.putIfAbsent(receipt.handle,receipt.ciphertext);
+  assert.equal(await store().payloadStore.read(receipt.handle),receipt.ciphertext);
+  await assert.rejects(store().payloadStore.putIfAbsent(receipt.handle,'invalid'));
+  await assert.rejects(createJournalStore({...opts,reserve:()=>false,verifyRetained:()=>true}).read(to));
   const first={provider,epoch,revision:epoch,namespace,resourceDigest};
   const second={...first,revision:String(BigInt(epoch)+1n)};
   const a=createNativeProvider(opts);
   assert.equal(await a.readReceipt(first,receipt.handle),null);
   const pages=Object.keys(schemas).map(name=>statements(dialect,name).page(null,1));
   assert.equal((await a.read(first,pages)).length,18);
+  const before=await a.capture(first,()=>true);
+  assert.equal(before.rows.size,18);
+  await assert.rejects(a.capture(first,()=>false));
   const writes=operations(provider,b=>a.apply(first,b,receipt));
   assert.equal(Object.keys(writes).length,68);
   for(const mismatch of [{provider:'unknown'},{epoch:'1'},{revision:'0'},{resourceDigest:namespace},{namespace:resourceDigest}]){
@@ -43,6 +60,42 @@ for(const provider of ['Cloudflare D1','Turso','Neon','Supabase'])test(provider+
   const reopened=createNativeProvider(opts);
   assert.deepEqual(await reopened.readReceipt(second,receipt.handle),{...receipt,revision:second.revision});
   await assert.rejects(reopened.read(first,pages));
+  await assert.rejects(reopened.capture(first,()=>true));
+  const after=await reopened.capture(second,()=>true);
+  assert.notEqual(after.digest,before.digest);
+  assert.equal(after.count,1);
+  const {createOwnerRuntime}=require('./cloud-native-owner-runtime');
+  const crypto=require('node:crypto');
+  const h=x=>crypto.createHash('sha256').update(x).digest('hex');
+  const pin={...second,digest:after.digest,index:'7',headDigest:h('journal'),uncertaintyMs:1000,commitMarginMs:2000};
+  for(const field of ['generation','authorityDigest','qualificationDigest','journalResourceDigest','deploymentDigest','verificationKeyDigest','journalKeyDigest'])pin[field]=h(field);
+  let unavailable=1,clock=Date.now(),revision=second.revision;
+  const validators=[0,1,2].map(i=>{
+    const pair=crypto.generateKeyPairSync('ed25519');
+    return {publicKey:pair.publicKey.export({format:'pem',type:'spki'}),read:async request=>{
+      if(i<unavailable)throw Error('offline');
+      const {digest,index,headDigest}=pin;
+      return {revision,digest,index,headDigest,signature:crypto.sign(null,Buffer.from(JSON.stringify([request,revision,digest,index,headDigest])),pair.privateKey).toString('base64url')};
+    }};
+  });
+  const deny=()=>assert.fail('no writer or external election expected');
+  const retention=require('./cloud-native-journal-recovery').createRecoveryRetention({key:crypto.randomBytes(32),
+    loadBase:deny,putIfAbsent:deny,read:deny,verifyPin:deny,budget:deny});
+  const options={pin,validators,provider:reopened,retention,openLog:deny,authorize:()=>true,requestContext:deny,budget:()=>true,clock:()=>clock};
+  const owner=createOwnerRuntime(options);
+  const get=()=>owner.invoke('loadPreferences',[],{scope:namespace});
+  await owner.refresh();
+  assert.equal(owner.status().state,'verified');
+  unavailable=3;
+  assert.equal((await get())[0].scope,namespace);
+  await assert.rejects(createOwnerRuntime(options).refresh());
+  clock+=60000;await assert.rejects(get());
+  assert.equal(owner.status().state,'protected');
+  clock-=60001;await assert.rejects(owner.refresh());assert.equal(owner.status().state,'closed');
+  clock=Date.now();unavailable=0;revision=first.revision;
+  await assert.rejects(createOwnerRuntime(options).refresh());
+  await assert.rejects(reopened.apply({...second,validFrom:1,validThrough:2},[pages[0]],{...receipt,handle:h('expired')}));
+  assert.equal(await reopened.readReceipt(second,h('expired')),null);
   const remove=[{sql:'DELETE FROM ytmr_ops_prefs_v1',params:[]}];
   await assert.rejects(reopened.read(second,remove));
   await assert.rejects(reopened.apply(second,remove,receipt));

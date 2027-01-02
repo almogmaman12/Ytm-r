@@ -9,6 +9,16 @@ export function createRecoveryController({coordinator,witness,adapters,measure,n
   let flight,lastClock=now(),nextElectionAt=lastClock+cooldownMs;
   const clock=()=>{const t=now();if(!Number.isSafeInteger(t)||t<lastClock)throw Error('Clock unavailable');lastClock=t;return t;};
   function eligible(m,n,t){return m?.provider===n&&m.health==='healthy'&&m.quotaSource==='provider'&&m.quotaVerified===true&&Number.isSafeInteger(m.checkedAt)&&m.checkedAt<=t&&t-m.checkedAt<=maxAgeMs&&Number.isFinite(m.remainingFraction)&&m.remainingFraction>=.25&&m.remainingFraction<=1&&Number.isFinite(m.latencyMs)&&m.latencyMs>=0;}
+  // A reported cost is usable only for this exact checkpoint. Missing
+  // estimates rank behind measured alternatives and never justify churn.
+  function headroom(m,s,t){
+    const cost=m.transferCost;
+    if(cost===undefined)return null;
+    if(!cost||cost.epoch!==s.epoch||cost.revision!==s.checkpoint.revision||cost.digest!==s.checkpoint.digest||
+       !Number.isSafeInteger(cost.observedAt)||cost.observedAt>t||t-cost.observedAt>maxAgeMs||
+       !Number.isFinite(cost.fraction)||cost.fraction<0||cost.fraction>1)return -1;
+    return m.remainingFraction-cost.fraction;
+  }
   async function run(){try{
     let s;
     try{s=await coordinator.inspectAuthority();}
@@ -34,29 +44,33 @@ export function createRecoveryController({coordinator,witness,adapters,measure,n
       if(!adapters[n])continue;
       try{const m=await measure(n);if(eligible(m,n,clock()))candidates.push({n,m:structuredClone(m)});}catch{}
     }
-    const t=clock(),available=candidates.filter(({n,m})=>eligible(m,n,t));
-    available.sort((a,b)=>Math.floor(b.m.remainingFraction*20)-Math.floor(a.m.remainingFraction*20)||
+    const t=clock(),available=candidates.map(c=>({...c,net:headroom(c.m,s,t)}))
+      .filter(({n,m,net})=>eligible(m,n,t)&&(net===null||net>=.25));
+    const score=c=>c.net??c.m.remainingFraction;
+    available.sort((a,b)=>Number(a.net===null)-Number(b.net===null)||Math.floor(score(b)*20)-Math.floor(score(a)*20)||
       Math.floor(a.m.latencyMs/100)-Math.floor(b.m.latencyMs/100)||names.indexOf(a.n)-names.indexOf(b.n));
     // Keep a healthy current sealed owner rather than churn for a small
     // estimated advantage. No owner is implied for a retired genesis.
-    const best=Math.max(0,...available.map(x=>x.m.remainingFraction));
-    const current=available.findIndex(x=>x.n===s.owner&&best-x.m.remainingFraction<=.20);
+    const measured=available.filter(c=>c.net!==null);
+    const best=Math.max(0,...(measured.length?measured:available).map(score));
+    const current=available.findIndex(x=>x.n===s.owner&&((measured.length>0&&x.net===null)||best-score(x)<=.20));
     if(current>0)available.unshift(...available.splice(current,1));
     let selected;
     for(const c of available){
       try{
         const {n,m}=c,a=adapters[n];
-        if(!eligible(m,n,clock()))continue;
+        const fresh=()=>{const at=clock();return eligible(m,n,at)&&headroom(m,s,at)===c.net;};
+        if(!fresh())continue;
         const phase=n===s.owner?'frozen':'standby';
         const matches=g=>g?.phase===phase&&g.epoch===s.epoch&&g.revision===s.checkpoint.revision&&g.digest===s.checkpoint.digest;
         if(!matches(await a.inspect())||await a.verifySeal(s.epoch,structuredClone(s.checkpoint))!==true||
-          !matches(await a.inspect())||!eligible(m,n,clock()))continue;
-        selected=c;break;
+          !matches(await a.inspect())||!fresh())continue;
+        selected={...c,fresh};break;
       }catch{}
     }
     if(!selected)return report('protected','no_verified_candidate');
     nextElectionAt=clock()+cooldownMs;
-    const r=await coordinator.begin(selected.n,raw,()=>eligible(selected.m,selected.n,clock()));
+    const r=await coordinator.begin(selected.n,raw,selected.fresh);
     return report(r.status,r.reason||'selected_verified_candidate',r.status==='pending'?r.owner:null);
   }catch{return report('protected','recovery_unconfirmed');}}
   // Pace repeated failed proof/candidate checks; no cached writer permission,

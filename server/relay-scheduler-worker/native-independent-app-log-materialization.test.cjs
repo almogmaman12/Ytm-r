@@ -175,7 +175,7 @@ test('actual local DO append-before-native ordering, exact durable result, lost 
 
  // A second, independently signed named slot follows the legacy alert.
  const {createNativeProvider,nativeProviderMigration}=require('../cloud-native-provider');
- const {createNativeNamedJournal}=require('../cloud-native-named-journal');
+ const {createOwnerRuntime}=require('../cloud-native-owner-runtime');
  const {GUARD}=require('../cloud-sqlite-fence');
  const pg=engines.Supabase;
  const lease={namespace,provider:'Supabase',resourceDigest:binding.ownerResourceDigest,epoch:'72',revision:'0'};
@@ -187,8 +187,40 @@ test('actual local DO append-before-native ordering, exact durable result, lost 
  const namedBinding={...binding,operationId:crypto.randomUUID()};
  const prior=externalLatest;
  let namedSlot;
- const journal=createNativeNamedJournal({
-  providers:{Supabase:provider},serialize:fn=>fn(),select:()=>lease,authorize:()=>true,
+ const {createJournalStore,journalStoreDDL}=require('../cloud-native-journal-store');
+ const {localWireTransport}=require('../cloud-local-named-wire-fixture');
+ const backing=new DatabaseSync(':memory:');t.after(()=>backing.close());
+ backing.exec(journalStoreDDL);
+ const chunks=new Map();
+ const store=createJournalStore({provider:'Cloudflare D1',binding:localWireTransport('d1',backing),
+  reserve:()=>true,verifyRetained:({ids})=>ids.every(x=>{
+   const v=backing.prepare('SELECT body FROM ytmr_native_journal_objects WHERE id=?').get(x.id)?.body;
+   if(!v||sha(v)!==x.digest)return false;
+   chunks.set(x.id,v);return true;
+  })});
+ const {payloadStore}=store;
+ const base=await provider.capture(lease,()=>true);
+ let savedImage,interrupt=true;
+ const retention=require('../cloud-native-journal-recovery').createRecoveryRetention({
+  key:Buffer.from(stableKey,'hex'),budget:()=>true,loadBase:async()=>({data:base,digest:base.digest}),
+  putIfAbsent:store.putIfAbsent,read:async to=>{
+   if(interrupt){interrupt=false;throw Error('crash after immutable image insert');}
+   return savedImage=await store.read(to);
+  },
+  verifyPin:async p=>p.headDigest===prior.headDigest||p.headDigest===externalLatest.headDigest
+ });
+ const validators=Array.from({length:3},()=>{
+  const keys=crypto.generateKeyPairSync('ed25519');
+  return {publicKey:keys.publicKey.export({type:'spki',format:'pem'}),read:async request=>{
+   const {revision,digest,index,headDigest}=savedImage?.to??{...prior,revision:'0',digest:base.digest};
+   const signature=crypto.sign(null,Buffer.from(raw([request,revision,digest,index,headDigest])),keys.privateKey).toString('base64url');
+   return {revision,digest,index,headDigest,signature};
+  }};
+ });
+ const journal=createOwnerRuntime({retention,provider,validators,budget:()=>true,requestContext:()=>({scope}),authorize:()=>true,
+  pin:{...lease,generation,authorityDigest:binding.authorityDigest,qualificationDigest:sha('synthetic qualification'),
+   journalResourceDigest:app.journalResourceDigest,deploymentDigest,verificationKeyDigest:appSigner.digest,journalKeyDigest:app.journalKeyDigest,
+   index:prior.index,headDigest:prior.headDigest,digest:base.digest,uncertaintyMs:100,commitMarginMs:2000},
   openLog:({namedBatch})=>{
    if(!namedSlot){
     const opaque=nativeWriteLogDoBinding(namedBinding,stableKey,namedBatch);
@@ -198,21 +230,33 @@ test('actual local DO append-before-native ordering, exact durable result, lost 
     assert.throws(()=>createNativeWriteLogSlot({...options,namedBatch:{...namedBatch,name:'revokeDevice'}}));
     namedSlot=createNativeWriteLogSlot(options);
    }
-   return make({useSlot:namedSlot,extra:{readLatestPinProof:async({observedHead})=>{
+   return make({useSlot:namedSlot,extra:{payloadStore,readLatestPinProof:async({observedHead})=>{
     if(BigInt(observedHead.index)>BigInt(externalLatest.index))externalLatest=observedHead;
     return {head:externalLatest,proof:appSigner.sign({version:1,kind:'native-write-log-latest-pin-v1',subjectDigest:namedSlot.latestPinSubject(externalLatest),issuedAt:Date.now()-1,expiresAt:Date.now()+30000})};
    }}});
   }
  });
- const submit=()=>journal.invoke('savePreferences',[{scope,data:'{"named":true}'}],{scope,operationIds:[namedBinding.operationId]});
+ const submit=()=>journal.invoke('savePreferences',[{scope,data:JSON.stringify({named:true,large:'private-marker'.repeat(5500)})}],{scope,operationIds:[namedBinding.operationId]});
  // The fixture custodian learns a new head on the following observation.
- await submit();
+ await assert.rejects(submit(),/crash after immutable image insert/);
+ assert.equal(journal.status().state,'protected');
+ await assert.rejects(journal.invoke('loadPreferences',[{scope}],{scope}));
+ const returned=await submit();
+ assert.equal(journal.status().revision,'1');
+ assert.equal(journal.status().state,'verified');
  lease.revision="1";
  const stored=await make({useSlot:namedSlot}).readSlot();
  assert.equal(stored.state,"result");
  assert(!stored.intentHead.raw.includes(scope));
  assert.deepEqual(externalLatest,stored.resultHead);
- await assert.rejects(submit(),/unconfirmed/);
+ assert.equal(chunks.size,2);
+ for(const value of chunks.values())assert(!value.includes('private-marker'));
+ await assert.rejects(namedSlot.retainPayload({...payloadStore,read:()=>null}));
+ await assert.rejects(namedSlot.retainPayload({...payloadStore,verifyRetained:()=>false}));
+ assert.equal(savedImage.to.headDigest,externalLatest.headDigest);
+ assert(!JSON.stringify(savedImage).includes(scope));
+ assert.deepEqual(await submit(),returned);
+ await assert.rejects(journal.invoke('savePreferences',[{scope,data:'{}'}],{scope,operationIds:[namedBinding.operationId]}),/unconfirmed/);
  assert.equal((await pg.query('SELECT count(*) AS n FROM ytmr_native_operation_receipts')).rows[0].n,1);
  assert.equal((await pg.query('SELECT data FROM ytmr_ops_prefs_v1')).rows[0].data.named,true);
 });

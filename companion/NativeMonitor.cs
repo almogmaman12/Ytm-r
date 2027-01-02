@@ -62,14 +62,18 @@ internal sealed class NativeMonitor : IDisposable
     private long wakeAttempt;
     private long wakeAuthenticatedAttempt;
     private readonly INativeWakeEnrollmentStore? wakeEnrollment;
+    private readonly NativeWakeDeviceKeyStore? wakeDeviceKey;
+    private readonly NativeWakeEnrollmentBridge? wakeEnrollmentBridge;
+    private readonly Func<CancellationToken,Task<PasswordVault.WakeLocalPin?>>? readWakeLocalPin;
+    private readonly Func<NativeWakeDeviceKeyStore.TargetPinChallenge,NativeWakeDeviceKeyStore.TargetPinReservation,CancellationToken,Task<NativeWakeDeviceKeyStore.Context?>>? readQualifiedWakeContext;
 
     private readonly Func<object> updateSnapshot;
     private readonly Func<object> companionSnapshot;
     private readonly Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> updateAction;
     private readonly Func<FileAccessPolicy> filePolicy;
     private readonly Func<JsonElement,string,CancellationToken,Task<object>>? passwordRequest;
-    public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action, Func<FileAccessPolicy>? files=null, Func<JsonElement,string,CancellationToken,Task<object>>? passwordRequest=null, INativeWakeEnrollmentStore? wakeEnrollment=null)
-    { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; filePolicy=files??(()=>new FileAccessPolicy(false,false,false)); this.passwordRequest=passwordRequest; this.wakeEnrollment=wakeEnrollment; }
+    public NativeMonitor(Func<object> snapshot, Func<object> companion, Func<string,JsonElement,CancellationToken,Task<(bool ok,string message)>> action, Func<FileAccessPolicy>? files=null, Func<JsonElement,string,CancellationToken,Task<object>>? passwordRequest=null, INativeWakeEnrollmentStore? wakeEnrollment=null,NativeWakeDeviceKeyStore? wakeDeviceKey=null,Func<CancellationToken,Task<PasswordVault.WakeLocalPin?>>? readWakeLocalPin=null,Func<NativeWakeDeviceKeyStore.TargetPinChallenge,NativeWakeDeviceKeyStore.TargetPinReservation,CancellationToken,Task<NativeWakeDeviceKeyStore.Context?>>? readQualifiedWakeContext=null,NativeWakeEnrollmentBridge? wakeEnrollmentBridge=null)
+    { updateSnapshot=snapshot; companionSnapshot=companion; updateAction=action; filePolicy=files??(()=>new FileAccessPolicy(false,false,false)); this.passwordRequest=passwordRequest; this.wakeEnrollment=wakeEnrollment;this.wakeDeviceKey=wakeDeviceKey;this.readWakeLocalPin=readWakeLocalPin;this.readQualifiedWakeContext=readQualifiedWakeContext;this.wakeEnrollmentBridge=wakeEnrollmentBridge; }
     private volatile string connectionStatus="Off";
     private int resumeRequested;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,TaskCompletionSource<JsonElement>> preferencePending=new();
@@ -93,6 +97,54 @@ internal sealed class NativeMonitor : IDisposable
     internal static bool CanAccelerateRetry(int code)=>code!=4003&&code!=4008;
     private static string WakeLocalBinding(NativeCredentials config)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
         new[]{"YTM_NATIVE_WAKE_LOCAL_CONFIG_V1",NativeCredentials.NormalizeRelay(config.RelayUrl),config.Token,config.PcCode}))).ToLowerInvariant();
+    // Actual local possession preparation/signing seam. Only the exact
+    // current ordinary authenticated native relay may use it, and the
+    // mandatory store callback must independently verify owner consent and
+    // the hosted issuance floor. No background caller or transport is added.
+    private async Task<string?> WithCurrentWakeDeviceAsync(NativeWakeDeviceKeyStore.Context context,Func<NativeWakeDeviceKeyStore,Func<bool>,CancellationToken,Task<string?>> action,CancellationToken ct)
+    {
+        if(wakeDeviceKey is null||context is null||ct.IsCancellationRequested)return null;
+        CancellationTokenSource? generation;NativeCredentials? config;long attempt;
+        lock(wakeGate)
+        {
+            generation=wakeSession;config=wakeConfig;attempt=wakeAttempt;
+            if(generation is null||config is null||generation.IsCancellationRequested||attempt<=0||wakeAuthenticatedAttempt!=attempt||connectionStatus!="Connected")return null;
+        }
+        try
+        {
+            if(context.Binding!=WakeLocalBinding(config))return null;
+            using var cancel=CancellationTokenSource.CreateLinkedTokenSource(ct,generation.Token);
+            cancel.CancelAfter(TimeSpan.FromSeconds(10));
+            bool Current(){lock(wakeGate)return !cancel.IsCancellationRequested&&ReferenceEquals(wakeSession,generation)&&ReferenceEquals(wakeConfig,config)&&
+                wakeAttempt==attempt&&wakeAuthenticatedAttempt==attempt&&connectionStatus=="Connected";}
+            if(!Current())return null;
+            var result=await action(wakeDeviceKey,Current,cancel.Token).WaitAsync(cancel.Token);
+            return Current()?result:null;
+        }
+        catch{return null;}
+    }
+    internal Task<string?> TryPrepareWakeDeviceKeyAsync(NativeWakeDeviceKeyStore.Context context,CancellationToken ct)=>
+        WithCurrentWakeDeviceAsync(context,(store,_,token)=>store.PrepareAsync(context,token),ct);
+    internal Task<string?> TrySignWakeDeviceEnrollmentAsync(NativeWakeDeviceKeyStore.Context context,NativeWakeDeviceKeyStore.Envelope envelope,string challenge,long expires,CancellationToken ct)=>
+        WithCurrentWakeDeviceAsync(context,(store,_,token)=>store.SignEnrollmentAsync(context,envelope,challenge,expires,token),ct);
+
+    // A private future roundtrip handler. It must be called only with the
+    // independently retained challenge/reservation and pinned nonce-floor
+    // key. No production message handler or enabled store is constructed.
+    internal Task<string?> TrySignWakeTargetPinAsync(NativeWakeDeviceKeyStore.Context context,NativeWakeDeviceKeyStore.TargetPinChallenge challenge,NativeWakeDeviceKeyStore.TargetPinReservation reservation,CancellationToken ct)=>
+        WithCurrentWakeDeviceAsync(context,async(store,current,token)=>{
+            if(readWakeLocalPin is null||challenge is null||!current())return null;
+            var local=await readWakeLocalPin(token).WaitAsync(token);
+            if(local is null||!current()||local.PublicPinDigest!=challenge.OwnerPinDigest||local.OwnerOrigin==challenge.ClientOrigin||local.OwnerOrigin==challenge.BrokerOrigin)return null;
+            async Task<bool> CheckPin(string digest,string origin,CancellationToken checkToken)
+            {
+                if(!current()||digest!=local.PublicPinDigest||origin!=challenge.ClientOrigin)return false;
+                var latest=await readWakeLocalPin(checkToken).WaitAsync(checkToken);
+                return current()&&latest==local;
+            }
+            return await store.SignTargetPinAsync(context,challenge,reservation,current,CheckPin,token);
+        },ct);
+
     // The future qualified transport may enroll only during this precise
     // ordinary authenticated session and with separately verified current
     // owner/host authority supplied by the real local store. No detach.
@@ -303,6 +355,76 @@ internal sealed class NativeMonitor : IDisposable
         var passwordConnection=Guid.NewGuid().ToString("N");
         using var passwordLifetime=CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task? passwordInFlight=null;
+        // This receiver is created after the real guarded authentication.
+        // The exact outer session/attempt must remain current through both
+        // asynchronous independent context resolution and the same-socket send.
+        CancellationTokenSource? targetGeneration;NativeCredentials? targetConfig;long targetAttempt;
+        lock(wakeGate){targetGeneration=wakeSession;targetConfig=wakeConfig;targetAttempt=wakeAttempt;}
+        using var targetLifetime=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? targetInFlight=null;
+        bool CurrentTargetSocket()
+        {
+            lock(wakeGate)return !targetLifetime.IsCancellationRequested&&ws.State==WebSocketState.Open&&targetGeneration is not null&&targetConfig is not null&&
+                ReferenceEquals(wakeSession,targetGeneration)&&ReferenceEquals(wakeConfig,targetConfig)&&targetAttempt>0&&wakeAttempt==targetAttempt&&wakeAuthenticatedAttempt==targetAttempt&&connectionStatus=="Connected";
+        }
+        async Task RunWakeTargetProof(JsonElement frame)
+        {
+            if(wakeDeviceKey is null||readQualifiedWakeContext is null||readWakeLocalPin is null||!CurrentTargetSocket()||
+                !NativeWakeTargetFrame.TryParse(frame,out var challenge,out var reservation)||challenge is null||reservation is null)return;
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(targetLifetime.Token);
+            try
+            {
+                long at=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),high=at;
+                bool Live()
+                {
+                    long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    if(now<high)return false;high=now;
+                    return CurrentTargetSocket()&&!deadline.IsCancellationRequested&&challenge.IssuedAt<=now&&now<challenge.ExpiresAt;
+                }
+                if(!Live())return;deadline.CancelAfter(TimeSpan.FromMilliseconds(challenge.ExpiresAt-at));
+                var initialPin=await readWakeLocalPin(deadline.Token).WaitAsync(deadline.Token);
+                if(initialPin is null||initialPin.PublicPinDigest!=challenge.OwnerPinDigest||!Live())return;
+                // This optional private dependency is not constructed by the
+                // production Companion. It must authenticate the exact
+                // independent retained binding, head and local context.
+                var context=await readQualifiedWakeContext(challenge,reservation,deadline.Token).WaitAsync(deadline.Token);
+                if(context is null||!Live())return;
+                var signature=await TrySignWakeTargetPinAsync(context,challenge,reservation,deadline.Token).WaitAsync(deadline.Token);
+                if(signature is null||!Live()||!Regex.IsMatch(signature,@"\A[0-9a-f]{128}\z"))return;
+                await gate.WaitAsync(deadline.Token);
+                try
+                {
+                    var finalPin=await readWakeLocalPin(deadline.Token).WaitAsync(deadline.Token);
+                    // Final local pin/current connection check in the same
+                    // synchronous turn as dispatch, never a replaced socket.
+                    if(finalPin!=initialPin||!Live())return;
+                    await Send(ws,new {type="wake_target_proof_result",nonce=challenge.Nonce,signature},deadline.Token);
+                }
+                finally{gate.Release();}
+            }
+            catch{} // Never log proof/challenge or emit failure data.
+        }
+        async Task RunWakeIssuerEnvelope(JsonElement frame)
+        {
+            if(wakeEnrollmentBridge is null||wakeDeviceKey is null||wakeEnrollment is not NativeWakeEnrollmentStore||
+                readWakeLocalPin is null||!CurrentTargetSocket()||!NativeWakeTargetFrame.TryParseIssuer(frame,out var envelope)||envelope is null)return;
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(targetLifetime.Token);
+            try
+            {
+                long at=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if(at<envelope.Approval.IssuedAt||at>=envelope.TicketExpiresAt)return;
+                deadline.CancelAfter(TimeSpan.FromMilliseconds(envelope.TicketExpiresAt-at));
+                var local=await readWakeLocalPin(deadline.Token).WaitAsync(deadline.Token);
+                if(local is null||!CurrentTargetSocket())return;
+                async Task<bool> CurrentPin(CancellationToken token)=>CurrentTargetSocket()&&
+                    await readWakeLocalPin(token).WaitAsync(token)==local&&CurrentTargetSocket();
+                await wakeEnrollmentBridge.ReceiveAsync(envelope,CurrentTargetSocket,CurrentPin,
+                    async(context,e,nonce,expires,token)=>await CurrentPin(token)?
+                        await TrySignWakeDeviceEnrollmentAsync(context,e,nonce,expires,token):null,
+                    async(pin,token)=>await CurrentPin(token)&&await TryInstallWakeEnrollmentAsync(pin,token)&&await CurrentPin(token),deadline.Token);
+            }
+            catch{} // Neither broker proof nor local owner pin is logged.
+        }
         async Task RunPasswordRequest(JsonElement request)
         {
             var token=passwordLifetime.Token;
@@ -428,6 +550,23 @@ internal sealed class NativeMonitor : IDisposable
                 }
                 continue;
             }
+            if(type.GetString()=="wake_target_proof_challenge")
+            {
+                // Default-off; don't parse, sign, send or queue an attempt
+                // unless the private store/resolver have actually been
+                // supplied by a future qualified source revision.
+                if(wakeDeviceKey!=null&&readQualifiedWakeContext!=null&&readWakeLocalPin!=null&&
+                    (targetInFlight==null||targetInFlight.IsCompleted))
+                    targetInFlight=RunWakeTargetProof(m.Clone());
+                continue;
+            }
+            if(type.GetString()=="wake_issuer_envelope")
+            {
+                if(wakeEnrollmentBridge!=null&&wakeDeviceKey!=null&&wakeEnrollment is NativeWakeEnrollmentStore&&readWakeLocalPin!=null&&
+                    (targetInFlight==null||targetInFlight.IsCompleted))
+                    targetInFlight=RunWakeIssuerEnvelope(m.Clone());
+                continue;
+            }
             if(type.GetString()=="password_vault_request")
             {
                 // Local enrollment confirmation can remain visible for a while.
@@ -501,7 +640,9 @@ internal sealed class NativeMonitor : IDisposable
         }
         finally
         {
+            targetLifetime.Cancel();
             passwordLifetime.Cancel();
+            if(targetInFlight!=null)try{await targetInFlight;}catch{}
             if(passwordInFlight!=null)try{await passwordInFlight;}catch{}
         }
     }

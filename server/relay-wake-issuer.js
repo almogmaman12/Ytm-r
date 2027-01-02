@@ -167,7 +167,7 @@ function createRelayWakeIssuer({issuerPkcs8Hex,floorPublicKey,retainedHeadPublic
     pending.set(reservationId,p);
     if(!await step(p,'reserve-ticket',{approval,ticket},stillCurrent,at))return fail();
     p.busy=false;delivered=true;
-    return Object.freeze({ticket,credentialId:b.ownerPin.credentialId,origin:b.ownerPin.origin,role:b.role,purpose:'wake-only-reconnect',grantExpiresAt});
+    return Object.freeze({ticket,credentialId:b.ownerPin.credentialId,origin:b.ownerPin.origin,role:b.role,purpose:'wake-only-reconnect',grantId:approval.grantId,issuedAt:approval.issuedAt,grantExpiresAt});
    }finally{if(!delivered)pending.delete(reservationId);}
   }catch{return fail();}
  }

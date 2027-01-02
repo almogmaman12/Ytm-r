@@ -1,4 +1,5 @@
 'use strict';
+const nativeCoverage=require('./cloud-native-coverage-fixture');
 // Test-only ledger for successful local named invocations. It does not certify
 // hosts, authorize operations, enable replay, or change the application API.
 const assert=require('node:assert/strict');
@@ -72,7 +73,8 @@ function trackSuccessful(api,group,trace=null){
   for(const method of expected)assert.equal(typeof api[method],'function',method);
   for(const [method,fn] of Object.entries(api)){
     wrapped[method]=async(...args)=>{
-      const result=await (trace?trace.invoke(method,()=>fn(...args),args):fn(...args));seen.add(method);return result;
+      const call=()=>trace?trace.invoke(method,()=>fn(...args),args):fn(...args);
+      const result=await (nativeCoverage.enabled?nativeCoverage.context.run(method,call):call());seen.add(method);return result;
     };
   }
   return Object.freeze({api:Object.freeze(wrapped),verify(){assert.deepEqual([...seen].sort(),[...expected].sort(),group+' successful named operation coverage');trace?.verify();}});

@@ -1,4 +1,5 @@
 'use strict';
+const nativeCoverage=require('./cloud-native-coverage-fixture');
 
 const assert=require('node:assert/strict');
 const {trackSuccessful,createOperationTrace,noteFixtureNativeBatch}=require('./cloud-operation-coverage-fixture');
@@ -33,7 +34,7 @@ const shareRow={
   failures:'0',streak:2,saved_bytes:'0'
 };
 
-async function openProvider(provider,t,wire=false) {
+async function openProvider(provider,t,wire=false,label=null) {
   if (provider==='postgres') {
     const db=new PGlite();
     t.after(()=>db.close());
@@ -42,6 +43,7 @@ async function openProvider(provider,t,wire=false) {
     await query('DELETE FROM ytmr_migrations_v1');
     await createPhoneLayoutStore(query,{leases:true}).init();
     await createAiShares(query).init();
+    if(label)return nativeCoverage.nativeRun(db,label);
     return work=>{noteFixtureNativeBatch('local_postgres_transaction');return db.transaction(async tx=>{
       const results=[];
       for (const {sql,params} of work) results.push((await tx.query(sql,params)).rows);
@@ -65,16 +67,17 @@ async function openProvider(provider,t,wire=false) {
     }
   };
   await run(migration(undefined,provider));
+  if(label)return nativeCoverage.nativeRun(db,label);
   return wire?localWireAtomic(provider,db):run;
 }
 
-const localVariants=[['postgres',false],['d1',false],['turso',false],['d1',true],['turso',true]];
+const localVariants=nativeCoverage.enabled?[['postgres',false,'Neon'],['postgres',false,'Supabase'],['d1',true,'Cloudflare D1'],['turso',true,'Turso']]:[['postgres',false],['d1',false],['turso',false],['d1',true],['turso',true]];
 const traceKind=(provider,wire)=>provider==='postgres'?'local_postgres_transaction':!wire?'local_sqlite_transaction':provider==='d1'?'local_mock_d1_primary_batch':'local_mock_turso_hrana_pipeline';
 const traceOptions=wire=>({enabled:!wire&&process.env.YTMR_LOCAL_NAMED_COST_TRACE==='1'});
-for(const [provider,wire] of localVariants){
-  test(provider+(wire?' local wire':'')+' named operations preserve leases, revocation and exact counters',
+for(const [provider,wire,label] of localVariants){
+  test((label||provider)+(wire?' local wire':'')+' named operations preserve leases, revocation and exact counters',
     {skip:provider!=='postgres'&&!DatabaseSync&&'node:sqlite requires Node 22+'},async t=>{
-      const run=await openProvider(provider,t,wire);
+      const run=await openProvider(provider,t,wire,label);
       const trace=createOperationTrace(provider,'appCore',run,traceKind(provider,wire),traceOptions(wire));
       const tracked=trackSuccessful(createAppOps(provider,trace.run),'appCore',trace),ops=tracked.api;
       await ops.importDevices([device]);
@@ -162,10 +165,10 @@ test('SQLite device import rolls back if the migration marker cannot be recorded
     assert.deepEqual(await ops.listDevices(),[device]);
   });
 
-for(const [provider,wire] of localVariants){
-  test(provider+(wire?' local wire':'')+' complete share lifecycle preserves cap, CAS, link rotation and irrevocable grant tombstones',
+for(const [provider,wire,label] of localVariants){
+  test((label||provider)+(wire?' local wire':'')+' complete share lifecycle preserves cap, CAS, link rotation and irrevocable grant tombstones',
     {skip:provider!=='postgres'&&!DatabaseSync&&'node:sqlite requires Node 22+'},async t=>{
-    const run=await openProvider(provider,t,wire),trace=createOperationTrace(provider,'shareLifecycle',run,traceKind(provider,wire),traceOptions(wire)),tracked=trackSuccessful(createAppOps(provider,trace.run),'shareLifecycle',trace),ops=tracked.api;
+    const run=await openProvider(provider,t,wire,label),trace=createOperationTrace(provider,'shareLifecycle',run,traceKind(provider,wire),traceOptions(wire)),tracked=trackSuccessful(createAppOps(provider,trace.run,{atomicShare:!!label}),'shareLifecycle',trace),ops=tracked.api;
     const makeId=i=>i.toString(16).padStart(32,'0');
     const makeHash=i=>i.toString(16).padStart(64,'0');
     const makeCfg=(id,configVersion=version,patch={})=>JSON.stringify({source:id,mode:'document',employee:'',

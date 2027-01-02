@@ -156,8 +156,18 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
       invalidateRoom(room,a);a.manages--;releaseRoomActivity(room,a);
     }
   }
-  async function manageInternal(room,msg,{verifyOwner}={}){
+  const independentRevoke=Symbol('private-independent-share-revoke');
+  async function manageInternal(room,msg,{verifyOwner,independentCapability}={}){
     available();
+    if(independentCapability===independentRevoke){
+      const intent=msg.nativeReceiptIntent;
+      if(msg.action!=='revoke_native'||msg.id!==intent?.shareId||!operations||typeof schemaInitializer!=='function'||
+        !require('./cloud-native-share-revoke-receipt').validIntent(intent)||typeof verifyOwner!=='function'||await verifyOwner()!==true)throw fail(503,'Independent revocation unavailable.');
+      const versions={configVersion:intent.configVersion,linkVersion:intent.linkVersion};
+      const result=await operations.revokeShare(room,msg.id,versions);
+      if(await verifyOwner()!==true||typeof result!=='boolean')throw fail(503,'Independent revocation unconfirmed.');
+      return result===true?{revoked:msg.id}:{outcome:'no_effect'};
+    }
     const nativeActions=['revoke_native','revoke_ordinary_after_capacity','revoke_ordinary_unavailable','verify_ordinary_revocation'];
     if(!nativeActions.includes(msg.action)&&Object.hasOwn(msg,'nativeReceiptIntent'))throw fail(400,'Invalid native revocation command.');
     if(msg.action==='list')return guardedShareRead(room,async()=>{
@@ -488,6 +498,10 @@ function createAiShares(query,{isOnline=()=>false,now=Date.now,operations=null,s
       res.end(unchanged||req.method==='HEAD'?undefined:body);
     }catch(e){res.writeHead(e.status||503,{...headers,'Content-Type':'text/plain; charset=utf-8'});res.end(e.status?e.message:'Document sharing is temporarily unavailable.');}
   }
-  return {init,manage,sync,handle};
+  // A qualified host may invoke this only inside its durable prepared scope.
+  // Never dispatch a wire-provided action to it directly or fall back on error.
+  const revokeSelectedIndependent=(room,intent,verifyOwner)=>manage(room,{action:'revoke_native',id:intent?.shareId,nativeReceiptIntent:intent},
+    {verifyOwner,independentCapability:independentRevoke});
+  return {init,manage,sync,handle,revokeSelectedIndependent};
 }
 module.exports={createAiShares,snapshot,config,weeklyPrefixOf};

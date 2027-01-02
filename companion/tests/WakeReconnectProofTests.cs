@@ -52,6 +52,8 @@ internal static class WakeReconnectProofTests
         Require(!await Reconfirm(e,at,n.ExpiresAt,()=>{at=n.ExpiresAt;return Task.FromResult<Enrollment?>(e);},()=>at),"Expired consumed wake accepted");
         await DurableStore(e,n);
         await PreInitRevocation(e,n);
+        await NativeWakeDeviceKeyTests.Run();
+        await NativeWakeEnrollmentBridgeTests.Run();
     }
     static async Task PreInitRevocation(Enrollment e,Notice n)
     {

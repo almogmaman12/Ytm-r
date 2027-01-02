@@ -348,3 +348,64 @@ function collectionCredentialsChanged(){
   if(ws&&!phoneContextMatches(ws)){try{ws.close();}catch{}}
 }
 window.addEventListener('storage',e=>{if(e.key===null||['token','device','code'].includes(e.key))collectionCredentialsChanged();});
+
+// Called only by a foreground owner action with independently retained
+// installation and passkey pins. The relay cannot choose the target keys.
+async function approveDesktopWake({socket,binding,stillOwner,confirmTarget}){
+  const b=structuredClone(binding),pin=b.ownerPin,target=b.role;
+  const encode=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+  const decode=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
+  const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+  const fail=()=>Error('Wake enrollment unconfirmed');
+  let last=Date.now();
+  function check(limit=b.qualificationExpiresAt){
+    const now=Date.now();
+    if(!isSecureContext||document.hidden||window.top!==window||socket.readyState!==1||location.origin!==pin.origin||
+       !['agent','native'].includes(target)||b.active!==true||!Number.isSafeInteger(b.qualificationExpiresAt)||
+       now>=b.qualificationExpiresAt||now<last||!Number.isSafeInteger(limit)||now>=limit||stillOwner(socket,structuredClone(b))!==true)throw fail();
+    last=now;
+  }
+  function request(fields){
+    check();
+    return new Promise((resolve,reject)=>{
+      const request=random();
+      const finish=result=>{
+        clearTimeout(timer);
+        socket.removeEventListener('message',receive);socket.removeEventListener('close',cancel);
+        if(result&&!result.error)resolve(result);else reject(fail());
+      };
+      const cancel=()=>finish(null);
+      function receive(event){
+        let m;try{m=JSON.parse(event.data);}catch{return;}
+        if(m?.type==='wake_owner_result'&&m.target===target&&m.request===request)finish(m);
+      }
+      const timer=setTimeout(cancel,20000);
+      socket.addEventListener('message',receive);socket.addEventListener('close',cancel);
+      try{socket.send(JSON.stringify({type:'wake_owner_request',target,request,...fields}));}catch{cancel();}
+    });
+  }
+  check();
+  const start=await request({action:'begin'}),t=start.ticket;
+  check(t.expiresAt);
+  if(start.origin!==pin.origin||start.credentialId!==pin.credentialId||start.purpose!=='wake-only-reconnect'||
+     ![start.grantId,t.nonce].every(x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x))||
+     !Number.isSafeInteger(start.issuedAt)||start.issuedAt>last||t.expiresAt-start.issuedAt>60000||
+     !Number.isSafeInteger(start.grantExpiresAt)||start.grantExpiresAt<t.expiresAt||
+     start.grantExpiresAt>Math.min(start.issuedAt+86400000,b.qualificationExpiresAt))throw fail();
+  const approval=JSON.stringify(['YTM_WAKE_ENROLL_P256_V2','owner-approval',b.scope,b.instance,target,b.devicePublicKey,
+    b.brokerPublicKey,b.generation+1,start.grantId,t.nonce,start.issuedAt,t.expiresAt,start.grantExpiresAt]);
+  const body=JSON.stringify(['YTM_WAKE_OWNER_WEBAUTHN_V1',b.ownerScope,pin.credentialId,pin.publicKey,pin.origin,b.brokerOrigin,approval,t.nonce,t.expiresAt]);
+  const challenge=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body));
+  if(encode(challenge)!==t.challenge||await confirmTarget(structuredClone(b),start.grantExpiresAt)!==true)throw fail();
+  check(t.expiresAt);
+  const credential=await navigator.credentials.get({publicKey:{rpId:location.hostname,challenge,
+    allowCredentials:[{type:'public-key',id:decode(pin.credentialId)}],userVerification:'required',timeout:t.expiresAt-last}});
+  check(t.expiresAt);
+  if(credential?.type!=='public-key'||encode(credential.rawId)!==pin.credentialId)throw fail();
+  const {authenticatorData,clientDataJSON,signature}=credential.response;
+  const result=await request({action:'complete',ticketNonce:t.nonce,assertion:{credentialId:pin.credentialId,
+    authenticatorData:encode(authenticatorData),clientDataJSON:encode(clientDataJSON),signature:encode(signature)}});
+  check(t.expiresAt);
+  if(result.status!=='issuer_envelope_forwarded')throw fail();
+  return result.status;
+}

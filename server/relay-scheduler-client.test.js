@@ -230,14 +230,16 @@ test('hidden heartbeat suppression is bounded by fresh confirmed sleep and prewa
   assert.equal(c.quietHeartbeatMs(),0);
   await c.status();
   assert.equal(c.quietHeartbeatMs(),2700000);
+  assert.equal(c.continueQuietHeartbeat(),true);
   at+=900000;assert.equal(c.quietHeartbeatMs(),0);
+  assert.equal(c.continueQuietHeartbeat(),true); // previously negotiated duration remains bounded
   assert.equal(calls,1);
   report.nextWakeAt=at+30000;
   await c.status(true);assert.equal(c.quietHeartbeatMs(),30000);
   at+=30000;assert.equal(c.quietHeartbeatMs(),0);
   report.nextWakeAt=at+60000;
   for(const state of ['active','workspace_paused','disabled','budget_reserved','unknown']){
-    report.state=state;await c.status(true);assert.equal(c.quietHeartbeatMs(),0);
+    report.state=state;await c.status(true);assert.equal(c.quietHeartbeatMs(),0);assert.equal(c.continueQuietHeartbeat(),false);
   }
   report.state='sleep';
   for(const change of [{enabled:false},{alwaysAwake:true},{resourceSaving:false},{overrideUntil:at+60000}]){
@@ -245,10 +247,11 @@ test('hidden heartbeat suppression is bounded by fresh confirmed sleep and prewa
   }
 });
 
-test('relay silences only a consenting lone phone and restores probes when a peer joins',async t=>{
+test('relay silences consenting hidden phones and restores probes for any active peer',async t=>{
   const {once}=require('node:events'),WebSocket=require('ws');
   const scheduler=require('./relay-scheduler-client');
-  t.mock.method(scheduler,'client',()=>({...client({}),quietHeartbeatMs:()=>1200000}));
+  let stillQuiet=true;
+  t.mock.method(scheduler,'client',()=>({...client({}),quietHeartbeatMs:()=>stillQuiet?1200000:0,continueQuietHeartbeat:()=>stillQuiet}));
   const {server,wss}=require('./server');
   t.after(()=>{for(const socket of wss.clients)socket.terminate();wss.close();server.close();});
   server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -264,7 +267,21 @@ test('relay silences only a consenting lone phone and restores probes when a pee
   assert.equal((await ping(phone,true)).quietMs,1200000);
   const peer=[...wss.clients][0];
   assert.equal(peer.quietHeartbeat(),true);
+  stillQuiet=false;assert.equal(peer.quietHeartbeat(),false);
+  assert.equal((await ping(phone,true)).quietMs,undefined);
+  stillQuiet=true;await ping(phone,true);
   await ping(phone,false);assert.equal(peer.quietHeartbeat,null);
+  await ping(phone,true);
+  const second=await open('phone');
+  await ping(second,false);
+  assert.equal(peer.quietHeartbeat(),false);
+  assert.equal((await ping(phone,true)).quietMs,undefined);
+  assert.equal((await ping(second,true)).quietMs,1200000);
+  assert.equal((await ping(phone,true)).quietMs,1200000);
+  assert.equal(peer.quietHeartbeat(),true);
+  await ping(second,false);
+  assert.equal(peer.quietHeartbeat(),false);
+  await ping(second,true);
   await ping(phone,true);
   const pc=await open('pc');
   assert.equal((await ping(pc,true)).quietMs,undefined);

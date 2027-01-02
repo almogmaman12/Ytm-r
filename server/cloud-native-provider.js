@@ -45,14 +45,23 @@ function createNativeProvider({provider,transaction,binding,env,fetchImpl}={}){
     if(lease.provider!==provider||!hex(namespace)||!hex(resourceDigest)||!counter(epoch)||epoch==='0'||!counter(revision))throw fail();
     // PG locks the one guard and binding for the full transaction. SQLite
     // batch() and Hrana execute the check and statements in one transaction.
+    const bounds=[];
+    let deadline='';
+    if(lease.validFrom!==undefined||lease.validThrough!==undefined){
+      const {validFrom,validThrough}=lease;
+      if(!Number.isSafeInteger(validFrom)||!Number.isSafeInteger(validThrough)||validFrom<=0||validThrough<=validFrom)throw fail();
+      const clock=pg?'floor(extract(epoch from clock_timestamp())*1000)':"CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)";
+      deadline=' AND '+clock+'>=CAST('+param(6)+' AS BIGINT) AND '+clock+'<CAST('+param(7)+' AS BIGINT)';
+      bounds.push(String(validFrom),String(validThrough));
+    }
     const match=`SELECT 1 FROM ${GUARD} g JOIN ${bindingTable} b ON b.id=g.id
       WHERE g.id=1 AND g.phase='active' AND g.epoch=CAST(${param(1)} AS BIGINT)
       AND g.revision=CAST(${param(2)} AS BIGINT) AND b.namespace=${param(3)}
-      AND b.resource_digest=${param(4)} AND b.provider=${param(5)}
+      AND b.resource_digest=${param(4)} AND b.provider=${param(5)}${deadline}
       ${pg?'FOR UPDATE':'AND NOT EXISTS (SELECT 1 FROM '+TICKET+')'}`;
     return op(pg?`SELECT 1/(CASE WHEN EXISTS(${match}) THEN 1 ELSE 0 END) AS valid`:
       `SELECT CASE WHEN EXISTS(${match}) THEN 1 ELSE json_extract('native fence','$') END AS valid`,
-      epoch,revision,namespace,resourceDigest,provider);
+      epoch,revision,namespace,resourceDigest,provider,...bounds);
   }
   function application(batch,readOnly){
     return atomic.checked(batch).map(({sql,params})=>{
@@ -99,18 +108,29 @@ function createNativeProvider({provider,transaction,binding,env,fetchImpl}={}){
       rows=rows.slice(1,-2);
     }else{
       const runAtomic=async body=>{
-        const result=await run([check,...body]);
-        if(!atomic.batchResults(result,body.length+1)||!valid(result[0]))throw fail();
-        return result.slice(1);
+        const end=gate({...lease,revision:next});
+        const result=await run([check,...body,end]);
+        if(!atomic.batchResults(result,body.length+2)||!valid(result[0])||!valid(result.at(-1)))throw fail();
+        return result.slice(1,-1);
       };
       rows=await guardedBatch({epoch,expectedRevision:revision,runAtomic})([insert,...app]);
     }
     if(rows[0].length!==1||rows[0][0].handle!==handle||rows[0][0].revision!==next)throw fail();
     return rows.slice(1);
   }
+  // Schema and every keyset page use the same immutable fence. A change
+  // of revision between pages fails before any inventory can be returned.
+  async function capture(lease,budget){
+    const fixed=Object.freeze({...lease});
+    if(typeof budget!=='function')throw fail();
+    const dialect=pg?'postgres':provider==='Turso'?'turso':'d1';
+    return require('./cloud-checkpoints').inventory({
+      provider:dialect,run:batch=>guardedRead(fixed,batch)
+    },()=>budget()===true);
+  }
   // Do not leak transport/driver details, especially unique key errors.
   const safe=fn=>async(...args)=>{try{return await fn(...args);}catch{throw fail();}};
-  return Object.freeze({apply:safe(apply),readReceipt:safe(readReceipt),
+  return Object.freeze({apply:safe(apply),capture:safe(capture),readReceipt:safe(readReceipt),
     read:safe((lease,batch)=>guardedRead(lease,application(batch,true)))});
 }
 module.exports={createNativeProvider,nativeProviderMigration};

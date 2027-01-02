@@ -1,0 +1,133 @@
+'use strict';
+// The current owner is pinned outside the data plane. A standby cannot
+// promote itself by reading another provider's state or by waiting out a
+// timeout. Only a new independently authorized generation may change owners.
+const crypto=require('node:crypto');
+const {createNativeNamedJournal,mutations}=require('./cloud-native-named-journal');
+const {isRecoveryRetention}=require('./cloud-native-journal-recovery');
+const hash=v=>crypto.createHash('sha256').update(v).digest('hex');
+const fail=()=>Error('Independent owner unconfirmed');
+const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)&&v!=='0'.repeat(64);
+const counter=v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
+const fields=['namespace','generation','authorityDigest','resourceDigest','qualificationDigest','journalResourceDigest','deploymentDigest','verificationKeyDigest','journalKeyDigest'];
+const providers=['Neon','Supabase','Cloudflare D1','Turso'];
+function createOwnerRuntime({pin,validators,provider,retention,openLog,authorize,requestContext,settleContext=null,budget,clock=Date.now,elapsed=()=>performance.now()}){
+ const p=Object.freeze({...pin});
+ if(!fields.every(k=>hex(p[k]))||!providers.includes(p.provider)||!counter(p.epoch)||p.epoch==='0'||
+    !counter(p.revision)||!hex(p.digest)||!hex(p.headDigest)||!counter(p.index)||p.index==='0'||
+    !Number.isSafeInteger(p.uncertaintyMs)||p.uncertaintyMs<1||!Number.isSafeInteger(p.commitMarginMs)||p.commitMarginMs<1||
+    p.commitMarginMs+p.uncertaintyMs>30000||!isRecoveryRetention(retention)||
+    ![openLog,authorize,requestContext,budget,clock,elapsed].every(f=>typeof f==='function')||
+    settleContext!==null&&typeof settleContext!=='function'||!Array.isArray(validators)||validators.length!==3)throw fail();
+ const trusted=validators.map(({read,publicKey})=>{
+  const key=crypto.createPublicKey(publicKey);
+  if(key.asymmetricKeyType!=='ed25519'||typeof read!=='function')throw fail();
+  return {key,read,id:hash(key.export({type:'spki',format:'der'}))};
+ });
+ if(new Set(trusted.map(x=>x.id)).size!==3||trusted.some(v=>v.id===p.verificationKeyDigest))throw fail();
+ const subject=hash(JSON.stringify(['ytmr-lease-membership-v1',...fields.map(k=>p[k]),p.provider,p.epoch,
+  p.uncertaintyMs,p.commitMarginMs,trusted.map(x=>x.id).sort()]));
+ let high=0,mono=0,closed=false,lease=null,head=p,tail=Promise.resolve(),pending=0,dirty=false;
+ function time(){
+  const at=clock(),m=elapsed();
+  if(closed||!Number.isSafeInteger(at)||at<=0||!Number.isFinite(m)||at<high||m<mono){
+   closed=true;throw fail();
+  }
+  high=at;mono=m;return at;
+ }
+ function live(){
+  const t=time();
+  return !!lease&&t>=lease.validFrom&&t<lease.validThrough&&mono<lease.deadline;
+ }
+ function serial(fn){
+  if(pending>=32||closed)return Promise.reject(fail());
+  pending++;
+  const task=tail.then(fn).finally(()=>pending--);tail=task.catch(()=>{});return task;
+ }
+ async function refresh(allowRecovery=false){
+  const at=time(),start=mono,nonce=crypto.randomBytes(32).toString('hex');
+  if(budget()!==true)throw fail();
+  const request=Object.freeze({kind:'ytmr-owner-lease-v1',subject,nonce,issuedAt:at,expiresAt:at+60000});
+  const replies=await Promise.allSettled(trusted.map(async v=>{
+   const controller=new AbortController();let timer;
+   try{
+    const reply=structuredClone(await Promise.race([v.read(request,{signal:controller.signal}),
+     new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(fail());},4000);})]));
+    const {revision,digest,index,headDigest,signature}=reply;
+    if(!counter(revision)||!counter(index)||!hex(digest)||!hex(headDigest)||typeof signature!=='string')throw fail();
+    const body=JSON.stringify([request,revision,digest,index,headDigest]);
+    const bytes=Buffer.from(signature,'base64url');
+    if(bytes.length!==64||bytes.toString('base64url')!==signature||!crypto.verify(null,Buffer.from(body),v.key,bytes))throw fail();
+    return {revision,digest,index,headDigest};
+   }finally{clearTimeout(timer);}
+  }));
+  const votes=replies.filter(r=>r.status==='fulfilled').map(r=>r.value);
+  const next=votes.find(a=>votes.filter(b=>JSON.stringify(a)===JSON.stringify(b)).length>=2);
+  if(!next)throw fail();
+  if(BigInt(next.revision)<BigInt(head.revision)||BigInt(next.index)-BigInt(head.index)!==2n*(BigInt(next.revision)-BigInt(head.revision))||
+    next.revision===head.revision&&(next.headDigest!==head.headDigest||next.digest!==head.digest)){
+   closed=true;throw fail();
+  }
+  const validThrough=request.expiresAt-p.uncertaintyMs-p.commitMarginMs;
+  const verified=Object.freeze({provider:p.provider,namespace:p.namespace,resourceDigest:p.resourceDigest,
+    epoch:p.epoch,revision:next.revision,validFrom:at-p.uncertaintyMs,validThrough,deadline:start+validThrough-at});
+  if(time()>=validThrough||mono>=verified.deadline)throw fail();
+  if(!lease||dirty||next.revision!==head.revision){
+   let data;
+   try{data=await provider.capture(verified,budget);}
+   catch(error){
+    // A native commit can survive a crash before its image is retained.
+    // Only a retry of that signed slot may inspect the next revision.
+    // This capability never permits SQL application or ordinary reads.
+    if(!allowRecovery||time()>=validThrough||mono>=verified.deadline)throw error;
+    const candidate=Object.freeze({...verified,revision:String(BigInt(next.revision)+1n),recoveryOnly:true});
+    await provider.capture(candidate,budget);
+    if(time()>=validThrough||mono>=verified.deadline)throw fail();
+    lease=candidate;head=next;dirty=false;
+    return;
+   }
+   if(data.digest!==next.digest||time()>=validThrough||mono>=verified.deadline)throw fail();
+  }
+  lease=verified;head=next;dirty=false;
+ }
+ const select=()=>{
+  if(!live()||dirty)throw fail();
+  return lease;
+ };
+ const journal=createNativeNamedJournal({providers:{[p.provider]:provider},select,retention,
+  serialize:(fn,name)=>serial(async()=>{
+   if(!live()||dirty)await refresh(mutations.includes(name));
+   try{return await fn();}catch(e){lease=null;throw e;}
+   finally{if(lease?.recoveryOnly)lease=null;}
+  }),
+  onRetained:async retained=>{
+   await refresh();
+   return retained.headDigest===head.headDigest&&retained.digest===head.digest&&retained.index===head.index&&retained.revision===head.revision;
+  },
+  authorize:async ctx=>live()&&time()<ctx.lease.validThrough&&await authorize(ctx)===true&&live()&&time()<ctx.lease.validThrough,
+  openLog:async ctx=>{
+   const log=await openLog({...ctx,head:Object.freeze({...head})});
+   const b=log.slot.binding;
+   if(!live()||!['generation','authorityDigest','journalResourceDigest','deploymentDigest','journalKeyDigest'].every(k=>b[k]===p[k])||
+      log.slot.verificationKeyDigest!==p.verificationKeyDigest)throw fail();
+   if(ctx.lease.recoveryOnly&&log.slot.operation.batch.baseRevision!==head.revision)throw fail();
+   if(log.slot.floor.headDigest!==head.headDigest||log.slot.floor.index!==head.index){
+    // A lost client response may be recovered only at the exact retained
+    // terminal head. No historical result can override a newer generation.
+    if(log.slot.indices.result!==head.index||BigInt(log.slot.operation.batch.baseRevision)+1n!==BigInt(head.revision))throw fail();
+    const terminal=await log.confirmResult();
+    if(!live()||terminal.resultHead.headDigest!==head.headDigest)throw fail();
+   }
+   dirty=true;
+   return log;
+  }});
+ function status(){
+  let usable=false;try{usable=live()&&!dirty&&!lease.recoveryOnly;}catch{}
+  return Object.freeze({provider:p.provider,state:closed?'closed':usable?'verified':'protected',
+   revision:head.revision,epoch:p.epoch,validThrough:usable?lease.validThrough:null,productionEligible:false});
+ }
+ return Object.freeze({checkpoint:()=>closed||dirty||pending?null:Object.freeze({revision:head.revision,index:head.index,digest:head.digest,headDigest:head.headDigest}),refresh:()=>serial(refresh),status,close:()=>{closed=true;lease=null;},
+  invoke:journal.invoke,bindServices:options=>journal.bindServices({...options,requestContext,settleContext,
+   verifyExistingSchema:()=>serial(async()=>{if(!live()||dirty)await refresh();return live();})})});
+}
+module.exports={createOwnerRuntime};

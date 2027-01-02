@@ -2387,6 +2387,16 @@ function cloudDraw(root,status,data){
   // The Worker reports suppression notices and actual keep-alive responses.
   // This separately displays the relay's recent passive traffic observation.
   // Nothing here proves that a client is idle or safe to disconnect.
+  const idle=data.relayIdle;
+  if(Number.isSafeInteger(idle?.observedAt)&&idle.observedAt<=Date.now()&&Date.now()-idle.observedAt<60000&&
+     Number.isSafeInteger(idle.quietWindowMs)&&idle.quietWindowMs>=0&&idle.quietWindowMs<=2700000&&
+     Number.isSafeInteger(idle.phones)&&Number.isSafeInteger(idle.suppressed)&&idle.suppressed>=0&&idle.suppressed<=idle.phones&&
+     typeof idle.desktopConnected==='boolean'&&idle.desktopStandbyEnabled===false){
+    row(schedulerSection,schedText('Room sampled','זמן דגימת החדר'),schedDate(idle.observedAt));
+    row(schedulerSection,schedText('Phone heartbeats paused','אותות טלפונים מושהים'),idle.suppressed+' / '+idle.phones);
+    row(schedulerSection,schedText('Quiet window available (seconds)','חלון שקט זמין (שניות)'),integerCount(Math.floor(idle.quietWindowMs/1000)));
+    row(schedulerSection,schedText('Desktop standby','המתנת מחשב'),idle.desktopConnected?schedText('Disabled · desktop connected','כבוי · מחשב מחובר'):schedText('Disabled','כבוי'));
+  }
   const traffic=data.relayTrafficObservation;
   const roles=[['pc','Music browser','דפדפן מוזיקה'],['agent','Browser helper','תוסף הדפדפן'],['native','Windows Companion','Windows Companion']];
   const validTraffic=x=>x&&['heartbeat','periodic','other'].every(k=>typeof x[k]==='boolean');

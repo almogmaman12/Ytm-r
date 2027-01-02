@@ -680,7 +680,7 @@ function createManager({notify=()=>{},databaseRouter,primary,query,nativeLayoutR
       }else if(name!=='neon'){
         info.healthObservedAt=fresh(checks.at)&&!['pending','not_configured'].includes(checks.providers[name])&&
           checks.providers[name]?checks.at:null;
-        if(!info.healthObservedAt&&['verified','connected'].includes(info.status))info.status='pending';
+        if(!info.healthObservedAt&&!['not_configured','disabled'].includes(info.status))info.status='pending';
       }
       if(name==='d1'&&routing)info.role='Writer election · Layout replica';
       return usage.describe(name,info);

@@ -185,3 +185,32 @@ test('wrong-purpose proof, wrong socket/expired response, replaced target and st
 test('production default target-proof result route is closed even on a current authenticated target',()=>{
  const disabled=issuer.createWakeOwnerRouter(()=>{throw Error('Unexpected send');});assert.equal(disabled.handleTarget({msg:{type:'wake_target_proof_result',nonce:id(),signature:'0'.repeat(128)},roleName:'agent'}),true);
 });
+
+test('phone reconstructs exact installation approval before prompting for a passkey',async()=>{
+ const source=require('node:fs').readFileSync(__dirname+'/phone/js/connection.js','utf8');
+ for(const mismatch of [true,false]){
+  const h=harness({roundtrip:true});
+  try{
+   const b=structuredClone(h.binding),events=new EventTarget();
+   if(mismatch)b.devicePublicKey=key().raw;
+   let prompts=0;
+   const socket=Object.assign(events,{readyState:1,send:async text=>{
+    await h.handle(JSON.parse(text));
+    events.dispatchEvent(Object.assign(new Event('message'),{data:JSON.stringify(h.messages.at(-1).data)}));
+   }});
+   const window={};window.top=window;
+   const approve=require('node:vm').runInNewContext(source.slice(source.indexOf('async function approveDesktopWake'))+'\napproveDesktopWake',{
+    crypto:globalThis.crypto,structuredClone,TextEncoder,atob,btoa,setTimeout,clearTimeout,
+    location:new URL(b.ownerPin.origin),Date:{now:()=>1800000000000},isSecureContext:true,document:{hidden:false},window,
+    navigator:{credentials:{get:async({publicKey})=>{
+     prompts++;assert.equal(publicKey.userVerification,'required');
+     const a=assertion(b.ownerPin,{challenge:Buffer.from(publicKey.challenge).toString('base64url')},h.passkey);
+     return {type:'public-key',rawId:publicKey.allowCredentials[0].id,response:Object.fromEntries(Object.entries(a).map(([k,v])=>[k,Buffer.from(v,'base64url')]))};
+    }}}
+   });
+   const pending=approve({socket,binding:b,stillOwner:()=>true,confirmTarget:()=>true});
+   if(mismatch){await assert.rejects(pending);assert.equal(prompts,0);}
+   else{assert.equal(await pending,'issuer_envelope_forwarded');assert.equal(prompts,1);}
+  }finally{h.close();}
+ }
+});

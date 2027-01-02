@@ -39,6 +39,20 @@ internal sealed partial class CompanionContext
     private bool phoneRecoveryLocked;
     private bool confirmingEnrollment;
 
+    // Native wake proof uses the same UI-thread settings lifetime guard as
+    // password recovery, but is strictly read-only and never calls a dialog.
+    private Task<PasswordVault.WakeLocalPin?> DispatchWakeLocalPin(CancellationToken ct)
+    {
+        var completion=new TaskCompletionSource<PasswordVault.WakeLocalPin?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try{dispatcher.BeginInvoke((Action)(()=>{
+            if(ct.IsCancellationRequested||sessionEnding||settingsUnreadable||busy||settingsOpen||string.IsNullOrEmpty(settings.NativeConfig))
+            {completion.TrySetResult(null);return;}
+            var result=passwordVault.ReadWakeLocalPin(settings);
+            completion.TrySetResult(ct.IsCancellationRequested?null:result);
+        }));}catch{completion.TrySetResult(null);}
+        return completion.Task;
+    }
+
     private Task<object> DispatchPasswordVault(JsonElement message,string connection,CancellationToken ct)
     {
         var completion=new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);

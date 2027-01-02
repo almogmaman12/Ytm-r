@@ -1,6 +1,6 @@
 'use strict';
-// REFERENCE DESIGN ONLY. Not imported by any router, receipt adapter, DO,
-// or production entry. Structural/signed grant validation and deterministic
+// Reference contract shared only by the staged native recovery adapter.
+// Not imported by any live router, DO, or production entry. Structural/signed grant validation and deterministic
 // mark-read reference plan are NOT checkpoint, fence, native commit or ACK
 // evidence. Do not use this module to activate or materialize an owner.
 const crypto=require('node:crypto');
@@ -26,6 +26,11 @@ const fail=()=>Error('Native recovery reference unconfirmed');
 const freeze=v=>{if(v&&typeof v==='object'){Object.values(v).forEach(freeze);Object.freeze(v);}return v;};
 const pick=(v,k)=>Object.fromEntries(k.map(n=>[n,v[n]]));
 const meta=h=>pick(h,headFields);
+// Named batches and SQL-quorum slots now share the public slot brand, but
+// the prior alert-only recovery grant and receipt domain must never accept
+// them. Restrict all native admission boundaries before touching providers.
+const isNativeAlertRecoverySlot=slot=>isNativeWriteLogSlot(slot)&&!!slot.opaqueBinding&&
+ slot.binding.journalDomain==='Cloudflare DO'&&slot.operation.version===1&&slot.operation.type==='alert-mark-read';
 const safeMeta=x=>{if(!exact(x,headFields)||!pos(x.index)||!hex(x.authorityDigest)||!hex(x.headDigest))throw fail();return meta(x);};
 const safeOwner=(x,keys)=>exact(x,keys)&&owners.includes(x.provider)&&hex(x.resourceDigest)&&pos(x.epoch)&&hex(x.authorityDigest);
 // A marker is the retained target_ready authority history record, not the
@@ -90,7 +95,7 @@ function verifiedRecoveryGrant(envelope,verificationKey,digest,subject,acceptedA
 // The historic original intent is verified, not rewritten. Its grant may be
 // expired, but it cannot be used to authorize a new native execution.
 function originalIntent(originalSlot,intentHead,recoveryBinding){
- if(!isNativeWriteLogSlot(originalSlot)||!originalSlot.opaqueBinding)throw fail();
+ if(!isNativeAlertRecoverySlot(originalSlot))throw fail();
  const b=nativeRecoveryBinding(recoveryBinding),old=originalSlot.opaqueBinding,head=originalSlot.validateHead(intentHead),intent=originalSlot.decodeIntent(head);
  if(!['deploymentDigest','generation','journalResourceDigest','journalKeyDigest','operationHandle','operationCommitment'].every(k=>b[k]===old[k])||
     b.originalAuthorityDigest!==old.authorityDigest||b.originalOwnerProvider!==old.ownerProvider||b.originalOwnerResourceDigest!==old.ownerResourceDigest||b.originalOwnerEpoch!==old.ownerEpoch||
@@ -107,6 +112,10 @@ function parsePreference(raw){
 // predecessor: original readAt <= acceptedAt <= recovery grant issue time,
 // so there is no time-dependent clamp to a new wall clock.
 function referenceEffect(operation,priorRaw){
+ if(!exact(operation,['version','type','scope','operationId','readAt','acceptedAt'])||
+    operation.version!==1||operation.type!=='alert-mark-read'||!hex(operation.scope)||
+    typeof operation.operationId!=='string'||!/^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.test(operation.operationId)||
+    !clock(operation.readAt)||!clock(operation.acceptedAt)||operation.readAt>operation.acceptedAt)throw fail();
  const p=priorRaw===null?{fields:new Map([['push','false'],['documents','true'],['calendar','true']]),readAt:0}:parsePreference(priorRaw);
  const appliedReadAt=Math.max(p.readAt,operation.readAt);
  p.fields.set('readAt',JSON.stringify(appliedReadAt));
@@ -156,4 +165,4 @@ function nativeRecoveryAppendSubject(binding,authorityHeadDigest,expectedHead,re
  return sha(JSON.stringify({kind:'native-app-log-recovery-append-proof-v1',originalGrantSubjectDigest:b.originalGrantSubjectDigest,
   recoverySubjectDigest:nativeWriteLogRecoveryGrantSubject(b),authorityHeadDigest,expectedHead:meta(expected),record:meta(result)}));
 }
-module.exports={nativeRecoveryAuthorityDigest,nativeRecoveryUnreadyReservationId,nativeRecoveryBinding,nativeWriteLogRecoveryGrantSubject,createNativeAlertRecoveryReference,nativeRecoveryResultHead,nativeRecoveryAppendSubject};
+module.exports={isNativeAlertRecoverySlot,nativeRecoveryAuthorityDigest,nativeRecoveryUnreadyReservationId,nativeRecoveryBinding,nativeWriteLogRecoveryGrantSubject,referenceEffect,createNativeAlertRecoveryReference,nativeRecoveryResultHead,nativeRecoveryAppendSubject};

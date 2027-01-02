@@ -242,7 +242,7 @@ function confirmShareRevocationResult(rows,room,id){
     !['id','room','revoked'].every(k=>Object.hasOwn(r,k))||r.id!==id||r.room!==room||r.revoked!=='1')throw Error('Share revocation unconfirmed');
   return true;
 }
-function createAppOps(provider,runAtomic) {
+function createAppOps(provider,runAtomic,{atomicShare=false}={}) {
   if (!['postgres','d1','turso'].includes(provider) || typeof runAtomic!=='function') {
     throw Error('Invalid application operation provider');
   }
@@ -440,6 +440,26 @@ function createAppOps(provider,runAtomic) {
   }
   async function createShare(room,id,hash,config){
     const inputs=[shareId(id),scope(room),secretHash(hash),configInput(config,id).raw];
+    if(atomicShare){
+      // A single fenced journal slot must include both allocation and
+      // tombstone detection. The writer guard serializes competing IDs.
+      const slots=Array.from({length:10},(_,i)=>'SELECT '+i+' AS n').join(' UNION ALL ');
+      const result=await runAtomic([{
+        sql:'INSERT INTO '+shareTable+'(id,room,secret_hash,config,slot) SELECT '+
+          [param(1),param(2),param(3),param(4,'jsonb'),'candidate.n'].join(',')+
+          ' FROM ('+slots+') AS candidate WHERE NOT EXISTS (SELECT 1 FROM '+shareTable+
+          ' WHERE room='+param(2)+' AND slot=candidate.n) ORDER BY candidate.n LIMIT 1 ON CONFLICT DO NOTHING RETURNING '+shareProjection,
+        params:inputs
+      },{sql:'SELECT id FROM '+shareTable+' WHERE room='+param(1)+' AND id='+param(2),params:[inputs[1],inputs[0]]}]);
+      if(!Array.isArray(result)||result.length!==2||!Object.hasOwn(result,0)||!Object.hasOwn(result,1))throw Error('Share creation unconfirmed');
+      const row=confirmShareCreationResult(result[0],room,id,hash,inputs[3]);
+      const used=confirmShareGrantUsed(result[1],id);
+      if(row!==null){
+        if(!used)throw Error('Share creation unconfirmed');
+        return {status:'created',share:row};
+      }
+      return {status:used?'grant-used':'unavailable'};
+    }
     // Unique id, hash and (room,slot) prevent parallel calls assigning one
     // slot twice. Tombstoned ids remain consumed permanently.
     for(let slot=0;slot<10;slot++){
@@ -524,11 +544,20 @@ function createAppOps(provider,runAtomic) {
     if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share synchronization unconfirmed');
     return confirmShareSnapshotResult(result[0],room,id,snapshot);
   }
-  async function revokeShare(room,id) {
+  async function revokeShare(room,id,expected=null) {
+    // Versioned owner intent uses one native CAS, never a pre-read followed by
+    // an unconditional revoke. The ordinary two-argument path is unchanged.
+    let guard='',versions=[];
+    if(expected!==null){
+      if(!expected||typeof expected!=='object'||Array.isArray(expected)||Object.keys(expected).length!==2||
+        !Object.hasOwn(expected,'configVersion')||!Object.hasOwn(expected,'linkVersion'))throw Error('Invalid revocation versions');
+      versions=[configVersion(expected.configVersion),identifier(expected.linkVersion,/^[0-9a-f]{24}$/,'link version')];
+      guard=` AND slot IS NOT NULL AND ${versionSql}=${param(3)} AND ${pg?'left(secret_hash,24)':'substr(secret_hash,1,24)'}=${param(4)}`;
+    }
     const result=await runAtomic([{sql:`UPDATE ytmr_ai_shares_v1 SET slot=NULL,secret_hash=NULL,
       config='{}',history='[]',synced=NULL,requests=0,bytes=0,full_requests=0,
       change_requests=0,last_access=NULL,failures=0,streak=0,saved_bytes=0
-      WHERE room=${param(1)} AND id=${param(2)} RETURNING ${shareRevocationReturning(provider)}`,params:[scope(room),shareId(id)]}]);
+      WHERE room=${param(1)} AND id=${param(2)}${guard} RETURNING ${shareRevocationReturning(provider)}`,params:[scope(room),shareId(id),...versions]}]);
     if(!Array.isArray(result)||result.length!==1||!Object.hasOwn(result,0))throw Error('Share revocation unconfirmed');
     return confirmShareRevocationResult(result[0],room,id);
   }

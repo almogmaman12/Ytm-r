@@ -14,38 +14,45 @@ const reads=new Set([
 ]);
 const mutations=Object.freeze(methods.filter(name=>!reads.has(name)));
 const fail=()=>Error('Named journal outcome unconfirmed');
-function createNativeNamedJournal({serialize,select,providers,authorize,openLog}){
+function createNativeNamedJournal({serialize,select,providers,authorize,openLog,retention,onRetained=null}){
  if(![serialize,select,authorize,openLog].every(fn=>typeof fn==='function'))throw fail();
  async function invoke(name,args,{scope,operationIds}={}){
   if(!methods.includes(name)||!Array.isArray(args)||typeof scope!=='string'||!/^[a-f0-9]{64}$/.test(scope))throw fail();
+  const input=structuredClone(args);
   const ids=Array.isArray(operationIds)?[...operationIds]:[];
   let index=0;
-  const dispatcher=createNamedDispatch({serialize,select,dispatch:async(current,batch,method)=>{
+  const dispatcher=createNamedDispatch({serialize:fn=>serialize(fn,name),select,atomicShare:true,dispatch:async(current,batch,method)=>{
    const lease=Object.freeze({...await select()});
    if(lease.provider!==current.provider||lease.epoch!==current.epoch||name!==method)throw fail();
    const db=providers[lease.provider],ordinal=index++,operationId=ids[ordinal];
-   const check=async()=>{
-    if(await authorize({lease,scope,name,ordinal,operationId})!==true)throw fail();
+   const check=async(expected=lease)=>{
+    if(await authorize({lease:expected,scope,name,ordinal,operationId,args:structuredClone(input)})!==true)throw fail();
    };
    await check();
    if(reads.has(name)){
+    if(lease.recoveryOnly)throw fail();
     const rows=await db.read(lease,batch);
     await check();
     return rows;
    }
-   if(!operationId)throw fail();
+   if(!operationId||!require('./cloud-native-journal-recovery').isRecoveryRetention(retention))throw fail();
    const statementDigest=createHash('sha256').update(JSON.stringify(batch.map(s=>s.sql))).digest('hex');
    const describe=baseRevision=>({name,ordinal,baseRevision,statementDigest,parameters:batch.map(s=>[...s.params])});
    const log=await openLog({lease,scope,operationId,namedBatch:describe(lease.revision)});
-   if(!isNativeDoWriteLog(log)||log.authorityNamespace!==lease.namespace)throw fail();
+   if(!(isNativeDoWriteLog(log)||require('./cloud-native-quorum-log').isQuorumLog(log))||log.authorityNamespace!==lease.namespace)throw fail();
    const slot=log.slot,b=slot.binding;
    if(slot.operation.type!=='named-batch'||b.scope!==scope||b.operationId!==operationId||
       b.ownerProvider!==lease.provider||b.ownerEpoch!==lease.epoch||b.ownerResourceDigest!==lease.resourceDigest)throw fail();
    const original=slot.operation.batch;
    if(JSON.stringify(original)!==JSON.stringify(describe(original.baseRevision)))throw fail();
    const next=String(BigInt(original.baseRevision)+1n);
-   if(![original.baseRevision,next].includes(lease.revision))throw fail();
+   if(lease.recoveryOnly?lease.revision!==next:![original.baseRevision,next].includes(lease.revision))throw fail();
    await check();
+   if(lease.recoveryOnly){
+    const prior=await db.readReceipt(lease,slot.opaqueBinding.operationHandle);
+    if(!prior||prior.revision!==next)throw fail();
+    await check();
+   }
    const state=await log.admit();
    const receipt=slot.batchReceipt(state.intentHead);
    let rows;
@@ -55,28 +62,48 @@ function createNativeNamedJournal({serialize,select,providers,authorize,openLog}
     if(!slot.current())throw fail();
     rows=await db.apply(lease,batch,receipt);
    }
-   // Lost RETURNING rows cannot be reconstructed from a commit receipt.
-   // Drain the slot, but withhold an ambiguous application response.
-   const actual=await db.readReceipt({...lease,revision:next},receipt.handle);
+   // Only a previously retained authenticated reply can recover a lost response.
+   const committed=Object.freeze({...lease,revision:next});
+   const actual=await db.readReceipt(committed,receipt.handle);
    if(!actual||Object.keys(receipt).some(k=>actual[k]!==receipt[k]))throw fail();
-   if(state.state==='intent')await log.finalize(state.admission,receipt);
-   else if(state.state!=='result')throw fail();
-   await check();
-   if(!rows||!slot.current())throw fail();
+   const result=state.state==='intent'?await log.finalize(state.admission,receipt):state;
+   if(result.state!=='result')throw fail();
+   await check(committed);
+   const retained=await retention({log,db,lease:committed,state:result,rows});
+   if(retained?.headDigest!==result.resultHead.headDigest||retained.revision!==next)throw fail();
+   // Retention can span several remote calls. Recheck both the exact
+   // pinned head and the native revision before releasing RETURNING rows.
+   rows??=retained.rows;
+   if(!slot.current())throw fail();
+   const final=await log.confirmResult();
+   if(final.state!=='result'||final.resultHead.headDigest!==retained.headDigest)throw fail();
+   const confirmed=await db.readReceipt(committed,receipt.handle);
+   if(!confirmed||Object.keys(receipt).some(k=>confirmed[k]!==receipt[k]))throw fail();
+   if(onRetained!==null&&await onRetained(retained)!==true)throw fail();
+   await check(committed);
+   if(!slot.current())throw fail();
+   // A crash before retaining RETURNING rows must not block the certified
+   // journal head forever. The durable native receipt and verified post-image
+   // prove commitment, not the original application response. Advance the
+   // validated head, refuse to ACK this invocation, and never invent rows or
+   // repeat its SQL. An independently qualified owner can continue afterwards.
+   if(!rows)throw Object.assign(fail(),{code:'NATIVE_COMMITTED_REPLY_UNAVAILABLE'});
    return rows;
   }});
-  return dispatcher.invoke(name,structuredClone(args));
+  return dispatcher.invoke(name,structuredClone(input));
  }
  // Resolve credentials inside each service operation. Background jobs
  // cannot inherit a previous caller's scope or fall through to raw queries.
- function bindServices({requestContext,verifyExistingSchema,pcCode,calendarSecure,
+ function bindServices({requestContext,settleContext=null,verifyExistingSchema,pcCode,calendarSecure,
                         leases,now,isOnline,onAlert,onRawQuery}){
-  if(typeof requestContext!=='function')throw fail();
+  if(typeof requestContext!=='function'||settleContext!==null&&typeof settleContext!=='function')throw fail();
   const operations=Object.freeze(Object.fromEntries(methods.map(name=>[name,async(...args)=>{
    const input=structuredClone(args);
    const context=await requestContext(name,structuredClone(input));
    if(!context)throw fail();
-   return invoke(name,input,context);
+   let ok=false;
+   try{const result=await invoke(name,input,context);ok=true;return result;}
+   finally{if(settleContext!==null)await settleContext(context,ok);}
   }])));
   return require('./cloud-service-binding').createPortableServices({operations,
    verifyExistingSchema,pcCode,calendarSecure,leases,now,isOnline,onAlert,onRawQuery});

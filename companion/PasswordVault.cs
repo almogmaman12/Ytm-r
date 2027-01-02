@@ -60,6 +60,28 @@ internal sealed class PasswordVault
         catch{return false;}
         finally{if(state!=null)CryptographicOperations.ZeroMemory(state.authKey);}
     }
+    // Internal, local-only wake identity read. Nothing here is a password
+    // operation or a wire message; never return the vault auth key, password,
+    // recovery seed, encrypted copy or native credentials to the relay.
+    internal sealed record WakeLocalPin(string PublicPinDigest,string PrivateStateDigest,string OwnerOrigin);
+    internal WakeLocalPin? ReadWakeLocalPin(Settings current)
+    {
+        State? state=null;
+        try
+        {
+            if(IsPairing(current,Stopwatch.GetTimestamp())||string.IsNullOrEmpty(current.PasswordHash))return null;
+            string origin=Origin(current);state=Open(current.PasswordVaultState,origin,Scope(current));
+            string LowerHash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            var pin=JsonSerializer.SerializeToUtf8Bytes(new[]{state.credentialId,state.publicKey,state.origin});
+            // Stays inside this process, only detects replacement/revocation
+            // while a target proof awaits independent floor verification.
+            var local=JsonSerializer.SerializeToUtf8Bytes(new[]{current.PasswordVaultState,current.PasswordHash,current.NativeConfig});
+            try{return new WakeLocalPin(LowerHash(pin),LowerHash(local),origin);}
+            finally{CryptographicOperations.ZeroMemory(local);}
+        }
+        catch{return null;}
+        finally{if(state is not null)CryptographicOperations.ZeroMemory(state.authKey);}
+    }
     private sealed record Challenge(string operation, string connection, string state, long expires);
     private readonly Dictionary<string, Challenge> challenges = new(StringComparer.Ordinal);
 

@@ -693,7 +693,13 @@ context.systemSelect('cloud');
 const scheduler={configured:true,state:'active',budget:{estimatedAttemptHours:10,limitHours:30,resetAt:Date.now()+86400000,source:'operator_adaptive',observedWorkspaceUsedHours:45,observedWorkspaceLimitHours:750,observedAt:Date.now()-3000,observationFresh:true,otherReserveHours:24,otherReserveBasis:'worst_case',plannedRemainingAttemptHours:465,remainingAttemptBudgetHours:20,estimatedShortfallHours:445,estimatedExhaustAt:Date.now()+3600000},settings:{enabled:true,alwaysAwake:false,resourceSaving:true,overrideUntil:Date.now()+60000,days:Array.from({length:7},()=>({enabled:true,start:'10:00',end:'01:00'}))},estimatedHoursMonthly:465,history:[]};
 const relayTrafficObservation={format:'relay_traffic_window_v1',endedAt:Date.now()-1000,windowSeconds:600,livenessSeen:false,
   roles:{pc:{heartbeat:true,periodic:true,other:false},agent:{heartbeat:true,periodic:false,other:true},native:{heartbeat:false,periodic:false,other:false}}};
-receive({...report,scheduler,relayTrafficObservation});
+const relayIdle={observedAt:Date.now(),quietWindowMs:0,phones:2,suppressed:0,desktopConnected:true,desktopStandbyEnabled:false};
+receive({...report,scheduler,relayTrafficObservation,relayIdle});
+assert.match(results.textContent,/Phone heartbeats paused 0 \/ 2.*Desktop standby Disabled · desktop connected/);
+for(const bad of [{suppressed:3},{observedAt:Date.now()-90000},{quietWindowMs:-1}]){
+ const invalid=new Element('div');context.cloudDraw(invalid,new Element('div'),{...report,scheduler,relayIdle:{...relayIdle,...bad}});
+ assert.doesNotMatch(invalid.textContent,/Phone heartbeats paused/);
+}
 assert.match(results.textContent,/Recent relay traffic Observed only.*Observation duration \(seconds\) 600.*Liveness requests Not observed.*Music browser Heartbeats · Periodic snapshots.*Browser helper Heartbeats · Other or possible active work.*Windows Companion Not observed.*not proof of sleep or user inactivity/);
 assert.match(results.textContent,/Last authenticated activity notice/);
 assert.doesNotMatch(results.textContent,/Last genuine activity/);

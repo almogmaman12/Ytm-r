@@ -165,13 +165,13 @@ test('real guarded native share revocation: scoped immutable tombstone and share
 test('actual owner websocket native revoke branch never dispatches a legacy fallback',async()=>{
  const source=fs.readFileSync(require.resolve('./server'),'utf8'),from=source.indexOf("if((msg.type==='cmd'&&msg.cmd==='ai_share')"),to=source.indexOf("if(msg.type==='ai_share_sync')",from);
  assert(from>0&&to>from);
- const run=new Function('deps','return async()=>{const {msg,role,room,ws,raw,calendarOwner,overLimit,send,token,databaseReady,aiShares,nativeShareRevokeReceipts,roomKey,require,isUnconfirmedMutation,process}=deps;'+source.slice(from,to)+'}');
+ const run=new Function('deps','return async()=>{const {msg,role,room,ws,raw,calendarOwner,overLimit,send,token,databaseReady,databaseRouter,aiShares,nativeShareRevokeReceipts,roomKey,require,isUnconfirmedMutation,process}=deps;'+source.slice(from,to)+'}');
  const ws={joined:true,readyState:1},native={readyState:1},roomState={phones:new Set([ws]),native};
  const op=intent({id:'a'.repeat(32),configVersion:'b'.repeat(32),linkVersion:'c'.repeat(24)}),v={request:'request',action:'revoke_native',id:op.shareId,consent:true,nativeReceiptIntent:op};
  let calls=[],sent=[],failure=null,ownerAllowed=true;
  const dependency={
   role:'phone',room:roomState,ws,raw:'bounded',calendarOwner:()=>ownerAllowed,overLimit:()=>false,send:(target,message)=>{sent.push([target,message]);},
-  token:'synthetic-owner',databaseReady:true,roomKey:()=>room,require,isUnconfirmedMutation,process:{env:{YTMR_NATIVE_SHARE_REVOKE_RECEIPTS:'1'}},
+  token:'synthetic-owner',databaseReady:true,databaseRouter:Object.freeze({}),roomKey:()=>room,require,isUnconfirmedMutation,process:{env:{YTMR_NATIVE_SHARE_REVOKE_RECEIPTS:'1'}},
   nativeShareRevokeReceipts:{available:()=>true},aiShares:{manage:async(scope,frame,ctx)=>{calls.push(frame.action);assert.equal(scope,room);assert.equal(await ctx.verifyOwner(),true);if(failure)throw failure;
     return frame.action==='list'?{shares:[]}:{revoked:op.shareId,nativeReceipt:{verified:true}};}}
  };
@@ -189,6 +189,34 @@ test('actual owner websocket native revoke branch never dispatches a legacy fall
  dependency.nativeShareRevokeReceipts.available=()=>false;assert.deepEqual((await invoke({request:'list',action:'list'}))[0].nativeShareRevokeReceipt,{version:1,mode:'unavailable',scope:room});
  dependency.nativeShareRevokeReceipts.ordinaryUnavailableAvailable=()=>true;assert.equal((await invoke({request:'list',action:'list'}))[0].nativeShareRevokeReceipt.mode,'ordinary_only');
  dependency.process.env.YTMR_NATIVE_SHARE_REVOKE_RECEIPTS='0';assert.equal((await invoke({request:'list',action:'list'}))[0].nativeShareRevokeReceipt,undefined);
+ // Exercise the real cutover branch in this same extracted production handler.
+ // A verified independent result must not fabricate an old-phone receipt or
+ // dispatch a Companion revocation. All legacy fallback commands stay closed.
+ let independentCalls=[],independentFailure=false,revokeOwner=true;
+ dependency.databaseRouter={independentCold:{revokeOwnerShare:async input=>{
+   assert.deepEqual(Object.keys(input).sort(),['intent','request','roomScope','stillOwner','ws']);
+   assert.equal(input.ws,ws);assert.equal(input.roomScope,room);assert.equal(input.request,v.request);
+   assert.deepEqual(input.intent,op);assert.equal(input.stillOwner(),true);
+   independentCalls.push(input.intent.operationId);
+   if(!revokeOwner){ownerAllowed=false;assert.equal(input.stillOwner(),false);}
+   if(independentFailure)throw Error('uncertain independent transport');
+   return {status:'verified',revoked:op.shareId,operationId:op.operationId,applicationAck:false};
+ }}};
+ const pending={type:'ai_share',request:v.request,outcome:'pending_confirmation',error:'Independent revocation receipt is unavailable or unconfirmed. Verify the same request.'};
+ assert.deepEqual(await invoke(v),[pending]);assert.deepEqual(calls,[]);assert.deepEqual(independentCalls,[op.operationId]);assert.equal(sent[0][0],ws);
+ independentFailure=true;assert.deepEqual(await invoke(v),[pending]);assert.deepEqual(calls,[]);assert.deepEqual(independentCalls,[op.operationId,op.operationId]);
+ for(const action of ['revoke_ordinary_after_capacity','revoke_ordinary_unavailable','verify_ordinary_revocation']){
+   assert.deepEqual(await invoke({...v,action}),[pending]);assert.deepEqual(calls,[]);
+ }
+ for(const malformed of [{...v,consent:false},{...v,id:'d'.repeat(32)},{...v,nativeReceiptIntent:{...op,operationId:'bad'}},{...v,extra:true}]){
+   assert.deepEqual(await invoke(malformed),[pending]);assert.deepEqual(calls,[]);
+ }
+ assert.equal(independentCalls.length,2);
+ ownerAllowed=false;assert.match((await invoke(v))[0].error,/owner connection/);assert.deepEqual(calls,[]);assert.equal(independentCalls.length,2);ownerAllowed=true;
+ dependency.databaseReady=false;assert.deepEqual(await invoke(v),[]);assert.deepEqual(calls,[]);assert.equal(independentCalls.length,2);dependency.databaseReady=true;
+ independentFailure=false;revokeOwner=false;assert.deepEqual(await invoke(v),[]);assert.deepEqual(calls,[]);assert.equal(independentCalls.length,3);ownerAllowed=true;
+ dependency.databaseRouter={independentCold:{}};assert.deepEqual(await invoke(v),[pending]);assert.deepEqual(calls,[]);assert.equal(independentCalls.length,3);
+
 });
 
 test('actual phone native revoke intent survives reload and malformed replies without fallback',async()=>{

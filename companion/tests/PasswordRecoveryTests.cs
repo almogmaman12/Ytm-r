@@ -99,6 +99,7 @@ internal static class PasswordRecoveryTests
             object Registration(string ch)=>new{credentialId=id,publicKey,assertion=Proof(ch)};
             Check(!Status().GetProperty("enrolled").GetBoolean()&&!Status().GetProperty("available").GetBoolean(),
                 "Legacy state was treated as passkey enrollment");
+            Check(handler.ReadWakeLocalPin(settings)==null,"Legacy vault supplied a wake owner pin");
             Check(Error(Challenge("reveal"))&&Error(Challenge("enroll",_=>true)),
                 "Remote code-only or unsolicited enrollment succeeded");
             var (cancelAuth,cancelVault)=StartLocal();
@@ -119,6 +120,11 @@ internal static class PasswordRecoveryTests
                 &&!Status().GetProperty("pairing").GetBoolean()&&Store.Verify(settings,Original)&&commits==1,
                 "Enrollment failed or changed the old verifier");
             Check(!settings.PasswordVaultState.Contains(Original),"Plaintext persisted");
+            var wakePin=handler.ReadWakeLocalPin(settings);
+            string expectedPin=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[]{id,publicKey,Origin}))).ToLowerInvariant();
+            Check(wakePin is not null&&wakePin.PublicPinDigest==expectedPin&&wakePin.OwnerOrigin==Origin&&
+                wakePin.PrivateStateDigest.Length==64&&handler.ReadWakeLocalPin(settings)==wakePin,"Wake local paired pin was not retained exactly");
+
             Check(copies.Select(File.ReadAllBytes).Zip(original).All(pair=>JsonNode.DeepEquals(WithoutPassword(pair.First),WithoutPassword(pair.Second))),
                 "Enrollment changed unrelated settings or historical permissions");
             Check(Error(Challenge("reveal")),"Missing copy was treated as revealed password");
@@ -154,6 +160,10 @@ internal static class PasswordRecoveryTests
             Check(Success(Call(recoverRequest))&&Error(Call(recoverRequest))&&commits==2&&Store.Verify(settings,Replacement)
                 &&!Store.Verify(settings,Original)&&Status().GetProperty("enrolled").GetBoolean()&&!Status().GetProperty("available").GetBoolean(),
                 "Approved phone reset failed, replayed, or opted in to storage without consent");
+            var wakeAfterReset=handler.ReadWakeLocalPin(settings);
+            Check(wakePin is not null&&wakeAfterReset is not null&&wakeAfterReset.PublicPinDigest==wakePin.PublicPinDigest&&wakeAfterReset.PrivateStateDigest!=wakePin.PrivateStateDigest,
+                "Local password/vault replacement did not invalidate outstanding wake pin state");
+
             // Ensure exact old non-password settings and historical backup policies survive.
             foreach(var pair in copies.Select(File.ReadAllBytes).Zip(original))
             {

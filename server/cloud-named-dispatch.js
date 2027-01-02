@@ -22,7 +22,7 @@ function validateLease(value){
     !/^[1-9][0-9]{0,18}$/.test(value.epoch)||BigInt(value.epoch)>9223372036854775807n)throw Error('Named database authority unavailable');
   return Object.freeze({provider:value.provider,epoch:value.epoch});
 }
-function createNamedDispatch({serialize,select,dispatch,journal=null}={}){
+function createNamedDispatch({serialize,select,dispatch,journal=null,atomicShare=false}={}){
   if(![serialize,select,dispatch].every(x=>typeof x==='function')||journal!==null&&!require('./cloud-journal-orchestration').isJournalOrchestrator(journal))throw Error('Invalid named dispatcher');
   async function invoke(name,args){
     if(typeof name!=='string'||!allowed.has(name)||!Array.isArray(args))throw Error('Unknown named operation');
@@ -44,7 +44,7 @@ function createNamedDispatch({serialize,select,dispatch,journal=null}={}){
         const result=await dispatch(lease,exact,name);
         if(!batchResults(result,exact.length))throw Error('Named operation outcome unconfirmed');
         return result;
-      });
+      },{atomicShare});
       return adapter[name](...args);
     });
   }

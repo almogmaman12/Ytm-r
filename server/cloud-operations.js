@@ -111,7 +111,7 @@ function confirmCalendarLoadBatch(result,fields,message='Calendar load unconfirm
     !Array.isArray(result[0])||result[0].length!==0)throw Error(message);
   return confirmCalendarRows(result[1],fields,message);
 }
-function operations(name,runAtomic){
+function operations(name,runAtomic,options={}){
   if(!Object.hasOwn(dialects,name)||typeof runAtomic!=='function')throw Error('Invalid adapter');
   const provider=dialects[name],pg=provider==='postgres';
   const p=(i,t='text')=>pg?'$'+i+'::'+t:t==='bigint'?'CAST(?'+i+' AS INTEGER)':'?'+i;
@@ -146,7 +146,7 @@ function operations(name,runAtomic){
     return pg?rows:rows.map(row=>aggregate.decode(row,totalNames));
   }
   return Object.freeze({
-    ...createAppOps(provider,runAtomic),...createBatchOps(provider,runAtomic),
+    ...createAppOps(provider,runAtomic,options),...createBatchOps(provider,runAtomic),
     async loadCalendar(cut){
       return confirmCalendarLoadBatch(await runAtomic([stmt('DELETE FROM ytmr_calendar_v1 WHERE at_ms<='+p(1,'bigint'),timestamp(cut)),
         stmt('SELECT room_key,'+text('data')+' AS data FROM ytmr_calendar_v1 ORDER BY at_ms DESC,room_key LIMIT 100')]),['room_key','data']);

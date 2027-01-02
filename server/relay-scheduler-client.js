@@ -150,14 +150,23 @@ function client(env=process.env,fetchImpl=globalThis.fetch,now=Date.now,elapsedN
   }
   // A cached, confirmed quiet period can suppress nonessential pings.
   // Never fetch the Worker just to decide whether to send a heartbeat.
-  function quietHeartbeatMs(){
-    const at=now(),report=cachedAt(at);
+  function quietReport(at){
+    const report=cachedAt(at);
     if(report?.state!=='sleep'||!report.settings.enabled||report.settings.alwaysAwake||
        !report.settings.resourceSaving||report.workspacePaused||report.settings.overrideUntil>at||
-       !within(at,checkedAt,900000)||!within(elapsedNow(),checkedElapsed,900000)||
-       !Number.isSafeInteger(report.nextWakeAt)||report.nextWakeAt<=at)return 0;
+       !Number.isSafeInteger(report.nextWakeAt)||report.nextWakeAt<=at)return null;
+    return report;
+  }
+  function quietHeartbeatMs(){
+    const at=now(),report=quietReport(at);
+    if(!report||!within(at,checkedAt,900000)||!within(elapsedNow(),checkedElapsed,900000))return 0;
     return Math.min(2700000,report.nextWakeAt-at);
   }
-  return {configured,status,configure,configureBudget,activity,quietHeartbeatMs};
+  // A prior negotiated permit is bounded separately by monotonic elapsed
+  // time. Do not poll just to renew it, but invalidate it immediately when
+  // a newer confirmed scheduler report contradicts sleep or prewake passes.
+  function continueQuietHeartbeat(){return quietReport(now())!==null;}
+
+  return {configured,status,configure,configureBudget,activity,quietHeartbeatMs,continueQuietHeartbeat};
 }
 module.exports={client,cleanSettings,endpoint};

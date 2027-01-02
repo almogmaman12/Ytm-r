@@ -688,6 +688,13 @@ const server = http.createServer((req, res) => {
   }
 });
 
+function relayIdleSnapshot(room){
+  const phones=[...room.phones].filter(c=>c.joined&&c.readyState===1);
+  return {observedAt:Date.now(),quietWindowMs:relayScheduler.quietHeartbeatMs(),
+    phones:phones.length,suppressed:phones.filter(c=>c.quietHeartbeat?.()===true).length,
+    desktopConnected:!!(room.pc||room.agent||room.native||room.nativePending),
+    desktopStandbyEnabled:false};
+}
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MSG_BYTES });
 
 function rejectUpgrade(socket, code, text) {
@@ -895,18 +902,25 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
 
     // Never park a PC, Companion, helper or protected playback connection.
     // Any new application frame cancels this socket's voluntary quiet period.
-    ws.quietHeartbeat=null;
+    ws.quietHeartbeat=null;ws.backgroundConsent=null;
     if (msg.type === 'ping') {
       const idlePhone=()=>role==='phone'&&authed&&ws.joined&&!ws.pauseNotified&&
-        (!viaDevice||deviceActive(viaDevice))&&room.phones.has(ws)&&room.phones.size===1&&
+        databaseReady&&!databaseRouter?.uncertain()&&relayScheduler.continueQuietHeartbeat?.()===true&&
+        (!viaDevice||deviceActive(viaDevice))&&room.phones.has(ws)&&
         !room.pc&&!room.agent&&!room.native&&!room.nativePending&&!room.tabsPending&&
         !room.settingsPending&&!room.filesPending&&!room.aiSyncPending&&!room.passwordVaultPending?.size&&
         !remoteReceipts.size&&!phoneLayoutBusy&&!listeningBusy&&!guestAuthInFlight;
+      // A room can go quiet only when each authenticated phone has
+      // independently opted in. A new peer or any foreground frame
+      // invalidates the group on the next server heartbeat.
+      const allIdle=()=>Array.from(room.phones).every(phone=>phone.backgroundConsent?.()===true);
       if(msg.background===true&&idlePhone()){
         const quietMs=relayScheduler.quietHeartbeatMs();
         if(quietMs>0){
           const until=performance.now()+quietMs;
-          ws.quietHeartbeat=()=>performance.now()<until&&idlePhone();
+          ws.backgroundConsent=()=>performance.now()<until&&idlePhone();
+          if(!allIdle())return send(ws,{type:'pong'});
+          ws.quietHeartbeat=()=>performance.now()<until&&allIdle();
           ws.isAlive=true;
           return send(ws,{type:'pong',quietMs});
         }
@@ -974,6 +988,21 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
       if(overLimit(8))return failShare('Too many document sharing requests. Try again shortly.');
       const verifyShareOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady;
       const nativeRevokeActions=['revoke_native','revoke_ordinary_after_capacity','revoke_ordinary_unavailable','verify_ordinary_revocation'];
+      if(databaseRouter?.independentCold&&nativeRevokeActions.includes(v.action)){
+        // The legacy receipt/ordinary fallback family is forbidden after
+        // independent cutover, including failed or unconfirmed native writes.
+        const intent=v.nativeReceiptIntent;
+        if(v.action==='revoke_native'&&Object.keys(v).length===5&&v.consent===true&&v.id===intent?.shareId&&
+          require('./cloud-native-share-revoke-receipt').validIntent(intent)&&verifyShareOwner()){
+          // This private boundary remains closed until hosted qualification.
+          // The current phone validates only legacy receipts: do not invent
+          // a matching legacy ACK, even if future execution is verified.
+          try{await databaseRouter.independentCold.revokeOwnerShare?.({ws,roomScope:roomKey(token),request,intent,stillOwner:verifyShareOwner});}
+          catch{/* No retry, ACK, companion action or legacy fallback. */}
+        }
+        if(!verifyShareOwner())return;
+        return send(ws,{type:'ai_share',request,outcome:'pending_confirmation',error:'Independent revocation receipt is unavailable or unconfirmed. Verify the same request.'});
+      }
       try{
         // Do not let a frame that carries a native intent enter any
         // ordinary create, sync, rotate or revoke branch.
@@ -1497,7 +1526,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
             if(!schedulerResult&&calendarOwner()&&databaseReady&&!databaseRouter?.uncertain()&&relayScheduler.configured)
               schedulerResult=await relayScheduler.status();
             try{
-              data={...await cloudManager.report(action),scheduler:schedulerResult||await relayScheduler.status(),notifications:cloud.preferences(ops.preference(token).cloud),...(calendarOwner()&&room.phones.has(ws)&&databaseRouter?.routeObservation?{legacyRouteObservation:databaseRouter.routeObservation()}:{}),...(calendarOwner()&&room.phones.has(ws)?{relayTrafficObservation:relayTraffic.observation()}:{}),...(calendarOwner()&&room.phones.has(ws)?{coordinationInventoryAvailable:typeof databaseRouter?.coordinationInventory==='function'}:{}),...(promotionResult?{promotionResult}:{})};
+              data={...await cloudManager.report(action),scheduler:schedulerResult||await relayScheduler.status(),notifications:cloud.preferences(ops.preference(token).cloud),...(calendarOwner()&&room.phones.has(ws)&&databaseRouter?.routeObservation?{legacyRouteObservation:databaseRouter.routeObservation()}:{}),...(calendarOwner()&&room.phones.has(ws)?{relayTrafficObservation:relayTraffic.observation()}:{}),...(calendarOwner()&&room.phones.has(ws)?{coordinationInventoryAvailable:typeof databaseRouter?.coordinationInventory==='function'}:{}),...(calendarOwner()&&room.phones.has(ws)?{relayIdle:relayIdleSnapshot(room)}:{}),...(promotionResult?{promotionResult}:{})};
             }catch(error){
               if(!promotionResult&&!schedulerResult?.configured)throw error;
               // A partial report grants no promotion or database management.

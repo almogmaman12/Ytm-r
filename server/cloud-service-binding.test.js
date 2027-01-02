@@ -36,7 +36,11 @@ async function fixture(name,t){
   };
   await run(pg?postgresRecoveryMigration():migration(undefined,name==='Cloudflare D1'?'d1':'turso'));
   let raw=0,checks=0,rejectSchema=false;
-  const named=operations(name,run);
+  const coverage=require('./cloud-native-coverage-fixture');
+  const backend=coverage.enabled?await coverage.nativeRun(db,name):run;
+  const api=operations(name,backend);
+  const named=coverage.enabled?Object.fromEntries(Object.entries(api).map(([method,fn])=>
+    [method,(...args)=>coverage.context.run(method,()=>fn(...args))])):api;
   const config={operations:named,pcCode:()=>secret,calendarSecure:()=>true,leases:true,isOnline:()=>true,
     onRawQuery:()=>{raw++;},verifyExistingSchema:async()=>{
       checks++;if(rejectSchema)return false;

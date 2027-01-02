@@ -1,0 +1,50 @@
+name: Isolated hosted native DO authority and application journal (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: isolated-native-do-functional
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    environment: isolated-native-do-functional
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify native review and exact disposable version, then bounded fictional DO cases
+        working-directory: server/relay-scheduler-worker
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YTMR_DO_FUNCTIONAL_PLAN: ${{ secrets.YTMR_DO_FUNCTIONAL_PLAN }}
+          YTMR_DO_VERSION_READ_TOKEN: ${{ secrets.YTMR_DO_VERSION_READ_TOKEN }}
+          YTMR_DO_SYNTHETIC_KEYS: ${{ secrets.YTMR_DO_SYNTHETIC_KEYS }}
+        run: |
+          set -eu
+          node --input-type=module <<'NODE'
+          import {runHostedNativeDoQualification} from './native-do-isolated-hosted-functional.mjs';
+          import {writeFile} from 'node:fs/promises';
+          const r=await runHostedNativeDoQualification({staticPlan:process.env.YTMR_DO_FUNCTIONAL_PLAN,env:process.env,
+            githubToken:process.env.GITHUB_TOKEN,cloudToken:process.env.YTMR_DO_VERSION_READ_TOKEN,
+            syntheticKeys:process.env.YTMR_DO_SYNTHETIC_KEYS,serverRoot:'..',fetchImpl:globalThis.fetch});
+          await writeFile(process.env.RUNNER_TEMP+'/native-do-functional-redacted.json',JSON.stringify(r)+'\n');
+          console.log('Isolated native DO: '+r.status+'; cases='+r.checks.length+'; cleanupRequired='+r.cleanupRequired+'; hostedQualificationComplete=false');
+          if(!r.functionalPassed)process.exitCode=1;
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-native-do-functional-redacted
+          path: ${{ runner.temp }}/native-do-functional-redacted.json
+          if-no-files-found: error
+          retention-days: 1

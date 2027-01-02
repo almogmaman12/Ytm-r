@@ -1,0 +1,34 @@
+name: Isolated native DO hosted qualification artifact (manual source preflight only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: isolated-native-do-artifact
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Package exact local source only (no credentials or provider calls)
+        run: |
+          set -eu
+          node --input-type=module <<'NODE'
+          import {buildQualificationArtifact} from './server/relay-scheduler-worker/native-do-isolated-qualification-plan.mjs';
+          const result=await buildQualificationArtifact({serverRoot:'server',outputDir:process.env.RUNNER_TEMP+'/ytmr-native-do-isolated-artifact',checkoutSha:process.env.GITHUB_SHA});
+          console.log('Artifact SHA256 '+result.digest+'; modules='+result.modules+'; hostedQualificationComplete=false');
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-do-isolated-qualification-source
+          path: ${{ runner.temp }}/ytmr-native-do-isolated-artifact
+          if-no-files-found: error
+          retention-days: 1

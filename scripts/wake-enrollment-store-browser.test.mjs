@@ -96,7 +96,7 @@ const fixture=`
  const sign=async(payload)=>hx(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},issuer.privateKey,payload));
  const approval={scope:deviceContext.scope,instance:deviceContext.instance,role:'agent',devicePublicKey,brokerPublicKey:broker.raw,generation:1,grantId:'4'.repeat(32),approvalId:'5'.repeat(32),issuedAt:999000,expiresAt:1040000,grantExpiresAt:1200000};
  const vals=Object.values(approval),approvalPayload=encode(['YTM_WAKE_ENROLL_P256_V2','owner-approval',...vals]),approvalSignature=await sign(approvalPayload);
- const envelope={ownerScope:deviceContext.ownerScope,brokerOrigin:deviceContext.brokerOrigin,issuerPublicKey:issuer.raw,ticketNonce:'6'.repeat(32),ticketChallenge:'A'.repeat(43),ticketExpiresAt:1020000,approval,approvalSignature};
+ const envelope={ownerScope:deviceContext.ownerScope,brokerOrigin:deviceContext.brokerOrigin,issuerPublicKey:issuer.raw,ticketNonce:approval.approvalId,ticketChallenge:'A'.repeat(43),ticketExpiresAt:1020000,approval,approvalSignature};
  envelope.signature=await sign(encode(['YTM_WAKE_ISSUER_ENVELOPE_P256_V1',envelope.ownerScope,envelope.brokerOrigin,envelope.issuerPublicKey,envelope.ticketNonce,envelope.ticketChallenge,envelope.ticketExpiresAt,new TextDecoder().decode(approvalPayload),approvalSignature]));
  const challenge='7'.repeat(32),challengeExpiry=1010000;
  check(!await deviceA.signEnrollment(deviceContext,{...envelope,signature:'0'.repeat(128)},challenge,challengeExpiry),'invalid issuer signature');
@@ -116,6 +116,39 @@ const fixture=`
  devicePhaseDeny='signed_attach';
  const lost='9'.repeat(32);check(!await deviceA.signAttachment(deviceContext,grant,lost,attachExpiry),'postclaim authority denial');devicePhaseDeny=null;
  check(!await deviceB.signAttachment(deviceContext,grant,lost,attachExpiry),'uncertain signing retains consumed challenge');
+ const nonceSigner=await kp(),targetA=createAgentWakeDeviceKeyStore({...deviceOpts,nonceFloorPublicKey:nonceSigner.raw}),targetB=createAgentWakeDeviceKeyStore({...deviceOpts,nonceFloorPublicKey:nonceSigner.raw}),targetPin={roomScope:'a'.repeat(64),bindingDigest:'b'.repeat(64),headSequence:5,headDigest:'c'.repeat(64),ownerPinDigest:'d'.repeat(64),clientOrigin:'chrome-extension://'+'a'.repeat(32),consentGeneration:1,generation:2,qualificationDigest:'e'.repeat(64),nonceFloorPublicKey:nonceSigner.raw};
+ const q={roomScope:targetPin.roomScope,scope:deviceContext.scope,instance:deviceContext.instance,role:'agent',ownerScope:deviceContext.ownerScope,ownerSessionId:'a'.repeat(32),targetSessionId:'b'.repeat(32),bindingDigest:targetPin.bindingDigest,headSequence:5,headDigest:targetPin.headDigest,ownerPinDigest:targetPin.ownerPinDigest,clientOrigin:targetPin.clientOrigin,brokerOrigin:deviceContext.brokerOrigin,devicePublicKey,brokerPublicKey:broker.raw,issuerPublicKey:issuer.raw,consentGeneration:1,generation:2,qualificationDigest:targetPin.qualificationDigest,nonce:'c'.repeat(32),issuedAt:deviceAt,expiresAt:deviceAt+3500};
+ const targetBytes=encode(['YTM_WAKE_TARGET_PIN_POSSESSION_P256_V1',...Object.values(q)]);
+ const reservation={challengeDigest:hx(await crypto.subtle.digest('SHA-256',targetBytes)),nonce:q.nonce,phase:'reserved',previousReceiptDigest:null,observedAt:deviceAt,expiresAt:q.expiresAt};
+ reservation.signature=hx(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},nonceSigner.privateKey,encode(['YTM_WAKE_TARGET_PIN_NONCE_FLOOR_V1',...Object.values(reservation)])));
+ const msg={type:'wake_target_proof_challenge',challenge:q,reservation};
+ let currentOwner=true;
+ const guard={stillCurrent:()=>true,checkLocalPin:()=>currentOwner};
+ check(!await targetA.signTarget(deviceContext,{...targetPin,headSequence:6},msg,guard),'wrong independent head');
+ check(!await targetA.signTarget(deviceContext,targetPin,{...msg,reservation:{...reservation,signature:'0'.repeat(128)}},guard),'bad reservation signature');
+ check(!await deviceA.signTarget(deviceContext,targetPin,msg,guard),'missing pinned nonce verifier');
+ currentOwner=false;check(!await targetA.signTarget(deviceContext,targetPin,msg,guard),'revoked local owner pin denied');currentOwner=true;
+ let targetReply,installed=false;
+ let brokerCalls=0;
+ const brokerBridge={verifyIssuance:(...args)=>{check(args.length===1,'private local pin sent to broker');return true;},challenge:()=>{brokerCalls++;return {challenge:'e'.repeat(32),expiresAt:challengeExpiry};},
+   finish:async x=>verifies(x.proof,encode(['YTM_WAKE_ENROLL_P256_V2','device-possession',...vals,x.challenge,x.expiresAt])),
+   readVerifiedPin:()=>({consentGeneration:1,qualificationDigest:targetPin.qualificationDigest,
+    qualificationExpiresAt:approval.grantExpiresAt,enrollment:{scope:approval.scope,instance:approval.instance,role:'agent',grantId:approval.grantId,
+    generation:1,issuedAt:approval.issuedAt,expiresAt:approval.grantExpiresAt,publicKey:broker.raw}})};
+ let bridgePin={...targetPin,qualificationExpiresAt:approval.grantExpiresAt};
+ const localPin={binding:deviceContext.binding,ownerPinDigest:targetPin.ownerPinDigest,clientOrigin:targetPin.clientOrigin,stateDigest:'e'.repeat(64)};
+ const bridge=createAgentEnrollmentBridge({keys:targetA,local:{installFromAuthenticatedRelay:async saved=>{check(saved.binding===localPin.binding,'local binding not reconstructed');return installed=true;}},
+   readPins:()=>({context:deviceContext,pin:bridgePin}),broker:brokerBridge,clientOrigin:targetPin.clientOrigin,
+   readLocalPin:()=>currentOwner?localPin:{...localPin,stateDigest:'f'.repeat(64),ownerPinDigest:'0'.repeat(64)},clock:()=>deviceAt});
+ check(!await bridge(msg,()=>false,()=>{}),'stale target socket');
+ check(await bridge(msg,()=>true,result=>targetReply=result),'authenticated target route');
+ bridgePin={...bridgePin,generation:0};
+ check(!await bridge({type:'wake_issuer_envelope',envelope:{...envelope,signature:'0'.repeat(128)}},()=>true)&&brokerCalls===0,'bad issuer proof never reached broker');
+ currentOwner=false;check(!await bridge({type:'wake_issuer_envelope',envelope},()=>true)&&brokerCalls===0,'changed local owner pin never reached broker');currentOwner=true;
+ check(await bridge({type:'wake_issuer_envelope',envelope},()=>true)&&installed,'exact committed enrollment delivery');
+ check(targetReply?.nonce===q.nonce&&await verifies(targetReply.signature,targetBytes),'target possession wire');
+ check(!await targetB.signTarget(deviceContext,targetPin,msg,guard),'replayed target nonce');
+ check(!await bridge({type:'wake_issuer_envelope',envelope},()=>true)&&brokerCalls===1,'same issuer ticket not retried');
  // Actual IndexedDB persisted key is nonextractable, not just omitted from public reply.
  const persistedKey=await new Promise((resolve,reject)=>{const op=indexedDB.open('ytmr-independent-wake-device-key-v1',1);op.onerror=reject;op.onsuccess=()=>{
    const db=op.result,tx=db.transaction('identity','readonly'),get=tx.objectStore('identity').get('current');get.onsuccess=()=>resolve(get.result);

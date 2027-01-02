@@ -973,9 +973,9 @@ function createAgentWakeEnrollmentStore({enabled=false,verifyCurrentAuthority,cl
 // connection, grant issuer, permission prompt or production activation.
 // The private key is non-extractable WebCrypto material in extension-origin
 // IndexedDB; only the exact enrollment/socket challenge proofs leave here.
-function createAgentWakeDeviceKeyStore({enabled=false,verifyCurrentAuthority,clock=Date.now,dbFactory}={}){
+function createAgentWakeDeviceKeyStore({enabled=false,verifyCurrentAuthority,clock=Date.now,dbFactory,nonceFloorPublicKey=null}={}){
   const none=async()=>null;
-  if(enabled!==true)return Object.freeze({prepare:none,signEnrollment:none,signAttachment:none,revoke:async()=>false});
+  if(enabled!==true)return Object.freeze({prepare:none,verifyEnrollment:none,signEnrollment:none,signAttachment:none,signTarget:none,revoke:async()=>false});
   if(typeof verifyCurrentAuthority!=='function'||typeof clock!=='function')throw Error('Qualified device authority required');
   const idb=dbFactory??globalThis.indexedDB;
   if(!idb||typeof idb.open!=='function')throw Error('Durable wake key storage unavailable');
@@ -997,7 +997,7 @@ function createAgentWakeDeviceKeyStore({enabled=false,verifyCurrentAuthority,clo
   function validState(s){
     if(!exact(s,['version','context','publicKey','privateKey','active','clockHigh','nonces'])||s.version!==1||!validContext(s.context)||!match(s.publicKey,pub)||
       s.publicKey===s.context.issuerPublicKey||s.publicKey===s.context.brokerPublicKey||!keyOk(s.privateKey)||typeof s.active!=='boolean'||!time(s.clockHigh)||!Array.isArray(s.nonces)||s.nonces.length>MAX_NONCES)return false;
-    const seen=new Set();for(const n of s.nonces){if(!exact(n,['domain','nonce','expiresAt'])||!['enroll','attach'].includes(n.domain)||!match(n.nonce,short)||!time(n.expiresAt)||seen.has(n.domain+':'+n.nonce))return false;seen.add(n.domain+':'+n.nonce);}
+    const seen=new Set();for(const n of s.nonces){if(!exact(n,['domain','nonce','expiresAt'])||!['enroll','attach','target'].includes(n.domain)||!match(n.nonce,short)||!time(n.expiresAt)||seen.has(n.domain+':'+n.nonce))return false;seen.add(n.domain+':'+n.nonce);}
     return true;
   }
   const sampler=()=>{let high=-1;return ()=>{const at=clock();if(!time(at)||at<high)throw Error('Wake device clock unconfirmed');high=at;return at;};};
@@ -1119,6 +1119,16 @@ function createAgentWakeDeviceKeyStore({enabled=false,verifyCurrentAuthority,clo
     const last=await read(c,sample);
     return last&&last.publicKey===s.publicKey&&last.nonces.some(n=>n.domain===domain&&n.nonce===nonce&&n.expiresAt===expiresAt)&&live()?signature:null;
   }
+  // Read-only local validation before a qualified broker receives the issuer
+  // envelope. The durable signer repeats all checks before consumption.
+  async function verifyEnrollment(context,input){try{
+    if(!validContext(context))return false;
+    const c=Object.freeze({...context}),e=structuredClone(input),sample=sampler(),state=await read(c,sample);
+    if(!state||!enrollmentEnvelope(e,c,state.publicKey,sample()))return false;
+    const a=e.approval,approval=enc(['YTM_WAKE_ENROLL_P256_V2','owner-approval',...approvalFields.map(k=>a[k])]);
+    const envelope=enc(['YTM_WAKE_ISSUER_ENVELOPE_P256_V1',e.ownerScope,e.brokerOrigin,e.issuerPublicKey,e.ticketNonce,e.ticketChallenge,e.ticketExpiresAt,new TextDecoder().decode(approval),e.approvalSignature]);
+    return await verifyRaw(c.issuerPublicKey,e.approvalSignature,approval)&&await verifyRaw(c.issuerPublicKey,e.signature,envelope)&&enrollmentEnvelope(e,c,state.publicKey,sample());
+  }catch{return false;}}
   async function signEnrollment(context,input,challenge,expiresAt){try{
     if(!validContext(context)||!match(challenge,short)||!time(expiresAt))return null;
     const c=Object.freeze({...context}),e=structuredClone(input);if(!validContext(c)||!e||!e.approval)return null;Object.freeze(e.approval);Object.freeze(e);
@@ -1130,6 +1140,32 @@ function createAgentWakeDeviceKeyStore({enabled=false,verifyCurrentAuthority,clo
     if(!await verifyRaw(c.issuerPublicKey,e.approvalSignature,approval)||!live()||!await verifyRaw(c.issuerPublicKey,e.signature,envelope)||!live())return null;
     const payload=enc(['YTM_WAKE_ENROLL_P256_V2','device-possession',...approvalFields.map(k=>a[k]),challenge,expiresAt]);
     return await finishProof(c,'enroll',challenge,expiresAt,payload,{envelope:e,challenge,expiresAt},s,sample,live);
+  }catch{return null;}}
+  // Only a trusted installation pin can select the nonce verifier. The
+  // relay challenge never supplies the key or determines local authority.
+  async function signTarget(context,localPin,message,{stillCurrent,checkLocalPin}={}){try{
+    const fields=['roomScope','scope','instance','role','ownerScope','ownerSessionId','targetSessionId','bindingDigest','headSequence','headDigest','ownerPinDigest','clientOrigin','brokerOrigin','devicePublicKey','brokerPublicKey','issuerPublicKey','consentGeneration','generation','qualificationDigest','nonce','issuedAt','expiresAt'];
+    const pins=['roomScope','bindingDigest','headSequence','headDigest','ownerPinDigest','clientOrigin','consentGeneration','generation','qualificationDigest'];
+    if(typeof stillCurrent!=='function'||typeof checkLocalPin!=='function'||stillCurrent()!==true||!match(nonceFloorPublicKey,pub)||!validContext(context)||!exact(localPin,[...pins,'nonceFloorPublicKey'])||!exact(message,['type','challenge','reservation'])||message.type!=='wake_target_proof_challenge')return null;
+    const c=Object.freeze({...context}),p=Object.freeze({...localPin}),q=Object.freeze({...message.challenge}),r=Object.freeze({...message.reservation});
+    if(!exact(q,fields)||!exact(r,['challengeDigest','nonce','phase','previousReceiptDigest','observedAt','expiresAt','signature'])||
+      q.role!=='agent'||!pins.every(k=>p[k]===q[k])||!match(p.clientOrigin,/^chrome-extension:\/\/[a-p]{32}$/)||
+      !['scope','instance','ownerScope','brokerOrigin','issuerPublicKey','brokerPublicKey'].every(k=>q[k]===c[k])||
+      !['roomScope','bindingDigest','headDigest','ownerPinDigest','qualificationDigest'].every(k=>match(q[k],hash))||
+      !['ownerSessionId','targetSessionId','nonce'].every(k=>match(q[k],short))||q.ownerSessionId===q.targetSessionId||
+      !time(q.headSequence)||!pos(q.consentGeneration)||!time(q.generation)||!time(q.issuedAt)||!time(q.expiresAt)||
+      q.expiresAt<=q.issuedAt||q.expiresAt-q.issuedAt>4000||p.nonceFloorPublicKey!==nonceFloorPublicKey||
+      new Set([p.nonceFloorPublicKey,q.devicePublicKey,c.brokerPublicKey,c.issuerPublicKey]).size!==4||
+      r.phase!=='reserved'||r.previousReceiptDigest!==null||r.nonce!==q.nonce||!time(r.observedAt)||r.observedAt<q.issuedAt||r.expiresAt!==q.expiresAt)return null;
+    const sample=sampler(),live=()=>{const at=sample();return stillCurrent()===true&&r.observedAt<=at&&at<q.expiresAt;};
+    const payload=enc(['YTM_WAKE_TARGET_PIN_POSSESSION_P256_V1',...fields.map(k=>q[k])]);
+    if(!live()||await checkLocalPin(p.ownerPinDigest,p.clientOrigin)!==true||!live()||r.challengeDigest!==asHex(await crypto.subtle.digest('SHA-256',payload)))return null;
+    const receipt=enc(['YTM_WAKE_TARGET_PIN_NONCE_FLOOR_V1',r.challengeDigest,r.nonce,r.phase,null,r.observedAt,r.expiresAt]);
+    if(!await verifyRaw(p.nonceFloorPublicKey,r.signature,receipt)||!live())return null;
+    const s=await read(c,sample);
+    if(!s||s.publicKey!==q.devicePublicKey)return null;
+    const signature=await finishProof(c,'target',q.nonce,q.expiresAt,payload,{challenge:q,reservation:r,localPin:p},s,sample,live);
+    return signature&&live()&&await checkLocalPin(p.ownerPinDigest,p.clientOrigin)===true&&live()?Object.freeze({type:'wake_target_proof_result',nonce:q.nonce,signature}):null;
   }catch{return null;}}
   async function signAttachment(context,grant,challenge,expiresAt){try{
     if(!validContext(context)||!match(challenge,short)||!time(expiresAt)||!exact(grant,grantFields))return null;
@@ -1149,7 +1185,85 @@ function createAgentWakeDeviceKeyStore({enabled=false,verifyCurrentAuthority,clo
     if(!s)return state==='unused'?{result:true,revokeUnused:true}:{result:true};
     const at=clock();return {result:true,write:{...s,active:false,clockHigh:time(at)?Math.max(at,s.clockHigh):s.clockHigh}};
   })===true;}catch{return false;}}
-  return Object.freeze({prepare,signEnrollment,signAttachment,revoke});
+  return Object.freeze({prepare,verifyEnrollment,signEnrollment,signAttachment,signTarget,revoke});
+}
+
+// Read the exact independently paired local PasswordVault pin without
+// exporting the auth key, lock hash, local credential digest or PC code.
+async function readAgentWakeLocalPin(){
+  try{
+    const ws=agentWs,generation=agentGeneration;
+    const live=()=>ws&&ws===agentWs&&generation===agentGeneration&&agentAuthed===true&&ws.readyState===1;
+    if(!live())return null;
+    const c=await vaultStorage(),origin=relayOrigin(c.relayUrl,false);
+    if(!live()||!vaultConfigured(c)||!vaultEnrolled(c)||vaultPairActive(c)||origin!==c.relayUrl||agentScope!==vaultScope(c)||pcCodeNow!==c.pcCode)return null;
+    const p=c.passwordVault;
+    const hash=async values=>hex(await crypto.subtle.digest('SHA-256',vaultBytes(JSON.stringify(values))));
+    const binding=await hash(['YTM_AGENT_WAKE_LOCAL_CONFIG_V1',chrome.runtime.id,origin,c.token,c.pcCode]),ownerPinDigest=await hash([p.credentialId,p.publicKey,p.origin]);
+    const stateDigest=await hash([p.authKey,c.lock.salt,c.lock.hash]);
+    return live()?{binding,ownerPinDigest,stateDigest,clientOrigin:'chrome-extension://'+chrome.runtime.id}:null;
+  }catch{return null;}
+}
+
+// Internal authenticated relay bridge. The qualified host supplies trusted
+// pins and broker implementation. No relay frame can choose the URL, key
+// or scope. Consent must be current at every outbound side effect, and only
+// an independently verified durable readback may be installed.
+function createAgentEnrollmentBridge({keys,local,readPins,broker,clientOrigin,readLocalPin=readAgentWakeLocalPin,clock=Date.now}){
+  let busy=false,clockHigh=-1;
+  const attempted=new Map(),short=/^[a-f0-9]{32}$/,hash=/^[a-f0-9]{64}$/,sig=/^[a-f0-9]{128}$/;
+  return async function receive(message,current,send){
+    if(busy||!current())return false;
+    busy=true;
+    try{
+      const m=structuredClone(message),first=await readLocalPin(),{context,pin}=structuredClone(await readPins());
+      if(!first||!current()||pin.clientOrigin!==clientOrigin||first.clientOrigin!==clientOrigin||first.binding!==context.binding||
+         first.ownerPinDigest!==pin.ownerPinDigest||!hash.test(first.stateDigest))return false;
+      const checkLocal=async(digest=first.ownerPinDigest,origin=clientOrigin)=>{
+        if(!current()||digest!==first.ownerPinDigest||origin!==first.clientOrigin)return false;
+        const fresh=await readLocalPin();
+        return !!fresh&&current()&&['binding','ownerPinDigest','stateDigest','clientOrigin'].every(k=>fresh[k]===first[k]);
+      };
+      if(m.type==='wake_target_proof_challenge'){
+        const targetFields=['roomScope','bindingDigest','headSequence','headDigest','ownerPinDigest','clientOrigin','consentGeneration','generation','qualificationDigest','nonceFloorPublicKey'];
+        const targetPin=Object.fromEntries(targetFields.map(k=>[k,pin[k]]));
+        const reply=await keys.signTarget(context,targetPin,m,{stillCurrent:current,checkLocalPin:checkLocal});
+        if(!reply||!current()||!await checkLocal()||!current())return false;
+        send(reply);return true;
+      }
+      if(m.type!=='wake_issuer_envelope'||Object.keys(m).length!==2)return false;
+      const e=m.envelope,a=e.approval;
+      const live=()=>{const now=clock();if(!Number.isSafeInteger(now)||now<clockHigh||now<0)return false;clockHigh=now;
+        return current()&&Number.isSafeInteger(e.ticketExpiresAt)&&Number.isSafeInteger(a.issuedAt)&&now>=a.issuedAt&&now<e.ticketExpiresAt&&e.ticketExpiresAt-now<=60000;};
+      if(!live()||!Number.isSafeInteger(pin.generation)||pin.generation<0||a.generation!==pin.generation+1||a.role!=='agent'||a.scope!==context.scope||
+         a.instance!==context.instance||e.ownerScope!==context.ownerScope||e.brokerOrigin!==context.brokerOrigin||
+         e.issuerPublicKey!==context.issuerPublicKey||a.brokerPublicKey!==context.brokerPublicKey||a.approvalId!==e.ticketNonce||!short.test(e.ticketNonce)||
+         !Number.isSafeInteger(pin.consentGeneration)||pin.consentGeneration<=0||!hash.test(pin.qualificationDigest)||
+         !Number.isSafeInteger(pin.qualificationExpiresAt)||pin.qualificationExpiresAt<a.grantExpiresAt||
+         await keys.verifyEnrollment(context,e)!==true||!live())return false;
+      // A lost broker result cannot authorize a retry in this session.
+      // The broker must also durably reject reused issuances across restart.
+      for(const [id,expires] of attempted)if(expires<=clockHigh)attempted.delete(id);
+      if(attempted.size>=128||attempted.has(e.ticketNonce))return false;
+      attempted.set(e.ticketNonce,e.ticketExpiresAt);
+      if(!await checkLocal()||!live()||await broker.verifyIssuance(structuredClone(e))!==true||!live())return false;
+      const {challenge,expiresAt}=await broker.challenge({envelope:structuredClone(e)});
+      if(!live()||!short.test(challenge)||!Number.isSafeInteger(expiresAt)||expiresAt<=clockHigh||expiresAt-clockHigh>30000||expiresAt>e.ticketExpiresAt)return false;
+      if(!await checkLocal()||!live()||clockHigh>=expiresAt)return false;
+      const proof=await keys.signEnrollment(context,e,challenge,expiresAt);
+      if(!sig.test(proof||'')||!live()||!await checkLocal()||!live()||clockHigh>=expiresAt)return false;
+      const committed=await broker.finish({envelope:structuredClone(e),challenge,expiresAt,proof});
+      if(!live()||committed!==true)return false;
+      const saved=structuredClone(await broker.readVerifiedPin(a.grantId));
+      const g=saved.enrollment;
+      if(!live()||Object.hasOwn(saved,'binding')||saved.consentGeneration!==pin.consentGeneration||
+         saved.qualificationDigest!==pin.qualificationDigest||saved.qualificationExpiresAt!==pin.qualificationExpiresAt||
+         g.grantId!==a.grantId||g.generation!==a.generation||g.scope!==a.scope||g.instance!==a.instance||g.role!=='agent'||g.publicKey!==a.brokerPublicKey||
+         g.issuedAt!==a.issuedAt||g.expiresAt!==a.grantExpiresAt||await broker.verifyIssuance(structuredClone(e))!==true||!live()||!await checkLocal()||!live())return false;
+      // Attach the private local binding only after independent readback.
+      return await local.installFromAuthenticatedRelay({...saved,binding:context.binding})===true&&live()&&await checkLocal()&&live();
+    }catch{return false;}finally{busy=false;}
+  };
 }
 
 // Default-off integration seam for a future independent wake transport.
@@ -1233,6 +1347,7 @@ function createQualifiedAgentWakeLocal({enabled=false,verifyCurrentAuthority,clo
   return Object.freeze({installFromAuthenticatedRelay,receiveNotice,revoke:store.revoke});
 }
 
+let agentEnrollmentBridge=null;
 async function ensureAgent() { return ensureAgentExpected(null); }
 
 async function ensureAgentExpected(expected) {
@@ -1282,6 +1397,12 @@ async function ensureAgentExpected(expected) {
   ws.onmessage = async (ev) => {
     if (agentWs !== ws) return;
     let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if(m?.type==='wake_target_proof_challenge'||m?.type==='wake_issuer_envelope'){
+      const bridge=agentEnrollmentBridge;
+      const current=()=>generation===agentGeneration&&agentWs===ws&&agentAuthed===true&&guarded===true&&ws.readyState===1&&agentEnrollmentBridge===bridge;
+      if(bridge&&current()&&typeof ev.data==='string'&&new TextEncoder().encode(ev.data).byteLength<=8192)await bridge(m,current,reply=>ws.send(JSON.stringify(reply)));
+      return;
+    }
     if (m.type === 'challenge') {
       if (!pcCodeNow) return;
       const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pcCodeNow), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);

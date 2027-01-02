@@ -46,7 +46,7 @@ async function readBody(r){const reader=r.body?.getReader();if(!reader)throw una
 // No arbitrary caller-supplied URL or provider selector can bypass these.
 const appFields=['version','authorityPinDigest','namespace','generation','journalResourceDigest','journalKeyDigest','grantVerifierDigest','ownerResources','authorityReserveRequests'];
 const owners=['Neon','Supabase','Cloudflare D1','Turso'];
-function createNativeDoWriteLog({slot,endpointUrl,authorityPin,appPin,readKey,appendKey,authorityFloor,retainedLatestHead,readExternalAuthorityFloorProof,readLatestPinProof,readAppendProof,verificationKey,floorVerificationKey,reserve,fetchImpl=globalThis.fetch,now=Date.now,nonceFactory=()=>crypto.randomBytes(32).toString('hex')}={}){
+function createNativeDoWriteLog({slot,payloadStore,endpointUrl,authorityPin,appPin,readKey,appendKey,authorityFloor,retainedLatestHead,readExternalAuthorityFloorProof,readLatestPinProof,readAppendProof,verificationKey,floorVerificationKey,reserve,fetchImpl=globalThis.fetch,now=Date.now,nonceFactory=()=>crypto.randomBytes(32).toString('hex')}={}){
  let url;try{url=new URL(endpointUrl);}catch{throw unavailable();}
  if(!isNativeWriteLogSlot(slot)||slot.binding.journalDomain!=='Cloudflare DO'||!slot.opaqueBinding||url.protocol!=='https:'||url.username||url.password||url.port||url.pathname!==PATH||url.search||url.hash||url.href!==endpointUrl||
     !exact(authorityPin,authorityFields)||!authorityFields.every(k=>hex(authorityPin[k]))||!exact(appPin,appFields)||appPin.version!==1||!appFields.filter(k=>!['version','ownerResources','authorityReserveRequests'].includes(k)).every(k=>hex(appPin[k]))||!Number.isSafeInteger(appPin.authorityReserveRequests)||appPin.authorityReserveRequests<4||appPin.authorityReserveRequests>100||
@@ -137,6 +137,7 @@ function createNativeDoWriteLog({slot,endpointUrl,authorityPin,appPin,readKey,ap
   admissions.set(value,Object.freeze({slot,intentHead:actual.observed.intentHead,log:api}));return value;
  }
  async function admit(){return serial(async()=>{
+  if(slot.retainPayload)await slot.retainPayload(payloadStore);
   let actual=await read();
   if(actual.observed.state==='floor'){if(!actual.pinned)throw unavailable();await send('append',{expectedHead:floor,record:slot.buildIntent()});actual=await read();}
   if(!actual.pinned)throw unavailable();
@@ -157,7 +158,12 @@ function createNativeDoWriteLog({slot,endpointUrl,authorityPin,appPin,readKey,ap
   if(!actual.pinned||actual.observed.state!=='result'||!equal(actual.observed.resultHead,result))throw unavailable();
   return actual.observed;
  });}
- const api=Object.freeze({slot,authorityNamespace:ap.namespace,readSlot,admit,finalize,mode:'staged_native_do_app_log',productionEligible:false,authorityGranted:false,applicationAck:false,independentAuthorityActivated:false});
+ const confirmResult=()=>serial(async()=>{
+  const actual=await read();
+  if(!actual.pinned||actual.observed.state!=='result'||!slot.current())throw unavailable();
+  return actual.observed;
+ });
+ const api=Object.freeze({slot,confirmResult,authorityNamespace:ap.namespace,readSlot,admit,finalize,mode:'staged_native_do_app_log',productionEligible:false,authorityGranted:false,applicationAck:false,independentAuthorityActivated:false});
  logs.add(api);return api;
 }
 module.exports={createNativeDoWriteLog,isNativeDoWriteLog,nativeDoWriteLogAdmission,nativeDoAppendSubject};

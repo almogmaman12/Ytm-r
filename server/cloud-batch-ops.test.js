@@ -1,4 +1,5 @@
 'use strict';
+const nativeCoverage=require('./cloud-native-coverage-fixture');
 const {trackSuccessful,createOperationTrace,noteFixtureNativeBatch}=require('./cloud-operation-coverage-fixture');
 const {localWireAtomic}=require('./cloud-local-named-wire-fixture');
 const assert=require('node:assert/strict');
@@ -23,7 +24,7 @@ async function postgres(){
   await require('./system-ops').createOps(q).init();
   await require('./listening-stats').createListeningStore(q).init();
   return {
-    close:()=>db.close(), q,
+    db,close:()=>db.close(), q,
     atomic:(batch,failAt)=>{noteFixtureNativeBatch('local_postgres_transaction');return db.transaction(async tx=>{
       const rows=[];
       for(const [i,{sql,params}] of batch.entries()){
@@ -38,7 +39,7 @@ function sqlite(wireProvider=null){
   const db=new DatabaseSync(':memory:');
   for(const {sql} of migration()) db.exec(sql);
   return {
-    close:()=>db.close(),q:(sql,params=[])=>db.prepare(sql).all(...params),
+    db,close:()=>db.close(),q:(sql,params=[])=>db.prepare(sql).all(...params),
     async atomic(batch,failAt){
       if(wireProvider)return localWireAtomic(wireProvider,db,{failAt:()=>failAt})(batch);
       noteFixtureNativeBatch('local_sqlite_transaction');db.exec('BEGIN');
@@ -58,10 +59,11 @@ function sqlite(wireProvider=null){
 }
 
 async function exerciseBatches(t,providers){
-  let expected;
+  let expected,pgIndex=0;
   for(const [provider,wire] of providers){
     const backend=provider==='postgres'?await postgres():sqlite(wire?provider:null);
     t.after(()=>backend.close());
+    if(nativeCoverage.enabled)backend.atomic=await nativeCoverage.nativeRun(backend.db,provider==='postgres'?['Neon','Supabase'][pgIndex++]:provider==='d1'?'Cloudflare D1':'Turso');
     let failAt;
     const trace=createOperationTrace(provider,'batches',batch=>backend.atomic(batch,failAt),provider==='postgres'?'local_postgres_transaction':!wire?'local_sqlite_transaction':provider==='d1'?'local_mock_d1_primary_batch':'local_mock_turso_hrana_pipeline',{enabled:!wire&&process.env.YTMR_LOCAL_NAMED_COST_TRACE==='1'});
     const tracked=trackSuccessful(createBatchOps(provider,trace.run),'batches',trace),adapter=tracked.api;
@@ -71,7 +73,7 @@ async function exerciseBatches(t,providers){
       totals:[{day:at,calls:'9007199254740993',errors:1,ms:22}],checkpoint:{observed:135,ended:null}
     };
     failAt=1;
-    await assert.rejects(adapter.flushSystem(request),wire?/D1 transaction rolled back|Turso batch not confirmed/:/synthetic transaction loss/);
+    await assert.rejects(adapter.flushSystem(request),nativeCoverage.enabled?/Native provider outcome unconfirmed/:wire?/D1 transaction rolled back|Turso batch not confirmed/:/synthetic transaction loss/);
     assert.equal((await backend.q("SELECT id FROM ytmr_connections_v1 WHERE id='conn'")).length,0);
     failAt=undefined;
     await adapter.flushSystem(request);

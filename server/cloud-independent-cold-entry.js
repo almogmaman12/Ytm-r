@@ -8,6 +8,7 @@ const fail=()=>Object.assign(Error('Cloud router configuration unavailable'),{co
 const scope=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const request=x=>typeof x==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(x);
 const socket=x=>x!==null&&(typeof x==='object'||typeof x==='function');
+const pendingShare=()=>Object.freeze({status:'pending',applicationAck:false});
 const current=fn=>{try{return typeof fn==='function'&&fn()===true;}catch{return false;}};
 
 // Fixed route; no general named dispatch or externally selected operation.
@@ -75,6 +76,7 @@ function createProductionIndependentColdEntry(){
  return Object.freeze({
    startup:async()=>{throw fail();},
    loadOwnerLayout:route.loadOwnerLayout,
+   revokeOwnerShare:async()=>pendingShare(),
    status:()=>Object.freeze({authorityVerified:false,authorizationReady:false,servicesReady:false,reason:'independent_authority_unqualified'}),
    productionEligible:false
  });
@@ -82,4 +84,57 @@ function createProductionIndependentColdEntry(){
 // This function is only the local isolated proof composition. It is never
 // selected or imported by the production factory above.
 function createFixtureIndependentOwnerLayoutEntry(options){return layoutBoundary(options);}
-module.exports={createProductionIndependentColdEntry,createFixtureIndependentOwnerLayoutEntry};
+// Explicit isolated integration of the signed native-fleet host boundary.
+// The production entry above cannot instantiate this from a request,
+// imported fixture or environment toggle. A real provisioned authority
+// loader and qualified owner-auth routing remain separate prerequisites.
+function createFixtureIndependentFleetEntry({admission,requestIdentity}={}){
+ if(!require('./cloud-native-fleet-admission').isNativeFleetAdmission(admission)||
+    !require('./cloud-native-request-identity').isDurableRequestIdentity(requestIdentity)||!admission.matchesRequestIdentity(requestIdentity))throw fail();
+ const sessions=new WeakMap(),inflight=new WeakMap();
+ let closed=false;
+ const generation=()=>closed?null:admission.currentGeneration();
+ async function bindOwner({ws,roomScope,stillOwner,authenticate,authorize}={}){
+  if(!socket(ws)||!scope(roomScope)||!current(stillOwner)||sessions.has(ws)||inflight.has(ws)||
+    typeof authenticate!=='function'||typeof authorize!=='function')return false;
+  const call=Object.freeze({});inflight.set(ws,call);
+  let g;try{await admission.start();g=generation();}catch{if(inflight.get(ws)===call)inflight.delete(ws);return false;}
+  if(!g||inflight.get(ws)!==call||!current(stillOwner)){if(inflight.get(ws)===call)inflight.delete(ws);return false;}
+  const fresh=()=>generation()===g&&current(stillOwner)&&inflight.get(ws)===call;
+  try{
+   const ok=await admission.run(roomScope,[],async services=>
+    fresh()&&await authenticate(services)===true&&fresh()&&await authorize(services)===true&&fresh(),fresh);
+   if(ok!==true||!fresh())return false;
+   sessions.set(ws,Object.freeze({roomScope,g,stillOwner}));return true;
+  }catch{return false;}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
+ }
+ async function revokeOwnerShare({ws,roomScope,request:rid,intent,stillOwner}={}){
+  if(!socket(ws)||!scope(roomScope)||!request(rid)||!current(stillOwner)||inflight.has(ws))return pendingShare();
+  const session=sessions.get(ws);
+  if(!session||session.roomScope!==roomScope||!current(session.stillOwner))return pendingShare();
+  const call=Object.freeze({});inflight.set(ws,call);
+  // Recheck the exact socket/room and opaque generation across each async
+  // preparation/materialization phase, including a demand-driven transfer.
+  const pinFresh=()=>sessions.get(ws)===session&&inflight.get(ws)===call&&session.g===admission.currentPinnedGeneration()&&
+   current(session.stillOwner)&&current(stillOwner);
+  const fresh=()=>pinFresh()&&session.g===generation();
+  try{
+   await admission.start();
+   if(!fresh())return pendingShare();
+   // A call-specific guard is propagated into the runtime's actual named
+   // authorizer, not merely checked before and after the public command.
+   const route=require('./cloud-owner-native-share-route').createOwnerNativeShareRoute({
+    requestIdentity,runPrepared:(plan,fn)=>admission.runPrepared(plan,fn,pinFresh),
+    verifyFleet:()=>fresh()
+   });
+   const result=await route.revokeOwnerShare({roomScope,intent,stillOwner:fresh});
+   if(!fresh()||result?.applicationAck!==false)return pendingShare();
+   return result;
+  }catch{return pendingShare();}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
+ }
+ function removeSocket(ws){if(socket(ws)){sessions.delete(ws);inflight.delete(ws);}}
+ function close(){closed=true;admission.close();}
+ return Object.freeze({startup:admission.start,bindOwner,revokeOwnerShare,
+  loadOwnerLayout:async()=>false,status:admission.status,removeSocket,close,productionEligible:false});
+}
+module.exports={createProductionIndependentColdEntry,createFixtureIndependentOwnerLayoutEntry,createFixtureIndependentFleetEntry};

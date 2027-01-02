@@ -278,7 +278,7 @@ internal sealed partial class CompanionContext : ApplicationContext
     {
         backgroundLaunch = background;
         _ = dispatcher.Handle; // Marshal remote updater work onto the same UI thread as the tray updater.
-        native = new NativeMonitor(RemoteSnapshot, CompanionSnapshot, DispatchRemoteUpdate, ()=>new FileAccessPolicy(!settingsUnreadable && settings.NativeFiles && !string.IsNullOrEmpty(settings.NativeConfig),settings.NativeFilesDocuments,settings.NativeFilesDownloads,settings.NativeFiles&&settings.NativeFilesUnsavedWord&&!settingsUnreadable&&!string.IsNullOrEmpty(settings.NativeConfig)), DispatchPasswordVault);
+        native = new NativeMonitor(RemoteSnapshot, CompanionSnapshot, DispatchRemoteUpdate, ()=>new FileAccessPolicy(!settingsUnreadable && settings.NativeFiles && !string.IsNullOrEmpty(settings.NativeConfig),settings.NativeFilesDocuments,settings.NativeFilesDownloads,settings.NativeFiles&&settings.NativeFilesUnsavedWord&&!settingsUnreadable&&!string.IsNullOrEmpty(settings.NativeConfig)), DispatchPasswordVault,readWakeLocalPin:DispatchWakeLocalPin);
         try
         {
             settings = Store.Load();

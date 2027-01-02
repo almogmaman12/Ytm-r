@@ -125,3 +125,29 @@ test('current retention explains the blocker and distinguishes available evidenc
   p.providers.Neon.latency={ms:5,observedAt:now+1};p.providers.Neon.stability={successFraction:.99,observedAt:now-7200001};
   assert.deepEqual(row(evaluateSelection(p),'Neon').availableFactors,['forecast']);
 });
+
+test('sealed four-provider ranking accounts for exact transfer cost, stale cost, hysteresis and sole survivor',async()=>{
+ const {createRecoveryController}=await import('./cloud-authority-recovery.mjs');
+ const {isolatedTransportContract:transport}=await import('./cloud-witness-coordinator.mjs');
+ async function choose(owner,metrics){
+  let time=10000,choice=null;
+  const checkpoint={revision:'7',digest:'a'.repeat(64)},epoch='4';
+  const adapters=Object.fromEntries(Object.keys(metrics).map(name=>[name,{transport,
+   inspect:()=>({...checkpoint,epoch,phase:owner===name?'frozen':'standby'}),verifySeal:()=>true}]));
+  const ctrl=createRecoveryController({now:()=>time,cooldownMs:1000,adapters,
+   coordinator:{productionEligible:false,inspectAuthority:()=>({owner,phase:'sealed',epoch,checkpoint}),
+    startup:()=>assert.fail(),resume:()=>assert.fail(),begin:(name,raw,check)=>{
+     assert(check());choice=name;return {status:'pending',owner:name};
+    }},witness:{transport,recoverPending:()=>assert.fail()},
+   measure:name=>{const [remainingFraction,fraction,revision]=metrics[name];return {provider:name,
+    checkedAt:time,quotaSource:'provider',quotaVerified:true,health:'healthy',latencyMs:20,
+    remainingFraction,transferCost:{epoch,...checkpoint,observedAt:time,fraction,revision:revision??'7'}};}
+  });
+  time+=1500;await ctrl.tick();return choice;
+ }
+ const candidates={Neon:[.95,.55],Supabase:[.9,.01,'6'],'Cloudflare D1':[.97,.79],Turso:[.83,.02]};
+ assert.equal(await choose('Neon',candidates),'Turso');
+ assert.equal(await choose('Neon',{...candidates,Neon:[.8,.04]}),'Neon');
+ for(const provider of Object.keys(candidates))assert.equal(await choose(null,{[provider]:[.8,.01]}),provider);
+ assert.equal(await choose(null,{Turso:[.8,.01,'6']}),null);
+});
