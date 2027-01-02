@@ -212,7 +212,24 @@ function operations(name,runAtomic,options={}){
       confirmCompanionBackupDeletion(result[0],room);
       return result[0];
     },
-    savePreferences:value=>last(prefs.upsert(value)),
+    async savePreferences(value,markReadOnly=false){
+      if(markReadOnly!==true)return last(prefs.upsert(value));
+      // Fixed deterministic monotonic effect. No volatile predecessor or
+      // server-clock clamp in the persisted arguments. The owner runtime's
+      // authenticated native slot pins the exact write revision.
+      if(!value||Object.keys(value).length!==2||typeof value.scope!=='string'||! /^[a-f0-9]{64}$/.test(value.scope)||
+        !Number.isSafeInteger(value.readAt)||value.readAt<=0||value.readAt>253402300739999)throw Error('Invalid mark-read intent');
+      const base=JSON.stringify({push:false,documents:true,calendar:true,readAt:value.readAt});
+      const current=pg?"(ytmr_ops_prefs_v1.data->>'readAt')":"json_extract(ytmr_ops_prefs_v1.data,'$.readAt')";
+      const doc=pg?"jsonb_typeof(ytmr_ops_prefs_v1.data)='object' AND COALESCE(jsonb_typeof(ytmr_ops_prefs_v1.data->'cloud'),'null') IN ('null','object')":"json_type(ytmr_ops_prefs_v1.data)='object' AND COALESCE(json_type(ytmr_ops_prefs_v1.data,'$.cloud'),'null') IN ('null','object')";
+      const validPrior=pg?`CASE WHEN NOT (ytmr_ops_prefs_v1.data ? 'readAt') THEN true WHEN jsonb_typeof(ytmr_ops_prefs_v1.data->'readAt')='number' AND ${current} ~ '^[0-9]+$' THEN CAST(${current} AS numeric)<=253402300739999 ELSE false END`:`json_type(ytmr_ops_prefs_v1.data,'$.readAt') IS NULL OR (json_type(ytmr_ops_prefs_v1.data,'$.readAt')='integer' AND ${current} BETWEEN 0 AND 253402300739999)`;
+      const update=pg?`jsonb_set(ytmr_ops_prefs_v1.data,'{readAt}',to_jsonb(GREATEST(COALESCE(CAST(${current} AS bigint),0),${p(3,'bigint')})))`:`json_set(ytmr_ops_prefs_v1.data,'$.readAt',MAX(COALESCE(${current},0),${p(3,'bigint')}))`;
+      const result=await runAtomic([stmt(`INSERT INTO ytmr_ops_prefs_v1(scope,data) VALUES (${p(1)},${p(2,'jsonb')}) ON CONFLICT(scope) DO UPDATE SET data=${update} WHERE ${doc} AND (${validPrior}) RETURNING scope,${text('data')} AS data`,value.scope,base,String(value.readAt))]);
+      const rows=result?.[0];if(!Array.isArray(result)||result.length!==1||!Array.isArray(rows)||rows.length!==1||rows[0]?.scope!==value.scope||typeof rows[0].data!=='string')throw Error('Mark-read effect unconfirmed');
+      const docRead=require('./cloud-preference-document').preferenceDocument(rows[0].data),rawReadAt=JSON.parse(docRead.fields.get('readAt'));
+      if(!Number.isSafeInteger(rawReadAt)||rawReadAt<value.readAt||rawReadAt>253402300739999)throw Error('Mark-read effect unconfirmed');
+      return rows;
+    },
     loadPreferences:()=>last(stmt('SELECT scope,'+text('data')+' AS data FROM ytmr_ops_prefs_v1')),
     readRelaySession:id=>last(sessions.read({id})),
     readRelaySessions:cutoff=>last(stmt('SELECT id,CAST(started_ms AS TEXT) AS started_ms,CAST(observed_ms AS TEXT) AS observed_ms,CAST(ended_ms AS TEXT) AS ended_ms FROM ytmr_relay_sessions_v1 WHERE observed_ms>'+p(1,'bigint')+' ORDER BY started_ms DESC,id LIMIT 50',timestamp(cutoff))),

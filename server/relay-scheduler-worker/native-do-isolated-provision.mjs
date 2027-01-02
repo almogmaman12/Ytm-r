@@ -5,7 +5,8 @@ import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {canonical,buildQualificationArtifact,validateHostedQualificationPlan,deploymentRules,bounds} from './native-do-isolated-qualification-plan.mjs';
+import {canonical,buildQualificationArtifact,validateHostedQualificationPlan,validateQualificationRateKeyProof,deploymentRules,bounds} from './native-do-isolated-qualification-plan.mjs';
+import {qualificationRateKeyProof} from './native-do-isolated-qualification-worker.mjs';
 import {buildSyntheticQualification,qualificationRateIds,verifyQualificationVersion,publicBindingsCommitment} from './native-do-isolated-hosted-functional.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex'),hex=(v,n=64)=>typeof v==='string'&&v.length===n&&/^[a-f0-9]+$/.test(v)&&v!=='0'.repeat(n);
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
@@ -18,11 +19,11 @@ function validatedTarget(x){
  must(exact(x,targetFields)&&sha(canonical(x))===isolatedTargetDigest&&hex(x.account,32)&&/^ytmr-do-qualification-[a-z0-9][a-z0-9-]{0,32}$/.test(x.workerName)&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(x.accountSubdomain)&&uuid(x.blankVersion)&&positive(x.functionalEnvironmentId)&&positive(x.reviewerId));return x;
 }
 const gh='https://api.github.com/repos/'+REPO+'/';
-const secretNames=['QUAL_TOKEN','NATIVE_AUTHORITY_READ_KEY','NATIVE_AUTHORITY_CAS_KEY','NATIVE_APP_LOG_READ_KEY','NATIVE_APP_LOG_APPEND_KEY'];
+const secretNames=['QUAL_TOKEN','QUAL_RATE_ROOT','NATIVE_AUTHORITY_READ_KEY','NATIVE_AUTHORITY_CAS_KEY','NATIVE_APP_LOG_READ_KEY','NATIVE_APP_LOG_APPEND_KEY'];
 const fixedKeyNames=['authorityPrivate','floorPrivate','appPrivate','journalKey',...secretNames];
-const flags=['isolatedOnly','syntheticOnly','freePlanVerified','scopedTokenVerified','zeroApplicationDatabaseBindingsVerified','noProductionCredentialsVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified','soleWriterVerified','cleanupPlanApproved','isolatedRateNamespacesVerified'];
+const flags=['isolatedOnly','syntheticOnly','freePlanVerified','scopedTokenVerified','zeroApplicationDatabaseBindingsVerified','noProductionCredentialsVerified','noZoneRoutesVerified','noBuildsVerified','headroomVerified','environmentRulesVerified','adminBypassDisabledVerified','soleWriterVerified','cleanupPlanApproved'];
 const quotaFields=['remainingWorkerRequests','remainingDoRequests','remainingDoReadRows','remainingDoWriteRows','remainingStorageBytes','remainingDurationMs','periodResetAt','observedAt','receiptDigest'];
-const fields=['format','sourceSha','artifactDigest','qualificationId','target','keysDigest','wrapKeyDigest','editorTokenDigest','readerTokenDigest','editorIssuedAt','readerIssuedAt','editorExpiresAt','readerExpiresAt','issuedAt','expiresAt','quota','reviewNonce','environmentId','scope',...flags];
+const fields=['format','sourceSha','artifactDigest','qualificationId','target','keysDigest','wrapKeyDigest','editorTokenDigest','readerTokenDigest','editorIssuedAt','readerIssuedAt','editorExpiresAt','readerExpiresAt','issuedAt','expiresAt','quota','reviewNonce','environmentId','scope','rateKeyProof',...flags];
 const token=v=>typeof v==='string'&&/^[\x21-\x7e]{20,8192}$/.test(v);
 function checkQuota(q,now,expiry){
  must(exact(q,quotaFields)&&hex(q.receiptDigest)&&positive(q.observedAt)&&q.observedAt<=now&&now-q.observedAt<=15*60000&&positive(q.periodResetAt)&&q.periodResetAt>expiry);
@@ -30,10 +31,10 @@ function checkQuota(q,now,expiry){
 }
 export function validateProvisionPlan(raw,env,now=Date.now()){
  must(typeof raw==='string'&&Buffer.byteLength(raw)<16384&&positive(now));const p=JSON.parse(raw),digest=sha(raw),target=validatedTarget(p.target);
- must(exact(p,fields)&&raw===canonical(p)&&p.format==='ytmr-native-do-isolated-provision-v1'&&p.scope==='Individual Workers Editor and Content Read-Only'&&flags.every(k=>p[k]===true)&&hex(p.sourceSha,40)&&hex(p.artifactDigest)&&hex(p.qualificationId)&&hex(p.keysDigest)&&hex(p.wrapKeyDigest)&&hex(p.editorTokenDigest)&&hex(p.readerTokenDigest)&&p.editorTokenDigest!==p.readerTokenDigest&&hex(p.reviewNonce)&&positive(p.environmentId)&&p.environmentId!==target.functionalEnvironmentId);
+ must(exact(p,fields)&&raw===canonical(p)&&p.format==='ytmr-native-do-isolated-provision-v2'&&p.scope==='Individual Workers Editor and Content Read-Only'&&flags.every(k=>p[k]===true)&&hex(p.sourceSha,40)&&hex(p.artifactDigest)&&hex(p.qualificationId)&&hex(p.keysDigest)&&hex(p.wrapKeyDigest)&&hex(p.editorTokenDigest)&&hex(p.readerTokenDigest)&&p.editorTokenDigest!==p.readerTokenDigest&&hex(p.reviewNonce)&&positive(p.environmentId)&&p.environmentId!==target.functionalEnvironmentId);
  must(positive(p.issuedAt)&&positive(p.expiresAt)&&p.issuedAt<=now&&p.expiresAt-now>=300000&&p.expiresAt-p.issuedAt<=bounds.maxWindowMs);
  for(const [i,e] of [[p.editorIssuedAt,p.editorExpiresAt],[p.readerIssuedAt,p.readerExpiresAt]])must(positive(i)&&positive(e)&&i<=p.issuedAt&&e>=p.expiresAt&&e-i<=bounds.maxWindowMs);
- checkQuota(p.quota,now,p.expiresAt);
+ validateQualificationRateKeyProof(p.rateKeyProof,p.qualificationId,false);checkQuota(p.quota,now,p.expiresAt);
  must(env?.GITHUB_REPOSITORY===REPO&&env.GITHUB_WORKFLOW_REF===REPO+'/'+PATH+'@refs/heads/main'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.GITHUB_SHA===p.sourceSha&&env.EXPECTED_SOURCE_SHA===p.sourceSha&&env.EXPECTED_PLAN_DIGEST===digest&&env.GITHUB_ACTOR==='github-actions[bot]'&&env.GITHUB_TRIGGERING_ACTOR==='github-actions[bot]'&&/^[1-9][0-9]{0,18}$/.test(env.GITHUB_RUN_ID||''));
  const review='ytmr-native-do-provision-v1:'+sha(canonical({domain:'YTM-NATIVE-DO-PROVISION-REVIEW-V1',planDigest:digest,repo:REPO,workflow:PATH,environment:ENV,run:env.GITHUB_RUN_ID,attempt:'1',sha:p.sourceSha,environmentId:p.environmentId,reviewerId:target.reviewerId,expiry:p.expiresAt,targetDigest:isolatedTargetDigest}));
  return {p,digest,review,target};
@@ -62,15 +63,15 @@ function namespace(v,target){
 }
 function bindings(vars,keys,p,ns,active){
  const ids=qualificationRateIds(p.qualificationId);must(new Set(ids).size===2);
- return [...Object.entries(vars).map(([name,text])=>({type:'plain_text',name,text})),...(['QUAL_TOKEN',...(active?secretNames.slice(1):[])].map(name=>({type:'secret_text',name,text:keys[name]}))),
+ return [...Object.entries(vars).map(([name,text])=>({type:'plain_text',name,text})),...((active?secretNames:secretNames.slice(0,2)).map(name=>({type:'secret_text',name,text:keys[name]}))),
  {type:'durable_object_namespace',name:'NATIVE_AUTHORITY_DO',class_name:deploymentRules.className,...(ns?{namespace_id:ns}:{})},
  ...['NATIVE_AUTHORITY_RATE_LIMITER','NATIVE_APP_LOG_RATE_LIMITER'].map((name,i)=>({type:'ratelimit',name,namespace_id:ids[i],simple:{limit:100,period:60}}))];
 }
 function verifyDiscovery(v,artifact,vars,p,version,target){
- verifyModules(v,artifact);must(v.id===version&&Array.isArray(v.bindings)&&v.bindings.length===Object.keys(vars).length+4&&new Set(v.bindings.map(x=>x.name)).size===v.bindings.length);
+ verifyModules(v,artifact);must(v.id===version&&Array.isArray(v.bindings)&&v.bindings.length===Object.keys(vars).length+5&&new Set(v.bindings.map(x=>x.name)).size===v.bindings.length);
  for(const [name,text] of Object.entries(vars)){const b=v.bindings.find(x=>x.name===name);must(b?.type==='plain_text'&&b.text===text);}
- const secret=v.bindings.find(b=>b.name==='QUAL_TOKEN');must(secret?.type==='secret_text'&&!Object.hasOwn(secret,'text')&&!Object.hasOwn(secret,'value'));
- const ids=qualificationRateIds(p.qualificationId);for(const [i,name] of ['NATIVE_AUTHORITY_RATE_LIMITER','NATIVE_APP_LOG_RATE_LIMITER'].entries()){const b=v.bindings.find(x=>x.name===name);must(b?.type==='ratelimit'&&b.namespace_id===ids[i]&&b.simple?.limit===100&&b.simple?.period===60);}
+ for(const name of secretNames.slice(0,2)){const secret=v.bindings.find(b=>b.name===name);must(secret?.type==='secret_text'&&!Object.hasOwn(secret,'text')&&!Object.hasOwn(secret,'value'));}
+ const ids=qualificationRateIds(p.qualificationId);for(const [i,name] of ['NATIVE_AUTHORITY_RATE_LIMITER','NATIVE_APP_LOG_RATE_LIMITER'].entries()){const b=v.bindings.find(x=>x.name===name);must(b?.type==='ratelimit'&&b.namespace_id===ids[i]&&b.simple?.limit===100&&b.simple?.period===60&&(exact(b.simple,['limit','period'])||exact(b.simple,['limit','period','mitigation_timeout'])&&b.simple.mitigation_timeout===0));}
  return namespace(v,target);
 }
 export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,editorToken,readerToken,syntheticKeys,wrapKey,serverRoot,fetchImpl,now=Date.now}={}){
@@ -79,9 +80,10 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  try{
  must(typeof now==='function'&&typeof fetchImpl==='function'&&[githubToken,editorToken,readerToken].every(token)&&new Set([githubToken,editorToken,readerToken]).size===3&&typeof syntheticKeys==='string'&&Buffer.byteLength(syntheticKeys)<8192);
  const {p,digest,review,target}=validateProvisionPlan(staticPlan,env,now()),keys=JSON.parse(syntheticKeys);cleanup.expiresAt=p.expiresAt;cleanup.target=target;const origin='https://'+target.workerName+'.'+target.accountSubdomain+'.workers.dev',cf='https://api.cloudflare.com/client/v4/accounts/'+target.account+'/workers/';
- must(JSON.stringify(keys)===syntheticKeys&&exact(keys,fixedKeyNames)&&sha(syntheticKeys)===p.keysDigest&&hex(wrapKey)&&sha(wrapKey)===p.wrapKeyDigest&&![keys.journalKey,...secretNames.map(k=>keys[k])].includes(wrapKey)&&sha(editorToken)===p.editorTokenDigest&&sha(readerToken)===p.readerTokenDigest&&[keys.journalKey,...secretNames.map(k=>keys[k])].every(x=>hex(x))&&new Set([keys.journalKey,...secretNames.map(k=>keys[k])]).size===6);
+ must(JSON.stringify(keys)===syntheticKeys&&exact(keys,fixedKeyNames)&&sha(syntheticKeys)===p.keysDigest&&hex(wrapKey)&&sha(wrapKey)===p.wrapKeyDigest&&![keys.journalKey,...secretNames.map(k=>keys[k])].includes(wrapKey)&&sha(editorToken)===p.editorTokenDigest&&sha(readerToken)===p.readerTokenDigest&&[keys.journalKey,...secretNames.map(k=>keys[k])].every(x=>hex(x))&&new Set([keys.journalKey,...secretNames.map(k=>keys[k])]).size===7);
  // Validate key derivation before any cloud call with an inert fictional object ID.
  buildSyntheticQualification({qualificationId:p.qualificationId,origin,objectId:'1'.repeat(64),issuedAt:p.issuedAt,expiresAt:p.expiresAt,keys});
+ must(isDeepStrictEqual(qualificationRateKeyProof({QUAL_MODE:'discover',QUAL_ID:p.qualificationId,QUAL_TOKEN:keys.QUAL_TOKEN,QUAL_RATE_ROOT:keys.QUAL_RATE_ROOT}),p.rateKeyProof));
  tmp=await mkdtemp(join(tmpdir(),'ytmr-do-provision-'));const built=await buildQualificationArtifact({serverRoot,outputDir:tmp,checkoutSha:p.sourceSha});must(built.digest===p.artifactDigest);
  const modules=await Promise.all(built.artifact.modules.map(async m=>({name:m.name,content_type:m.type==='ESModule'?'application/javascript+module':'application/javascript',content_base64:(await readFile(join(tmp,m.name))).toString('base64')})));
  const start=now();let last=start;
@@ -117,12 +119,12 @@ export async function provisionIsolatedNativeDo({staticPlan,env,githubToken,edit
  verifyDeployment(await get(metadata),cleanup.discoveryVersion,discoveryDeployment);
  state.stage='discovery_request';must(++state.workerRequests===1);const at=clock(),url=origin+'/qualification/native-do/v1/discover';
  const res=await fetchImpl(url,{method:'POST',headers:{'Content-Type':'application/json','x-qualification-token':keys.QUAL_TOKEN},body:'{}',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(Math.min(8000,p.expiresAt-at))});
- must(res?.status===200&&res.redirected!==true&&(!res.url||res.url===url));const discovered=await responseJSON(res,4096);must(exact(discovered,['version','objectId','storageInitialized'])&&discovered.version===1&&discovered.storageInitialized===false&&hex(discovered.objectId));cleanup.opaqueObjectId=discovered.objectId;clock();
+ must(res?.status===200&&res.redirected!==true&&(!res.url||res.url===url));const discovered=await responseJSON(res,4096);must(exact(discovered,['version','objectId','storageInitialized','rateKeyProof'])&&discovered.version===1&&discovered.storageInitialized===false&&isDeepStrictEqual(discovered.rateKeyProof,p.rateKeyProof)&&hex(discovered.objectId));cleanup.opaqueObjectId=discovered.objectId;clock();
  const f=buildSyntheticQualification({qualificationId:p.qualificationId,origin,objectId:discovered.objectId,issuedAt:p.issuedAt,expiresAt:p.expiresAt,keys});
  state.stage='active_upload';await proveMain();cleanup.activeVersion=await upload({...config,bindings:bindings(f.vars,keys,p,cleanup.namespaceId,true)});must(new Set([target.blankVersion,cleanup.discoveryVersion,cleanup.activeVersion]).size===3);
  const deploymentId=await activate(cleanup.activeVersion);const v=await get(vpath(cleanup.activeVersion),2*1024*1024);
  const resource={account:target.account,workerId:id,workerName:target.workerName,accountSubdomain:target.accountSubdomain,namespaceId:cleanup.namespaceId,objectId:cleanup.opaqueObjectId,versionId:cleanup.activeVersion,deploymentId};
- const plan={format:'ytmr-native-do-isolated-functional-plan-v2',artifactDigest:p.artifactDigest,sourceSha:p.sourceSha,scope:'Individual Workers Content Read-Only',qualificationId:p.qualificationId,issuedAt:p.issuedAt,expiresAt:p.expiresAt,seedDigest:f.vars.QUAL_SEED_DIGEST,publicBindingsDigest:publicBindingsCommitment(f.vars,p.qualificationId),secretBindingDigests:Object.fromEntries(secretNames.map(k=>[k,sha(keys[k])])),resource,quota:p.quota,reviewNonce:p.reviewNonce,environmentId:target.functionalEnvironmentId,reviewerId:target.reviewerId,...Object.fromEntries(flags.map(k=>[k,true]))};
+ const plan={format:'ytmr-native-do-isolated-functional-plan-v3',artifactDigest:p.artifactDigest,sourceSha:p.sourceSha,scope:'Individual Workers Content Read-Only',qualificationId:p.qualificationId,issuedAt:p.issuedAt,expiresAt:p.expiresAt,seedDigest:f.vars.QUAL_SEED_DIGEST,publicBindingsDigest:publicBindingsCommitment(f.vars,p.qualificationId),secretBindingDigests:Object.fromEntries(secretNames.map(k=>[k,sha(keys[k])])),resource,quota:p.quota,reviewNonce:p.reviewNonce,environmentId:target.functionalEnvironmentId,reviewerId:target.reviewerId,rateKeyProof:qualificationRateKeyProof({...f.vars,QUAL_TOKEN:keys.QUAL_TOKEN,QUAL_RATE_ROOT:keys.QUAL_RATE_ROOT}),...Object.fromEntries(flags.map(k=>[k,true]))};
  state.stage='final_readback';verifyQualificationVersion(v,plan,built.artifact,f.vars);verifyDeployment(await get(metadata),cleanup.activeVersion,deploymentId);verifyWorker(await get(wp),id,true,target,origin);must(empty((await get(schedules)).schedules));await proveMain();checkQuota(p.quota,now(),p.expiresAt);
  const functionalPlan=canonical(plan);must(p.expiresAt-now()>=240000);
  // Validate the canonical functional plan against its actual constraints using

@@ -23,12 +23,12 @@ async function approval(action='verify',extra={}){
   return Response.json([{state:'approved',user:{id:2},environments:[{id:1,name:environment}],comment}]);
  }});
 }
-function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVersion=false,loseUpload=false}={}){
+function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVersion=false,loseUpload=false,oversizedMetadata=false,oversizedModules=false}={}){
  let installed=!blank,put=0,gets=0,events=[],versionReads=0,deployReads=0;
  const d=artifact.descriptor,p=artifact.plan;
  const worker=()=>({id:workerId,name:d.worker,subdomain:{url:base.url.slice(0,-firstHostedGroupPath.length),enabled:true,previews_enabled:false},logpush:false,observability:{enabled:false},tail_consumers:[],references:{domains:[],workers:[],queues:[],durable_objects:[],dispatch_namespace_outbounds:[]}});
  const deployment=()=>({deployments:[{id:installed?u('6'):u('5'),versions:[{version_id:installed?u('8'):u('7'),percentage:100}]}]});
- const version=()=>({id:installed?u('8'):u('7'),main_module:'worker.mjs',compatibility_date:'2026-12-25',compatibility_flags:['nodejs_compat'],modules:[{name:'worker.mjs',content_type:'application/javascript+module',content_base64:Buffer.from(artifact.script).toString('base64')}],bindings:installed?[
+ const version=(includeModules=false)=>({id:installed?u('8'):u('7'),main_module:'worker.mjs',compatibility_date:'2026-12-25',compatibility_flags:['nodejs_compat'],...(includeModules?{modules:[{name:'worker.mjs',content_type:'application/javascript+module',content_base64:Buffer.from(artifact.script).toString('base64')}]}:{}),bindings:installed?[
  ...Object.entries({D1_V3_ENABLED:'1',D1_V3_NAMESPACE:p.namespace,D1_V3_GENERATION:p.generation,D1_V3_AUDIENCE:d.worker,D1_V3_START_MS:String(p.startAt),D1_V3_END_MS:String(p.endAt),D1_V3_FIXED_GROUP_PLAN:wrongBinding?h('0'):p.planDigest}).map(([name,text])=>({name,type:'plain_text',text})),
  ...['D1_V3_APP_DB','D1_V3_CONTROL_DB','D1_V3_AUTHORITY_DB'].map((name,i)=>({name,type:'d1',database_id:DBS[i]})),{name:'D1_V3_HMAC_KEY',type:'secret_text'}]:[]});
  const fetchImpl=async(url,init)=>{
@@ -39,10 +39,10 @@ function mocked({blank=false,cron=false,wrongBinding=false,changed=false,denyVer
    if(loseUpload)throw Error('synthetic transport loss');installed=true;return Response.json({success:true,result:{}});
   }
   gets++;assert.equal(init.method,'GET');assert.equal(init.headers.Authorization,'Bearer '+readToken);assert.equal(init.redirect,'error');
-  if(path==='workers/'+workerId)return Response.json({success:true,result:worker()});
+  if(path==='workers/'+workerId)return Response.json({success:true,result:{...worker(),...(oversizedMetadata?{oversized:'x'.repeat(2*1024*1024)}:{})}});
   if(path==='scripts/'+d.worker+'/schedules')return Response.json({success:true,result:{schedules:cron?[{cron:'* * * * *'}]:[]}});
   if(path==='scripts/'+d.worker+'/deployments?page=1&per_page=1'){deployReads++;const r=deployment();if(changed&&deployReads>1)r.deployments[0].id=u('9');return Response.json({success:true,result:r});}
-  if(path.startsWith('workers/'+workerId+'/versions/')){versionReads++;if(denyVersion)return new Response('private error body',{status:403});return Response.json({success:true,result:version()});}
+  if(path.startsWith('workers/'+workerId+'/versions/')){versionReads++;if(denyVersion)return new Response('private error body',{status:403});const includesModules=path.endsWith('?include=modules');return Response.json({success:true,result:{...version(includesModules),...(includesModules&&oversizedModules?{oversized:'x'.repeat(Math.max(2*1024*1024, 4*Math.ceil(Buffer.byteLength(artifact.script)/3)+64*1024))}:{})}});}
   throw Error('Unexpected API');
  };
  return {fetchImpl,metrics:()=>({put,gets,events,versionReads,deployReads})};
@@ -105,5 +105,13 @@ test('upload quota freshness is checked after durable claim and long metadata re
   let at=NOW,claims=0;
   await assert.rejects(uploadFixedFirstOperator({artifact,approval:a,readToken,editorToken,key:h('5'),fetchImpl:m.fetchImpl,claimUpload:async()=>{claims++;at=NOW+delta;return true},now:()=>at}));
   assert.equal(claims,1);assert.equal(m.metrics().put,0);
+ }
+});
+
+test('only exact module GET may use the bounded base64 envelope; large metadata/module body stops without retry',async()=>{
+ const a=await approval();
+ for(const [options,stage,gets] of [[{oversizedMetadata:true},'worker.body',1],[{oversizedModules:true},'version.body',4]]){
+  const m=mocked(options);await assert.rejects(readFixedFirstOperator({artifact,approval:a,readToken,fetchImpl:m.fetchImpl,now}),e=>fixedFirstDiagnostic(e)===stage);
+  assert.equal(m.metrics().gets,gets);assert.equal(m.metrics().put,0);
  }
 });

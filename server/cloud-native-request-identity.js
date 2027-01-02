@@ -34,9 +34,11 @@ function argsText(args){
 }
 const argsDigest=args=>sha(argsText(args));
 const plans=new WeakMap(),identities=new WeakSet();
-function createDurableRequestIdentity({key,namespace,store,authorize,budget}){
+function createDurableRequestIdentity({key,namespace,store,authorize,budget,authorizeLookup=null}){
  if(!Buffer.isBuffer(key)||key.length!==32||key.every(x=>x===0)||!hex(namespace)||
     ![store?.putIfAbsent,store?.read,store?.verifyRetained,authorize,budget].every(x=>typeof x==='function'))throw fail();
+ if(authorizeLookup!==null&&(typeof authorizeLookup!=='function'||![store.inspect,store.verifyAbsent].every(x=>typeof x==='function')))throw fail();
+ const absences=new WeakMap();
  const material=Buffer.from(crypto.hkdfSync('sha256',key,namespace,'ytmr-request-identity-v1',32));
  const cipher=codec(Buffer.from(crypto.hkdfSync('sha256',material,namespace,'encrypted-request',32)));
  const mac=x=>crypto.createHmac('sha256',material).update(JSON.stringify(x)).digest('hex');
@@ -45,7 +47,7 @@ function createDurableRequestIdentity({key,namespace,store,authorize,budget}){
   buf[6]=(buf[6]&15)|64;buf[8]=(buf[8]&63)|128;
   const h=buf.toString('hex');return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
  }
- async function prepare({scope,requestId,effects}){
+ function normalize({scope,requestId,effects}){
   if(!hex(scope)||!uuid(requestId)||!Array.isArray(effects)||effects.length===0||effects.length>128)throw fail();
   // Validate before cloning so accessors/unsupported values cannot disappear.
   const normalized=Array.from(effects,(effect,i)=>{
@@ -57,7 +59,17 @@ function createDurableRequestIdentity({key,namespace,store,authorize,budget}){
   const plan=Object.freeze({scope,requestId,effects:Object.freeze(normalized.map(({name,id,args})=>Object.freeze({name,id,argsDigest:argsDigest(args)})))});
   const body=JSON.stringify({version:1,scope,requestId,effects:normalized});
   if(Buffer.byteLength(body)>limit)throw fail();
-  const id=mac(['request',scope,requestId]),aad=JSON.stringify(['ytmr-request-record-v1',namespace,id]);
+  return {plan,body,normalized};
+ }
+ const location=(scope,requestId)=>{const id=mac(['request',scope,requestId]);return {id,aad:JSON.stringify(['ytmr-request-record-v1',namespace,id])};};
+ function lookupCheck(scope,requestId){
+  if(!hex(scope)||!uuid(requestId)||authorizeLookup===null)throw fail();
+  const subject=Object.freeze({scope,requestId});
+  return async()=>{if(budget()!==true||await authorizeLookup(subject)!==true||budget()!==true)throw fail();};
+ }
+ async function prepare({scope,requestId,effects}){
+  const {plan,body}=normalize({scope,requestId,effects});
+  const {id,aad}=location(scope,requestId);
   const check=async()=>{if(budget()!==true||await authorize(plan)!==true||budget()!==true)throw fail();};
   await check();
   // Insert-if-absent must never overwrite an existing record. Races/retries
@@ -72,6 +84,52 @@ function createDurableRequestIdentity({key,namespace,store,authorize,budget}){
   await check();
   plans.set(plan,api);return plan;
  }
- const api=Object.freeze({prepare});identities.add(api);return api;
+ // Authenticated lookup is an explicitly provisioned optional host capability.
+ // Never interpret a read exception, null, missing proof, or transport outage
+ // as proof of absence. Returning args is private to this trusted host.
+ async function readPrepared({scope,requestId,validateRetained}){
+  // The fixed route must compare immutable recovered effect arguments to the
+  // original client intent / independently authorized base proof before use.
+  if(typeof validateRetained!=='function')throw fail();
+  const check=lookupCheck(scope,requestId),{id,aad}=location(scope,requestId);
+  await check();const observed=await store.inspect(id);await check();
+  if(observed?.state==='absent'){
+   if(Object.keys(observed).length!==2||!Object.hasOwn(observed,'state')||!Object.hasOwn(observed,'proof')||observed.proof===null||observed.proof===undefined)throw fail();
+   const proof=structuredClone(observed.proof),raw=JSON.stringify(proof);
+   if(typeof raw!=='string'||Buffer.byteLength(raw)>16384||await store.verifyAbsent({id,proof:structuredClone(proof)})!==true)throw fail();
+   await check();
+   const absence=Object.freeze({status:'absent',scope,requestId});
+   absences.set(absence,proof);return absence;
+  }
+  if(observed?.state!=='present'||Object.keys(observed).length!==2||!Object.hasOwn(observed,'state')||!Object.hasOwn(observed,'value')||typeof observed.value!=='string')throw fail();
+  const saved=observed.value;let body,parsed,plan,normalized;
+  try{
+   if(saved.length>45000||Buffer.from(saved,'base64').toString('base64')!==saved)throw fail();
+   body=new TextDecoder('utf-8',{fatal:true}).decode(cipher.open(saved,aad));parsed=JSON.parse(body);
+   if(parsed?.version!==1||parsed.scope!==scope||parsed.requestId!==requestId||!Array.isArray(parsed.effects))throw fail();
+   const candidate=normalize({scope,requestId,effects:parsed.effects.map(({name,args})=>({name,args}))});
+   if(candidate.body!==body)throw fail();({plan,normalized}=candidate);
+  }catch{throw fail();}
+  if(await store.verifyRetained({id,digest:sha(saved)})!==true)throw fail();
+  await check();if(await authorize(plan)!==true)throw fail();
+  // Give the fixed route only an immutable clone (not storage/cipher handles).
+  const freeze=x=>{if(x&&typeof x==='object'){Object.values(x).forEach(freeze);Object.freeze(x);}return x;};
+  const retained=freeze(normalized);
+  if(await validateRetained({scope,requestId,effects:retained})!==true)throw fail();
+  await check();if(await authorize(plan)!==true)throw fail();
+  plans.set(plan,api);return Object.freeze({status:'present',plan,effects:retained});
+ }
+ async function prepareAbsent(absence,effects){
+  // A read-only absence observation never permits overwrite or bypass. Recheck
+  // the exact externally retained absence proof, then use the existing
+  // insert-if-absent + authenticated byte readback. A concurrent different
+  // plan wins and this caller fails; it cannot execute or replace that plan.
+  if(!absences.has(absence))throw fail();
+  const proof=absences.get(absence);absences.delete(absence);
+  const {scope,requestId}=absence,check=lookupCheck(scope,requestId),{id}=location(scope,requestId);
+  await check();if(await store.verifyAbsent({id,proof})!==true)throw fail();await check();
+  const plan=await prepare({scope,requestId,effects});await check();return plan;
+ }
+ const api=Object.freeze({prepare,...(authorizeLookup===null?{}:{readPrepared,prepareAbsent})});identities.add(api);return api;
 }
 module.exports={createDurableRequestIdentity,argsDigest,isDurableRequestIdentity:identity=>identities.has(identity),isDurableRequestPlan:(plan,identity)=>identities.has(identity)&&plans.get(plan)===identity};

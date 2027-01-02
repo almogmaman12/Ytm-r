@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {validateHostedQualificationPlan,canonical,buildQualificationArtifact,bounds,deploymentRules} from './native-do-isolated-qualification-plan.mjs';
 import {fictionalDoAuthority} from './native-do-isolated-qualification-fixture.mjs';
-import {qualificationBindings} from './native-do-isolated-qualification-worker.mjs';
+import {qualificationBindings,qualificationRateIds,qualificationRateKeyProof} from './native-do-isolated-qualification-worker.mjs';
 import protocol from '../cloud-native-write-log-protocol.js';
 import {createNativeDoAuthorityClient} from './native-independent-authority-do.mjs';
 import {applicationConfig,appMac,appAppendSubject,appDrainSubject,appResourceDigest} from './native-independent-application-log-do.mjs';
@@ -21,9 +21,9 @@ const token=x=>typeof x==='string'&&x.length>=20&&x.length<=8192&&/^[\x21-\x7e]+
 const empty=x=>Array.isArray(x)&&x.length===0;
 const REPO='almogmaman12/Ytm-r',authPath='/v1/native-independent-authority',appPath='/v1/native-independent-application-log',admin='/qualification/native-do/v1';
 const secretNames=qualificationBindings.nativeSecrets;
-export const qualificationRateIds=id=>['authority','application'].map(label=>String(1000000+parseInt(sha('ytmr-isolated-do-rate:'+id+':'+label).slice(0,7),16)));
-const publicNames=[...qualificationBindings.common.filter(k=>!['QUAL_TOKEN',...deploymentRules.bindingNames].includes(k)),...qualificationBindings.nativeVars,'QUAL_SEED_DIGEST'];
-const keyNames=['authorityPrivate','floorPrivate','appPrivate','journalKey','QUAL_TOKEN',...secretNames];
+export {qualificationRateIds};
+const publicNames=[...qualificationBindings.common.filter(k=>!['QUAL_TOKEN','QUAL_RATE_ROOT',...deploymentRules.bindingNames].includes(k)),...qualificationBindings.nativeVars,'QUAL_SEED_DIGEST'];
+const keyNames=['authorityPrivate','floorPrivate','appPrivate','journalKey','QUAL_TOKEN','QUAL_RATE_ROOT',...secretNames];
 // Commitment to the exact public binding payload, not a password, secret
 // credential or native authority hash. Use a versioned, domain-separated KDF
 // to make this plan-level commitment robust even if a future mistake exposes
@@ -42,7 +42,7 @@ function signer(pem){
 // Also the local provisioning recipe: deterministic seed from plan-bound
 // synthetic key material. No random identifier from any real app/database.
 export function buildSyntheticQualification({qualificationId,origin,objectId,issuedAt,expiresAt,keys,requestBudget=48}={}){
- must(exact(keys,keyNames)&&[keys.journalKey,keys.QUAL_TOKEN,...secretNames.map(k=>keys[k])].every(hex)&&new Set([keys.journalKey,keys.QUAL_TOKEN,...secretNames.map(k=>keys[k])]).size===6&&hex(objectId)&&Number.isSafeInteger(requestBudget)&&requestBudget>=32&&requestBudget<=48);
+ must(exact(keys,keyNames)&&[keys.journalKey,keys.QUAL_TOKEN,keys.QUAL_RATE_ROOT,...secretNames.map(k=>keys[k])].every(hex)&&new Set([keys.journalKey,keys.QUAL_TOKEN,keys.QUAL_RATE_ROOT,...secretNames.map(k=>keys[k])]).size===7&&hex(objectId)&&Number.isSafeInteger(requestBudget)&&requestBudget>=32&&requestBudget<=48);
  const transition=signer(keys.authorityPrivate),floor=signer(keys.floorPrivate),app=signer(keys.appPrivate),f=fictionalDoAuthority(qualificationId);must(new Set([transition.digest,floor.digest,app.digest]).size===3);
  const budget={requests:requestBudget,reads:requestBudget*4096,writes:requestBudget*64};
  const p={namespace:f.namespace,generation:f.generation,deploymentDigest:f.deploymentDigest,objectId,genesisDigest:f.genesisDigest,endpointDigest:sha(origin+authPath),verifierDigest:transition.digest,floorVerifierDigest:floor.digest,budgetDigest:sha(raw(budget))},pinDigest=sha(raw(p));
@@ -78,13 +78,13 @@ function verifyReview(list,plan,context){must(Array.isArray(list)&&list.length==
 // rate limit binding inspection. A missing field is not proof.
 export function verifyQualificationVersion(v,plan,artifact,vars){
  const r=plan.resource;must(v?.id===r.versionId&&v.main_module===deploymentRules.mainModule&&v.compatibility_date===deploymentRules.compatibilityDate&&isDeepStrictEqual(v.compatibility_flags,deploymentRules.compatibilityFlags)&&v.migration_tag===deploymentRules.migrationTag&&Array.isArray(v.modules)&&v.modules.length===artifact.modules.length&&new Set(v.modules.map(x=>x.name)).size===v.modules.length);
- must(Array.isArray(v.bindings)&&v.bindings.length===publicNames.length+secretNames.length+1+deploymentRules.bindingNames.length&&new Set(v.bindings.map(x=>x.name)).size===v.bindings.length);
+ must(Array.isArray(v.bindings)&&v.bindings.length===publicNames.length+secretNames.length+2+deploymentRules.bindingNames.length&&new Set(v.bindings.map(x=>x.name)).size===v.bindings.length);
  for(const m of artifact.modules){const x=v.modules.find(x=>x.name===m.name),type=m.type==='ESModule'?'application/javascript+module':'application/javascript';must(x?.content_type===type&&typeof x.content_base64==='string');const b=Buffer.from(x.content_base64,'base64');must(b.toString('base64')===x.content_base64&&b.length===m.bytes&&sha(b)===m.sha256);}
  for(const k of publicNames){const b=v.bindings.find(b=>b.name===k);must(b?.type==='plain_text'&&b.text===vars[k]);}
- for(const k of ['QUAL_TOKEN',...secretNames]){const b=v.bindings.find(b=>b.name===k);must(b?.type==='secret_text'&&!Object.hasOwn(b,'text')&&!Object.hasOwn(b,'value'));}
+ for(const k of ['QUAL_TOKEN','QUAL_RATE_ROOT',...secretNames]){const b=v.bindings.find(b=>b.name===k);must(b?.type==='secret_text'&&!Object.hasOwn(b,'text')&&!Object.hasOwn(b,'value'));}
  const d=v.bindings.find(b=>b.name==='NATIVE_AUTHORITY_DO');must(d?.type==='durable_object_namespace'&&d.class_name===deploymentRules.className&&d.namespace_id===r.namespaceId&&(!d.script_name||d.script_name===r.workerName)&&!d.environment&&!d.dispatch_namespace);
  const ids=qualificationRateIds(plan.qualificationId);must(new Set(ids).size===2);
- for(const [name,id] of [['NATIVE_AUTHORITY_RATE_LIMITER',ids[0]],['NATIVE_APP_LOG_RATE_LIMITER',ids[1]]]){const b=v.bindings.find(b=>b.name===name);must(b?.type==='ratelimit'&&b.namespace_id===id&&b.simple?.limit===100&&b.simple?.period===60);}
+ for(const [name,id] of [['NATIVE_AUTHORITY_RATE_LIMITER',ids[0]],['NATIVE_APP_LOG_RATE_LIMITER',ids[1]]]){const b=v.bindings.find(b=>b.name===name);must(b?.type==='ratelimit'&&b.namespace_id===id&&b.simple?.limit===100&&b.simple?.period===60&&(exact(b.simple,['limit','period'])||exact(b.simple,['limit','period','mitigation_timeout'])&&b.simple.mitigation_timeout===0));}
  must(!v.assets&&(!v.containers||empty(v.containers))&&(!v.usage_model||v.usage_model==='standard'));
 }
 async function verifyMetadata(t,plan,context,artifact,vars){const r=plan.resource,{wp,dp,sp,vp}=t.paths;const w=await t.cloud(wp),refs=w.references;
@@ -106,16 +106,16 @@ export async function runHostedNativeDoQualification({staticPlan,env,githubToken
   const context=validateHostedQualificationPlan(staticPlan,env,now()),p0=JSON.parse(staticPlan),keys=JSON.parse(syntheticKeys);must(raw(keys)===syntheticKeys&&exact(keys,keyNames));
   const f=buildSyntheticQualification({qualificationId:p0.qualificationId,origin:context.origin,objectId:p0.resource.objectId,issuedAt:p0.issuedAt,expiresAt:p0.expiresAt,keys});
   const {p,appPin,config,baseline,seedRaw,fixture,transition,floor,app,proofAt,budget,vars}=f,pinDigest=sha(raw(p)),journalKey=keys.journalKey;
-  must(sha(seedRaw)===p0.seedDigest&&publicBindingsCommitment(vars,p0.qualificationId)===p0.publicBindingsDigest&&['QUAL_TOKEN',...secretNames].every(k=>sha(keys[k])===p0.secretBindingDigests[k]&&githubToken!==keys[k]&&cloudToken!==keys[k]));
+  must(sha(seedRaw)===p0.seedDigest&&publicBindingsCommitment(vars,p0.qualificationId)===p0.publicBindingsDigest&&isDeepStrictEqual(qualificationRateKeyProof({...vars,QUAL_TOKEN:keys.QUAL_TOKEN,QUAL_RATE_ROOT:keys.QUAL_RATE_ROOT}),p0.rateKeyProof)&&['QUAL_TOKEN','QUAL_RATE_ROOT',...secretNames].every(k=>sha(keys[k])===p0.secretBindingDigests[k]&&githubToken!==keys[k]&&cloudToken!==keys[k]));
   tmp=await mkdtemp(join(tmpdir(),'ytmr-native-do-artifact-'));const built=await buildQualificationArtifact({serverRoot,outputDir:tmp,checkoutSha:p0.sourceSha});must(built.digest===p0.artifactDigest);passed('exact_artifact_digest');
   t=guardedTransport({plan:p0,origin:context.origin,env,githubToken,cloudToken,qualToken:keys.QUAL_TOKEN,fetchImpl,now});
   stage='native_review';verifyReview(await t.github(),p0,context);passed('native_github_review_verified');
   stage='exact_current_main';const currentMain=await t.githubMain();must(currentMain?.ref==='refs/heads/main'&&currentMain.object?.type==='commit'&&currentMain.object.sha===p0.sourceSha&&currentMain.object.sha===env.GITHUB_SHA);passed('exact_current_main_verified');
   stage='metadata_before';await verifyMetadata(t,p0,context,built.artifact,vars);metadataProved=true;passed('exact_worker_active_version_and_modules');passed('exact_single_sqlite_do_two_rate_limit_bindings_no_app_db');passed('zero_cron_routes_logs_or_preview');
-  async function observe(){const r=await t.worker(admin+'/observe','{}');must(r.status===200);const x=JSON.parse(r.body);must(exact(x,['version','objectId','boot','authority','appRows','appLatest','resetMarkerPresent','opaqueAuditDigest','plainSensitiveKeys','budget'])&&x.version===1&&x.objectId===p.objectId&&/^[a-f0-9]{32}$/.test(x.boot)&&exact(x.authority,['sequence','digest'])&&/^[1-9][0-9]*$/.test(x.authority.sequence)&&hex(x.authority.digest)&&exact(x.appLatest,['index','digest','phase'])&&/^[1-9][0-9]*$/.test(x.appLatest.index)&&hex(x.appLatest.digest)&&['baseline','intent','result'].includes(x.appLatest.phase)&&[1,2,3].includes(x.appRows)&&typeof x.resetMarkerPresent==='boolean'&&hex(x.opaqueAuditDigest)&&x.plainSensitiveKeys===0&&exact(x.budget,['requests','reads','writes'])&&Number.isSafeInteger(x.budget.requests)&&x.budget.requests>=0&&x.budget.requests<=budget.requests&&x.budget.reads===x.budget.requests*4096&&x.budget.writes===x.budget.requests*64);observed=x;return x;}
+  async function observe(){const r=await t.worker(admin+'/observe','{}');must(r.status===200);const x=JSON.parse(r.body);must(exact(x,['version','objectId','boot','authority','appRows','appLatest','rateKeyProof','resetMarkerPresent','opaqueAuditDigest','plainSensitiveKeys','budget'])&&x.version===1&&x.objectId===p.objectId&&/^[a-f0-9]{32}$/.test(x.boot)&&exact(x.authority,['sequence','digest'])&&/^[1-9][0-9]*$/.test(x.authority.sequence)&&hex(x.authority.digest)&&exact(x.appLatest,['index','digest','phase'])&&/^[1-9][0-9]*$/.test(x.appLatest.index)&&hex(x.appLatest.digest)&&['baseline','intent','result'].includes(x.appLatest.phase)&&[1,2,3].includes(x.appRows)&&isDeepStrictEqual(x.rateKeyProof,p0.rateKeyProof)&&typeof x.resetMarkerPresent==='boolean'&&hex(x.opaqueAuditDigest)&&x.plainSensitiveKeys===0&&exact(x.budget,['requests','reads','writes'])&&Number.isSafeInteger(x.budget.requests)&&x.budget.requests>=0&&x.budget.requests<=budget.requests&&x.budget.reads===x.budget.requests*4096&&x.budget.writes===x.budget.requests*64);observed=x;return x;}
   const headCheck=(x,seq,auth,appHead,rows)=>{equal(x.authority,{sequence:String(seq),digest:sha(auth)});equal(x.appLatest,{index:appHead.index,digest:appHead.headDigest,phase:rows===1?'baseline':rows===2?'intent':'result'});must(x.appRows===rows);};
   const audit=(rows,handle)=>sha(raw(rows.map((x,i)=>[x.index,x.headDigest,i===0?'baseline':i===1?'intent':'result',i===0?'':handle,sha(x.raw)])));
-  stage='seed';seedDispatched=true;const seed=await t.worker(admin+'/seed',seedRaw);must(seed.status===201);const first=await observe();headCheck(first,5,fixture.initial[4],baseline,1);must(!first.resetMarkerPresent&&first.budget.requests===0&&first.opaqueAuditDigest===audit([baseline],''));passed('exact_synthetic_seed_once');
+  stage='seed';seedDispatched=true;const seed=await t.worker(admin+'/seed',seedRaw);must(seed.status===201);const first=await observe();headCheck(first,5,fixture.initial[4],baseline,1);must(!first.resetMarkerPresent&&first.budget.requests===0&&first.opaqueAuditDigest===audit([baseline],''));passed('exact_synthetic_seed_once');passed('private_counter_key_isolation_proved');
   let authorityFloor={sequence:'5',digest:sha(fixture.initial[4])};
   const floorProof=(anchor=authorityFloor)=>floor.envelope({version:1,kind:'native-authority-external-floor-v1',pinDigest,sequence:anchor.sequence,digest:anchor.digest,restoreControlDigest:sha('isolated synthetic retained floor '+p0.qualificationId),issuedAt:now()-10,expiresAt:now()+30000});
   const signed=(kind,subject,issuedAt=now()-100)=>app.envelope({version:1,kind,subjectDigest:subject,issuedAt,expiresAt:Math.min(now()+180000,p0.expiresAt)});

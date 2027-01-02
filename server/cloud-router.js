@@ -12,6 +12,8 @@ const nativeAlertSources=new WeakMap();
 const nativeLayoutSources=new WeakMap();
 const isNativeLayoutReceiptSource=x=>!!x&&typeof x.writeNativeLayoutReceipt==='function'&&nativeLayoutSources.get(x)===x.writeNativeLayoutReceipt;
 const nativeShareRevokeSources=new WeakMap();
+const nativeDeviceRevokeSources=new WeakMap();
+const isNativeDeviceRevokeReceiptSource=x=>!!x&&typeof x.writeNativeDeviceRevokeReceipt==='function'&&nativeDeviceRevokeSources.get(x)===x.writeNativeDeviceRevokeReceipt;
 const isNativeShareRevokeReceiptSource=x=>!!x&&typeof x.writeNativeShareRevokeReceipt==='function'&&nativeShareRevokeSources.get(x)===x.writeNativeShareRevokeReceipt;
 const isNativeAlertReceiptSource=x=>!!x&&typeof x.writeNativeAlertReceipt==='function'&&nativeAlertSources.get(x)===x.writeNativeAlertReceipt;
 function markUnconfirmedMutation(e){
@@ -596,6 +598,10 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     // use this bounded primary confirmation.
     return writeNativeReceipt(attempt,true);
   }
+  async function writeNativeDeviceRevokeReceipt(attempt){
+    if(!require('./cloud-native-device-revoke-receipt').isNativeDeviceRevokeReceiptAttempt(attempt))throw Error('Native receipt unavailable');
+    return writeNativeReceipt(attempt);
+  }
   async function writeNativeLayoutReceipt(attempt){
     if(!require('./cloud-native-layout-receipt').isNativeLayoutReceiptAttempt(attempt))throw Error('Native layout receipt unavailable');
     return writeNativeReceipt(attempt);
@@ -1041,12 +1047,13 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
   // Stop scheduling only; admitted transactions and final validated service
   // flushes still use the original serial/fenced database APIs.
   const api={init,start,stopBackground:()=>{background.stop();checkpointObserver=null;pendingCheckpointNotice=null;lastCheckpointNotice=null;},
-    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,coordinationInventory,tick,named,requestPromotion,standbySnapshot,sealedOwnerArchiveSnapshot,nativeAlertReceiptAvailable,writeNativeAlertReceipt,writeNativeShareRevokeReceipt,writeNativeLayoutReceipt,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
+    observeVerifiedCheckpoint,isVerifiedCheckpointCurrent,status,routeObservation,coordinationInventory,tick,named,requestPromotion,standbySnapshot,sealedOwnerArchiveSnapshot,nativeAlertReceiptAvailable,writeNativeAlertReceipt,writeNativeShareRevokeReceipt,writeNativeDeviceRevokeReceipt,writeNativeLayoutReceipt,portableSnapshot,confirmSeal,confirmShadowSeal,uncertain:()=>witnessStatus!=='verified'||databaseStatus!=='verified',query:(sql,p=[])=>serial(()=>observeRoute('rawQuery',null,()=>execute(sql,p))),
     // Private server-side operation batches share one confirmed writer fence
     // and one PostgreSQL transaction. No client input may supply SQL.
     batch:ops=>{const batch=require('./cloud-atomic').checked(ops).map(item=>({sql:item.sql,params:[...item.params]}));return serial(()=>observeRoute('rawBatch',null,()=>execute(batch[0].sql,batch[0].params,batch)));}};
   nativeAlertSources.set(api,writeNativeAlertReceipt);
   nativeShareRevokeSources.set(api,writeNativeShareRevokeReceipt);
+  nativeDeviceRevokeSources.set(api,writeNativeDeviceRevokeReceipt);
   nativeLayoutSources.set(api,writeNativeLayoutReceipt);
   return api;
 }
@@ -1114,4 +1121,4 @@ function createRouter(env,stores,isActive){
     return blockedRouter('configuration_invalid');
   }
 }
-module.exports={router,createRouter,isUnconfirmedMutation,isNativeAlertReceiptSource,isNativeShareRevokeReceiptSource,isNativeLayoutReceiptSource};
+module.exports={router,createRouter,isUnconfirmedMutation,isNativeAlertReceiptSource,isNativeShareRevokeReceiptSource,isNativeDeviceRevokeReceiptSource,isNativeLayoutReceiptSource};

@@ -243,6 +243,9 @@ const nativeAlertReceipts=(process.env.YTMR_ALERT_JOURNAL_POLICY||'disabled')===
 // secret, purpose-separated HKDF, same aggregate receipt capacity.
 const nativeShareRevokeReceipts=process.env.YTMR_NATIVE_SHARE_REVOKE_RECEIPTS==='1'?
  require('./cloud-native-share-revoke-receipt').createNativeShareRevokeReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY,allowOrdinaryOnly:true}):null;
+// Dormant until a reviewed cap-retention/security-revocation policy exists.
+const nativeDeviceRevokeReceipts=process.env.YTMR_NATIVE_DEVICE_REVOKE_RECEIPTS==='1'?
+ require('./cloud-native-device-revoke-receipt').createNativeDeviceRevokeReceipts({router:databaseRouter,key:process.env.YTMR_NATIVE_ALERT_RECEIPT_KEY}):null;
 // Separate native layout path, using the existing actual PG lease and key.
 const nativeLayoutReceipts=(process.env.YTMR_NATIVE_LAYOUT_RECEIPTS||'enabled')==='enabled'&&
   !!(process.env.UPSTASH_REDIS_REST_URL||process.env.CLOUDFLARE_KV_NAMESPACE_ID||process.env.TURSO_DATABASE_URL||process.env.CLOUDFLARE_D1_DATABASE_ID)?
@@ -384,14 +387,24 @@ function refreshQuarantinedDevice(d,current,mark){
 }
 // Share the existing permission mutation lock with sign-out/revocation;
 // pending or ambiguous deletion cannot leave cached grants usable.
-async function removePairedDevice(room,d,token){
+async function removePairedDevice(room,d,token,ownerContext=null){
   if(!d||d.token!==token||devices.get(d.id)!==d)return 'unconfirmed';
   const id=d.id;
   if(deviceAccessPending.has(id))return 'busy';
   deviceAccessPending.add(id);
   if(devicePermissionUnconfirmed.has(id))devicePermissionUnconfirmed.set(id,Symbol());
   try{
-    if(cloudDevices&&await cloudDevices.remove(id,token)!==true){quarantineDevicePermission(room,d);return 'unconfirmed';}
+    if(cloudDevices&&ownerContext!==null&&process.env.YTMR_NATIVE_DEVICE_REVOKE_RECEIPTS==='1'){
+      // The exact owner and cached pairing generation must remain current.
+      // Do not fall back to ordinary DELETE after a native receipt attempt.
+      const expectedHash=d.hash,expectedCreated=d.created;
+      const verifyOwner=()=>ownerContext.verifyOwner()===true&&devices.get(id)===d&&deviceAccessPending.has(id)&&d.token===token&&d.hash===expectedHash&&d.created===expectedCreated;
+      const result=await nativeDeviceRevokeReceipts?.apply(token,d,{verifyOwner});
+      if(!verifyOwner()||!(result?.status==='confirmed_receipt'&&result.nativeReceipt?.verified===true&&result.nativeReceipt.independentAcceptance===false&&result.nativeReceipt.durableJournalAck===false||
+        result?.status==='confirmed_absent'&&result.mutationDispatched===false&&result.nativeReceipt===null)){
+        quarantineDevicePermission(room,d);return 'unconfirmed';
+      }
+    }else if(cloudDevices&&await cloudDevices.remove(id,token)!==true){quarantineDevicePermission(room,d);return 'unconfirmed';}
     if(devices.get(id)!==d)return 'unconfirmed';
     devices.delete(id);devicePermissionUnconfirmed.delete(id);saveDevices();
     for(const phone of room.phones){if(phone.dev!==d)continue;room.phones.delete(phone);try{phone.close(4005,'removed');}catch{}}
@@ -1469,6 +1482,15 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
         lastOpsRead=Date.now();
         try{
           let data;
+          if(databaseRouter?.independentCold&&['ops_mark_read_native','ops_cloud_warning_native','ops_notification_pref_native','ops_notification_pref_ordinary','ops_notification_pref_verify','ops_notification_pref_base','ops_mark_read','ops_notification_pref','ops_push'].includes(msg.cmd)){
+            const verifyOwner=()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady;
+            const intent=msg.value?.nativeReceiptIntent;
+            if(msg.cmd==='ops_mark_read_native'&&Object.keys(msg.value).length===2&&require('./cloud-native-alert-receipt').validIntent(intent)&&verifyOwner()){
+              try{await databaseRouter.independentCold.markOwnerRead?.({ws,roomScope:roomKey(token),request,intent,stillOwner:verifyOwner});}catch{/* No retry or ordinary fallback. */}
+            }
+            if(!verifyOwner())return;
+            return send(ws,{type:msg.cmd,request,outcome:'pending_confirmation',error:'Independent preference receipt is unavailable or unconfirmed. Verify the same request.'});
+          }
           if(msg.cmd==='ops_overview'&&ownerArchivedPreferenceAdmission.handles(msg.value)){
             const result=await ownerArchivedPreferenceAdmission.dispatch(msg.value,{scope:roomKey(token),
               verifyOwner:()=>calendarOwner()&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&
@@ -1804,7 +1826,7 @@ wss.on('connection', relayWorkDrain.wrap('connection',async (ws, info) => {
           const id = String(msg.value || '');
           const d = devices.get(id);
           if (d && d.token === token) {
-            const result=await removePairedDevice(room,d,token);
+            const result=await removePairedDevice(room,d,token,{verifyOwner:()=>authed&&role==='phone'&&!viaDevice&&ws.joined===true&&ws.readyState===1&&room.phones.has(ws)&&databaseReady});
             if(result!=='confirmed')return send(ws,{type:'status',message:result==='busy'?'A device update is already in progress.':'Phone removal not confirmed. Paired phone must reconnect to verify permissions.'});
             activity.record(token,d,'removed');ops.emit(token,'removed');
             log(rid, `paired phone removed by ${who}: ${d.name || id}`);

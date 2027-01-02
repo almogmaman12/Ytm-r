@@ -77,6 +77,7 @@ function createProductionIndependentColdEntry(){
    startup:async()=>{throw fail();},
    loadOwnerLayout:route.loadOwnerLayout,
    revokeOwnerShare:async()=>pendingShare(),
+   markOwnerRead:async()=>pendingShare(),
    status:()=>Object.freeze({authorityVerified:false,authorizationReady:false,servicesReady:false,reason:'independent_authority_unqualified'}),
    productionEligible:false
  });
@@ -132,6 +133,30 @@ function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null
    return result;
   }catch{return pendingShare();}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
  }
+ async function markOwnerRead({ws,roomScope,request:rid,intent,stillOwner}={}){
+  if(!socket(ws)||!scope(roomScope)||!request(rid)||!current(stillOwner)||inflight.has(ws))return pendingShare();
+  const session=sessions.get(ws);
+  if(!session||session.roomScope!==roomScope||!current(session.stillOwner))return pendingShare();
+  const call=Object.freeze({});inflight.set(ws,call);
+  // Recheck the exact socket/room and opaque generation across each async
+  // preparation/materialization phase, including a demand-driven transfer.
+  const pinFresh=()=>sessions.get(ws)===session&&inflight.get(ws)===call&&session.g===admission.currentPinnedGeneration()&&
+   current(session.stillOwner)&&current(stillOwner);
+  const fresh=()=>pinFresh()&&session.g===generation();
+  try{
+   await admission.start();
+   if(!fresh())return pendingShare();
+   // A call-specific guard is propagated into the runtime's actual named
+   // authorizer, not merely checked before and after the public command.
+   const route=require('./cloud-owner-native-mark-read-route').createOwnerNativeMarkReadRoute({
+    requestIdentity,runPrepared:(plan,fn)=>admission.runPrepared(plan,fn,pinFresh),
+    verifyFleet:()=>fresh()
+   });
+   const result=await route.markOwnerRead({roomScope,intent,stillOwner:fresh});
+   if(!fresh()||result?.applicationAck!==false)return pendingShare();
+   return result;
+  }catch{return pendingShare();}finally{if(inflight.get(ws)===call)inflight.delete(ws);}
+ }
  // Existing authenticated owner only. This is a fixed pure layout read,
  // not a generic operation proxy. In particular configured layout leases
  // are read-shaped writes, so the retained-only runtime blocks them.
@@ -165,7 +190,7 @@ function createFixtureIndependentFleetEntry({admission,requestIdentity,send=null
  }
  function removeSocket(ws){if(socket(ws)){sessions.delete(ws);inflight.delete(ws);}}
  function close(){closed=true;admission.close();}
- return Object.freeze({startup:admission.start,bindOwner,revokeOwnerShare,
+ return Object.freeze({startup:admission.start,bindOwner,revokeOwnerShare,markOwnerRead,
   loadOwnerLayout,status:admission.status,removeSocket,close,productionEligible:false});
 }
 module.exports={createProductionIndependentColdEntry,createFixtureIndependentOwnerLayoutEntry,createFixtureIndependentFleetEntry};
