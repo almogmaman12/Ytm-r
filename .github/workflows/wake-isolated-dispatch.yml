@@ -1,0 +1,67 @@
+name: Explicit isolated wake bot dispatch (manual only)
+run-name: Isolated wake dispatcher ${{ inputs.operation }} ${{ inputs.plan_digest }}
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Exact reviewed operation (discovery retains separate owner-only path)
+        type: choice
+        options: [deploy, readback, functional]
+        required: true
+      source_sha:
+        description: Exact signed current-main release SHA
+        required: true
+        type: string
+      plan_digest:
+        description: SHA256 of separately owner-approved canonical isolated plan
+        required: true
+        type: string
+      expires_at:
+        description: Exact plan expiry UTC epoch milliseconds (maximum 20 minutes)
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: isolated-wake-manual-dispatch
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: github.repository == 'almogmaman12/Ytm-r' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.actor == 'almogmaman12' && github.triggering_actor == 'almogmaman12'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # pinned v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # pinned v4
+        with:
+          node-version: '24'
+      - name: Verify exact checked-out source
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD --
+      - name: Dispatch only the exact isolated protected wake workflow
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+          EXPECTED_EXPIRES_AT: ${{ inputs.expires_at }}
+          WAKE_DISPATCH_OPERATION: ${{ inputs.operation }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD --
+          node --input-type=module <<'NODE'
+          import {dispatchIsolatedWake} from './server/relay-scheduler-worker/wake-isolated-dispatch.mjs';
+          try {
+            const r=await dispatchIsolatedWake({env:process.env,fetchImpl:globalThis.fetch});
+            console.log('Exact isolated wake run waiting for independent native owner approval: '+r.runId);
+          } catch {
+            console.error('Isolated dispatch not independently confirmed; do not retry automatically.');
+            process.exitCode=1;
+          }
+          NODE

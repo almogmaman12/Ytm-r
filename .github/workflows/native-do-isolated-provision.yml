@@ -1,0 +1,67 @@
+name: Isolated native DO provisioning (independent approval required)
+run-name: Isolated native DO provision ${{ inputs.plan_digest }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact signed current-main release SHA
+        required: true
+        type: string
+      plan_digest:
+        description: SHA256 of canonical provisioning plan
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: isolated-native-do-provision-one-worker
+  cancel-in-progress: false
+jobs:
+  provision:
+    if: github.repository == 'almogmaman12/Ytm-r' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.actor == 'github-actions[bot]' && github.triggering_actor == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    environment: isolated-native-do-provisioning
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Execute reviewed one-shot exact Worker provisioning
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PLAN_DIGEST: ${{ inputs.plan_digest }}
+          YTMR_DO_PROVISION_PLAN: ${{ secrets.YTMR_DO_PROVISION_PLAN }}
+          YTMR_DO_EDITOR_TOKEN: ${{ secrets.YTMR_DO_EDITOR_TOKEN }}
+          YTMR_DO_VERSION_READ_TOKEN: ${{ secrets.YTMR_DO_VERSION_READ_TOKEN }}
+          YTMR_DO_SYNTHETIC_KEYS: ${{ secrets.YTMR_DO_SYNTHETIC_KEYS }}
+          YTMR_DO_PROVISION_WRAP_KEY: ${{ secrets.YTMR_DO_PROVISION_WRAP_KEY }}
+        run: |
+          set -eu
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --input-type=module <<'NODE'
+          import {mkdir,writeFile,appendFile} from 'node:fs/promises';
+          import {provisionIsolatedNativeDo,sealProvisionReport} from './server/relay-scheduler-worker/native-do-isolated-provision.mjs';
+          const report=await provisionIsolatedNativeDo({staticPlan:process.env.YTMR_DO_PROVISION_PLAN,env:process.env,githubToken:process.env.GITHUB_TOKEN,editorToken:process.env.YTMR_DO_EDITOR_TOKEN,readerToken:process.env.YTMR_DO_VERSION_READ_TOKEN,syntheticKeys:process.env.YTMR_DO_SYNTHETIC_KEYS,wrapKey:process.env.YTMR_DO_PROVISION_WRAP_KEY,serverRoot:'./server',fetchImpl:globalThis.fetch});
+          // No plaintext plan, IDs, private key material or provider responses
+          // leave the protected job. Only authenticated ciphertext and AAD.
+          const envelope=sealProvisionReport({report,wrapKey:process.env.YTMR_DO_PROVISION_WRAP_KEY,staticPlan:process.env.YTMR_DO_PROVISION_PLAN,env:process.env});
+          await mkdir('isolated-native-do-provision-evidence',{recursive:true});
+          await writeFile('isolated-native-do-provision-evidence/readback.enc.json',envelope,{mode:0o600});
+          await appendFile(process.env.GITHUB_STEP_SUMMARY,'Encrypted isolated provisioning evidence (browser-held key only):\n\n```json\n'+envelope+'\n```\n');
+          console.log(report.status);
+          if(report.status!=='provisioned_readback_verified_review_pending') process.exitCode=1;
+          NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-native-do-provision-readback-${{ github.run_id }}
+          path: isolated-native-do-provision-evidence/readback.enc.json
+          retention-days: 1
+          if-no-files-found: error

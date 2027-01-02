@@ -2,7 +2,7 @@
 const {ledger,transition,NEXT}=require('./cloud-ledger');
 const {createBackgroundTimers}=require('./cloud-background-timers');
 const {evaluateSelection,PROVIDERS}=require('./cloud-selection-policy');
-const {createSelectionObservations,checkpointCost}=require('./cloud-selection-observations');
+const {createSelectionObservations,checkpointCost,checkpointTransferEvidence}=require('./cloud-selection-observations');
 const {endpoint,poolFor,guard,verify,copy,originOf,failedBeforeCallback,endpointResourceDigest}=require('./cloud-postgres');
 const rawTypes={getTypeParser:()=>v=>v};
 const readOnly=sql=>/^\s*SELECT\b/i.test(sql)&&!/(\bINTO\b|\bFOR\s+UPDATE\b|;)/i.test(sql);
@@ -311,7 +311,7 @@ function router({witness:authority,db,stores,now=Date.now,log=console.log,isActi
     const lastCheck=observed&&observed.epoch===state?.epoch&&observed.cursor===state?.cursor&&
       observed.source===state?.source&&at>=observed.at&&at-observed.at<2*3600000
       ?{at:observed.at,target:observed.target,stage:observed.stage,reason:observed.reason}:null;
-    return {...assessment,activePolicy:intelligentSelection?'intelligent':'legacy',syncPayload:freshCopy,syncCost,
+    return {...assessment,activePolicy:intelligentSelection?'intelligent':'legacy',syncPayload:freshCopy,syncCost,syncTransferEvidence:checkpointTransferEvidence(freshCopy,capacity,at),
       lastElectiveCheck:lastCheck,emergencyPolicy:'guarded_postgres_pair'};
   }
   // Elective selection is only an additional gate on the existing
